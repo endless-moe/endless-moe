@@ -1,0 +1,34 @@
+[project]
+name = "endless-moe"
+version = "0.1.0"
+description = "An anime-focused link sharing and discussion site"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.141",
+    "uvicorn[standard]>=0.52",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.3",
+    "ruff>=0.16",
+]
+
+[tool.ruff]
+src = ["src"]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "TID", "ASYNC", "RUF"]
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+python_files = ["test_*.py"]
+anyio_mode = "auto"
