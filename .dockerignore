@@ -1,7 +1,7 @@
-.venv
-.git
-.env
+# Exclude everything by default, allow only what the build uses.
+# Any build step needing another file must add a new `!` line for it.
+*
+!src
+!pyproject.toml
+!uv.lock
 **/__pycache__
-.mypy_cache
-.ruff_cache
-.pytest_cache
