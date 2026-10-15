@@ -1,0 +1,78 @@
+import pytest
+from sqlalchemy import String, Table
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateTable
+
+from endless_moe.models import Base, User
+from endless_moe.models.user import (
+    USERNAME_MAX_LENGTH,
+    USERNAME_MIN_LENGTH,
+    USERNAME_PATTERN,
+    USERNAME_UNIQUE_INDEX,
+    validate_username,
+)
+
+
+def _users() -> Table:
+    return Base.metadata.tables["users"]
+
+
+@pytest.mark.parametrize(
+    "username",
+    [
+        "MyUser",
+        "aZ0-9_-x",
+        "my__user",
+        "a" * USERNAME_MIN_LENGTH,
+        "a" * USERNAME_MAX_LENGTH,
+    ],
+)
+def test_validate_username_accepts(username: str) -> None:
+    validate_username(username)
+
+
+@pytest.mark.parametrize(
+    "username",
+    [
+        "",
+        "ab",
+        "a" * (USERNAME_MAX_LENGTH + 1),
+        "my user",
+        "my.user",
+        "üser",
+        "-myuser",
+        "myuser_",
+        "myuser\n",
+        "my\nuser",
+    ],
+)
+def test_validate_username_rejects(username: str) -> None:
+    with pytest.raises(ValueError):
+        validate_username(username)
+
+
+def test_username_unique_case_insensitive() -> None:
+    index = next(i for i in _users().indexes if i.name == USERNAME_UNIQUE_INDEX)
+    assert index.unique
+    assert str(index.expressions[0]) == "lower(users.username)"
+
+
+def test_username_shape_checked_in_db() -> None:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    ddl = str(CreateTable(_users()).compile(dialect=dialect))
+    assert "ck_users_username_shape" in ddl
+    assert USERNAME_PATTERN in ddl
+
+
+def test_column_caps() -> None:
+    username_type = _users().c.username.type
+    hash_type = _users().c.password_hash.type
+    assert isinstance(username_type, String)
+    assert isinstance(hash_type, String)
+    assert username_type.length == USERNAME_MAX_LENGTH
+    assert hash_type.length is None
+
+
+def test_password_hash_deferred() -> None:
+    assert User.__mapper__.attrs["password_hash"].deferred is True
+    assert User.__mapper__.attrs["username"].deferred is False

@@ -15,6 +15,26 @@ services:
         condition: service_healthy
       valkey:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # runs `alembic upgrade head` once per `up`; also where to run alembic commands:
+  # `docker compose run --rm migrate alembic <subcommand>`
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    env_file: .env
+    # mounted so generated revisions land in the working tree
+    volumes:
+      - ./src:/app/src
+      - ./migrations:/app/migrations
+      - ./alembic.ini:/app/alembic.ini
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   postgres:
     image: postgres:18-alpine

@@ -22,6 +22,9 @@ WORKDIR /app
 
 COPY --from=build /app/.venv /app/.venv
 COPY src ./src
+# same image runs migrations: `alembic upgrade head`
+COPY migrations ./migrations
+COPY alembic.ini ./
 
 # PYTHONPATH rather than installing project as package
 ENV PATH="/app/.venv/bin:$PATH" \

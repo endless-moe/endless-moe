@@ -6,11 +6,12 @@ requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.141",
     "uvicorn[standard]>=0.52",
-    "sqlalchemy[asyncio]>=2.0.52",
+    "sqlalchemy[asyncio]>=2.1.4",
     "asyncpg>=0.31.0",
     "redis>=8.1",
     "pydantic-settings>=2.15",
     "argon2-cffi>=25.1.0",
+    "alembic>=1.20.0",
 ]
 
 [dependency-groups]
@@ -33,7 +34,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "TID", "ASYNC", "RUF", "D200", "D209"
 [tool.mypy]
 plugins = ["pydantic.mypy"]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "migrations"]
 mypy_path = "src"
 
 [tool.pytest.ini_options]
