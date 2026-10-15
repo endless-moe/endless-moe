@@ -10,10 +10,12 @@ dependencies = [
     "asyncpg>=0.31.0",
     "redis>=8.1",
     "pydantic-settings>=2.15",
+    "argon2-cffi>=25.1.0",
 ]
 
 [dependency-groups]
 dev = [
+    "anyio>=4.15.1",
     "httpx>=0.28.1",  # unit tests (FastAPI TestClient)
     "httpx2>=2.13.1",  # integration tests
     "mypy>=2.3",
@@ -26,7 +28,7 @@ src = ["src"]
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "TID", "ASYNC", "RUF"]
+select = ["E", "F", "I", "UP", "B", "SIM", "TID", "ASYNC", "RUF", "D200", "D209", "D213", "D401"]
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
@@ -38,5 +40,6 @@ mypy_path = "src"
 testpaths = ["tests/unit"]  # only run unit tests by default
 pythonpath = ["src"]
 python_files = ["test_*.py"]
+anyio_mode = "auto"  # run async tests without a per-test marker
 # integration tests hit a running server (BASE_URL), must be run explicitly:
 # `docker compose up -d && pytest tests/integration`
