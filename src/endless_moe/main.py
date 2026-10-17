@@ -2,11 +2,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 
 from endless_moe.config import get_settings
 from endless_moe.db import create_engine, create_session_factory
-from endless_moe.routers import utility
+from endless_moe.routers import auth, pages, utility
+from endless_moe.templating import STATIC_DIR
 
 
 @asynccontextmanager
@@ -21,4 +23,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="endless-moe", lifespan=lifespan, docs_url="/api-docs", redoc_url=None)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.include_router(pages.router)
+app.include_router(auth.router)
 app.include_router(utility.router)

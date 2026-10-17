@@ -1,0 +1,72 @@
+from sqlalchemy import ColumnElement, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from endless_moe.db import insert_with_slug
+from endless_moe.lib.hashing import MAX_SECRET_BYTES, normalize_secret
+from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
+
+# NIST SP 800-63B floor without a second factor; no composition rules
+PASSWORD_MIN_LENGTH = 8
+
+
+class UsernameTaken(Exception):
+    def __init__(self, username: str) -> None:
+        super().__init__(f"The username {username} is already taken.")
+        self.username = username
+
+
+def validate_password(value: str) -> None:
+    """Raise `ValueError` if `value` is too short, too long, or can't be hashed, once normalized."""
+    value = normalize_secret(value)
+    if len(value) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"Passwords must be at least {PASSWORD_MIN_LENGTH} characters.")
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError("Passwords must be valid Unicode text.") from None
+    if size > MAX_SECRET_BYTES:
+        raise ValueError(f"Passwords may not exceed {MAX_SECRET_BYTES} bytes.")
+
+
+def _by_username(username: str) -> ColumnElement[bool]:
+    # must match the unique index expression, or lookups miss case variants and skip the index
+    return func.lower(User.username) == username.lower()
+
+
+def _violated_constraint(error: IntegrityError) -> str | None:
+    # asyncpg's exception is at .orig.__cause__; .orig is the dialect wrapper, no constraint_name
+    cause = getattr(error.orig, "__cause__", None)
+    name = getattr(cause, "constraint_name", None)
+    return name if isinstance(name, str) else None
+
+
+async def username_is_taken(session: AsyncSession, username: str) -> bool:
+    """Return whether `username` is in use, case-insensitively. Advisory only; can race."""
+    existing = await session.scalar(select(User.id).where(_by_username(username)))
+    return existing is not None
+
+
+async def create_user(session: AsyncSession, *, username: str, password_hash: str) -> User:
+    """
+    Create a user, raising `UsernameTaken` if the name is in use.
+
+    The pre-check handles the common case; the unique index is the authority and catches
+    concurrent registrations that both pass it.
+    """
+    validate_username(username)
+
+    if await username_is_taken(session, username):
+        raise UsernameTaken(username)
+
+    try:
+        return await insert_with_slug(session, User, username=username, password_hash=password_hash)
+    except IntegrityError as error:
+        # only the username index; other constraint violations must surface as-is
+        if _violated_constraint(error) == USERNAME_UNIQUE_INDEX:
+            raise UsernameTaken(username) from error
+        raise
+
+
+async def get_user(session: AsyncSession, user_id: int) -> User | None:
+    return await session.get(User, user_id)

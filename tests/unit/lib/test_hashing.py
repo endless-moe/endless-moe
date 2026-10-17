@@ -9,6 +9,7 @@ from endless_moe.lib.hashing import (
     _hasher,
     hash_secret,
     needs_rehash,
+    normalize_secret,
     verify_secret,
 )
 
@@ -37,7 +38,7 @@ async def test_hash_argon2id() -> None:
 
 
 def test_hasher_parameters_pinned() -> None:
-    # tripwire: a library upgrade that moves a default fails here; updating these adopts it
+    # fails when a library upgrade changes a default; update these values to adopt it
     assert _hasher.type is Type.ID
     assert _hasher.time_cost == 3
     assert _hasher.memory_cost == 65536  # KiB, so 64 MiB
@@ -108,3 +109,32 @@ async def test_verify_oversized_fails() -> None:
     hashed = await hash_secret(SECRET)
 
     assert await verify_secret(secret="a" * (MAX_SECRET_BYTES + 1), hashed=hashed) is False
+
+
+@pytest.mark.parametrize(
+    ("secret", "normalized"),
+    [
+        ("cafe\u0301", "caf\u00e9"),  # decomposed accent composes
+        ("\uff50\uff41\uff53\uff53", "pass"),  # fullwidth, e.g. from a Japanese IME
+        ("\ufb01x", "fix"),  # ligature
+        ("\u00a0a\u3000", " a "),  # non-ASCII spaces become ASCII
+        ("caf\u00e9", "caf\u00e9"),  # already normal is untouched
+    ],
+)
+def test_normalize_secret_nfkc(secret: str, normalized: str) -> None:
+    assert normalize_secret(secret) == normalized
+
+
+async def test_verify_matches_across_normal_forms() -> None:
+    hashed = await hash_secret("cafe\u0301 \uff50\uff41\uff53\uff53")
+
+    assert await verify_secret(secret="caf\u00e9 pass", hashed=hashed) is True
+
+
+async def test_size_limit_counts_normalized_bytes() -> None:
+    # U+FDFA is 3 bytes but normalizes to 18 characters (33 bytes)
+    expands = "\ufdfa" * 40
+    assert len(expands.encode("utf-8")) < MAX_SECRET_BYTES
+
+    with pytest.raises(ValueError):
+        await hash_secret(expands)

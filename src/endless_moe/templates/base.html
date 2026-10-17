@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title_full %}{% block title %}{% endblock %} - endless.moe{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
+</head>
+<body>
+<header id="site-header">
+  <a class="site-header-logo" href="/">endless.moe</a>
+  <nav class="site-header-nav">
+    <a href="/register">Register</a>
+  </nav>
+</header>
+
+<main>
+  {# only output the <h1> if main_heading has content #}
+  {% set main_heading %}{% block main_heading %}{% endblock %}{% endset %}
+  {% if main_heading %}
+  <h1 class="heading-main">{{ main_heading }}</h1>
+  {% endif %}
+
+  {% block content %}{% endblock %}
+</main>
+
+{# only output the sidebar if the page fills it #}
+{% set sidebar %}{% block sidebar %}{% endblock %}{% endset %}
+{% if sidebar | trim %}
+<aside id="sidebar">
+  {{ sidebar }}
+</aside>
+{% endif %}
+
+<footer id="site-footer">
+  <ul class="site-footer-links">
+    <li><a href="https://github.com/durinthal/endless-moe">Source code</a></li>
+  </ul>
+</footer>
+</body>
+</html>
