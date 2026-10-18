@@ -2,13 +2,15 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import Request, Response, status
 from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-router = APIRouter(prefix="/utility", tags=["utility"])
+from endless_moe.routers import Router
+
+router = Router(prefix="/utility", tags=["utility"])
 
 # under k8s default probe timeoutSeconds (1s) with margin for HTTP overhead
 CHECK_TIMEOUT_SECONDS = 0.8

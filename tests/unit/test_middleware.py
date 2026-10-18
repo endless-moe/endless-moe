@@ -7,7 +7,7 @@ from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
 from endless_moe.config import Settings
-from endless_moe.main import app
+from endless_moe.main import app, create_app
 from endless_moe.middleware import CrossOriginProtection, SecurityHeaders, security_headers
 
 HOST = "testserver"  # TestClient's default Host
@@ -185,7 +185,7 @@ def test_app_static_has_security_headers() -> None:
 
 
 def test_app_docs_exempt_from_csp() -> None:
-    response = TestClient(app).get("/api-docs")
+    response = TestClient(create_app(Settings(environment="local"))).get("/api-docs")
 
     assert response.status_code == 200
     assert "content-security-policy" not in response.headers

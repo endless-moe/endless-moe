@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 
-from endless_moe.config import get_settings
+from endless_moe.config import Settings, get_settings
 from endless_moe.db import create_engine, create_session_factory
 from endless_moe.middleware import CrossOriginProtection, SecurityHeaders
 from endless_moe.routers import auth, pages, utility
@@ -23,14 +23,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await app.state.engine.dispose()
 
 
-app = FastAPI(title="endless-moe", lifespan=lifespan, docs_url="/api-docs", redoc_url=None)
-app.add_middleware(CrossOriginProtection)
-# added last so it's outermost and also covers CrossOriginProtection's rejections
-app.add_middleware(
-    SecurityHeaders,
-    csp_exempt_paths=[path for path in (app.docs_url, app.swagger_ui_oauth2_redirect_url) if path],
-)
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-app.include_router(pages.router)
-app.include_router(auth.router)
-app.include_router(utility.router)
+def create_app(settings: Settings) -> FastAPI:
+    """Build the app; API docs and the OpenAPI schema are only served locally."""
+    app = FastAPI(
+        title="endless-moe",
+        lifespan=lifespan,
+        docs_url="/api-docs" if settings.is_local else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if settings.is_local else None,
+    )
+    app.add_middleware(CrossOriginProtection)
+    # added last so it's outermost and also covers CrossOriginProtection's rejections
+    app.add_middleware(
+        SecurityHeaders,
+        csp_exempt_paths=[
+            path for path in (app.docs_url, app.swagger_ui_oauth2_redirect_url) if path
+        ],
+    )
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.include_router(pages.router)
+    app.include_router(auth.router)
+    app.include_router(utility.router)
+    return app
+
+
+app = create_app(get_settings())

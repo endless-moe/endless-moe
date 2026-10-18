@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, Request, status
+from fastapi import Depends, Form, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.deps import AppSettings, Auth, CurrentUser, load_user
@@ -10,11 +10,12 @@ from endless_moe.login_cookie import (
     set_login_cookie,
 )
 from endless_moe.models.user import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
+from endless_moe.routers import Router
 from endless_moe.services.auth import RegistrationInvalid
 from endless_moe.services.users import PASSWORD_MIN_LENGTH
 from endless_moe.templating import templates
 
-router = APIRouter(tags=["auth"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["auth"], include_in_schema=False, dependencies=[Depends(load_user)])
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
 FormStr = Annotated[str, Form()]

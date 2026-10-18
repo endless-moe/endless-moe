@@ -19,6 +19,12 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    # the image has no curl; `up --wait` waits for this before returning
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/utility/ping', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   # runs `alembic upgrade head` once per `up`; also where to run alembic commands:
   # `docker compose run --rm migrate alembic <subcommand>`

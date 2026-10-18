@@ -2,11 +2,12 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from endless_moe import main
-from endless_moe.config import get_settings
+from endless_moe.config import Settings, get_settings
 from endless_moe.db import create_engine as real_create_engine
 from endless_moe.db import create_session_factory as real_create_session_factory
 
@@ -37,3 +38,17 @@ async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyP
 
     redis.aclose.assert_awaited_once()
     engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["/api-docs", "/openapi.json"])
+def test_docs_hidden_in_production(path: str) -> None:
+    response = TestClient(main.create_app(Settings(environment="production"))).get(path)
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/api-docs", "/openapi.json"])
+def test_docs_served_locally(path: str) -> None:
+    response = TestClient(main.create_app(Settings(environment="local"))).get(path)
+
+    assert response.status_code == 200

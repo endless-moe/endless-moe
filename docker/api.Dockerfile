@@ -35,4 +35,4 @@ USER app
 
 EXPOSE 8000
 
-CMD ["uvicorn", "endless_moe.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "endless_moe.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]

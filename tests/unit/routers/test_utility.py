@@ -31,6 +31,12 @@ def test_ping(client: TestClient) -> None:
     assert response.content == b""
 
 
+def test_ping_head(client: TestClient) -> None:
+    response = client.head("/utility/ping")
+
+    assert response.status_code == 204
+
+
 def test_healthcheck_pass(client: TestClient) -> None:
     response = client.get("/utility/healthcheck")
 
