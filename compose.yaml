@@ -5,6 +5,8 @@ services:
       dockerfile: docker/api.Dockerfile
     environment:
       UVICORN_RELOAD: "true"
+      # served over plain HTTP locally
+      ENVIRONMENT: "local"
     env_file: .env
     ports:
       - "8000:8000"

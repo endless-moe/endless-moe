@@ -1,13 +1,27 @@
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from endless_moe.db import insert_with_slug
-from endless_moe.lib.hashing import MAX_SECRET_BYTES, normalize_secret
+from endless_moe.lib.hashing import (
+    MAX_SECRET_BYTES,
+    hash_secret,
+    needs_rehash,
+    normalize_secret,
+    verify_secret,
+)
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
 
 # NIST SP 800-63B floor without a second factor; no composition rules
 PASSWORD_MIN_LENGTH = 8
+
+# verified against when no user matches, so an unknown username costs the same as a wrong
+# password; test_users checks it uses the current hashing parameters
+_DUMMY_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$co0lr39drATgbcNzn59xbg"
+    "$ckvyyCKnLF2xim0mNMcbdisO8dtb4EqpDLC2i2Prdqc"
+)
 
 
 class UsernameTaken(Exception):
@@ -70,3 +84,22 @@ async def create_user(session: AsyncSession, *, username: str, password_hash: st
 
 async def get_user(session: AsyncSession, user_id: int) -> User | None:
     return await session.get(User, user_id)
+
+
+async def authenticate(session: AsyncSession, *, username: str, password: str) -> User | None:
+    """
+    Return the user `username` and `password` identify, or `None`.
+
+    On success, rehashes the password if the hashing parameters changed; the caller commits.
+    """
+    user = await session.scalar(
+        select(User).where(_by_username(username)).options(undefer(User.password_hash))
+    )
+    if user is None:
+        await verify_secret(secret=password, hashed=_DUMMY_HASH)
+        return None
+    if not await verify_secret(secret=password, hashed=user.password_hash):
+        return None
+    if needs_rehash(user.password_hash):
+        user.password_hash = await hash_secret(password)
+    return user

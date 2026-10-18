@@ -3,30 +3,21 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.asyncio import Redis
 
 from endless_moe.main import app
 from endless_moe.routers import utility
 
 
-class FakeRedis:
-    def __init__(self, exc: Exception | None = None) -> None:
-        self.exc = exc
-
-    async def ping(self) -> bool:
-        if self.exc:
-            raise self.exc
-        return True
-
-
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch, redis: Redis) -> Iterator[TestClient]:
     # TestClient outside a `with` block skips lifespan, so no real engine/redis get created
     async def ping_postgres(engine: object) -> None:
         pass
 
     monkeypatch.setattr(utility, "_ping_postgres", ping_postgres)
     app.state.engine = object()
-    app.state.redis = FakeRedis()
+    app.state.redis = redis
     yield TestClient(app)
     del app.state.engine, app.state.redis
 
@@ -48,8 +39,13 @@ def test_healthcheck_pass(client: TestClient) -> None:
     }
 
 
-def test_healthcheck_fail(client: TestClient) -> None:
-    app.state.redis = FakeRedis(ConnectionError("valkey:6379 refused"))
+def test_healthcheck_fail(
+    client: TestClient, redis: Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refused() -> bool:
+        raise ConnectionError("valkey:6379 refused")
+
+    monkeypatch.setattr(redis, "ping", refused)
 
     response = client.get("/utility/healthcheck")
 

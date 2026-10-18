@@ -1,6 +1,59 @@
+import os
+from datetime import timedelta
+from typing import cast
+
 import pytest
+from redis.asyncio import Redis
+
+# the app reads settings per request in middleware; unit tests never connect to these
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://unit-tests/unused")
+os.environ.setdefault("REDIS_URL", "redis://unit-tests/unused")
+
+
+class FakeRedis:
+    """
+    Dict-backed stand-in for the Redis commands the app and tests use.
+
+    Records expiry for `ttl` but never applies it.
+    """
+
+    def __init__(self) -> None:
+        self._data: dict[str, bytes] = {}
+        self._expiry: dict[str, timedelta] = {}
+
+    async def set(self, key: str, value: str | int, ex: timedelta | None = None) -> None:
+        self._data[key] = str(value).encode()
+        self._expiry.pop(key, None)
+        if ex is not None:
+            self._expiry[key] = ex
+
+    async def get(self, key: str) -> bytes | None:
+        return self._data.get(key)
+
+    async def delete(self, key: str) -> None:
+        self._data.pop(key, None)
+        self._expiry.pop(key, None)
+
+    async def ttl(self, key: str) -> int:
+        # real Redis: -2 for a missing key, -1 for a key without expiry
+        if key not in self._data:
+            return -2
+        expiry = self._expiry.get(key)
+        return -1 if expiry is None else int(expiry.total_seconds())
+
+    async def dbsize(self) -> int:
+        return len(self._data)
+
+    async def ping(self) -> bool:
+        return True
 
 
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture
+def redis() -> Redis:
+    """Return a `FakeRedis`, typed as `Redis`; tests check it through Redis commands."""
+    return cast(Redis, FakeRedis())

@@ -228,3 +228,40 @@ main {
 .btn-primary:hover {
   filter: brightness(1.1);
 }
+
+.btn-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+.site-header-nav {
+  display: flex;
+  gap: 0.8rem;
+}
+
+.logged-in-user {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.8rem;
+  margin: -0.8rem -0.8rem 0.8rem;
+  padding: 0.4rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.logged-in-user:only-child {
+  margin-bottom: -0.8rem;
+  border-bottom: 0;
+}
+
+.logged-in-user-username {
+  font-weight: bold;
+}

@@ -11,14 +11,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Insert
 
-from endless_moe.lib.hashing import MAX_SECRET_BYTES
+from endless_moe.lib.hashing import MAX_SECRET_BYTES, hash_secret, needs_rehash
 from endless_moe.models import Base, User
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
 from endless_moe.services.users import (
+    _DUMMY_HASH,
     PASSWORD_MIN_LENGTH,
     UsernameTaken,
     _by_username,
     _violated_constraint,
+    authenticate,
     create_user,
     get_user,
     username_is_taken,
@@ -52,25 +54,25 @@ class _Result:
 
 
 class FakeSession:
-    """Answers lookups with `existing_id`; inserts raise `on_insert` or return `created`."""
+    """Answers lookups with `found`; inserts raise `on_insert` or return `created`."""
 
     def __init__(
         self,
         *,
-        existing_id: int | None = None,
+        found: object = None,
         on_insert: Exception | None = None,
         created: User | None = None,
         rows: dict[int, User] | None = None,
     ) -> None:
-        self.existing_id = existing_id
+        self.found = found
         self.on_insert = on_insert
         self.created = created
         self.rows = rows or {}
         self.statements: list[Any] = []
 
-    async def scalar(self, statement: Any) -> int | None:
+    async def scalar(self, statement: Any) -> object:
         self.statements.append(statement)
-        return self.existing_id
+        return self.found
 
     async def execute(self, statement: Insert) -> _Result:
         self.statements.append(statement)
@@ -115,7 +117,7 @@ def test_non_string_constraint_name() -> None:
 
 
 async def test_username_is_taken() -> None:
-    assert await username_is_taken(cast(AsyncSession, FakeSession(existing_id=1)), "MyUser")
+    assert await username_is_taken(cast(AsyncSession, FakeSession(found=1)), "MyUser")
     assert not await username_is_taken(cast(AsyncSession, FakeSession()), "MyUser")
 
 
@@ -137,7 +139,7 @@ async def test_create_returns_new_row() -> None:
 
 
 async def test_create_taken_name_skips_insert() -> None:
-    session = FakeSession(existing_id=1)
+    session = FakeSession(found=1)
 
     with pytest.raises(UsernameTaken) as raised:
         await _create(session)
@@ -223,3 +225,56 @@ def test_validate_password_accepts(password: str) -> None:
 def test_validate_password_rejects(password: str) -> None:
     with pytest.raises(ValueError):
         validate_password(password)
+
+
+async def _authenticate(user: User | None, password: str, username: str = "myuser") -> User | None:
+    session = cast(AsyncSession, FakeSession(found=user))
+    return await authenticate(session, username=username, password=password)
+
+
+def test_dummy_hash_uses_current_parameters() -> None:
+    # otherwise an unknown username verifies faster than a known one
+    assert not needs_rehash(_DUMMY_HASH)
+
+
+async def test_authenticate_correct_password() -> None:
+    user = User(username="MyUser", password_hash=await hash_secret("mai waifu"))
+
+    assert await _authenticate(user, "mai waifu") is user
+
+
+async def test_authenticate_wrong_password() -> None:
+    user = User(username="MyUser", password_hash=await hash_secret("mai waifu"))
+
+    assert await _authenticate(user, "wrong password") is None
+
+
+async def test_authenticate_unknown_user() -> None:
+    assert await _authenticate(None, "mai waifu") is None
+
+
+async def test_authenticate_normalizes_password() -> None:
+    # fullwidth input verifies against the NFKC hash, as registration stored it
+    user = User(username="MyUser", password_hash=await hash_secret("mai waifu"))
+
+    assert await _authenticate(user, "\uff4dai waifu") is user
+
+
+async def test_authenticate_rehashes_outdated(monkeypatch: pytest.MonkeyPatch) -> None:
+    old_hash = await hash_secret("mai waifu")
+    user = User(username="MyUser", password_hash=old_hash)
+    monkeypatch.setattr("endless_moe.services.users.needs_rehash", lambda hashed: True)
+
+    await _authenticate(user, "mai waifu")
+
+    assert user.password_hash != old_hash
+
+
+async def test_authenticate_lookup_folds_case_and_loads_hash() -> None:
+    session = FakeSession()
+
+    await authenticate(cast(AsyncSession, session), username="MyUser", password="x")
+
+    sql = _sql(session.statements[0])
+    assert "lower(users.username) = 'myuser'" in sql
+    assert "users.password_hash" in sql

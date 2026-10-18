@@ -8,11 +8,16 @@
   <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
 </head>
 <body>
+{# set by the load_user dependency; undefined (falsy) on routes without it #}
+{% set user = request.state.user %}
 <header id="site-header">
   <a class="site-header-logo" href="/">endless.moe</a>
+  {% if not user %}
   <nav class="site-header-nav">
+    <a href="/login">Log in</a>
     <a href="/register">Register</a>
   </nav>
+  {% endif %}
 </header>
 
 <main>
@@ -25,10 +30,19 @@
   {% block content %}{% endblock %}
 </main>
 
-{# only output the sidebar if the page fills it #}
+{# only output the sidebar if logged in or the page fills it #}
 {% set sidebar %}{% block sidebar %}{% endblock %}{% endset %}
-{% if sidebar | trim %}
+{% if user or sidebar | trim %}
 <aside id="sidebar">
+  {% if user %}
+  <div class="logged-in-user">
+    <span class="logged-in-user-username">{{ user.username }}</span>
+    {# POST so a link or prefetch can't log anyone out #}
+    <form method="post" action="/logout">
+      <button class="btn-link" type="submit">Log out</button>
+    </form>
+  </div>
+  {% endif %}
   {{ sidebar }}
 </aside>
 {% endif %}
