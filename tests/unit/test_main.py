@@ -1,0 +1,39 @@
+from unittest.mock import MagicMock, create_autospec
+
+import pytest
+from fastapi import FastAPI
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from endless_moe import main
+from endless_moe.config import get_settings
+from endless_moe.db import create_engine as real_create_engine
+from endless_moe.db import create_session_factory as real_create_session_factory
+
+
+async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = create_autospec(AsyncEngine, instance=True)
+    factory = MagicMock()
+    # spec, not autospec: autospec on Redis costs ~0.1s and only `aclose` is called
+    redis = MagicMock(spec=Redis)
+    create_engine = create_autospec(real_create_engine, return_value=engine)
+    create_session_factory = create_autospec(real_create_session_factory, return_value=factory)
+    from_url = create_autospec(Redis.from_url, return_value=redis)
+    monkeypatch.setattr(main, "create_engine", create_engine)
+    monkeypatch.setattr(main, "create_session_factory", create_session_factory)
+    monkeypatch.setattr(Redis, "from_url", from_url)
+    settings = get_settings()
+    app = FastAPI()
+
+    async with main.lifespan(app):
+        assert app.state.engine is engine
+        assert app.state.session_factory is factory
+        assert app.state.redis is redis
+        create_engine.assert_called_once_with(settings.database_url)
+        create_session_factory.assert_called_once_with(engine)
+        from_url.assert_called_once_with(settings.redis_url)
+        redis.aclose.assert_not_awaited()
+        engine.dispose.assert_not_awaited()
+
+    redis.aclose.assert_awaited_once()
+    engine.dispose.assert_awaited_once()

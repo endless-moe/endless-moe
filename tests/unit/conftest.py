@@ -1,9 +1,11 @@
 import os
 from datetime import timedelta
 from typing import cast
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # the app reads settings per request in middleware; unit tests never connect to these
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://unit-tests/unused")
@@ -57,3 +59,10 @@ def anyio_backend() -> str:
 def redis() -> Redis:
     """Return a `FakeRedis`, typed as `Redis`; tests check it through Redis commands."""
     return cast(Redis, FakeRedis())
+
+
+@pytest.fixture
+def session() -> MagicMock:
+    """Return a mock `AsyncSession`, autospecced so unknown methods and bad calls fail."""
+    mock: MagicMock = create_autospec(AsyncSession, instance=True)
+    return mock

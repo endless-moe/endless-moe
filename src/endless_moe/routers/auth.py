@@ -3,23 +3,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import AppSettings, CurrentUser, DbSession, RedisClient, load_user
-from endless_moe.lib.hashing import hash_secret, normalize_secret
-from endless_moe.models.user import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, validate_username
-from endless_moe.services.sessions import create_session, delete_session
-from endless_moe.services.users import (
-    PASSWORD_MIN_LENGTH,
-    UsernameTaken,
-    authenticate,
-    create_user,
-    username_is_taken,
-    validate_password,
+from endless_moe.deps import AppSettings, Auth, CurrentUser, load_user
+from endless_moe.login_cookie import (
+    clear_login_cookie,
+    read_login_token,
+    set_login_cookie,
 )
-from endless_moe.session_cookie import (
-    clear_session_cookie,
-    read_session_token,
-    set_session_cookie,
-)
+from endless_moe.models.user import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
+from endless_moe.services.auth import RegistrationInvalid
+from endless_moe.services.users import PASSWORD_MIN_LENGTH
 from endless_moe.templating import templates
 
 router = APIRouter(tags=["auth"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -67,21 +59,6 @@ def _login_page(
     )
 
 
-def _validate(username: str, password: str, password_confirm: str) -> dict[str, str]:
-    errors = {}
-    try:
-        validate_username(username)
-    except ValueError as error:
-        errors["username"] = str(error)
-    try:
-        validate_password(password)
-    except ValueError as error:
-        errors["password"] = str(error)
-    if password != password_confirm:
-        errors["password_confirm"] = "Passwords don't match."
-    return errors
-
-
 @router.get("/register")
 async def register_form(request: Request, user: CurrentUser) -> Response:
     if user is not None:
@@ -92,35 +69,20 @@ async def register_form(request: Request, user: CurrentUser) -> Response:
 @router.post("/register")
 async def register(
     request: Request,
-    session: DbSession,
+    auth: Auth,
     username: FormStr = "",
     password: FormStr = "",
     password_confirm: FormStr = "",
 ) -> Response:
-    # strip the username only; passwords are normalized, never stripped
-    username = username.strip()
-    password = normalize_secret(password)
-    password_confirm = normalize_secret(password_confirm)
-
-    errors = _validate(username, password, password_confirm)
-    # taken name will return before trying to hash password
-    if not errors and await username_is_taken(session, username):
-        errors["username"] = str(UsernameTaken(username))
-    if not errors:
-        try:
-            await create_user(session, username=username, password_hash=await hash_secret(password))
-        except UsernameTaken as error:
-            errors["username"] = str(error)
-
-    if errors:
+    try:
+        await auth.register(username=username, password=password, password_confirm=password_confirm)
+    except RegistrationInvalid as error:
         return _register_page(
             request,
-            username=username,
-            errors=errors,
+            username=error.username,
+            errors=error.errors,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-
-    await session.commit()
     return RedirectResponse("/register/complete", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -139,41 +101,31 @@ async def login_form(request: Request, user: CurrentUser) -> Response:
 @router.post("/login")
 async def login(
     request: Request,
-    session: DbSession,
-    redis: RedisClient,
+    auth: Auth,
     settings: AppSettings,
     username: FormStr = "",
     password: FormStr = "",
 ) -> Response:
-    # same handling as registration, so the password verifies as it was hashed
-    username = username.strip()
-    user = await authenticate(session, username=username, password=password)
-    if user is None:
+    token = await auth.log_in(
+        username=username, password=password, old_token=read_login_token(request, settings)
+    )
+    if token is None:
         return _login_page(
             request,
-            username=username,
+            username=username.strip(),
             error=LOGIN_FAILED,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    # persists a rehash from authenticate
-    await session.commit()
-
-    # a fresh token on every login, so a token planted before login never becomes valid
-    old_token = read_session_token(request, settings)
-    if old_token is not None:
-        await delete_session(redis, old_token)
     response = _home()
-    set_session_cookie(response, await create_session(redis, user.id), settings)
+    set_login_cookie(response, token, settings)
     return response
 
 
 @router.post("/logout")
-async def logout(request: Request, redis: RedisClient, settings: AppSettings) -> Response:
-    token = read_session_token(request, settings)
-    if token is not None:
-        await delete_session(redis, token)
+async def logout(request: Request, auth: Auth, settings: AppSettings) -> Response:
+    await auth.log_out(read_login_token(request, settings))
     response = _home()
-    clear_session_cookie(response, settings)
+    clear_login_cookie(response, settings)
     # logged-in pages are already no-store; this also drops any Chrome keeps in its
     # back/forward cache
     response.headers["clear-site-data"] = '"cache"'

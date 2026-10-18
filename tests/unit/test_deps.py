@@ -2,8 +2,10 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from fastapi import Request
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.deps import get_session
+from endless_moe.deps import get_auth, get_redis, get_session
 
 
 class FakeSession:
@@ -28,3 +30,22 @@ async def test_get_session_yields_and_closes_session() -> None:
 
     await dependency.aclose()
     assert session.closed
+
+
+def test_get_redis_returns_app_client() -> None:
+    redis = object()
+    request = cast(
+        Request, SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=redis)))
+    )
+
+    assert get_redis(request) is redis
+
+
+def test_get_auth_wraps_session_and_redis() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+
+    auth = get_auth(session, redis)
+
+    assert auth.session is session
+    assert auth.redis is redis

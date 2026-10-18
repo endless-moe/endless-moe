@@ -1,9 +1,11 @@
 import asyncio
 from collections.abc import Iterator
+from unittest.mock import create_autospec
 
 import pytest
 from fastapi.testclient import TestClient
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from endless_moe.main import app
 from endless_moe.routers import utility
@@ -70,3 +72,14 @@ def test_healthcheck_timeout(client: TestClient, monkeypatch: pytest.MonkeyPatch
 
     assert response.status_code == 503
     assert response.json()["checks"]["postgres"] == {"status": "fail", "error": "TimeoutError"}
+
+
+async def test_ping_postgres_selects_one() -> None:
+    engine = create_autospec(AsyncEngine, instance=True)
+    conn = create_autospec(AsyncConnection, instance=True)
+    engine.connect.return_value.__aenter__.return_value = conn
+
+    await utility._ping_postgres(engine)
+
+    assert conn.execute.await_args is not None
+    assert str(conn.execute.await_args.args[0]) == "SELECT 1"

@@ -44,6 +44,9 @@ def test_validate_username_accepts(username: str) -> None:
         "myuser_",
         "myuser\n",
         "my\nuser",
+        "my\x00user",
+        "my\u200buser",
+        "\uff2d\uff59\uff35\uff53\uff45\uff52",
     ],
 )
 def test_validate_username_rejects(username: str) -> None:

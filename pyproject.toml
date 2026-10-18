@@ -20,8 +20,13 @@ dependencies = [
 dev = [
     "anyio>=4.15.1",
     "httpx2>=2.13.1",
+    "import-linter>=2.15",
     "mypy>=2.3",
     "pytest>=9.1.1",
+    "pytest-cov>=7.1.0",
+    "pytest-randomly>=5.0.0",
+    "pytest-socket>=0.8.1",
+    "pytest-timeout>=2.4.0",
     "ruff>=0.16",
     # TestClient fully on httpx2 from 1.3 (1.2 still typed against httpx, failing mypy);
     # fastapi only requires >=0.46
@@ -45,6 +50,49 @@ mypy_path = "src"
 testpaths = ["tests/unit"]  # only run unit tests by default
 pythonpath = ["src"]
 python_files = ["test_*.py"]
+# unit tests never touch the network; asyncio's event loop needs a unix socketpair
+addopts = ["--cov", "--disable-socket", "--allow-unix-socket"]
+timeout = 10
 anyio_mode = "auto"  # run async tests without a per-test marker
 # integration tests hit a running server (BASE_URL), must be run explicitly:
-# `docker compose up -d && pytest tests/integration`
+# `docker compose up -d && pytest tests/integration` (own pytest.ini, so no coverage)
+
+[tool.coverage.run]
+source = ["endless_moe"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+# anything uncovered needs a test, or `# pragma: no cover` with a comment saying why
+fail_under = 100
+
+[tool.importlinter]
+root_package = "endless_moe"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layers only import downward"
+type = "layers"
+layers = [
+    "endless_moe.main",
+    "endless_moe.routers",
+    "endless_moe.deps",
+    "endless_moe.middleware | endless_moe.login_cookie | endless_moe.templating",
+    "endless_moe.services",
+    "endless_moe.db",
+    "endless_moe.models",
+    "endless_moe.lib | endless_moe.config",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain code doesn't import the web framework"
+type = "forbidden"
+source_modules = [
+    "endless_moe.services",
+    "endless_moe.db",
+    "endless_moe.models",
+    "endless_moe.lib",
+    "endless_moe.config",
+]
+forbidden_modules = ["fastapi", "starlette"]

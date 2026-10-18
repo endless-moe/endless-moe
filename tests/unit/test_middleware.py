@@ -4,6 +4,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
+from starlette.types import Message, Receive, Scope, Send
 
 from endless_moe.config import Settings
 from endless_moe.main import app
@@ -188,3 +189,21 @@ def test_app_docs_exempt_from_csp() -> None:
 
     assert response.status_code == 200
     assert "content-security-policy" not in response.headers
+
+
+async def test_non_http_scope_passed_through() -> None:
+    seen: list[tuple[Scope, Receive, Send]] = []
+
+    async def inner(scope: Scope, receive: Receive, send: Send) -> None:
+        seen.append((scope, receive, send))
+
+    async def receive() -> Message:
+        return {"type": "lifespan.startup"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    scope: Scope = {"type": "lifespan"}
+    await SecurityHeaders(inner)(scope, receive, send)
+
+    assert seen == [(scope, receive, send)]

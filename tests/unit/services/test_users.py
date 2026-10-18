@@ -1,4 +1,6 @@
+from dataclasses import dataclass
 from typing import Any, cast
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
@@ -9,11 +11,11 @@ from asyncpg.exceptions import (  # type: ignore[import-untyped]
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Insert
 
-from endless_moe.lib.hashing import MAX_SECRET_BYTES, hash_secret, needs_rehash
+from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
 from endless_moe.models import Base, User
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
+from endless_moe.services import users
 from endless_moe.services.users import (
     _DUMMY_HASH,
     PASSWORD_MIN_LENGTH,
@@ -45,50 +47,46 @@ def _sql(statement: Any) -> str:
     return str(statement.compile(compile_kwargs={"literal_binds": True}))
 
 
-class _Result:
-    def __init__(self, row: object | None) -> None:
-        self.row = row
+@dataclass
+class Calls:
+    """The lower-layer functions `users` calls, each replaced by an autospecced mock."""
 
-    def scalar_one_or_none(self) -> object | None:
-        return self.row
-
-
-class FakeSession:
-    """Answers lookups with `found`; inserts raise `on_insert` or return `created`."""
-
-    def __init__(
-        self,
-        *,
-        found: object = None,
-        on_insert: Exception | None = None,
-        created: User | None = None,
-        rows: dict[int, User] | None = None,
-    ) -> None:
-        self.found = found
-        self.on_insert = on_insert
-        self.created = created
-        self.rows = rows or {}
-        self.statements: list[Any] = []
-
-    async def scalar(self, statement: Any) -> object:
-        self.statements.append(statement)
-        return self.found
-
-    async def execute(self, statement: Insert) -> _Result:
-        self.statements.append(statement)
-        if self.on_insert is not None:
-            raise self.on_insert
-        return _Result(self.created)
-
-    async def get(self, model: type[User], ident: int) -> User | None:
-        return self.rows.get(ident)
-
-    @property
-    def inserts(self) -> int:
-        return sum(isinstance(s, Insert) for s in self.statements)
+    insert_with_slug: MagicMock
+    hash_secret: MagicMock
+    verify_secret: MagicMock
+    needs_rehash: MagicMock
 
 
-async def _create(session: FakeSession, username: str = "MyUser") -> User:
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
+    mocks = {
+        name: create_autospec(getattr(users, name))
+        for name in ("insert_with_slug", "hash_secret", "verify_secret", "needs_rehash")
+    }
+    for name, mock in mocks.items():
+        monkeypatch.setattr(users, name, mock)
+    calls = Calls(**mocks)
+    calls.insert_with_slug.return_value = User(id=7, username="MyUser", password_hash="x")
+    calls.hash_secret.return_value = "new-hash"
+    calls.verify_secret.return_value = False
+    calls.needs_rehash.return_value = False
+    return calls
+
+
+@pytest.fixture
+def session(session: MagicMock) -> MagicMock:
+    # autospec returns a truthy MagicMock by default; start with "no row found"
+    session.scalar.return_value = None
+    session.get.return_value = None
+    return session
+
+
+def _statement(session: MagicMock) -> Any:
+    assert session.scalar.await_args is not None
+    return session.scalar.await_args.args[0]
+
+
+async def _create(session: MagicMock, username: str = "MyUser") -> User:
     return await create_user(cast(AsyncSession, session), username=username, password_hash="x")
 
 
@@ -116,42 +114,41 @@ def test_non_string_constraint_name() -> None:
     assert _violated_constraint(_integrity_error(cause)) is None
 
 
-async def test_username_is_taken() -> None:
-    assert await username_is_taken(cast(AsyncSession, FakeSession(found=1)), "MyUser")
-    assert not await username_is_taken(cast(AsyncSession, FakeSession()), "MyUser")
+async def test_username_is_taken(session: MagicMock) -> None:
+    assert not await username_is_taken(cast(AsyncSession, session), "MyUser")
+
+    session.scalar.return_value = 1
+
+    assert await username_is_taken(cast(AsyncSession, session), "MyUser")
 
 
-async def test_username_is_taken_folds_case_in_sql() -> None:
-    session = FakeSession()
-
+async def test_username_is_taken_folds_case_in_sql(session: MagicMock) -> None:
     await username_is_taken(cast(AsyncSession, session), "MyUser")
 
-    sql = _sql(session.statements[0])
-    assert "lower(users.username) = 'myuser'" in sql
+    assert "lower(users.username) = 'myuser'" in _sql(_statement(session))
 
 
-async def test_create_returns_new_row() -> None:
-    created = User(username="MyUser", password_hash="x")
-    session = FakeSession(created=created)
+async def test_create_returns_new_row(session: MagicMock, calls: Calls) -> None:
+    assert await _create(session) is calls.insert_with_slug.return_value
+    calls.insert_with_slug.assert_awaited_once_with(
+        session, User, username="MyUser", password_hash="x"
+    )
 
-    assert await _create(session) is created
-    assert session.inserts == 1
 
-
-async def test_create_taken_name_skips_insert() -> None:
-    session = FakeSession(found=1)
+async def test_create_taken_name_skips_insert(session: MagicMock, calls: Calls) -> None:
+    session.scalar.return_value = 1
 
     with pytest.raises(UsernameTaken) as raised:
         await _create(session)
 
     assert raised.value.username == "MyUser"
     assert str(raised.value) == "The username MyUser is already taken."
-    assert session.inserts == 0
+    calls.insert_with_slug.assert_not_awaited()
 
 
-async def test_create_race_on_index_raises_taken() -> None:
+async def test_create_race_on_index_raises_taken(session: MagicMock, calls: Calls) -> None:
     violation = _unique_violation(USERNAME_UNIQUE_INDEX)
-    session = FakeSession(on_insert=violation)
+    calls.insert_with_slug.side_effect = violation
 
     with pytest.raises(UsernameTaken) as raised:
         await _create(session)
@@ -167,8 +164,10 @@ async def test_create_race_on_index_raises_taken() -> None:
         _integrity_error(ForeignKeyViolationError("fk")),
     ],
 )
-async def test_create_other_integrity_errors_propagate(violation: IntegrityError) -> None:
-    session = FakeSession(on_insert=violation)
+async def test_create_other_integrity_errors_propagate(
+    session: MagicMock, calls: Calls, violation: IntegrityError
+) -> None:
+    calls.insert_with_slug.side_effect = violation
 
     with pytest.raises(IntegrityError) as raised:
         await _create(session)
@@ -176,13 +175,12 @@ async def test_create_other_integrity_errors_propagate(violation: IntegrityError
     assert raised.value is violation
 
 
-async def test_create_invalid_username_skips_db() -> None:
-    session = FakeSession()
-
+async def test_create_invalid_username_skips_db(session: MagicMock, calls: Calls) -> None:
     with pytest.raises(ValueError):
         await _create(session, username="my user")
 
-    assert session.statements == []
+    session.scalar.assert_not_awaited()
+    calls.insert_with_slug.assert_not_awaited()
 
 
 def test_unique_index_name_matches_model() -> None:
@@ -190,12 +188,12 @@ def test_unique_index_name_matches_model() -> None:
     assert USERNAME_UNIQUE_INDEX in {i.name for i in Base.metadata.tables["users"].indexes}
 
 
-async def test_get_user() -> None:
+async def test_get_user(session: MagicMock) -> None:
     user = User(username="someone", password_hash="x")
-    session = cast(AsyncSession, FakeSession(rows={7: user}))
+    session.get.return_value = user
 
-    assert await get_user(session, 7) is user
-    assert await get_user(session, 8) is None
+    assert await get_user(cast(AsyncSession, session), 7) is user
+    session.get.assert_awaited_once_with(User, 7)
 
 
 @pytest.mark.parametrize(
@@ -203,7 +201,7 @@ async def test_get_user() -> None:
     [
         "a" * PASSWORD_MIN_LENGTH,
         "pass word",
-        "é" * 512,
+        "\u00e9" * 512,
         "\ufb01" * (PASSWORD_MIN_LENGTH // 2),  # ligature: half the length until normalized
     ],
 )
@@ -217,7 +215,7 @@ def test_validate_password_accepts(password: str) -> None:
         "",
         "a" * (PASSWORD_MIN_LENGTH - 1),
         "a" * (MAX_SECRET_BYTES + 1),
-        "é" * 513,
+        "\u00e9" * 513,
         "password\ud800",
         "\ufdfa" * 40,  # under the byte limit until normalized
     ],
@@ -227,9 +225,15 @@ def test_validate_password_rejects(password: str) -> None:
         validate_password(password)
 
 
-async def _authenticate(user: User | None, password: str, username: str = "myuser") -> User | None:
-    session = cast(AsyncSession, FakeSession(found=user))
-    return await authenticate(session, username=username, password=password)
+async def _authenticate(session: MagicMock, password: str = "mai waifu") -> User | None:
+    return await authenticate(cast(AsyncSession, session), username="MyUser", password=password)
+
+
+@pytest.fixture
+def account(session: MagicMock) -> User:
+    user = User(username="MyUser", password_hash="stored-hash")
+    session.scalar.return_value = user
+    return user
 
 
 def test_dummy_hash_uses_current_parameters() -> None:
@@ -237,44 +241,54 @@ def test_dummy_hash_uses_current_parameters() -> None:
     assert not needs_rehash(_DUMMY_HASH)
 
 
-async def test_authenticate_correct_password() -> None:
-    user = User(username="MyUser", password_hash=await hash_secret("mai waifu"))
+async def test_authenticate_correct_password(
+    session: MagicMock, calls: Calls, account: User
+) -> None:
+    calls.verify_secret.return_value = True
 
-    assert await _authenticate(user, "mai waifu") is user
-
-
-async def test_authenticate_wrong_password() -> None:
-    user = User(username="MyUser", password_hash=await hash_secret("mai waifu"))
-
-    assert await _authenticate(user, "wrong password") is None
+    assert await _authenticate(session) is account
+    calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed="stored-hash")
 
 
-async def test_authenticate_unknown_user() -> None:
-    assert await _authenticate(None, "mai waifu") is None
+async def test_authenticate_wrong_password(session: MagicMock, calls: Calls, account: User) -> None:
+    assert await _authenticate(session, "wrong password") is None
+    calls.needs_rehash.assert_not_called()
+    assert account.password_hash == "stored-hash"
 
 
-async def test_authenticate_normalizes_password() -> None:
-    # fullwidth input verifies against the NFKC hash, as registration stored it
-    user = User(username="MyUser", password_hash=await hash_secret("mai waifu"))
-
-    assert await _authenticate(user, "\uff4dai waifu") is user
-
-
-async def test_authenticate_rehashes_outdated(monkeypatch: pytest.MonkeyPatch) -> None:
-    old_hash = await hash_secret("mai waifu")
-    user = User(username="MyUser", password_hash=old_hash)
-    monkeypatch.setattr("endless_moe.services.users.needs_rehash", lambda hashed: True)
-
-    await _authenticate(user, "mai waifu")
-
-    assert user.password_hash != old_hash
+async def test_authenticate_unknown_user_verifies_dummy(session: MagicMock, calls: Calls) -> None:
+    # an unknown username costs the same as a wrong password
+    assert await _authenticate(session) is None
+    calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed=_DUMMY_HASH)
 
 
-async def test_authenticate_lookup_folds_case_and_loads_hash() -> None:
-    session = FakeSession()
+async def test_authenticate_rehashes_outdated(
+    session: MagicMock, calls: Calls, account: User
+) -> None:
+    calls.verify_secret.return_value = True
+    calls.needs_rehash.return_value = True
 
-    await authenticate(cast(AsyncSession, session), username="MyUser", password="x")
+    await _authenticate(session)
 
-    sql = _sql(session.statements[0])
+    calls.needs_rehash.assert_called_once_with("stored-hash")
+    calls.hash_secret.assert_awaited_once_with("mai waifu")
+    assert account.password_hash == "new-hash"
+
+
+async def test_authenticate_current_hash_kept(
+    session: MagicMock, calls: Calls, account: User
+) -> None:
+    calls.verify_secret.return_value = True
+
+    await _authenticate(session)
+
+    calls.hash_secret.assert_not_awaited()
+    assert account.password_hash == "stored-hash"
+
+
+async def test_authenticate_lookup_folds_case_and_loads_hash(session: MagicMock) -> None:
+    await _authenticate(session)
+
+    sql = _sql(_statement(session))
     assert "lower(users.username) = 'myuser'" in sql
     assert "users.password_hash" in sql

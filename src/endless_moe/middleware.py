@@ -54,7 +54,7 @@ class CrossOriginProtection:
 
     `Sec-Fetch-Site` is sent by all major browsers since 2023; without it, `Origin` is compared
     with `Host`. A request with neither header comes from a non-browser client or an old browser
-    and is allowed: the session cookie is SameSite=Lax, so a cross-site POST from such a browser
+    and is allowed: the login cookie is SameSite=Lax, so a cross-site POST from such a browser
     arrives without it. Lax still sends the cookie on requests from a subdomain, and on
     cross-site top-level GETs, which pass unchecked here; this app's GET routes must never
     change state.
