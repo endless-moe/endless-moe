@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from datetime import timedelta
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
@@ -12,9 +13,12 @@ from endless_moe.models import User
 from endless_moe.routers.auth import LOGIN_FAILED
 from endless_moe.services.auth import AuthService, RegistrationInvalid
 from endless_moe.services.login_sessions import LOGIN_SESSION_TTL
+from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.users import PASSWORD_MIN_LENGTH
 
 PASSWORD = "mai waifu"
+# TestClient's request.client.host
+CLIENT_HOST = "testclient"
 
 
 @pytest.fixture
@@ -98,7 +102,7 @@ def test_register_redirects(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 303
     assert response.headers["location"] == "/register/complete"
     auth.register.assert_awaited_once_with(
-        username="MyUser", password=PASSWORD, password_confirm=PASSWORD
+        username="MyUser", password=PASSWORD, password_confirm=PASSWORD, client_host=CLIENT_HOST
     )
 
 
@@ -107,7 +111,10 @@ def test_register_passes_fields_untouched(client: TestClient, auth: MagicMock) -
     _register(client, username="  MyUser ", password=f" {PASSWORD} ", password_confirm="x")
 
     auth.register.assert_awaited_once_with(
-        username="  MyUser ", password=f" {PASSWORD} ", password_confirm="x"
+        username="  MyUser ",
+        password=f" {PASSWORD} ",
+        password_confirm="x",
+        client_host=CLIENT_HOST,
     )
 
 
@@ -155,7 +162,9 @@ def test_missing_fields_rerender(client: TestClient, auth: MagicMock) -> None:
 
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
-    auth.register.assert_awaited_once_with(username="", password="", password_confirm="")
+    auth.register.assert_awaited_once_with(
+        username="", password="", password_confirm="", client_host=CLIENT_HOST
+    )
 
 
 def test_json_body_rerenders_form(client: TestClient, auth: MagicMock) -> None:
@@ -168,7 +177,9 @@ def test_json_body_rerenders_form(client: TestClient, auth: MagicMock) -> None:
 
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
-    auth.register.assert_awaited_once_with(username="", password="", password_confirm="")
+    auth.register.assert_awaited_once_with(
+        username="", password="", password_confirm="", client_host=CLIENT_HOST
+    )
 
 
 def test_file_in_text_field_rejected(client: TestClient, auth: MagicMock) -> None:
@@ -200,7 +211,10 @@ def test_invalid_utf8_replaced_in_urlencoded_password(client: TestClient, auth: 
     )
 
     auth.register.assert_awaited_once_with(
-        username="MyUser", password="pass\ufffd\ufffdword", password_confirm="pass\ufffd\ufffdword"
+        username="MyUser",
+        password="pass\ufffd\ufffdword",
+        password_confirm="pass\ufffd\ufffdword",
+        client_host=CLIENT_HOST,
     )
 
 
@@ -267,7 +281,9 @@ def test_login_sets_cookie(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 303
     assert response.headers["location"] == "/"
     assert response.cookies["session"] == "new-token"
-    auth.log_in.assert_awaited_once_with(username="MyUser", password=PASSWORD, old_token=None)
+    auth.log_in.assert_awaited_once_with(
+        username="MyUser", password=PASSWORD, old_token=None, client_host=CLIENT_HOST
+    )
 
 
 def test_login_passes_existing_token(client: TestClient, auth: MagicMock) -> None:
@@ -277,7 +293,7 @@ def test_login_passes_existing_token(client: TestClient, auth: MagicMock) -> Non
     _login(client)
 
     auth.log_in.assert_awaited_once_with(
-        username="MyUser", password=PASSWORD, old_token="old-token"
+        username="MyUser", password=PASSWORD, old_token="old-token", client_host=CLIENT_HOST
     )
 
 
@@ -316,6 +332,40 @@ def test_login_failure_keeps_stripped_username_not_password(client: TestClient) 
 
     assert 'value="MyUser"' in response.text
     assert "wrong password" not in response.text
+
+
+def test_login_rate_limited(client: TestClient, auth: MagicMock) -> None:
+    auth.log_in.side_effect = RateLimited(timedelta(seconds=61))
+
+    response = _login(client, username="  MyUser ")
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "61"
+    assert "Too many attempts. Try again in 2 minutes." in response.text
+    assert 'value="MyUser"' in response.text
+    assert PASSWORD not in response.text
+    assert "set-cookie" not in response.headers
+
+
+def test_login_rate_limited_one_minute(client: TestClient, auth: MagicMock) -> None:
+    auth.log_in.side_effect = RateLimited(timedelta(seconds=1))
+
+    response = _login(client)
+
+    assert response.headers["retry-after"] == "1"
+    assert "Try again in 1 minute." in response.text
+
+
+def test_register_rate_limited(client: TestClient, auth: MagicMock) -> None:
+    auth.register.side_effect = RateLimited(timedelta(minutes=30))
+
+    response = _register(client, username="  MyUser ")
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1800"
+    assert "Too many attempts. Try again in 30 minutes." in response.text
+    assert 'value="MyUser"' in response.text
+    assert PASSWORD not in response.text
 
 
 def test_logout_ends_session(client: TestClient, auth: MagicMock, account: User) -> None:

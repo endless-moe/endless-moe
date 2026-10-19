@@ -150,3 +150,19 @@ def test_logout_ends_session_server_side(client: httpx2.Client) -> None:
 
     with httpx2.Client(base_url=BASE_URL, cookies={"session": token}) as replay:
         assert not _logged_in_as(replay, username)
+
+
+def test_login_failures_lock_out_client(client: httpx2.Client) -> None:
+    # the default limits; compose raises only the per-client attempt ones
+    username = _new_username()
+    _register(client, username)
+
+    failures = [_login(client, username, password="wrong password") for _ in range(6)]
+    locked = _login(client, username.upper())
+
+    assert [response.status_code for response in failures] == [422] * 6
+    assert locked.status_code == 429
+    # the lockout starts at the 6th failure, so nearly all of it remains
+    assert int(locked.headers["retry-after"]) > 3500
+    assert "Too many attempts." in locked.text
+    assert not _logged_in_as(client, username)

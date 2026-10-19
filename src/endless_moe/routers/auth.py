@@ -1,3 +1,4 @@
+import math
 from typing import Annotated
 
 from fastapi import Depends, Form, Request, status
@@ -12,6 +13,7 @@ from endless_moe.login_cookie import (
 from endless_moe.models.user import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
 from endless_moe.routers import Router
 from endless_moe.services.auth import RegistrationInvalid
+from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.users import PASSWORD_MIN_LENGTH
 from endless_moe.templating import templates
 
@@ -27,11 +29,27 @@ def _home() -> RedirectResponse:
     return RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
 
 
+def _client_host(request: Request) -> str:
+    # no client over a unix socket; those requests all share one rate limit
+    return request.client.host if request.client is not None else ""
+
+
+def _too_many_attempts(error: RateLimited) -> str:
+    minutes = math.ceil(error.retry_after.total_seconds() / 60)
+    return f"Too many attempts. Try again in {minutes} minute{'' if minutes == 1 else 's'}."
+
+
+def _rate_limited(response: HTMLResponse, error: RateLimited) -> HTMLResponse:
+    response.headers["retry-after"] = str(math.ceil(error.retry_after.total_seconds()))
+    return response
+
+
 def _register_page(
     request: Request,
     *,
     username: str = "",
     errors: dict[str, str] | None = None,
+    form_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -40,6 +58,7 @@ def _register_page(
         {
             "username": username,
             "errors": errors or {},
+            "form_error": form_error,
             "username_min_length": USERNAME_MIN_LENGTH,
             "username_max_length": USERNAME_MAX_LENGTH,
             "password_min_length": PASSWORD_MIN_LENGTH,
@@ -76,7 +95,12 @@ async def register(
     password_confirm: FormStr = "",
 ) -> Response:
     try:
-        await auth.register(username=username, password=password, password_confirm=password_confirm)
+        await auth.register(
+            username=username,
+            password=password,
+            password_confirm=password_confirm,
+            client_host=_client_host(request),
+        )
     except RegistrationInvalid as error:
         return _register_page(
             request,
@@ -84,6 +108,14 @@ async def register(
             errors=error.errors,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+    except RateLimited as error:
+        page = _register_page(
+            request,
+            username=username.strip(),
+            form_error=_too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return _rate_limited(page, error)
     return RedirectResponse("/register/complete", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -107,9 +139,21 @@ async def login(
     username: FormStr = "",
     password: FormStr = "",
 ) -> Response:
-    token = await auth.log_in(
-        username=username, password=password, old_token=read_login_token(request, settings)
-    )
+    try:
+        token = await auth.log_in(
+            username=username,
+            password=password,
+            old_token=read_login_token(request, settings),
+            client_host=_client_host(request),
+        )
+    except RateLimited as error:
+        page = _login_page(
+            request,
+            username=username.strip(),
+            error=_too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return _rate_limited(page, error)
     if token is None:
         return _login_page(
             request,

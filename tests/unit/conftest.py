@@ -32,6 +32,18 @@ class FakeRedis:
     async def get(self, key: str) -> bytes | None:
         return self._data.get(key)
 
+    async def incr(self, key: str) -> int:
+        # keeps any expiry, as real Redis does
+        value = int(self._data.get(key, b"0")) + 1
+        self._data[key] = str(value).encode()
+        return value
+
+    async def expire(self, key: str, time: timedelta, nx: bool = False) -> bool:
+        if key not in self._data or (nx and key in self._expiry):
+            return False
+        self._expiry[key] = time
+        return True
+
     async def delete(self, key: str) -> None:
         self._data.pop(key, None)
         self._expiry.pop(key, None)

@@ -7,6 +7,10 @@ services:
       UVICORN_RELOAD: "true"
       # served over plain HTTP locally
       ENVIRONMENT: "local"
+      # every local request comes from one address; integration test runs would hit the
+      # per-client limits. Per-username failures keep the default
+      LOGIN_IP_LIMIT: "10000"
+      REGISTER_IP_LIMIT: "10000"
     env_file: .env
     ports:
       - "8000:8000"

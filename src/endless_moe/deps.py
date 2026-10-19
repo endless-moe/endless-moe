@@ -28,8 +28,8 @@ RedisClient = Annotated[Redis, Depends(get_redis)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
 
-def get_auth(session: DbSession, redis: RedisClient) -> AuthService:
-    return AuthService(session, redis)
+def get_auth(session: DbSession, redis: RedisClient, settings: AppSettings) -> AuthService:
+    return AuthService(session, redis, settings)
 
 
 Auth = Annotated[AuthService, Depends(get_auth)]

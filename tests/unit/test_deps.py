@@ -5,6 +5,7 @@ from fastapi import Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.config import Settings
 from endless_moe.deps import get_auth, get_redis, get_session
 
 
@@ -41,11 +42,13 @@ def test_get_redis_returns_app_client() -> None:
     assert get_redis(request) is redis
 
 
-def test_get_auth_wraps_session_and_redis() -> None:
+def test_get_auth_wraps_session_redis_and_settings() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
 
-    auth = get_auth(session, redis)
+    auth = get_auth(session, redis, settings)
 
     assert auth.session is session
     assert auth.redis is redis
+    assert auth.settings is settings

@@ -10,6 +10,8 @@
 
 {% block content %}
 <form class="form-narrow" method="post" action="/register" novalidate>
+  {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
+
   <div class="form-group">
     <label class="form-label" for="username">Username</label>
     <input class="form-input" id="username" name="username" type="text"

@@ -1,17 +1,22 @@
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import cast
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.config import Settings
 from endless_moe.models import User
 from endless_moe.services import auth as auth_service
 from endless_moe.services.auth import AuthService, RegistrationInvalid
+from endless_moe.services.rate_limits import RateLimited, rate_limit_key
 from endless_moe.services.users import UsernameTaken
 
 PASSWORD = "mai waifu"
+CLIENT_HOST = "2001:db8::7"
+CLIENT_NETWORK = "2001:db8::/64"
 
 _PATCHED = (
     "username_is_taken",
@@ -22,6 +27,10 @@ _PATCHED = (
     "create_login_session",
     "delete_login_session",
     "login_session_user_id",
+    "count_attempt",
+    "attempt_count",
+    "extend_window",
+    "retry_after",
 )
 
 
@@ -37,6 +46,10 @@ class Calls:
     create_login_session: MagicMock
     delete_login_session: MagicMock
     login_session_user_id: MagicMock
+    count_attempt: MagicMock
+    attempt_count: MagicMock
+    extend_window: MagicMock
+    retry_after: MagicMock
 
 
 @pytest.fixture
@@ -54,6 +67,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.create_login_session.return_value = "new-token"
     calls.delete_login_session.return_value = None
     calls.login_session_user_id.return_value = None
+    calls.count_attempt.return_value = 1
+    calls.attempt_count.return_value = 0
+    calls.extend_window.return_value = None
+    calls.retry_after.return_value = timedelta(minutes=5)
     return calls
 
 
@@ -64,8 +81,21 @@ def redis() -> MagicMock:
 
 
 @pytest.fixture
-def auth(session: MagicMock, redis: MagicMock) -> AuthService:
-    return AuthService(cast(AsyncSession, session), cast(Redis, redis))
+def settings() -> Settings:
+    return Settings(
+        database_url="",
+        redis_url="",
+        login_ip_limit=20,
+        login_failure_limit=6,
+        login_failure_lockout_minutes=360,
+        login_username_failure_limit=100,
+        register_ip_limit=5,
+    )
+
+
+@pytest.fixture
+def auth(session: MagicMock, redis: MagicMock, settings: Settings) -> AuthService:
+    return AuthService(cast(AsyncSession, session), cast(Redis, redis), settings)
 
 
 async def _register(
@@ -78,6 +108,7 @@ async def _register(
         username=username,
         password=password,
         password_confirm=password if password_confirm is None else password_confirm,
+        client_host=CLIENT_HOST,
     )
 
 
@@ -151,7 +182,7 @@ async def test_invalid_input_refused(
     session.commit.assert_not_awaited()
 
 
-async def test_register_reports_every_field(auth: AuthService) -> None:
+async def test_register_reports_every_field(auth: AuthService, calls: Calls) -> None:
     with pytest.raises(RegistrationInvalid) as raised:
         await _register(auth, username=" my user ", password="short", password_confirm="other")
 
@@ -193,6 +224,44 @@ async def test_taken_username_race_refused(
     session.commit.assert_not_awaited()
 
 
+async def test_register_counts_client_attempt(
+    auth: AuthService, redis: MagicMock, calls: Calls
+) -> None:
+    await _register(auth)
+
+    calls.count_attempt.assert_awaited_once_with(redis, rate_limit_key("register", CLIENT_NETWORK))
+
+
+async def test_register_counts_refused_attempt(auth: AuthService, calls: Calls) -> None:
+    with pytest.raises(RegistrationInvalid):
+        await _register(auth, username="my user")
+
+    calls.count_attempt.assert_awaited_once()
+
+
+async def test_register_at_limit_allowed(auth: AuthService, calls: Calls) -> None:
+    calls.count_attempt.return_value = 5
+
+    await _register(auth)
+
+    calls.create_user.assert_awaited_once()
+
+
+async def test_register_over_limit_refused(
+    auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    calls.count_attempt.return_value = 6
+
+    with pytest.raises(RateLimited) as raised:
+        await _register(auth)
+
+    assert raised.value.retry_after == timedelta(minutes=5)
+    calls.retry_after.assert_awaited_once_with(redis, rate_limit_key("register", CLIENT_NETWORK))
+    calls.username_is_taken.assert_not_awaited()
+    calls.hash_secret.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
 @pytest.fixture
 def account(calls: Calls) -> User:
     user = User(id=7, username="MyUser", password_hash="x")
@@ -203,7 +272,9 @@ def account(calls: Calls) -> User:
 async def test_log_in_returns_new_token(
     auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls, account: User
 ) -> None:
-    token = await auth.log_in(username="  myuser ", password=PASSWORD, old_token=None)
+    token = await auth.log_in(
+        username="  myuser ", password=PASSWORD, old_token=None, client_host=CLIENT_HOST
+    )
 
     assert token == "new-token"
     calls.authenticate.assert_awaited_once_with(session, username="myuser", password=PASSWORD)
@@ -216,7 +287,9 @@ async def test_log_in_returns_new_token(
 async def test_log_in_ends_old_session(
     auth: AuthService, redis: MagicMock, calls: Calls, account: User
 ) -> None:
-    await auth.log_in(username="MyUser", password=PASSWORD, old_token="old-token")
+    await auth.log_in(
+        username="MyUser", password=PASSWORD, old_token="old-token", client_host=CLIENT_HOST
+    )
 
     calls.delete_login_session.assert_awaited_once_with(redis, "old-token")
 
@@ -224,12 +297,133 @@ async def test_log_in_ends_old_session(
 async def test_log_in_failure_changes_nothing(
     auth: AuthService, session: MagicMock, calls: Calls
 ) -> None:
-    token = await auth.log_in(username="MyUser", password="wrong", old_token="old-token")
+    token = await auth.log_in(
+        username="MyUser", password="wrong", old_token="old-token", client_host=CLIENT_HOST
+    )
 
     assert token is None
     calls.delete_login_session.assert_not_awaited()
     calls.create_login_session.assert_not_awaited()
     session.commit.assert_not_awaited()
+
+
+_LOGIN_KEY = rate_limit_key("login", CLIENT_NETWORK)
+_CLIENT_FAILURES = rate_limit_key("login-failure", f"{CLIENT_NETWORK}\nmyuser")
+_USERNAME_FAILURES = rate_limit_key("login-failure-username", "myuser")
+
+
+async def _log_in(auth: AuthService, username: str = "MyUser", password: str = PASSWORD) -> None:
+    await auth.log_in(username=username, password=password, old_token=None, client_host=CLIENT_HOST)
+
+
+async def test_log_in_counts_client_attempt(
+    auth: AuthService, redis: MagicMock, calls: Calls, account: User
+) -> None:
+    await _log_in(auth)
+
+    calls.count_attempt.assert_awaited_once_with(redis, _LOGIN_KEY)
+
+
+async def test_log_in_checks_both_failure_counts(
+    auth: AuthService, redis: MagicMock, calls: Calls, account: User
+) -> None:
+    await _log_in(auth, username="  MYUSER ")
+
+    assert calls.attempt_count.await_args_list == [
+        call(redis, _CLIENT_FAILURES),
+        call(redis, _USERNAME_FAILURES),
+    ]
+
+
+async def test_log_in_failure_counts_per_client_and_username(
+    auth: AuthService, redis: MagicMock, calls: Calls
+) -> None:
+    await _log_in(auth, username="  MYUSER ", password="wrong")
+
+    assert calls.count_attempt.await_args_list == [
+        call(redis, _LOGIN_KEY),
+        call(redis, _CLIENT_FAILURES),
+        call(redis, _USERNAME_FAILURES),
+    ]
+    calls.extend_window.assert_not_awaited()
+
+
+async def test_log_in_failure_reaching_limit_locks_out(
+    auth: AuthService, redis: MagicMock, calls: Calls
+) -> None:
+    calls.count_attempt.return_value = 6
+
+    await _log_in(auth, password="wrong")
+
+    calls.extend_window.assert_awaited_once_with(redis, _CLIENT_FAILURES, timedelta(hours=6))
+
+
+async def test_log_in_success_not_counted_as_failure(
+    auth: AuthService, redis: MagicMock, calls: Calls, account: User
+) -> None:
+    await _log_in(auth)
+
+    calls.count_attempt.assert_awaited_once_with(redis, _LOGIN_KEY)
+    calls.extend_window.assert_not_awaited()
+
+
+async def test_log_in_client_over_limit_refused(
+    auth: AuthService, redis: MagicMock, calls: Calls, account: User
+) -> None:
+    calls.count_attempt.return_value = 21
+
+    with pytest.raises(RateLimited) as raised:
+        await _log_in(auth)
+
+    assert raised.value.retry_after == timedelta(minutes=5)
+    calls.retry_after.assert_awaited_once_with(redis, _LOGIN_KEY)
+    calls.authenticate.assert_not_awaited()
+
+
+async def test_log_in_client_at_limit_allowed(
+    auth: AuthService, calls: Calls, account: User
+) -> None:
+    calls.count_attempt.return_value = 20
+
+    await _log_in(auth)
+
+    calls.authenticate.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("counts", "key"),
+    [([6, 0], _CLIENT_FAILURES), ([0, 100], _USERNAME_FAILURES)],
+    ids=["client", "username"],
+)
+async def test_log_in_at_failure_limit_refused(
+    auth: AuthService,
+    session: MagicMock,
+    redis: MagicMock,
+    calls: Calls,
+    account: User,
+    counts: list[int],
+    key: str,
+) -> None:
+    # refused even with the right password, so guessing can't continue past the limit
+    calls.attempt_count.side_effect = counts
+
+    with pytest.raises(RateLimited):
+        await _log_in(auth)
+
+    calls.retry_after.assert_awaited_once_with(redis, key)
+    calls.authenticate.assert_not_awaited()
+    calls.create_login_session.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_log_in_below_failure_limits_allowed(
+    auth: AuthService, calls: Calls, account: User
+) -> None:
+    calls.attempt_count.side_effect = [5, 99]
+
+    await _log_in(auth)
+
+    calls.authenticate.assert_awaited_once()
 
 
 async def test_log_out_ends_session(auth: AuthService, redis: MagicMock, calls: Calls) -> None:

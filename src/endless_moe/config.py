@@ -9,6 +9,15 @@ class Settings(BaseSettings):
     redis_url: str
     # defaults to production so a missing variable keeps every protection on
     environment: Literal["local", "production"] = "production"
+    # attempts allowed per rate-limit window (an hour); see services/rate_limits.py
+    login_ip_limit: int = 20
+    # failed logins per client network and username; reaching it locks that pair out for
+    # `login_failure_lockout_minutes`
+    login_failure_limit: int = 6
+    login_failure_lockout_minutes: int = 60
+    # failed logins per username from every client, against guessing spread over many
+    login_username_failure_limit: int = 100
+    register_ip_limit: int = 10
 
     @property
     def is_local(self) -> bool:
