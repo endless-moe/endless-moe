@@ -102,6 +102,13 @@ def test_login_wrong_password(client: httpx2.Client) -> None:
     assert not _logged_in_as(client, username)
 
 
+def test_login_nul_username(client: httpx2.Client) -> None:
+    response = _login(client, "a\x00b")
+
+    assert response.status_code == 422
+    assert "Incorrect username or password." in response.text
+
+
 def test_login_strips_and_case_folds_username(client: httpx2.Client) -> None:
     username = _new_username()
     _register(client, username)

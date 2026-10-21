@@ -92,9 +92,12 @@ async def authenticate(session: AsyncSession, *, username: str, password: str) -
 
     On success, rehashes the password if the hashing parameters changed; the caller commits.
     """
-    user = await session.scalar(
-        select(User).where(_by_username(username)).options(undefer(User.password_hash))
-    )
+    user: User | None = None
+    # Postgres rejects NUL in text parameters, and no stored username contains one
+    if "\x00" not in username:
+        user = await session.scalar(
+            select(User).where(_by_username(username)).options(undefer(User.password_hash))
+        )
     if user is None:
         await verify_secret(secret=password, hashed=_DUMMY_HASH)
         return None

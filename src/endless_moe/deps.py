@@ -9,6 +9,7 @@ from endless_moe.config import Settings, get_settings
 from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
 from endless_moe.services.auth import AuthService
+from endless_moe.services.posting import PostingService
 
 
 async def get_session(request: Request) -> AsyncGenerator[AsyncSession]:
@@ -33,6 +34,13 @@ def get_auth(session: DbSession, redis: RedisClient, settings: AppSettings) -> A
 
 
 Auth = Annotated[AuthService, Depends(get_auth)]
+
+
+def get_posting(session: DbSession, redis: RedisClient, settings: AppSettings) -> PostingService:
+    return PostingService(session, redis, settings)
+
+
+Posting = Annotated[PostingService, Depends(get_posting)]
 
 
 async def load_user(request: Request, auth: Auth, settings: AppSettings) -> User | None:

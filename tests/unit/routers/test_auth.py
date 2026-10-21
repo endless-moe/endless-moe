@@ -7,12 +7,14 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from endless_moe.config import Settings, get_settings
-from endless_moe.deps import get_auth
+from endless_moe.deps import get_auth, get_posting
 from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.routers.auth import LOGIN_FAILED
 from endless_moe.services.auth import AuthService, RegistrationInvalid
 from endless_moe.services.login_sessions import LOGIN_SESSION_TTL
+from endless_moe.services.posting import PostingService
+from endless_moe.services.posts import PostPage
 from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.users import PASSWORD_MIN_LENGTH
 
@@ -39,8 +41,17 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def client(auth: MagicMock, settings: Settings) -> Iterator[TestClient]:
+def posting() -> MagicMock:
+    """Return a mock `PostingService` with an empty front page."""
+    mock: MagicMock = create_autospec(PostingService, instance=True)
+    mock.front_page.return_value = PostPage([], None)
+    return mock
+
+
+@pytest.fixture
+def client(auth: MagicMock, posting: MagicMock, settings: Settings) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_posting] = lambda: posting
     app.dependency_overrides[get_settings] = lambda: settings
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()

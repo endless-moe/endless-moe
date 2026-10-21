@@ -1,0 +1,235 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import MagicMock, create_autospec
+
+import pytest
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import Result
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from endless_moe import db
+from endless_moe.models import Group, Post, User
+from endless_moe.services import posts
+from endless_moe.services.posts import (
+    PostNotFound,
+    PostPage,
+    create_post,
+    get_post,
+    list_posts,
+    normalize_link,
+    normalize_tags,
+    normalize_text,
+)
+
+CREATED = datetime(2008, 1, 25, 5, 10, tzinfo=UTC)
+
+
+def _sql(statement: Any) -> str:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    return str(statement.compile(dialect=dialect))
+
+
+def _params(statement: Any) -> dict[str, Any]:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    params: dict[str, Any] = statement.compile(dialect=dialect).params
+    return params
+
+
+@pytest.mark.parametrize(
+    ("raw", "link"),
+    [
+        ("", None),
+        ("   ", None),
+        (" https://example.com/x ", "https://example.com/x"),
+        ("http://example.com", "http://example.com"),
+        ("example.com/x", "https://example.com/x"),
+        ("example.com:8080/x", "https://example.com:8080/x"),
+        ("localhost:8000/x", "https://localhost:8000/x"),
+        ("example.com/?u=https://other.example", "https://example.com/?u=https://other.example"),
+        ("HTTPS://example.com", "HTTPS://example.com"),
+        # left for validate_link to refuse
+        ("javascript:alert(1)", "https://javascript:alert(1)"),
+        ("ftp://example.com", "ftp://example.com"),
+    ],
+)
+def test_normalize_link(raw: str, link: str | None) -> None:
+    assert normalize_link(raw) == link
+
+
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        ("", None),
+        (" \r\n\t ", None),
+        ("line one\r\nline two\r\n\r\n", "line one\nline two"),
+        ("old\rmac", "old\nmac"),
+        ("    indented code\n", "    indented code"),
+    ],
+)
+def test_normalize_text(raw: str, text: str | None) -> None:
+    assert normalize_text(raw) == text
+
+
+@pytest.mark.parametrize(
+    ("raw", "tags"),
+    [
+        ("", []),
+        ("Spoilers\r\nCross Game\r\n", ["spoilers", "cross game"]),
+        ("  Studio . Kyoto   Animation  ", ["studio.kyoto animation"]),
+        ("light_novel", ["light novel"]),
+        # full-width letters, which NFKC folds to ASCII
+        ("Ｆｒｉｅｒｅｎ", ["frieren"]),  # noqa: RUF001
+        ("a\n\n   \nb", ["a", "b"]),
+        ("dupe\nDUPE\nother\ndupe", ["dupe", "other"]),
+        ("hero's party, quiet life", ["hero's party, quiet life"]),
+        # left for validate_tags to refuse
+        ("a..b\n.", ["a..b", "."]),
+    ],
+)
+def test_normalize_tags(raw: str, tags: list[str]) -> None:
+    assert normalize_tags(raw) == tags
+
+
+async def test_create_post_sets_relations(
+    session: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    group = Group(id=1, path="anime")
+    user = User(id=7, username="MyUser")
+    inserted = Post(id=3, slug="abc123", title="Title")
+    insert_with_slug = create_autospec(db.insert_with_slug, return_value=inserted)
+    monkeypatch.setattr(posts, "insert_with_slug", insert_with_slug)
+
+    post = await create_post(
+        cast(AsyncSession, session),
+        group=group,
+        user=user,
+        title="Title",
+        link=None,
+        text="Body",
+        tags=["a"],
+    )
+
+    insert_with_slug.assert_awaited_once_with(
+        session, Post, group_id=1, user_id=7, title="Title", link=None, text="Body", tags=["a"]
+    )
+    assert post is inserted
+    assert post.group is group
+    assert post.user is user
+
+
+async def test_get_post_lowercases_slug_and_loads_relations(session: MagicMock) -> None:
+    found = Post(slug="abc123")
+    session.scalar.return_value = found
+
+    assert await get_post(cast(AsyncSession, session), "ABC123") is found
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    sql = _sql(statement)
+    assert "WHERE posts.slug = " in sql
+    assert "abc123" in _params(statement).values()
+    assert "LEFT OUTER" not in sql
+    assert "JOIN groups" in sql
+    assert "JOIN users" in sql
+
+
+@pytest.mark.parametrize("slug", ["", "ab\x00c", "o0"])
+async def test_get_post_not_a_slug(session: MagicMock, slug: str) -> None:
+    assert await get_post(cast(AsyncSession, session), slug) is None
+    session.scalar.assert_not_awaited()
+
+
+def _cursor_result(row: object | None) -> MagicMock:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.one_or_none.return_value = row
+    return result
+
+
+async def _list(
+    session: MagicMock,
+    *,
+    limit: int = 50,
+    group: Group | None = None,
+    after: str | None = None,
+) -> PostPage:
+    return await list_posts(cast(AsyncSession, session), limit=limit, group=group, after=after)
+
+
+def _listed(session: MagicMock) -> Any:
+    assert session.scalars.await_args is not None
+    return session.scalars.await_args.args[0]
+
+
+async def test_list_posts_first_page(session: MagicMock) -> None:
+    rows = [Post(slug="p1"), Post(slug="p2")]
+    session.scalars.return_value = rows
+
+    page = await _list(session, limit=2)
+
+    assert page == PostPage(rows, None)
+    sql = _sql(_listed(session))
+    assert "ORDER BY posts.created_at DESC, posts.id DESC" in sql
+    assert "LIMIT" in sql
+    assert 3 in _params(_listed(session)).values()  # limit + 1
+    assert "WHERE" not in sql
+    session.execute.assert_not_awaited()
+
+
+async def test_list_posts_extra_row_means_next_page(session: MagicMock) -> None:
+    session.scalars.return_value = [Post(slug="p1"), Post(slug="p2"), Post(slug="p3")]
+
+    page = await _list(session, limit=2)
+
+    assert [p.slug for p in page.posts] == ["p1", "p2"]
+    assert page.next_after == "p2"
+
+
+async def test_list_posts_in_group_includes_subgroups(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, group=Group(id=4, path="light_novels"))
+
+    sql = _sql(_listed(session))
+    assert "posts.group_id IN (SELECT groups.id" in sql
+    assert "groups.path = " in sql
+    assert "groups.path LIKE " in sql
+    values = _params(_listed(session)).values()
+    assert "light_novels" in values
+    # "_" is a LIKE wildcard; escaped, it only matches a literal underscore. The trailing
+    # "." keeps "anime" from matching "animation".
+    assert "light/_novels." in values
+
+
+async def test_list_posts_after(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.scalars.return_value = []
+
+    await _list(session, after="P2")
+
+    assert session.execute.await_args is not None
+    cursor_query = session.execute.await_args.args[0]
+    assert "p2" in _params(cursor_query).values()
+    sql = _sql(_listed(session))
+    assert "(posts.created_at, posts.id) < (" in sql
+    values = _params(_listed(session)).values()
+    assert CREATED in values
+    assert 9 in values
+
+
+async def test_list_posts_unknown_after(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(None)
+
+    with pytest.raises(PostNotFound) as raised:
+        await _list(session, after="zzzzz")
+
+    assert raised.value.slug == "zzzzz"
+    session.scalars.assert_not_awaited()
+
+
+@pytest.mark.parametrize("after", ["", "p\x002", "gone"])
+async def test_list_posts_after_not_a_slug(session: MagicMock, after: str) -> None:
+    with pytest.raises(PostNotFound):
+        await _list(session, after=after)
+
+    session.execute.assert_not_awaited()
+    session.scalars.assert_not_awaited()

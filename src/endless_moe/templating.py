@@ -1,7 +1,10 @@
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
+
+from endless_moe.lib.time import describe_age
 
 PACKAGE_DIR = Path(__file__).parent
 STATIC_DIR = PACKAGE_DIR / "static"
@@ -10,3 +13,10 @@ STATIC_DIR = PACKAGE_DIR / "static"
 templates = Jinja2Templates(
     env=Environment(loader=FileSystemLoader(PACKAGE_DIR / "templates"), autoescape=True)
 )
+
+
+def _age(then: datetime) -> str:
+    return describe_age(then, datetime.now(UTC))
+
+
+templates.env.filters["age"] = _age

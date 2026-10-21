@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_post_macros.html" import post_listing_item %}
+
+{% block title_full %}{% if group %}~{{ group.path }} - endless.moe{% else %}endless.moe{% endif %}{% endblock %}
+
+{% block main_heading %}{% if group %}~{{ group.path }}{% endif %}{% endblock %}
+
+{% block content %}
+{% if group and group.short_description %}
+<p class="group-description">{{ group.short_description }}</p>
+{% endif %}
+
+{% if posts %}
+<ol class="post-listing">
+  {% for post in posts %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
+</ol>
+{% else %}
+<p>No posts yet.</p>
+{% endif %}
+
+{% if next_after %}
+<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_post_macros.html" import post_meta %}
+
+{% block title %}{{ post.title }}{% endblock %}
+
+{% block main_heading %}{{ post.title }}{% endblock %}
+
+{% block content %}
+<article class="post">
+  {% if post.link %}
+  <p class="post-link"><a href="{{ post.link }}" rel="nofollow ugc">{{ post.link }}</a></p>
+  {% endif %}
+  {{ post_meta(post) }}
+  {% if post.text %}<div class="post-text">{{ post.text }}</div>{% endif %}
+</article>
+{% endblock %}

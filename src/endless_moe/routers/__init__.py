@@ -6,10 +6,17 @@ through dependencies like `Auth`. The healthcheck is the exception: it probes th
 Valkey directly.
 """
 
+import math
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import HTMLResponse
+
+from endless_moe.services.rate_limits import RateLimited
+
+# missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
+FormStr = Annotated[str, Form()]
 
 
 class Router(APIRouter):
@@ -29,3 +36,18 @@ class Router(APIRouter):
             super().add_api_route(
                 path, endpoint, **{**kwargs, "methods": ["HEAD"], "include_in_schema": False}
             )
+
+
+def client_host(request: Request) -> str:
+    # no client over a unix socket; those requests all share one rate limit
+    return request.client.host if request.client is not None else ""
+
+
+def too_many_attempts(error: RateLimited) -> str:
+    minutes = math.ceil(error.retry_after.total_seconds() / 60)
+    return f"Too many attempts. Try again in {minutes} minute{'' if minutes == 1 else 's'}."
+
+
+def rate_limited(response: HTMLResponse, error: RateLimited) -> HTMLResponse:
+    response.headers["retry-after"] = str(math.ceil(error.retry_after.total_seconds()))
+    return response

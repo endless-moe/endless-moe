@@ -262,6 +262,14 @@ async def test_authenticate_unknown_user_verifies_dummy(session: MagicMock, call
     calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed=_DUMMY_HASH)
 
 
+async def test_authenticate_nul_username_verifies_dummy(session: MagicMock, calls: Calls) -> None:
+    user = await authenticate(cast(AsyncSession, session), username="a\x00b", password="mai waifu")
+
+    assert user is None
+    session.scalar.assert_not_awaited()
+    calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed=_DUMMY_HASH)
+
+
 async def test_authenticate_rehashes_outdated(
     session: MagicMock, calls: Calls, account: User
 ) -> None:

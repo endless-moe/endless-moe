@@ -8,7 +8,13 @@ from starlette.types import Message, Receive, Scope, Send
 
 from endless_moe.config import Settings
 from endless_moe.main import app, create_app
-from endless_moe.middleware import CrossOriginProtection, SecurityHeaders, security_headers
+from endless_moe.middleware import (
+    CrossOriginProtection,
+    NulRejection,
+    SecurityHeaders,
+    has_nul,
+    security_headers,
+)
 
 HOST = "testserver"  # TestClient's default Host
 
@@ -85,6 +91,43 @@ def test_app_rejects_cross_site_post() -> None:
     )
 
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("path", "query_string"),
+    [("/a\x00b", b""), ("/", b"after=%00"), ("/", b"after=a\x00"), ("/", b"%00=x")],
+)
+def test_has_nul(path: str, query_string: bytes) -> None:
+    assert has_nul(path, query_string)
+
+
+@pytest.mark.parametrize(
+    ("path", "query_string"), [("/~anime", b""), ("/", b"after=abc&x=%2500"), ("/%25", b"")]
+)
+def test_has_no_nul(path: str, query_string: bytes) -> None:
+    assert not has_nul(path, query_string)
+
+
+@pytest.mark.parametrize("url", ["/a%00b", "/?after=%00"])
+def test_nul_rejected(url: str) -> None:
+    inner = Starlette(routes=[Route("/{rest:path}", _ok)])
+
+    response = TestClient(NulRejection(inner)).get(url)
+
+    assert response.status_code == 400
+
+
+def test_no_nul_passed_through() -> None:
+    inner = Starlette(routes=[Route("/{rest:path}", _ok)])
+
+    assert TestClient(NulRejection(inner)).get("/~anime?after=abc").text == "ok"
+
+
+def test_app_rejects_nul_url() -> None:
+    response = TestClient(app).get("/?after=%00")
+
+    assert response.status_code == 400
+    assert "content-security-policy" in response.headers
 
 
 async def _custom_headers(request: Request) -> PlainTextResponse:

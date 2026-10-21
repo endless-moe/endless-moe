@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # failed logins per username from every client, against guessing spread over many
     login_username_failure_limit: int = 100
     register_ip_limit: int = 10
+    # posts created per user; refused submissions don't count
+    post_user_limit: int = 10
 
     @property
     def is_local(self) -> bool:

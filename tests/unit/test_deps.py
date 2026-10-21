@@ -6,7 +6,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
-from endless_moe.deps import get_auth, get_redis, get_session
+from endless_moe.deps import get_auth, get_posting, get_redis, get_session
 
 
 class FakeSession:
@@ -52,3 +52,15 @@ def test_get_auth_wraps_session_redis_and_settings() -> None:
     assert auth.session is session
     assert auth.redis is redis
     assert auth.settings is settings
+
+
+def test_get_posting_wraps_session_redis_and_settings() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
+
+    posting = get_posting(session, redis, settings)
+
+    assert posting.session is session
+    assert posting.redis is redis
+    assert posting.settings is settings

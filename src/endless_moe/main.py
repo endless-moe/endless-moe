@@ -7,8 +7,8 @@ from redis.asyncio import Redis
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.db import create_engine, create_session_factory
-from endless_moe.middleware import CrossOriginProtection, SecurityHeaders
-from endless_moe.routers import auth, pages, utility
+from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
+from endless_moe.routers import auth, posts, utility
 from endless_moe.templating import STATIC_DIR
 
 
@@ -33,6 +33,7 @@ def create_app(settings: Settings) -> FastAPI:
         openapi_url="/openapi.json" if settings.is_local else None,
     )
     app.add_middleware(CrossOriginProtection)
+    app.add_middleware(NulRejection)
     # added last so it's outermost and also covers CrossOriginProtection's rejections
     app.add_middleware(
         SecurityHeaders,
@@ -41,7 +42,7 @@ def create_app(settings: Settings) -> FastAPI:
         ],
     )
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-    app.include_router(pages.router)
+    app.include_router(posts.router)
     app.include_router(auth.router)
     app.include_router(utility.router)
     return app

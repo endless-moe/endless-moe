@@ -42,6 +42,7 @@
       <button class="btn-link" type="submit">Log out</button>
     </form>
   </div>
+  <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
   {% endif %}
   {{ sidebar }}
 </aside>

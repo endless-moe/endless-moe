@@ -1,8 +1,8 @@
-"""Cross-origin request rejection and browser security headers."""
+"""Cross-origin and NUL-in-URL request rejection, and browser security headers."""
 
 from collections.abc import Callable, Collection
 from functools import cache
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import PlainTextResponse
@@ -91,6 +91,30 @@ def is_allowed(method: str, headers: Headers) -> bool:
         return True
     # an opaque "null" origin doesn't have a netloc, so it never matches
     return urlsplit(origin).netloc == headers.get("host")
+
+
+class NulRejection:
+    """
+    Reject requests with a NUL character in the path or query string, percent-encoded or not.
+
+    Postgres text can't hold NUL, so a path or query parameter containing one fails any query it
+    reaches. Form fields aren't checked here; services validate them before querying.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and has_nul(scope["path"], scope["query_string"]):
+            response = PlainTextResponse("Invalid character in URL.", status_code=400)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def has_nul(path: str, query_string: bytes) -> bool:
+    """Return whether `path` (already percent-decoded) or `query_string` (raw) contains NUL."""
+    return "\x00" in path or b"\x00" in unquote_to_bytes(query_string)
 
 
 class SecurityHeaders:

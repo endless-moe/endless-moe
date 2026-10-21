@@ -11,6 +11,8 @@ services:
       # per-client limits. Per-username failures keep the default
       LOGIN_IP_LIMIT: "10000"
       REGISTER_IP_LIMIT: "10000"
+      # integration test runs post from a handful of users
+      POST_USER_LIMIT: "10000"
     env_file: .env
     ports:
       - "8000:8000"

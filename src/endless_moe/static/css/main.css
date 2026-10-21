@@ -265,3 +265,93 @@ main {
 .logged-in-user-username {
   font-weight: bold;
 }
+
+.group-description {
+  margin: 0 0 0.8rem;
+  color: var(--foreground-secondary);
+}
+
+.post-listing {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.post-listing > li + li {
+  margin-top: 0.8rem;
+}
+
+.post-listing-title {
+  display: inline;
+  margin: 0;
+  font-size: 1rem;
+}
+
+.post-domain,
+.post-meta,
+.post-permalink {
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+.post-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.post-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.2rem 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+}
+
+.post-tags li {
+  padding: 0 0.3rem;
+  border: 1px solid var(--border);
+}
+
+.post-link,
+.post-text {
+  overflow-wrap: anywhere;
+}
+
+.post-link {
+  margin: 0 0 0.4rem;
+}
+
+.post-text {
+  margin-top: 0.8rem;
+  /* plain text until Markdown rendering exists */
+  white-space: pre-wrap;
+}
+
+.pagination {
+  margin-top: 0.8rem;
+}
+
+.sidebar-submit {
+  display: block;
+}
+
+.form-input-narrow {
+  max-width: 25rem;
+}
+
+textarea.form-input {
+  resize: vertical;
+}
+
+.form-optional,
+.form-hint {
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+.form-hint {
+  margin: 0.2rem 0 0;
+}
