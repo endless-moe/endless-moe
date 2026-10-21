@@ -79,7 +79,7 @@ type = "layers"
 layers = [
     "endless_moe.main",
     "endless_moe.routers",
-    "endless_moe.deps",
+    "endless_moe.deps | endless_moe.error_pages",
     "endless_moe.middleware | endless_moe.login_cookie | endless_moe.templating",
     "endless_moe.services",
     "endless_moe.db",

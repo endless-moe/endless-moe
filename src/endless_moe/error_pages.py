@@ -1,0 +1,26 @@
+"""HTML pages for HTTP errors on page routes."""
+
+from http import HTTPStatus
+
+from fastapi import Request
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException
+from starlette.responses import Response
+
+from endless_moe.templating import templates
+
+# routes read by machines keep FastAPI's JSON error bodies
+_JSON_PREFIXES = ("/utility/",)
+
+
+async def error_page(request: Request, exc: HTTPException) -> Response:
+    """Render `error.html` with `exc`'s status and headers (e.g. `Allow` on a 405)."""
+    if request.url.path.startswith(_JSON_PREFIXES):
+        return await http_exception_handler(request, exc)
+    return templates.TemplateResponse(
+        request,
+        "error.html",
+        {"status_code": exc.status_code, "reason": HTTPStatus(exc.status_code).phrase},
+        status_code=exc.status_code,
+        headers=exc.headers,
+    )

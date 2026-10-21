@@ -130,7 +130,10 @@ def test_no_next_link_on_last_page(client: TestClient, posting: MagicMock) -> No
 def test_unknown_after_not_found(client: TestClient, posting: MagicMock) -> None:
     posting.front_page.side_effect = PostNotFound("gone")
 
-    assert client.get("/?after=gone").status_code == 404
+    response = client.get("/?after=gone")
+
+    assert response.status_code == 404
+    assert "404 Not Found" in response.text
 
 
 def test_title_escaped(client: TestClient, posting: MagicMock) -> None:

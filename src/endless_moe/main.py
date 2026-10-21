@@ -4,9 +4,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.db import create_engine, create_session_factory
+from endless_moe.error_pages import error_page
 from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
 from endless_moe.routers import auth, posts, utility
 from endless_moe.templating import STATIC_DIR
@@ -31,6 +33,8 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url="/api-docs" if settings.is_local else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.is_local else None,
+        # HTTPException from FastAPI routes and Starlette's routing (404, 405) alike
+        exception_handlers={StarletteHTTPException: error_page},
     )
     app.add_middleware(CrossOriginProtection)
     app.add_middleware(NulRejection)

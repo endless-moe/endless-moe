@@ -170,6 +170,7 @@ def test_unknown_post_not_found(client: httpx2.Client) -> None:
     response = client.get("/~anime/zzzzzzzzzz")
 
     assert response.status_code == 404
+    assert "404 Not Found" in response.text
 
 
 @pytest.mark.parametrize("path", ["/?after=%00", "/~anime%00", "/~anime/%00"])
