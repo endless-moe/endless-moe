@@ -176,3 +176,25 @@ def test_unknown_post_not_found(client: httpx2.Client) -> None:
 @pytest.mark.parametrize("path", ["/?after=%00", "/~anime%00", "/~anime/%00"])
 def test_nul_in_url_rejected(client: httpx2.Client, path: str) -> None:
     assert client.get(path).status_code == 400
+
+
+def test_user_page_lists_own_posts(client: httpx2.Client) -> None:
+    username = f"It-{secrets.token_hex(4)}"
+    data = {"username": username, "password": PASSWORD, "password_confirm": PASSWORD}
+    assert client.post("/register", data=data).status_code == 303
+    assert client.get(f"/user/{username}").status_code == 404  # logged out
+    client.post("/login", data={"username": username, "password": PASSWORD})
+    title = _title()
+    _submit(client, title=title)
+
+    response = client.get(f"/user/{username}")
+
+    assert response.status_code == 200
+    assert title in _first_item(response.text)
+    moved = client.get(f"/user/{username.lower()}")
+    assert moved.status_code == 301
+    assert moved.headers["location"] == f"/user/{username}"
+
+
+def test_user_page_unknown(member: httpx2.Client) -> None:
+    assert member.get("/user/nobody-here").status_code == 404

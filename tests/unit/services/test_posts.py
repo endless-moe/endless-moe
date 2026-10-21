@@ -150,9 +150,12 @@ async def _list(
     *,
     limit: int = 50,
     group: Group | None = None,
+    user: User | None = None,
     after: str | None = None,
 ) -> PostPage:
-    return await list_posts(cast(AsyncSession, session), limit=limit, group=group, after=after)
+    return await list_posts(
+        cast(AsyncSession, session), limit=limit, group=group, user=user, after=after
+    )
 
 
 def _listed(session: MagicMock) -> Any:
@@ -198,6 +201,15 @@ async def test_list_posts_in_group_includes_subgroups(session: MagicMock) -> Non
     # "_" is a LIKE wildcard; escaped, it only matches a literal underscore. The trailing
     # "." keeps "anime" from matching "animation".
     assert "light/_novels." in values
+
+
+async def test_list_posts_by_user(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, user=User(id=7, username="MyUser"))
+
+    assert "WHERE posts.user_id = " in _sql(_listed(session))
+    assert 7 in _params(_listed(session)).values()
 
 
 async def test_list_posts_after(session: MagicMock) -> None:

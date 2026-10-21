@@ -37,6 +37,7 @@ from endless_moe.services.rate_limits import (
     rate_limit_key,
     retry_after,
 )
+from endless_moe.services.users import UserNotFound, get_user_by_username
 
 POSTS_PER_PAGE = 25
 
@@ -147,6 +148,18 @@ class PostingService:
             raise GroupNotFound(path)
         page = await list_posts(self.session, limit=POSTS_PER_PAGE, group=group, after=after)
         return group, page
+
+    async def user_page(self, username: str, after: str | None) -> tuple[User, PostPage]:
+        """
+        Return the user named `username`, case-insensitively, and a page of their posts.
+
+        Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
+        """
+        user = await get_user_by_username(self.session, username)
+        if user is None:
+            raise UserNotFound(username)
+        page = await list_posts(self.session, limit=POSTS_PER_PAGE, user=user, after=after)
+        return user, page
 
     async def post(self, slug: str) -> Post | None:
         """Return the post with `slug`, case-insensitively, with its group and author loaded."""

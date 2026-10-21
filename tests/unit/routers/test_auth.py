@@ -408,7 +408,7 @@ def test_current_user_from_cookie(client: TestClient, auth: MagicMock, account: 
 def test_logged_in_sidebar(client: TestClient, account: User) -> None:
     response = client.get("/")
 
-    assert '<span class="logged-in-user-username">MyUser</span>' in response.text
+    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in response.text
     assert 'action="/logout"' in response.text
     assert 'href="/register"' not in response.text
     assert 'href="/login"' not in response.text

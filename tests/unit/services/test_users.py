@@ -25,6 +25,7 @@ from endless_moe.services.users import (
     authenticate,
     create_user,
     get_user,
+    get_user_by_username,
     username_is_taken,
     validate_password,
 )
@@ -194,6 +195,21 @@ async def test_get_user(session: MagicMock) -> None:
 
     assert await get_user(cast(AsyncSession, session), 7) is user
     session.get.assert_awaited_once_with(User, 7)
+
+
+async def test_get_user_by_username_folds_case(session: MagicMock) -> None:
+    user = User(username="MyUser", password_hash="x")
+    session.scalar.return_value = user
+
+    assert await get_user_by_username(cast(AsyncSession, session), "MYUSER") is user
+    assert session.scalar.await_args is not None
+    assert "lower(users.username) = 'myuser'" in _sql(session.scalar.await_args.args[0])
+
+
+@pytest.mark.parametrize("username", ["", "x", "my\x00user", "-myuser", "a" * 26])
+async def test_get_user_by_username_not_a_username(session: MagicMock, username: str) -> None:
+    assert await get_user_by_username(cast(AsyncSession, session), username) is None
+    session.scalar.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

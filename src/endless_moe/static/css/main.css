@@ -266,6 +266,22 @@ main {
   font-weight: bold;
 }
 
+.user-info {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.2rem 0.8rem;
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.user-info dt {
+  color: var(--foreground-secondary);
+}
+
+.user-info dd {
+  margin: 0;
+}
+
 .group-description {
   margin: 0 0 0.8rem;
   color: var(--foreground-secondary);

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_post_macros.html" import post_meta %}
+{% from "_post_macros.html" import post_meta with context %}
 
 {% block title %}{{ post.title }}{% endblock %}
 

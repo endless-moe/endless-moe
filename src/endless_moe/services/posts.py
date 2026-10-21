@@ -114,14 +114,16 @@ async def list_posts(
     *,
     limit: int,
     group: Group | None = None,
+    user: User | None = None,
     after: str | None = None,
 ) -> PostPage:
     """
     Return up to `limit` posts, newest first, with group and author loaded.
 
     With `group`, only posts in that group or a group under it (`anime` covers
-    `anime.episodes`). `after` is a post slug, case-insensitive: the page starts with the post
-    ordered right after it. Ties on `created_at` break on `id`, so every post has one position.
+    `anime.episodes`). With `user`, only that user's posts. `after` is a post slug,
+    case-insensitive: the page starts with the post ordered right after it. Ties on
+    `created_at` break on `id`, so every post has one position.
     Raises `PostNotFound` for an unknown `after`.
     """
     # one extra row tells whether a next page exists
@@ -140,6 +142,8 @@ async def list_posts(
             )
         )
         query = query.where(Post.group_id.in_(subtree))
+    if user is not None:
+        query = query.where(Post.user_id == user.id)
     if after is not None:
         slug = after.lower()
         cursor = None

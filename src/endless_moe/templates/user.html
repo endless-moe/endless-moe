@@ -1,0 +1,12 @@
+{% extends "listing.html" %}
+
+{% block title_full %}{{ profile_user.username }} - endless.moe{% endblock %}
+
+{% block main_heading %}{{ profile_user.username }}{% endblock %}
+
+{% block sidebar %}
+<dl class="user-info">
+  <dt>Joined</dt>
+  <dd><time datetime="{{ profile_user.created_at.isoformat() }}">{{ profile_user.created_at.strftime('%Y-%m-%d') }}</time></dd>
+</dl>
+{% endblock %}

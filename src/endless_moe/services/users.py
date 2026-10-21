@@ -30,6 +30,12 @@ class UsernameTaken(Exception):
         self.username = username
 
 
+class UserNotFound(Exception):
+    def __init__(self, username: str) -> None:
+        super().__init__(f"no user named {username}")
+        self.username = username
+
+
 def validate_password(value: str) -> None:
     """Raise `ValueError` if `value` is too short, too long, or can't be hashed, once normalized."""
     value = normalize_secret(value)
@@ -84,6 +90,17 @@ async def create_user(session: AsyncSession, *, username: str, password_hash: st
 
 async def get_user(session: AsyncSession, user_id: int) -> User | None:
     return await session.get(User, user_id)
+
+
+async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
+    """Return the user named `username`, case-insensitively."""
+    # skips the query for input no username matches, including NUL, which Postgres rejects
+    # in text parameters
+    try:
+        validate_username(username)
+    except ValueError:
+        return None
+    return await session.scalar(select(User).where(_by_username(username)))
 
 
 async def authenticate(session: AsyncSession, *, username: str, password: str) -> User | None:

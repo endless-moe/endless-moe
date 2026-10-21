@@ -14,6 +14,7 @@ from endless_moe.services.groups import GroupNotFound
 from endless_moe.services.posting import POSTS_PER_PAGE, PostingService, SubmissionInvalid
 from endless_moe.services.posts import PostPage
 from endless_moe.services.rate_limits import RateLimited, rate_limit_key
+from endless_moe.services.users import UserNotFound
 
 USER = User(id=7, username="MyUser")
 LIMIT_KEY = rate_limit_key("post", "7")
@@ -24,6 +25,7 @@ _PATCHED = (
     "create_post",
     "get_post",
     "list_posts",
+    "get_user_by_username",
     "attempt_count",
     "count_attempt",
     "retry_after",
@@ -39,6 +41,7 @@ class Calls:
     create_post: MagicMock
     get_post: MagicMock
     list_posts: MagicMock
+    get_user_by_username: MagicMock
     attempt_count: MagicMock
     count_attempt: MagicMock
     retry_after: MagicMock
@@ -60,6 +63,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
+    calls.get_user_by_username.return_value = USER
     calls.attempt_count.return_value = 0
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
@@ -225,6 +229,21 @@ async def test_group_page_unknown(service: PostingService, calls: Calls) -> None
 
     with pytest.raises(GroupNotFound):
         await service.group_page("nope", None)
+
+    calls.list_posts.assert_not_awaited()
+
+
+async def test_user_page(service: PostingService, session: MagicMock, calls: Calls) -> None:
+    assert await service.user_page("myuser", "p2") == (USER, calls.list_posts.return_value)
+    calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
+    calls.list_posts.assert_awaited_once_with(session, limit=POSTS_PER_PAGE, user=USER, after="p2")
+
+
+async def test_user_page_unknown(service: PostingService, calls: Calls) -> None:
+    calls.get_user_by_username.return_value = None
+
+    with pytest.raises(UserNotFound):
+        await service.user_page("nobody", None)
 
     calls.list_posts.assert_not_awaited()
 

@@ -1,7 +1,12 @@
 {% macro post_meta(post) %}
 <div class="post-meta">
   <a href="/~{{ post.group.path }}">~{{ post.group.path }}</a>
+  {# user pages 404 when logged out, so only link for logged-in viewers #}
+  {% if request.state.user %}
+  <a class="post-author" href="/user/{{ post.user.username }}">{{ post.user.username }}</a>
+  {% else %}
   <span class="post-author">{{ post.user.username }}</span>
+  {% endif %}
   <time datetime="{{ post.created_at.isoformat() }}"
     title="{{ post.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ post.created_at | age }}</time>
 </div>

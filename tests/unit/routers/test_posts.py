@@ -245,6 +245,27 @@ def test_sidebar_submit_link(client: TestClient, posting: MagicMock, logged_in: 
     assert 'href="/submit?group=anime"' in client.get(post.url_path).text
 
 
+def test_author_linked_logged_in(client: TestClient, posting: MagicMock, logged_in: User) -> None:
+    posting.front_page.return_value = PostPage([_post()], None)
+
+    assert '<a class="post-author" href="/user/MyUser">MyUser</a>' in client.get("/").text
+
+
+def test_author_not_linked_logged_out(client: TestClient, posting: MagicMock) -> None:
+    posting.front_page.return_value = PostPage([_post()], None)
+
+    text = client.get("/").text
+
+    assert '<span class="post-author">MyUser</span>' in text
+    assert "/user/" not in text
+
+
+def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: User) -> None:
+    text = client.get("/").text
+
+    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
+
+
 def test_no_sidebar_logged_out(client: TestClient) -> None:
     assert "<aside" not in client.get("/").text
 
