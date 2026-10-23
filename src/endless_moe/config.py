@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     register_ip_limit: int = 10
     # posts created per user; refused submissions don't count
     post_user_limit: int = 10
+    # days an unused invite code stays valid
+    invite_expiry_days: int = 10
 
     @property
     def is_local(self) -> bool:

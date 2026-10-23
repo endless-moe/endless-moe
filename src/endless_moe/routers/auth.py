@@ -26,6 +26,7 @@ def _home() -> RedirectResponse:
 def _register_page(
     request: Request,
     *,
+    invite_code: str = "",
     username: str = "",
     errors: dict[str, str] | None = None,
     form_error: str | None = None,
@@ -35,6 +36,7 @@ def _register_page(
         request,
         "register.html",
         {
+            "invite_code": invite_code,
             "username": username,
             "errors": errors or {},
             "form_error": form_error,
@@ -69,12 +71,14 @@ async def register_form(request: Request, user: CurrentUser) -> Response:
 async def register(
     request: Request,
     auth: Auth,
+    invite_code: FormStr = "",
     username: FormStr = "",
     password: FormStr = "",
     password_confirm: FormStr = "",
 ) -> Response:
     try:
         await auth.register(
+            invite_code=invite_code,
             username=username,
             password=password,
             password_confirm=password_confirm,
@@ -83,6 +87,7 @@ async def register(
     except RegistrationInvalid as error:
         return _register_page(
             request,
+            invite_code=error.invite_code,
             username=error.username,
             errors=error.errors,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -90,6 +95,7 @@ async def register(
     except RateLimited as error:
         page = _register_page(
             request,
+            invite_code=invite_code.strip(),
             username=username.strip(),
             form_error=too_many_attempts(error),
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

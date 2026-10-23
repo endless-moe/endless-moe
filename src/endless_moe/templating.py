@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
 
+from endless_moe.lib.invite_codes import format_invite_code
 from endless_moe.lib.time import describe_age
 
 PACKAGE_DIR = Path(__file__).parent
@@ -20,3 +21,4 @@ def _age(then: datetime) -> str:
 
 
 templates.env.filters["age"] = _age
+templates.env.filters["invite_code"] = format_invite_code

@@ -1,3 +1,4 @@
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -6,7 +7,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
-from endless_moe.deps import get_auth, get_posting, get_redis, get_session
+from endless_moe.deps import get_auth, get_inviting, get_posting, get_redis, get_session
 
 
 class FakeSession:
@@ -64,3 +65,13 @@ def test_get_posting_wraps_session_redis_and_settings() -> None:
     assert posting.session is session
     assert posting.redis is redis
     assert posting.settings is settings
+
+
+def test_get_inviting_wraps_session_and_expiry() -> None:
+    session = cast(AsyncSession, object())
+    settings = Settings(database_url="", redis_url="", invite_expiry_days=3)
+
+    inviting = get_inviting(session, settings)
+
+    assert inviting.session is session
+    assert inviting.expiry == timedelta(days=3)

@@ -8,9 +8,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.db import create_engine, create_session_factory
-from endless_moe.error_pages import error_page
+from endless_moe.error_pages import error_page, not_allowed_page, not_found_page
+from endless_moe.errors import NotAllowed, NotFound
 from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
-from endless_moe.routers import auth, posts, users, utility
+from endless_moe.routers import auth, posts, user_settings, users, utility
 from endless_moe.templating import STATIC_DIR
 
 
@@ -33,8 +34,12 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url="/api-docs" if settings.is_local else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.is_local else None,
-        # HTTPException from FastAPI routes and Starlette's routing (404, 405) alike
-        exception_handlers={StarletteHTTPException: error_page},
+        exception_handlers={
+            # HTTPException from FastAPI routes and Starlette's routing (404, 405) alike
+            StarletteHTTPException: error_page,
+            NotFound: not_found_page,
+            NotAllowed: not_allowed_page,
+        },
     )
     app.add_middleware(CrossOriginProtection)
     app.add_middleware(NulRejection)
@@ -48,6 +53,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.include_router(posts.router)
     app.include_router(users.router)
+    app.include_router(user_settings.router)
     app.include_router(auth.router)
     app.include_router(utility.router)
     return app

@@ -8,13 +8,14 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
-from endless_moe.models import User
+from endless_moe.models import InviteCode, User
 from endless_moe.services import auth as auth_service
-from endless_moe.services.auth import AuthService, RegistrationInvalid
+from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
 from endless_moe.services.rate_limits import RateLimited, rate_limit_key
 from endless_moe.services.users import UsernameTaken
 
 PASSWORD = "mai waifu"
+INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 CLIENT_HOST = "2001:db8::7"
 CLIENT_NETWORK = "2001:db8::/64"
 
@@ -22,6 +23,10 @@ _PATCHED = (
     "username_is_taken",
     "hash_secret",
     "create_user",
+    "invite_code_is_live",
+    "lock_live_invite_code",
+    "mark_invite_code_used",
+    "lock_user",
     "authenticate",
     "get_user",
     "create_login_session",
@@ -41,6 +46,10 @@ class Calls:
     username_is_taken: MagicMock
     hash_secret: MagicMock
     create_user: MagicMock
+    invite_code_is_live: MagicMock
+    lock_live_invite_code: MagicMock
+    mark_invite_code_used: MagicMock
+    lock_user: MagicMock
     authenticate: MagicMock
     get_user: MagicMock
     create_login_session: MagicMock
@@ -62,6 +71,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.username_is_taken.return_value = False
     calls.hash_secret.return_value = "hashed"
     calls.create_user.return_value = User(id=7, username="MyUser", password_hash="hashed")
+    calls.invite_code_is_live.return_value = True
+    calls.lock_live_invite_code.return_value = InviteCode(id=1, code="ABCDEFGHJKMNPQR", user_id=3)
+    calls.mark_invite_code_used.return_value = None
+    calls.lock_user.return_value = User(id=3, is_admin=False, invites_available=2)
     calls.authenticate.return_value = None
     calls.get_user.return_value = None
     calls.create_login_session.return_value = "new-token"
@@ -103,8 +116,10 @@ async def _register(
     username: str = "MyUser",
     password: str = PASSWORD,
     password_confirm: str | None = None,
+    invite_code: str = INVITE_CODE,
 ) -> User:
     return await auth.register(
+        invite_code=invite_code,
         username=username,
         password=password,
         password_confirm=password if password_confirm is None else password_confirm,
@@ -259,6 +274,141 @@ async def test_register_over_limit_refused(
     calls.retry_after.assert_awaited_once_with(redis, rate_limit_key("register", CLIENT_NETWORK))
     calls.username_is_taken.assert_not_awaited()
     calls.hash_secret.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_register_redeems_code(auth: AuthService, session: MagicMock, calls: Calls) -> None:
+    user = await _register(auth)
+
+    calls.invite_code_is_live.assert_awaited_once_with(
+        session, code="ABCDEFGHJKMNPQR", expiry=timedelta(days=10)
+    )
+    calls.lock_live_invite_code.assert_awaited_once_with(
+        session, code="ABCDEFGHJKMNPQR", expiry=timedelta(days=10)
+    )
+    calls.mark_invite_code_used.assert_called_once_with(
+        calls.lock_live_invite_code.return_value, user=user
+    )
+    calls.lock_user.assert_awaited_once_with(session, 3)
+    assert calls.lock_user.return_value.invites_available == 1
+    session.commit.assert_awaited_once()
+
+
+async def test_register_admin_code_keeps_allowance(auth: AuthService, calls: Calls) -> None:
+    calls.lock_user.return_value = User(id=3, is_admin=True, invites_available=0)
+
+    await _register(auth)
+
+    assert calls.lock_user.return_value.invites_available == 0
+
+
+async def test_register_allowance_floored(auth: AuthService, calls: Calls) -> None:
+    calls.lock_user.return_value = User(id=3, is_admin=False, invites_available=0)
+
+    await _register(auth)
+
+    assert calls.lock_user.return_value.invites_available == 0
+
+
+async def test_register_invalid_code_hides_other_errors(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    calls.invite_code_is_live.return_value = False
+
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, username="x", password="short", password_confirm="other")
+
+    assert raised.value.errors == {"invite_code": INVITE_CODE_INVALID}
+    calls.username_is_taken.assert_not_awaited()
+    calls.hash_secret.assert_not_awaited()
+    calls.lock_live_invite_code.assert_not_awaited()
+    calls.create_user.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("invite_code", ["", "nope", "ABCDE\x00FGHJK"])
+async def test_register_malformed_code_skips_query(
+    auth: AuthService, calls: Calls, invite_code: str
+) -> None:
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, invite_code=invite_code)
+
+    assert raised.value.errors == {"invite_code": INVITE_CODE_INVALID}
+    calls.invite_code_is_live.assert_not_awaited()
+    calls.lock_live_invite_code.assert_not_awaited()
+
+
+async def test_register_invalid_code_echoed_stripped(auth: AuthService, calls: Calls) -> None:
+    calls.invite_code_is_live.return_value = False
+
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, invite_code=" bad ")
+
+    assert raised.value.invite_code == "bad"
+
+
+async def test_register_valid_code_echoed_stripped(auth: AuthService, calls: Calls) -> None:
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, username="my user", invite_code=f" {INVITE_CODE} ")
+
+    assert raised.value.invite_code == INVITE_CODE
+
+
+async def test_register_rate_limit_before_code(auth: AuthService, calls: Calls) -> None:
+    calls.count_attempt.return_value = 6
+
+    with pytest.raises(RateLimited):
+        await _register(auth)
+
+    calls.invite_code_is_live.assert_not_awaited()
+
+
+async def test_register_taken_after_code(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    calls.username_is_taken.return_value = True
+
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth)
+
+    assert set(raised.value.errors) == {"username"}
+    calls.invite_code_is_live.assert_awaited_once()
+    calls.lock_live_invite_code.assert_not_awaited()
+    calls.mark_invite_code_used.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_register_locks_code_after_hashing(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.invite_code_is_live, "is_live")
+    order.attach_mock(calls.hash_secret, "hash")
+    order.attach_mock(calls.lock_live_invite_code, "lock")
+    order.attach_mock(calls.create_user, "create")
+
+    await _register(auth)
+
+    expiry = timedelta(days=10)
+    assert order.mock_calls == [
+        call.is_live(session, code="ABCDEFGHJKMNPQR", expiry=expiry),
+        call.hash(PASSWORD),
+        call.lock(session, code="ABCDEFGHJKMNPQR", expiry=expiry),
+        call.create(session, username="MyUser", password_hash="hashed"),
+    ]
+
+
+async def test_register_code_gone_by_lock(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    calls.lock_live_invite_code.return_value = None
+
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth)
+
+    assert raised.value.errors == {"invite_code": INVITE_CODE_INVALID}
+    assert raised.value.username == "MyUser"
+    calls.create_user.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 

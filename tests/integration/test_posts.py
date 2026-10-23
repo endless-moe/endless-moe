@@ -1,14 +1,15 @@
 import os
 import re
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx2
 import pytest
 
 # black box: talks to a running stack over HTTP, never imports the app
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
-PASSWORD = "Lafiel is best girl"
+# random per run: the accounts outlive the run, and may be on a deployed stack
+PASSWORD = secrets.token_urlsafe(18)
 SEED_GROUP_PATHS = (
     "anime",
     "anime.episodes",
@@ -31,10 +32,15 @@ def client() -> Iterator[httpx2.Client]:
 
 
 @pytest.fixture
-def member(client: httpx2.Client) -> httpx2.Client:
+def member(client: httpx2.Client, new_invite_code: Callable[[], str]) -> httpx2.Client:
     """Return `client`, logged in as a new user."""
     username = f"it-{secrets.token_hex(4)}"
-    data = {"username": username, "password": PASSWORD, "password_confirm": PASSWORD}
+    data = {
+        "invite_code": new_invite_code(),
+        "username": username,
+        "password": PASSWORD,
+        "password_confirm": PASSWORD,
+    }
     assert client.post("/register", data=data).status_code == 303
     login = client.post("/login", data={"username": username, "password": PASSWORD})
     assert login.status_code == 303
@@ -178,9 +184,16 @@ def test_nul_in_url_rejected(client: httpx2.Client, path: str) -> None:
     assert client.get(path).status_code == 400
 
 
-def test_user_page_lists_own_posts(client: httpx2.Client) -> None:
+def test_user_page_lists_own_posts(
+    client: httpx2.Client, new_invite_code: Callable[[], str]
+) -> None:
     username = f"It-{secrets.token_hex(4)}"
-    data = {"username": username, "password": PASSWORD, "password_confirm": PASSWORD}
+    data = {
+        "invite_code": new_invite_code(),
+        "username": username,
+        "password": PASSWORD,
+        "password_confirm": PASSWORD,
+    }
     assert client.post("/register", data=data).status_code == 303
     assert client.get(f"/user/{username}").status_code == 404  # logged out
     client.post("/login", data={"username": username, "password": PASSWORD})

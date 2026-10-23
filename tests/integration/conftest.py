@@ -1,0 +1,53 @@
+import os
+import re
+import secrets
+import shlex
+import subprocess
+from collections.abc import Callable, Iterator
+
+import httpx2
+import pytest
+
+BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
+# runs the admin CLI inside the stack; override to point at another deployment
+ADMIN_CLI = shlex.split(
+    os.environ.get("ADMIN_CLI", "docker compose exec -T api python -m endless_moe.cli")
+)
+
+_INVITE_CODE = re.compile(r'class="invite-code">([^<]+)<')
+
+
+@pytest.fixture(scope="session")
+def admin_username() -> str:
+    return f"it-admin-{secrets.token_hex(4)}"
+
+
+@pytest.fixture(scope="session")
+def admin_client(admin_username: str) -> Iterator[httpx2.Client]:
+    """Yield a client logged in as admin `admin_username`, created once per run through the CLI."""
+    # random per run: the account outlives the run, and may be on a deployed stack
+    password = secrets.token_urlsafe(18)
+    subprocess.run(
+        [*ADMIN_CLI, "create-admin", "--password-stdin", admin_username],
+        input=password + "\n",
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    with httpx2.Client(base_url=BASE_URL) as client:
+        login = client.post("/login", data={"username": admin_username, "password": password})
+        assert login.status_code == 303
+        yield client
+
+
+@pytest.fixture
+def new_invite_code(admin_client: httpx2.Client) -> Callable[[], str]:
+    """Return a function that generates an invite code as the admin, displayed form."""
+
+    def generate() -> str:
+        admin_client.post("/settings/invites")
+        match = _INVITE_CODE.search(admin_client.get("/settings").text)
+        assert match is not None
+        return match.group(1)
+
+    return generate

@@ -11,13 +11,14 @@ from endless_moe.deps import get_auth, get_posting
 from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.routers.auth import LOGIN_FAILED
-from endless_moe.services.auth import AuthService, RegistrationInvalid
+from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
 from endless_moe.services.login_sessions import LOGIN_SESSION_TTL
 from endless_moe.services.posting import PostingService
 from endless_moe.services.posts import PostPage
 from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.users import PASSWORD_MIN_LENGTH
 
+INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 PASSWORD = "mai waifu"
 # TestClient's request.client.host
 CLIENT_HOST = "testclient"
@@ -71,10 +72,12 @@ def _register(
     username: str = "MyUser",
     password: str = PASSWORD,
     password_confirm: str | None = None,
+    invite_code: str = INVITE_CODE,
 ) -> Response:
     return client.post(
         "/register",
         data={
+            "invite_code": invite_code,
             "username": username,
             "password": password,
             "password_confirm": password if password_confirm is None else password_confirm,
@@ -93,7 +96,9 @@ def _post_urlencoded(client: TestClient, body: bytes) -> Response:
 def _refuse(
     auth: MagicMock, username: str = "MyUser", errors: dict[str, str] | None = None
 ) -> None:
-    auth.register.side_effect = RegistrationInvalid(username, errors or {"username": "Refused."})
+    auth.register.side_effect = RegistrationInvalid(
+        username, INVITE_CODE, errors or {"username": "Refused."}
+    )
 
 
 def test_form_renders(client: TestClient) -> None:
@@ -107,21 +112,60 @@ def test_form_renders(client: TestClient) -> None:
     assert '<aside id="sidebar">' in response.text
 
 
+def test_register_page_has_invite_field_first(client: TestClient) -> None:
+    response = client.get("/register")
+
+    assert response.text.index('name="invite_code"') < response.text.index('name="username"')
+    assert '<label class="form-label" for="invite_code">Invite code</label>' in response.text
+
+
+def test_register_passes_invite_code(client: TestClient, auth: MagicMock) -> None:
+    _register(client, invite_code="ABCDE-FGHJK-MNPQR")
+
+    assert auth.register.await_args is not None
+    assert auth.register.await_args.kwargs["invite_code"] == "ABCDE-FGHJK-MNPQR"
+
+
+def test_register_invalid_code_rerenders(client: TestClient, auth: MagicMock) -> None:
+    auth.register.side_effect = RegistrationInvalid(
+        "MyUser", "bad", {"invite_code": INVITE_CODE_INVALID}
+    )
+
+    response = _register(client, invite_code="bad")
+
+    assert response.status_code == 422
+    assert "That invite code isn&#39;t valid." in response.text
+    assert 'value="bad"' in response.text
+    assert 'aria-describedby="invite_code-error"' in response.text
+    assert 'value="MyUser"' in response.text
+
+
 def test_register_redirects(client: TestClient, auth: MagicMock) -> None:
     response = _register(client)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/register/complete"
     auth.register.assert_awaited_once_with(
-        username="MyUser", password=PASSWORD, password_confirm=PASSWORD, client_host=CLIENT_HOST
+        invite_code=INVITE_CODE,
+        username="MyUser",
+        password=PASSWORD,
+        password_confirm=PASSWORD,
+        client_host=CLIENT_HOST,
     )
 
 
 def test_register_passes_fields_untouched(client: TestClient, auth: MagicMock) -> None:
     # stripping and normalization are the service's job
-    _register(client, username="  MyUser ", password=f" {PASSWORD} ", password_confirm="x")
+    _register(
+        client,
+        username="  MyUser ",
+        password=f" {PASSWORD} ",
+        password_confirm="x",
+        invite_code=f" {INVITE_CODE} ",
+    )
 
     auth.register.assert_awaited_once_with(
+        invite_code=f" {INVITE_CODE} ",
         username="  MyUser ",
         password=f" {PASSWORD} ",
         password_confirm="x",
@@ -174,7 +218,7 @@ def test_missing_fields_rerender(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
     auth.register.assert_awaited_once_with(
-        username="", password="", password_confirm="", client_host=CLIENT_HOST
+        invite_code="", username="", password="", password_confirm="", client_host=CLIENT_HOST
     )
 
 
@@ -189,7 +233,7 @@ def test_json_body_rerenders_form(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
     auth.register.assert_awaited_once_with(
-        username="", password="", password_confirm="", client_host=CLIENT_HOST
+        invite_code="", username="", password="", password_confirm="", client_host=CLIENT_HOST
     )
 
 
@@ -222,6 +266,7 @@ def test_invalid_utf8_replaced_in_urlencoded_password(client: TestClient, auth: 
     )
 
     auth.register.assert_awaited_once_with(
+        invite_code="",
         username="MyUser",
         password="pass\ufffd\ufffdword",
         password_confirm="pass\ufffd\ufffdword",
@@ -370,12 +415,13 @@ def test_login_rate_limited_one_minute(client: TestClient, auth: MagicMock) -> N
 def test_register_rate_limited(client: TestClient, auth: MagicMock) -> None:
     auth.register.side_effect = RateLimited(timedelta(minutes=30))
 
-    response = _register(client, username="  MyUser ")
+    response = _register(client, username="  MyUser ", invite_code=f" {INVITE_CODE} ")
 
     assert response.status_code == 429
     assert response.headers["retry-after"] == "1800"
     assert "Too many attempts. Try again in 30 minutes." in response.text
     assert 'value="MyUser"' in response.text
+    assert f'value="{INVITE_CODE}"' in response.text
     assert PASSWORD not in response.text
 
 

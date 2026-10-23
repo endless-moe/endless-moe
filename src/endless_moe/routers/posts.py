@@ -11,17 +11,12 @@ from endless_moe.models.post import (
     TITLE_MAX_LENGTH,
 )
 from endless_moe.routers import FormStr, Router, rate_limited, too_many_attempts
-from endless_moe.services.groups import GroupNotFound
 from endless_moe.services.posting import PostingService, SubmissionInvalid
-from endless_moe.services.posts import PostNotFound, PostPage
+from endless_moe.services.posts import PostPage
 from endless_moe.services.rate_limits import RateLimited
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])
-
-
-def _not_found() -> HTTPException:
-    return HTTPException(status.HTTP_404_NOT_FOUND)
 
 
 def _moved(path: str) -> RedirectResponse:
@@ -79,10 +74,7 @@ async def _submit_page(
 
 @router.get("/")
 async def front_page(request: Request, posting: Posting, after: str | None = None) -> Response:
-    try:
-        page = await posting.front_page(after)
-    except PostNotFound:
-        raise _not_found() from None
+    page = await posting.front_page(after)
     return _listing_page(request, page)
 
 
@@ -90,10 +82,7 @@ async def front_page(request: Request, posting: Posting, after: str | None = Non
 async def group_page(
     request: Request, posting: Posting, group_path: str, after: str | None = None
 ) -> Response:
-    try:
-        group, page = await posting.group_page(group_path, after)
-    except GroupNotFound, PostNotFound:
-        raise _not_found() from None
+    group, page = await posting.group_page(group_path, after)
     if group.path != group_path:
         return _moved(f"/~{group.path}")
     return _listing_page(request, page, group)
@@ -104,7 +93,7 @@ async def _post_page(
 ) -> Response:
     post = await posting.post(slug)
     if post is None:
-        raise _not_found()
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)

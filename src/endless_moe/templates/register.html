@@ -13,6 +13,14 @@
   {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
 
   <div class="form-group">
+    <label class="form-label" for="invite_code">Invite code</label>
+    <input class="form-input" id="invite_code" name="invite_code" type="text"
+      value="{{ invite_code }}" autocomplete="off" required
+      {% if errors.invite_code %}aria-invalid="true" aria-describedby="invite_code-error"{% endif %}>
+    {{ field_error("invite_code") }}
+  </div>
+
+  <div class="form-group">
     <label class="form-label" for="username">Username</label>
     <input class="form-input" id="username" name="username" type="text"
       value="{{ username }}" autocomplete="username" required

@@ -1,0 +1,94 @@
+"""
+Invite code primitives. None of these commit.
+
+`expiry` comes from `Settings.invite_expiry_days`; liveness is measured on the database clock.
+`code` arguments are in stored form, from `lib.invite_codes.normalize_invite_code`.
+"""
+
+import logging
+from datetime import timedelta
+
+from sqlalchemy import ColumnElement, and_, delete, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from endless_moe.lib.invite_codes import generate_invite_code
+from endless_moe.models import InviteCode, User
+
+logger = logging.getLogger(__name__)
+
+# 75 bits of randomness per code; a collision at all means generation is likely broken
+MAX_INVITE_CODE_ATTEMPTS = 3
+
+
+def _live(expiry: timedelta) -> ColumnElement[bool]:
+    return and_(InviteCode.used_by_id.is_(None), InviteCode.created_at > func.now() - expiry)
+
+
+async def create_invite_code(session: AsyncSession, *, user: User) -> InviteCode:
+    """Insert and return a new code created by `user`, drawing a fresh one on collision."""
+    for _ in range(MAX_INVITE_CODE_ATTEMPTS):
+        statement = (
+            insert(InviteCode)
+            .values(code=generate_invite_code(), user_id=user.id)
+            .on_conflict_do_nothing(index_elements=["code"])
+            .returning(InviteCode)
+        )
+        invite = (await session.execute(statement)).scalar_one_or_none()
+        if invite is not None:
+            return invite
+        logger.warning("invite code collision")
+
+    raise RuntimeError(f"no free invite code after {MAX_INVITE_CODE_ATTEMPTS} attempts")
+
+
+async def list_live_invite_codes(
+    session: AsyncSession, *, user: User, expiry: timedelta
+) -> list[InviteCode]:
+    """Return the live codes `user` created, newest first."""
+    query = (
+        select(InviteCode)
+        .where(InviteCode.user_id == user.id, _live(expiry))
+        .order_by(InviteCode.created_at.desc(), InviteCode.id.desc())
+    )
+    return list(await session.scalars(query))
+
+
+async def count_live_invite_codes(session: AsyncSession, *, user: User, expiry: timedelta) -> int:
+    """Return how many live codes `user` created."""
+    query = select(func.count()).where(InviteCode.user_id == user.id, _live(expiry))
+    return await session.scalar(query) or 0
+
+
+async def revoke_invite_code(session: AsyncSession, *, user: User, code: str) -> None:
+    """Delete `code` if `user` created it and it is unused; otherwise do nothing."""
+    await session.execute(
+        delete(InviteCode).where(
+            InviteCode.code == code,
+            InviteCode.user_id == user.id,
+            InviteCode.used_by_id.is_(None),
+        )
+    )
+
+
+async def invite_code_is_live(session: AsyncSession, *, code: str, expiry: timedelta) -> bool:
+    """Return whether `code` is live, without locking it. Advisory only; can race."""
+    existing = await session.scalar(
+        select(InviteCode.id).where(InviteCode.code == code, _live(expiry))
+    )
+    return existing is not None
+
+
+async def lock_live_invite_code(
+    session: AsyncSession, *, code: str, expiry: timedelta
+) -> InviteCode | None:
+    """Return the live code `code`, locked `FOR UPDATE` until the transaction ends, or `None`."""
+    return await session.scalar(
+        select(InviteCode).where(InviteCode.code == code, _live(expiry)).with_for_update()
+    )
+
+
+def mark_invite_code_used(invite: InviteCode, *, user: User) -> None:
+    """Record that `user` registered with `invite`; written on the next flush."""
+    invite.used_by_id = user.id
+    invite.used_at = func.now()

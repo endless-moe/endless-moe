@@ -266,6 +266,12 @@ def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: User
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
 
 
+def test_sidebar_settings_link(client: TestClient, logged_in: User) -> None:
+    assert (
+        '<a class="logged-in-user-settings" href="/settings">Settings</a>' in client.get("/").text
+    )
+
+
 def test_no_sidebar_logged_out(client: TestClient) -> None:
     assert "<aside" not in client.get("/").text
 

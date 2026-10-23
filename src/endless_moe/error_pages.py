@@ -2,11 +2,12 @@
 
 from http import HTTPStatus
 
-from fastapi import Request
+from fastapi import Request, status
 from fastapi.exception_handlers import http_exception_handler
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 
+from endless_moe.errors import NotAllowed, NotFound
 from endless_moe.templating import templates
 
 # routes read by machines keep FastAPI's JSON error bodies
@@ -24,3 +25,11 @@ async def error_page(request: Request, exc: HTTPException) -> Response:
         status_code=exc.status_code,
         headers=exc.headers,
     )
+
+
+async def not_found_page(request: Request, exc: NotFound) -> Response:
+    return await error_page(request, HTTPException(status.HTTP_404_NOT_FOUND))
+
+
+async def not_allowed_page(request: Request, exc: NotAllowed) -> Response:
+    return await error_page(request, HTTPException(status.HTTP_403_FORBIDDEN))

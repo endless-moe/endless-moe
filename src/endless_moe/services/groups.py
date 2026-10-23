@@ -1,10 +1,11 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.errors import NotFound
 from endless_moe.models.group import Group, validate_group_path
 
 
-class GroupNotFound(Exception):
+class GroupNotFound(NotFound):
     def __init__(self, path: str) -> None:
         super().__init__(f"no group at {path}")
         self.path = path

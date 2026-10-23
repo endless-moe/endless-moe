@@ -17,6 +17,11 @@ def _users() -> Table:
     return Base.metadata.tables["users"]
 
 
+def _ddl() -> str:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    return str(CreateTable(_users()).compile(dialect=dialect))
+
+
 @pytest.mark.parametrize(
     "username",
     [
@@ -61,10 +66,8 @@ def test_username_unique_case_insensitive() -> None:
 
 
 def test_username_shape_checked_in_db() -> None:
-    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
-    ddl = str(CreateTable(_users()).compile(dialect=dialect))
-    assert "ck_users_username_shape" in ddl
-    assert USERNAME_PATTERN in ddl
+    check = rf"CONSTRAINT ck_users_username_shape CHECK (username ~ '\A{USERNAME_PATTERN}\Z')"
+    assert check in _ddl()
 
 
 def test_column_caps() -> None:
@@ -79,3 +82,14 @@ def test_column_caps() -> None:
 def test_password_hash_deferred() -> None:
     assert User.__mapper__.attrs["password_hash"].deferred is True
     assert User.__mapper__.attrs["username"].deferred is False
+
+
+def test_is_admin_defaults_false() -> None:
+    assert "is_admin BOOLEAN DEFAULT false NOT NULL" in _ddl()
+
+
+def test_invites_available_defaults_zero_and_not_negative() -> None:
+    ddl = _ddl()
+    check = "CONSTRAINT ck_users_invites_available_not_negative CHECK (invites_available >= 0)"
+    assert "invites_available INTEGER DEFAULT '0' NOT NULL" in ddl
+    assert check in ddl

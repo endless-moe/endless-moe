@@ -77,14 +77,14 @@ include_external_packages = true
 name = "Layers only import downward"
 type = "layers"
 layers = [
-    "endless_moe.main",
+    "endless_moe.main | endless_moe.cli",
     "endless_moe.routers",
     "endless_moe.deps | endless_moe.error_pages",
     "endless_moe.middleware | endless_moe.login_cookie | endless_moe.templating",
     "endless_moe.services",
     "endless_moe.db",
     "endless_moe.models",
-    "endless_moe.lib | endless_moe.config",
+    "endless_moe.lib | endless_moe.config | endless_moe.errors",
 ]
 
 [[tool.importlinter.contracts]]
@@ -96,5 +96,6 @@ source_modules = [
     "endless_moe.models",
     "endless_moe.lib",
     "endless_moe.config",
+    "endless_moe.errors",
 ]
 forbidden_modules = ["fastapi", "starlette"]

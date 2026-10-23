@@ -1,6 +1,6 @@
 import re
 
-from sqlalchemy import CheckConstraint, Index, String, func, text
+from sqlalchemy import CheckConstraint, Index, String, false, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
@@ -50,7 +50,13 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     # never loads unasked and can't leak through a repr or traceback.
     password_hash: Mapped[str] = mapped_column(String, deferred=True)
 
+    # set only by the CLI (endless_moe.cli)
+    is_admin: Mapped[bool] = mapped_column(server_default=false())
+    # registrations this user's invite codes may still admit; ignored for admins
+    invites_available: Mapped[int] = mapped_column(server_default="0")
+
     __table_args__ = (
         CheckConstraint(text(rf"username ~ '\A{USERNAME_PATTERN}\Z'"), name="username_shape"),
         Index(USERNAME_UNIQUE_INDEX, func.lower(username), unique=True),
+        CheckConstraint(text("invites_available >= 0"), name="invites_available_not_negative"),
     )

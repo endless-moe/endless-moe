@@ -9,6 +9,7 @@ from asyncpg.exceptions import (  # type: ignore[import-untyped]
     ForeignKeyViolationError,
     UniqueViolationError,
 )
+from sqlalchemy.engine import Result
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,9 @@ from endless_moe.services.users import (
     create_user,
     get_user,
     get_user_by_username,
+    lock_user,
+    lock_user_by_username,
+    prepare_credentials,
     username_is_taken,
     validate_password,
 )
@@ -212,6 +216,40 @@ async def test_get_user_by_username_not_a_username(session: MagicMock, username:
     session.scalar.assert_not_awaited()
 
 
+async def test_lock_user_for_update(session: MagicMock) -> None:
+    user = User(id=7, username="MyUser")
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.scalar_one.return_value = user
+    session.execute.return_value = result
+
+    assert await lock_user(cast(AsyncSession, session), 7) is user
+
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    sql = _sql(statement)
+    assert "users.id = 7" in sql
+    assert sql.endswith("FOR UPDATE")
+    assert statement.get_execution_options()["populate_existing"] is True
+
+
+async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
+    user = User(id=7, username="MyUser")
+    session.scalar.return_value = user
+
+    assert await lock_user_by_username(cast(AsyncSession, session), "MYUSER") is user
+
+    statement = _statement(session)
+    sql = _sql(statement)
+    assert "lower(users.username) = 'myuser'" in sql
+    assert sql.endswith("FOR UPDATE")
+    assert statement.get_execution_options()["populate_existing"] is True
+
+
+async def test_lock_user_by_username_not_a_username(session: MagicMock) -> None:
+    assert await lock_user_by_username(cast(AsyncSession, session), "x") is None
+    session.scalar.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "password",
     [
@@ -239,6 +277,23 @@ def test_validate_password_accepts(password: str) -> None:
 def test_validate_password_rejects(password: str) -> None:
     with pytest.raises(ValueError):
         validate_password(password)
+
+
+def test_prepare_credentials_strips_username_normalizes_password() -> None:
+    assert prepare_credentials("\u3000 MyUser\u00a0", " cafe\u0301 \uff50\uff41\uff53\uff53 ") == (
+        "MyUser",
+        " caf\u00e9 pass ",
+        {},
+    )
+
+
+def test_prepare_credentials_errors() -> None:
+    username, password, errors = prepare_credentials(" a ", "short")
+
+    assert (username, password) == ("a", "short")
+    assert errors.keys() == {"username", "password"}
+    assert errors["username"].startswith("Usernames must be")
+    assert errors["password"] == f"Passwords must be at least {PASSWORD_MIN_LENGTH} characters."
 
 
 async def _authenticate(session: MagicMock, password: str = "mai waifu") -> User | None:

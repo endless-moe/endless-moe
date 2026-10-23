@@ -15,8 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.lib.hashing import hash_secret, normalize_secret
+from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.lib.network import client_network
-from endless_moe.models.user import User, validate_username
+from endless_moe.models.user import User
+from endless_moe.services.invites import (
+    invite_code_is_live,
+    lock_live_invite_code,
+    mark_invite_code_used,
+)
 from endless_moe.services.login_sessions import (
     create_login_session,
     delete_login_session,
@@ -35,33 +41,26 @@ from endless_moe.services.users import (
     authenticate,
     create_user,
     get_user,
+    lock_user,
+    prepare_credentials,
     username_is_taken,
-    validate_password,
 )
+
+INVITE_CODE_INVALID = "That invite code isn't valid."
 
 
 class RegistrationInvalid(Exception):
-    """Registration refused; `errors` maps form field names to messages."""
+    """
+    Registration refused; `errors` maps form field names to messages.
 
-    def __init__(self, username: str, errors: dict[str, str]) -> None:
+    `username` and `invite_code` are the submitted values, stripped, for re-rendering the form.
+    """
+
+    def __init__(self, username: str, invite_code: str, errors: dict[str, str]) -> None:
         super().__init__(f"registration invalid: {', '.join(errors)}")
         self.username = username
+        self.invite_code = invite_code
         self.errors = errors
-
-
-def _validate(username: str, password: str, password_confirm: str) -> dict[str, str]:
-    errors = {}
-    try:
-        validate_username(username)
-    except ValueError as error:
-        errors["username"] = str(error)
-    try:
-        validate_password(password)
-    except ValueError as error:
-        errors["password"] = str(error)
-    if password != password_confirm:
-        errors["password_confirm"] = "Passwords don't match."
-    return errors
 
 
 class AuthService:
@@ -80,33 +79,58 @@ class AuthService:
             raise RateLimited(await retry_after(self.redis, key))
 
     async def register(
-        self, *, username: str, password: str, password_confirm: str, client_host: str
+        self,
+        *,
+        invite_code: str,
+        username: str,
+        password: str,
+        password_confirm: str,
+        client_host: str,
     ) -> User:
         """
-        Create and commit a user, raising `RegistrationInvalid` with every field error.
+        Create a user, redeem `invite_code`, and commit both.
+
+        Raises `RegistrationInvalid` with only the invite code error if the code isn't live,
+        without checking the other fields; otherwise with every field error. Redeeming takes
+        one from the creator's `invites_available`, unless the creator is an admin.
+
+        The code is locked only after the password is hashed, so the lock isn't held through
+        the hash; a code redeemed or expired in between is refused as invalid.
 
         Every attempt counts toward the client's limit, refused ones included; past it, raises
-        `RateLimited` without checking the fields.
+        `RateLimited` without checking the code or the fields.
         """
         await self._count_client_attempt(
             "register", client_network(client_host), self.settings.register_ip_limit
         )
-        # strip the username only; passwords are normalized, never stripped
-        username = username.strip()
-        password = normalize_secret(password)
-        errors = _validate(username, password, normalize_secret(password_confirm))
+        invite_code = invite_code.strip()
+        code = normalize_invite_code(invite_code)
+        expiry = timedelta(days=self.settings.invite_expiry_days)
+        invite_error = {"invite_code": INVITE_CODE_INVALID}
+        if code is None or not await invite_code_is_live(self.session, code=code, expiry=expiry):
+            raise RegistrationInvalid(username.strip(), invite_code, invite_error)
+
+        username, password, errors = prepare_credentials(username, password)
+        if password != normalize_secret(password_confirm):
+            errors["password_confirm"] = "Passwords don't match."
         # taken name will return before trying to hash password
         if not errors and await username_is_taken(self.session, username):
             errors["username"] = str(UsernameTaken(username))
         if errors:
-            raise RegistrationInvalid(username, errors)
+            raise RegistrationInvalid(username, invite_code, errors)
 
+        password_hash = await hash_secret(password)
+        invite = await lock_live_invite_code(self.session, code=code, expiry=expiry)
+        if invite is None:
+            raise RegistrationInvalid(username, invite_code, invite_error)
         try:
-            user = await create_user(
-                self.session, username=username, password_hash=await hash_secret(password)
-            )
+            user = await create_user(self.session, username=username, password_hash=password_hash)
         except UsernameTaken as error:
-            raise RegistrationInvalid(username, {"username": str(error)}) from error
+            raise RegistrationInvalid(username, invite_code, {"username": str(error)}) from error
+        mark_invite_code_used(invite, user=user)
+        creator = await lock_user(self.session, invite.user_id)
+        if not creator.is_admin:
+            creator.invites_available = max(0, creator.invites_available - 1)
         await self.session.commit()
         return user
 

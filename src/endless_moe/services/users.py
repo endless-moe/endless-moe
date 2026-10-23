@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
 from endless_moe.db import insert_with_slug
+from endless_moe.errors import NotFound
 from endless_moe.lib.hashing import (
     MAX_SECRET_BYTES,
     hash_secret,
@@ -30,7 +31,7 @@ class UsernameTaken(Exception):
         self.username = username
 
 
-class UserNotFound(Exception):
+class UserNotFound(NotFound):
     def __init__(self, username: str) -> None:
         super().__init__(f"no user named {username}")
         self.username = username
@@ -47,6 +48,27 @@ def validate_password(value: str) -> None:
         raise ValueError("Passwords must be valid Unicode text.") from None
     if size > MAX_SECRET_BYTES:
         raise ValueError(f"Passwords may not exceed {MAX_SECRET_BYTES} bytes.")
+
+
+def prepare_credentials(username: str, password: str) -> tuple[str, str, dict[str, str]]:
+    """
+    Return `username` stripped, `password` normalized, and an error message per invalid field.
+
+    Errors are keyed `username` and `password`. Only the username is stripped: passwords may
+    start or end with spaces.
+    """
+    username = username.strip()
+    password = normalize_secret(password)
+    errors = {}
+    try:
+        validate_username(username)
+    except ValueError as error:
+        errors["username"] = str(error)
+    try:
+        validate_password(password)
+    except ValueError as error:
+        errors["password"] = str(error)
+    return username, password, errors
 
 
 def _by_username(username: str) -> ColumnElement[bool]:
@@ -101,6 +123,33 @@ async def get_user_by_username(session: AsyncSession, username: str) -> User | N
     except ValueError:
         return None
     return await session.scalar(select(User).where(_by_username(username)))
+
+
+async def lock_user(session: AsyncSession, user_id: int) -> User:
+    """Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded."""
+    query = (
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return (await session.execute(query)).scalar_one()
+
+
+async def lock_user_by_username(session: AsyncSession, username: str) -> User | None:
+    """As `get_user_by_username`, locked `FOR UPDATE` until the transaction ends, reloaded."""
+    # as in get_user_by_username
+    try:
+        validate_username(username)
+    except ValueError:
+        return None
+    query = (
+        select(User)
+        .where(_by_username(username))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(query)
 
 
 async def authenticate(session: AsyncSession, *, username: str, password: str) -> User | None:

@@ -10,6 +10,7 @@ from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.db import insert_with_slug
+from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.group import Group
 from endless_moe.models.post import Post
@@ -23,7 +24,7 @@ _RELATIONS = (joinedload(Post.group, innerjoin=True), joinedload(Post.user, inne
 _SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
-class PostNotFound(Exception):
+class PostNotFound(NotFound):
     def __init__(self, slug: str) -> None:
         super().__init__(f"no post {slug}")
         self.slug = slug

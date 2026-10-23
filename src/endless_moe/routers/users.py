@@ -1,13 +1,56 @@
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentUser, Posting, load_user
-from endless_moe.routers import Router
-from endless_moe.services.posts import PostNotFound
-from endless_moe.services.users import UserNotFound
+from endless_moe.deps import CurrentUser, Inviting, Posting, load_user
+from endless_moe.models.user import User
+from endless_moe.routers import FormStr, Router
+from endless_moe.services.inviting import INVITES_AVAILABLE_MAX
+from endless_moe.services.posting import PostingService
+from endless_moe.services.posts import PostPage
 from endless_moe.templating import templates
 
 router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(load_user)])
+
+INVITES_INVALID = f"Enter a whole number from 0 to {INVITES_AVAILABLE_MAX}."
+
+
+def _user_page(
+    request: Request,
+    profile_user: User,
+    page: PostPage,
+    *,
+    invites_value: str | None = None,
+    invites_error: str | None = None,
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "user.html",
+        {
+            "profile_user": profile_user,
+            "posts": page.posts,
+            "next_after": page.next_after,
+            "invites_value": invites_value,
+            "invites_error": invites_error,
+            "invites_available_max": INVITES_AVAILABLE_MAX,
+        },
+        status_code=status_code,
+    )
+
+
+async def _invites_invalid_page(
+    request: Request, posting: PostingService, username: str, submitted: str
+) -> HTMLResponse:
+    """Re-render the user page with the invites error and `submitted`, stripped, in the form."""
+    profile_user, page = await posting.user_page(username, None)
+    return _user_page(
+        request,
+        profile_user,
+        page,
+        invites_value=submitted.strip(),
+        invites_error=INVITES_INVALID,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+    )
 
 
 @router.get("/user/{username}")
@@ -17,16 +60,35 @@ async def user_page(
     # logged out, every username is a 404, so the page can't confirm a username exists
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    try:
-        profile_user, page = await posting.user_page(username, after)
-    except UserNotFound, PostNotFound:
-        raise HTTPException(status.HTTP_404_NOT_FOUND) from None
+    profile_user, page = await posting.user_page(username, after)
     if profile_user.username != username:
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
-    return templates.TemplateResponse(
-        request,
-        "user.html",
-        {"profile_user": profile_user, "posts": page.posts, "next_after": page.next_after},
-    )
+    return _user_page(request, profile_user, page)
+
+
+@router.post("/user/{username}/invites")
+async def set_invites_available(
+    request: Request,
+    user: CurrentUser,
+    inviting: Inviting,
+    posting: Posting,
+    username: str,
+    invites_available: FormStr = "",
+) -> Response:
+    # logged out, as on the user page, so the response can't confirm a username exists
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    # before parsing, so a non-admin gets 403 whatever they submit
+    if not user.is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN)
+    try:
+        # int() strips whitespace; ValueError past 4300 digits as well as for non-integers
+        value = int(invites_available)
+    except ValueError:
+        return await _invites_invalid_page(request, posting, username, invites_available)
+    if not 0 <= value <= INVITES_AVAILABLE_MAX:
+        return await _invites_invalid_page(request, posting, username, invites_available)
+    target = await inviting.set_invites_available(username=username, value=value)
+    return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)
