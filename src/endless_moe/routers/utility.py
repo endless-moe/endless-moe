@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from endless_moe.deps import AppSettings
 from endless_moe.routers import Router
 
 router = Router(prefix="/utility", tags=["utility"])
@@ -26,6 +27,7 @@ class CheckResult(BaseModel):
 class HealthResponse(BaseModel):
     status: Status
     checks: dict[str, CheckResult]
+    commit: str | None = None
 
 
 @router.get("/ping", status_code=status.HTTP_204_NO_CONTENT)
@@ -53,7 +55,9 @@ async def _ping_postgres(engine: AsyncEngine) -> None:
     response_model_exclude_none=True,
     responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}},
 )
-async def healthcheck(request: Request, response: Response) -> HealthResponse:
+async def healthcheck(
+    request: Request, response: Response, settings: AppSettings
+) -> HealthResponse:
     engine: AsyncEngine = request.app.state.engine
     redis: Redis = request.app.state.redis
 
@@ -66,4 +70,7 @@ async def healthcheck(request: Request, response: Response) -> HealthResponse:
 
     if not healthy:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HealthResponse(status="pass" if healthy else "fail", checks=checks)
+    # an image built without the GIT_COMMIT arg has it set to ""
+    return HealthResponse(
+        status="pass" if healthy else "fail", checks=checks, commit=settings.git_commit or None
+    )

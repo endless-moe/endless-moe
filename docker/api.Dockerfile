@@ -31,6 +31,11 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1
 
+# set by CI with --build-arg, reported by /utility/healthcheck; after the COPY lines so a
+# new value only changes the layers after it
+ARG GIT_COMMIT
+ENV GIT_COMMIT=$GIT_COMMIT
+
 USER app
 
 EXPOSE 8000

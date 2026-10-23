@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     post_user_limit: int = 10
     # days an unused invite code stays valid
     invite_expiry_days: int = 10
+    # commit the image was built from, set at build time in docker/api.Dockerfile, not in .env
+    git_commit: str | None = None
 
     @property
     def is_local(self) -> bool:
