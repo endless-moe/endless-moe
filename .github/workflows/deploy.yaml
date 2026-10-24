@@ -81,6 +81,7 @@ jobs:
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_HOST: ${{ vars.VPS_HOST }}
           VPS_USER: ${{ vars.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT }}
         run: |
           umask 077
           mkdir -p ~/.ssh
@@ -90,6 +91,7 @@ jobs:
           Host staging
             HostName $VPS_HOST
             User $VPS_USER
+            Port ${VPS_PORT:-22}
             IdentityFile ~/.ssh/deploy_key
             IdentitiesOnly yes
             UserKnownHostsFile ~/.ssh/known_hosts
