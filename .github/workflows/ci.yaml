@@ -1,0 +1,118 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # GHCR rejects uppercase image names; github.repository is not lowercased
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Ruff lint
+        run: uv run ruff check
+      - name: Ruff format
+        run: uv run ruff format --check
+      - name: Mypy
+        run: uv run mypy
+      # unit tests only, with coverage and the import-linter contracts
+      - name: Pytest
+        run: uv run pytest
+
+  build:
+    if: github.event_name == 'push'
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/api.Dockerfile
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: GIT_COMMIT=${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/deploy.yaml
+    with:
+      ref: ${{ github.sha }}
+    secrets: inherit
+
+  tag:
+    if: github.event_name == 'push'
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      # keeps the token in git config for the tag push
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag version
+        env:
+          COMMIT: ${{ needs.deploy.outputs.commit }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          # a re-run keeps the run number but may fall in the next month, so look for this
+          # run's tag before computing the version from the clock
+          existing=$(git tag --points-at "$COMMIT" --list "*.*.$RUN_NUMBER")
+          if [ -n "$existing" ]; then
+            version=$existing
+            echo "Already tagged $version"
+          else
+            version="$(date -u +%Y).$(date -u +%-m).$RUN_NUMBER"
+            if git rev-parse -q --verify "refs/tags/$version" > /dev/null; then
+              echo "::error::Tag $version exists on a different commit"
+              exit 1
+            fi
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$version" -m "$version" "$COMMIT"
+            git push origin "refs/tags/$version"
+          fi
+          docker buildx imagetools create -t "$IMAGE:$version" "$IMAGE:$COMMIT"

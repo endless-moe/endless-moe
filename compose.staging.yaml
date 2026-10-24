@@ -1,0 +1,77 @@
+# Staging stack: the GHCR image behind the VPS's existing Traefik, no host ports.
+# .github/workflows/deploy.yaml renders .env and copies it and this file (as compose.yaml)
+# to /srv/endless-moe-staging on the VPS.
+name: endless-moe-staging
+
+services:
+  api:
+    image: ${IMAGE:?}:${IMAGE_TAG:?}
+    env_file: .env
+    restart: unless-stopped
+    networks:
+      - default
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK}
+      - traefik.http.routers.endless-moe-staging.rule=Host(`${STAGING_DOMAIN:?}`)
+      - traefik.http.routers.endless-moe-staging.entrypoints=${TRAEFIK_ENTRYPOINT:?}
+      - traefik.http.routers.endless-moe-staging.tls.certresolver=${TRAEFIK_CERTRESOLVER:?}
+      - traefik.http.routers.endless-moe-staging.middlewares=endless-moe-staging-noindex
+      - traefik.http.middlewares.endless-moe-staging-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow
+      - traefik.http.services.endless-moe-staging.loadbalancer.server.port=8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # the image has no curl; `up --wait` waits for this before returning
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/utility/ping', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # runs `alembic upgrade head` once per `up`
+  migrate:
+    image: ${IMAGE:?}:${IMAGE_TAG:?}
+    command: ["alembic", "upgrade", "head"]
+    env_file: .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  postgres:
+    image: postgres:18-alpine
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:9.1-alpine
+    restart: unless-stopped
+    volumes:
+      - valkey:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+networks:
+  traefik:
+    external: true
+    name: "${TRAEFIK_NETWORK:?}"
+
+volumes:
+  postgres:
+  valkey:
