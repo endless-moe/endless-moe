@@ -376,17 +376,49 @@ main {
 .post-text h5,
 .post-text h6 {
   margin: 0.8rem 0 0.4rem;
-  font-size: 1rem;
   line-height: 1.2;
 }
 
 .post-text h2 {
+  margin: 1.2rem 0 0.6rem;
+  font-size: 1.25rem;
+}
+
+.post-text h3 {
   font-size: 1.1rem;
+}
+
+.post-text h4 {
+  font-size: 1rem;
+}
+
+.post-text h5,
+.post-text h6 {
+  font-size: 0.875rem;
+}
+
+.post-text h6 {
+  color: var(--foreground-secondary);
 }
 
 .post-text ul,
 .post-text ol {
   padding-left: 1.6rem;
+}
+
+.post-text li > p,
+.post-text li > ul,
+.post-text li > ol {
+  margin-bottom: 0.3rem;
+}
+
+.post-text li > :last-child {
+  margin-bottom: 0;
+}
+
+/* items of a loose list (blank lines between items) wrap their text in <p> */
+.post-text li:has(> p) + li {
+  margin-top: 0.3rem;
 }
 
 .post-text blockquote {
@@ -431,6 +463,8 @@ main {
 .post-text td {
   padding: 0.2rem 0.6rem;
   border: 1px solid var(--border);
+  /* words in cells stay whole, so a table too wide for the page scrolls */
+  overflow-wrap: normal;
 }
 
 .post-text th {
