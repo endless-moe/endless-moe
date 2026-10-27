@@ -100,7 +100,7 @@ def test_post_page(member: httpx2.Client) -> None:
     location = _submit(
         member,
         title=title,
-        text="<b>hi</b>\r\nsecond line",
+        text="<b>hi</b>\r\nsecond line\r\n\r\n**bold** ~anime/wiki ~no_such_group",
         tags="Spoilers . Frieren\r\nseason_2\r\n",
     ).headers["location"]
 
@@ -108,7 +108,10 @@ def test_post_page(member: httpx2.Client) -> None:
 
     assert page.status_code == 200
     assert title in page.text
-    assert "&lt;b&gt;hi&lt;/b&gt;\nsecond line" in page.text
+    assert "<p>&lt;b&gt;hi&lt;/b&gt;\nsecond line</p>" in page.text
+    assert "<strong>bold</strong>" in page.text
+    assert '<a href="/~anime/wiki" rel="nofollow ugc">~anime/wiki</a>' in page.text
+    assert " ~no_such_group</p>" in page.text
     assert "<li>spoilers.frieren</li>" in page.text
     assert "<li>season 2</li>" in page.text
 

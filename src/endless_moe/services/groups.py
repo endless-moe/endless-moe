@@ -15,6 +15,10 @@ async def list_groups(session: AsyncSession) -> list[Group]:
     return list(await session.scalars(select(Group).order_by(Group.path)))
 
 
+async def list_group_paths(session: AsyncSession) -> set[str]:
+    return set(await session.scalars(select(Group.path)))
+
+
 async def get_group(session: AsyncSession, path: str) -> Group | None:
     """Return the group at `path`, case-insensitively; paths are stored lowercase."""
     path = path.lower()

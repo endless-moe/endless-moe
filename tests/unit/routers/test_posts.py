@@ -56,6 +56,7 @@ def posting() -> MagicMock:
     mock.group_page.return_value = (_group(), PostPage([], None))
     mock.post.return_value = None
     mock.groups.return_value = []
+    mock.rendered_text.return_value = None
     return mock
 
 
@@ -176,8 +177,9 @@ def test_group_page_not_found(client: TestClient, posting: MagicMock, error: Exc
 
 
 def test_post_page(client: TestClient, posting: MagicMock) -> None:
-    post = _post(link="https://example.com/news", text="<b>hi</b>\nsecond line")
+    post = _post(link="https://example.com/news", text="x")
     posting.post.return_value = post
+    posting.rendered_text.return_value = "<p>rendered</p>"
 
     response = client.get(post.url_path)
 
@@ -185,8 +187,25 @@ def test_post_page(client: TestClient, posting: MagicMock) -> None:
     assert '<h1 class="heading-main">Frieren season 2 announced</h1>' in response.text
     assert "<title>Frieren season 2 announced - endless.moe</title>" in response.text
     assert '<a href="https://example.com/news" rel="nofollow ugc">' in response.text
-    assert '<div class="post-text">&lt;b&gt;hi&lt;/b&gt;\nsecond line</div>' in response.text
+    assert '<div class="post-text"><p>rendered</p></div>' in response.text
     posting.post.assert_awaited_once_with("abc123")
+    posting.rendered_text.assert_awaited_once_with(post)
+
+
+def test_pages_load_spoiler_script(client: TestClient, posting: MagicMock) -> None:
+    post = _post(text="||x||")
+    posting.post.return_value = post
+
+    # url_for gives an absolute URL
+    script = '<script src="http://testserver/static/js/spoilers.js" defer></script>'
+    assert script in client.get(post.url_path).text
+
+
+def test_spoiler_script_served(client: TestClient) -> None:
+    response = client.get("/static/js/spoilers.js")
+
+    assert response.status_code == 200
+    assert "javascript" in response.headers["content-type"]
 
 
 def test_post_page_without_text(client: TestClient, posting: MagicMock) -> None:

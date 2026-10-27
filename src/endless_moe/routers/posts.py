@@ -97,9 +97,12 @@ async def _post_page(
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
-    return templates.TemplateResponse(
-        request, "post.html", {"post": post, "submit_url": _submit_url(post.group)}
-    )
+    context = {
+        "post": post,
+        "text_html": await posting.rendered_text(post),
+        "submit_url": _submit_url(post.group),
+    }
+    return templates.TemplateResponse(request, "post.html", context)
 
 
 @router.get("/~{group_path}/{slug}")

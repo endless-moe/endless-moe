@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import Table
+from sqlalchemy import Table, Text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
@@ -171,6 +171,10 @@ def test_link_domain(link: str | None, domain: str | None) -> None:
     assert Post(link=link).link_domain == domain
 
 
+def test_markdown_id_prefix() -> None:
+    assert Post(slug="abc12").markdown_id_prefix == "post-abc12"
+
+
 def test_slug_length() -> None:
     assert Post.slug_length == 5
 
@@ -196,6 +200,8 @@ def test_column_types() -> None:
     assert columns.link.type.length == LINK_MAX_LENGTH  # type: ignore[attr-defined]
     assert columns.link.nullable
     assert columns.text.nullable
+    assert isinstance(columns.text_html.type, Text)
+    assert columns.text_html.nullable
     assert not columns.tags.nullable
     assert columns.tags.server_default is not None
 

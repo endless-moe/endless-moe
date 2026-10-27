@@ -3,18 +3,9 @@ import re
 from sqlalchemy import CheckConstraint, Index, String, false, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
 
-USERNAME_MIN_LENGTH = 3
-USERNAME_MAX_LENGTH = 25
-
-# letters, digits, hyphen, underscore; alphanumeric at both ends so `-name` can't pass for
-# `name`. Shared by validate_username and the CHECK constraint so the two can't drift.
-# Changing this or the lengths needs a hand-written migration recreating username_shape;
-# autogenerate and `alembic check` don't compare CHECK bodies, so the db keeps the old rule.
-USERNAME_PATTERN = (
-    f"[0-9A-Za-z][0-9A-Za-z_-]{{{USERNAME_MIN_LENGTH - 2},{USERNAME_MAX_LENGTH - 2}}}[0-9A-Za-z]"
-)
 # \A and \Z, not ^ and $: Python's $ matches before a trailing newline
 _USERNAME_RE = re.compile(rf"\A{USERNAME_PATTERN}\Z")
 

@@ -3,19 +3,11 @@ import re
 from sqlalchemy import CheckConstraint, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from endless_moe.lib.group_paths import GROUP_PATH_MAX_LENGTH, GROUP_PATH_PATTERN
 from endless_moe.models.base import Base, IdMixin, TimestampMixin
 
-GROUP_PATH_MAX_LENGTH = 64
 GROUP_DESCRIPTION_MAX_LENGTH = 200
 
-# dot-separated segments of lowercase letters and digits, single underscores inside. Every
-# segment is a valid ltree label, so the column can become ltree with a plain cast and no
-# value changes.
-# Shared by validate_group_path and the CHECK constraint so the two can't drift. Changing it
-# needs a hand-written migration recreating path_shape; autogenerate and `alembic check`
-# don't compare CHECK bodies.
-_SEGMENT = "[a-z0-9]+(_[a-z0-9]+)*"
-GROUP_PATH_PATTERN = rf"{_SEGMENT}(\.{_SEGMENT})*"
 # \A and \Z, not ^ and $: Python's $ matches before a trailing newline
 _GROUP_PATH_RE = re.compile(rf"\A{GROUP_PATH_PATTERN}\Z")
 

@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>{% block title_full %}{% block title %}{% endblock %} - endless.moe{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
+  <script src="{{ url_for('static', path='js/spoilers.js') }}" defer></script>
 </head>
 <body>
 {# set by the load_user dependency; undefined (falsy) on routes without it #}

@@ -9,6 +9,7 @@
   --primary: #1460aa;
   --primary-foreground: #fff;
   --error: #c62828;
+  --spoiler-background: #bbb;
 
   --main-max-width: 50rem;
   --sidebar-width: 18rem;
@@ -27,6 +28,7 @@
     --primary: #3a86d4;
     --primary-foreground: #fff;
     --error: #ef6b6b;
+    --spoiler-background: #4a4f57;
   }
 }
 
@@ -347,9 +349,138 @@ main {
 
 .post-text {
   margin-top: 0.8rem;
-  /* plain text until Markdown rendering exists */
-  white-space: pre-wrap;
 }
+
+/* rendered Markdown */
+
+.post-text > :first-child {
+  margin-top: 0;
+}
+
+.post-text > :last-child {
+  margin-bottom: 0;
+}
+
+.post-text p,
+.post-text ul,
+.post-text ol,
+.post-text pre,
+.post-text blockquote,
+.post-text table {
+  margin: 0 0 0.6rem;
+}
+
+.post-text h2,
+.post-text h3,
+.post-text h4,
+.post-text h5,
+.post-text h6 {
+  margin: 0.8rem 0 0.4rem;
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.post-text h2 {
+  font-size: 1.1rem;
+}
+
+.post-text ul,
+.post-text ol {
+  padding-left: 1.6rem;
+}
+
+.post-text blockquote {
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--border);
+  color: var(--foreground-secondary);
+}
+
+.post-text code {
+  padding: 0 0.2rem;
+  background: var(--background-secondary);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+}
+
+.post-text pre {
+  padding: 0.4rem 0.6rem;
+  background: var(--background-secondary);
+  overflow-x: auto;
+  /* code lines keep their breaks and spacing; .post-text breaks words anywhere */
+  overflow-wrap: normal;
+}
+
+.post-text pre code {
+  padding: 0;
+}
+
+.post-text hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* wide tables scroll instead of widening the page */
+.post-text table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.post-text th,
+.post-text td {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--border);
+}
+
+.post-text th {
+  background: var(--background-secondary);
+}
+
+.align-left {
+  text-align: left;
+}
+
+.align-center {
+  text-align: center;
+}
+
+.align-right {
+  text-align: right;
+}
+
+/*
+ * Hidden spoiler: a solid block with the text, links, code and decorations inside it
+ * transparent. spoilers.js adds .revealed and marks <html>; without the script, a tap or Tab
+ * reveals while focused.
+ */
+html.spoilers-js .spoiler:not(.revealed),
+html:not(.spoilers-js) .spoiler:not(:focus) {
+  background: var(--spoiler-background);
+  color: transparent;
+  user-select: none;
+  cursor: pointer;
+}
+
+/* the first tap or click lands on the spoiler, not a link inside it */
+html.spoilers-js .spoiler:not(.revealed) *,
+html:not(.spoilers-js) .spoiler:not(:focus) * {
+  background: transparent;
+  border-color: transparent;
+  color: transparent;
+  text-decoration-color: transparent;
+  pointer-events: none;
+}
+
+.spoiler:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/*
+ * A later "reveal on hover" setting adds a class to <body> and excludes
+ * `body.<class> .spoiler:hover` from the hidden rules under `@media (hover: hover)`.
+ */
 
 .pagination {
   margin-top: 0.8rem;

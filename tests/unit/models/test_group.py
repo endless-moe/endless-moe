@@ -3,13 +3,9 @@ from sqlalchemy import String, Table
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
+from endless_moe.lib.group_paths import GROUP_PATH_MAX_LENGTH, GROUP_PATH_PATTERN
 from endless_moe.models import Base
-from endless_moe.models.group import (
-    GROUP_DESCRIPTION_MAX_LENGTH,
-    GROUP_PATH_MAX_LENGTH,
-    GROUP_PATH_PATTERN,
-    validate_group_path,
-)
+from endless_moe.models.group import GROUP_DESCRIPTION_MAX_LENGTH, validate_group_path
 
 
 def _groups() -> Table:

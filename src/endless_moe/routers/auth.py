@@ -2,12 +2,12 @@ from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.deps import AppSettings, Auth, CurrentUser, load_user
+from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
 from endless_moe.login_cookie import (
     clear_login_cookie,
     read_login_token,
     set_login_cookie,
 )
-from endless_moe.models.user import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
 from endless_moe.routers import FormStr, Router, client_host, rate_limited, too_many_attempts
 from endless_moe.services.auth import RegistrationInvalid
 from endless_moe.services.rate_limits import RateLimited

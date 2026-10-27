@@ -102,8 +102,10 @@ class Post(IdMixin, SlugMixin, TimestampMixin, Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     title: Mapped[str] = mapped_column(String(TITLE_MAX_LENGTH))
     link: Mapped[str | None] = mapped_column(String(LINK_MAX_LENGTH))
-    # Markdown source; displayed escaped until rendering exists
+    # Markdown source
     text: Mapped[str | None] = mapped_column(Text)
+    # `text` rendered when submitted; NULL when `text` is, otherwise NULL renders live on view
+    text_html: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
@@ -123,6 +125,11 @@ class Post(IdMixin, SlugMixin, TimestampMixin, Base):
         path = f"/~{self.group.path}/{self.slug}"
         title_slug = title_url_slug(self.title)
         return f"{path}/{title_slug}" if title_slug else path
+
+    @property
+    def markdown_id_prefix(self) -> str:
+        """Prefix for element ids in the rendered text, unique per post."""
+        return f"post-{self.slug}"
 
     @property
     def link_domain(self) -> str | None:

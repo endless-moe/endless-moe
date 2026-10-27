@@ -11,6 +11,6 @@
   <p class="post-link"><a href="{{ post.link }}" rel="nofollow ugc">{{ post.link }}</a></p>
   {% endif %}
   {{ post_meta(post) }}
-  {% if post.text %}<div class="post-text">{{ post.text }}</div>{% endif %}
+  {% if text_html %}<div class="post-text">{{ text_html | safe }}</div>{% endif %}
 </article>
 {% endblock %}

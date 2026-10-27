@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     Post,
@@ -20,7 +21,7 @@ from endless_moe.models.post import (
     validate_title,
 )
 from endless_moe.models.user import User
-from endless_moe.services.groups import GroupNotFound, get_group, list_groups
+from endless_moe.services.groups import GroupNotFound, get_group, list_group_paths, list_groups
 from endless_moe.services.posts import (
     PostPage,
     create_post,
@@ -128,6 +129,11 @@ class PostingService:
             text=normalized_text,
             tags=tag_list,
         )
+        if post.text is not None:
+            # needs the slug create_post assigns; flushed as an UPDATE by the commit
+            post.text_html = render_markdown(
+                post.text, post.markdown_id_prefix, await list_group_paths(self.session)
+            )
         await self.session.commit()
         # after the commit so only saved posts count toward the limit
         await count_attempt(self.redis, limit_key)
@@ -164,6 +170,16 @@ class PostingService:
     async def post(self, slug: str) -> Post | None:
         """Return the post with `slug`, case-insensitively, with its group and author loaded."""
         return await get_post(self.session, slug)
+
+    async def rendered_text(self, post: Post) -> str | None:
+        """Return `post`'s stored HTML, else its text rendered now, unsaved; `None` if no text."""
+        if post.text_html is not None:
+            return post.text_html
+        if post.text is None:
+            return None
+        return render_markdown(
+            post.text, post.markdown_id_prefix, await list_group_paths(self.session)
+        )
 
     async def groups(self) -> list[Group]:
         """Return every group, ordered by path."""

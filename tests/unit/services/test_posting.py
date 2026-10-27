@@ -22,6 +22,7 @@ LIMIT_KEY = rate_limit_key("post", "7")
 _PATCHED = (
     "get_group",
     "list_groups",
+    "list_group_paths",
     "create_post",
     "get_post",
     "list_posts",
@@ -29,6 +30,7 @@ _PATCHED = (
     "attempt_count",
     "count_attempt",
     "retry_after",
+    "render_markdown",
 )
 
 
@@ -38,6 +40,7 @@ class Calls:
 
     get_group: MagicMock
     list_groups: MagicMock
+    list_group_paths: MagicMock
     create_post: MagicMock
     get_post: MagicMock
     list_posts: MagicMock
@@ -45,6 +48,7 @@ class Calls:
     attempt_count: MagicMock
     count_attempt: MagicMock
     retry_after: MagicMock
+    render_markdown: MagicMock
 
 
 @pytest.fixture
@@ -60,6 +64,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls = Calls(**mocks)
     calls.get_group.return_value = group
     calls.list_groups.return_value = [group]
+    calls.list_group_paths.return_value = {"anime"}
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
@@ -67,6 +72,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.attempt_count.return_value = 0
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
+    calls.render_markdown.return_value = "<p>html</p>"
     return calls
 
 
@@ -137,13 +143,39 @@ async def test_submit_empty_optional_fields_are_none(
 async def test_submit_commits_then_counts(
     service: PostingService, session: MagicMock, calls: Calls, redis: MagicMock
 ) -> None:
+    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="x")
     order = MagicMock()
+    order.attach_mock(calls.render_markdown, "render_markdown")
     order.attach_mock(session.commit, "commit")
     order.attach_mock(calls.count_attempt, "count_attempt")
 
-    await _submit(service)
+    await _submit(service, text="x")
 
-    assert order.mock_calls == [call.commit(), call.count_attempt(redis, LIMIT_KEY)]
+    assert order.mock_calls == [
+        call.render_markdown("x", "post-abc123", {"anime"}),
+        call.commit(),
+        call.count_attempt(redis, LIMIT_KEY),
+    ]
+
+
+async def test_submit_stores_rendered_text(
+    service: PostingService, session: MagicMock, calls: Calls
+) -> None:
+    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="one\ntwo")
+
+    post = await _submit(service, text="one\ntwo")
+
+    calls.list_group_paths.assert_awaited_once_with(session)
+    calls.render_markdown.assert_called_once_with("one\ntwo", "post-abc123", {"anime"})
+    assert post.text_html == "<p>html</p>"
+
+
+async def test_submit_without_text_skips_render(service: PostingService, calls: Calls) -> None:
+    post = await _submit(service)
+
+    calls.render_markdown.assert_not_called()
+    calls.list_group_paths.assert_not_awaited()
+    assert post.text_html is None
 
 
 async def test_submit_under_limit_allowed(
@@ -251,6 +283,30 @@ async def test_user_page_unknown(service: PostingService, calls: Calls) -> None:
 async def test_post(service: PostingService, session: MagicMock, calls: Calls) -> None:
     assert await service.post("abc123") is None
     calls.get_post.assert_awaited_once_with(session, "abc123")
+
+
+async def test_rendered_text_prefers_stored(service: PostingService, calls: Calls) -> None:
+    post = Post(slug="abc123", text="x", text_html="<p>stored</p>")
+
+    assert await service.rendered_text(post) == "<p>stored</p>"
+    calls.render_markdown.assert_not_called()
+
+
+async def test_rendered_text_renders_live_when_null(
+    service: PostingService, session: MagicMock, calls: Calls
+) -> None:
+    post = Post(slug="abc123", text="x")
+
+    assert await service.rendered_text(post) == "<p>html</p>"
+    calls.list_group_paths.assert_awaited_once_with(session)
+    calls.render_markdown.assert_called_once_with("x", "post-abc123", {"anime"})
+    # rendered for this view only
+    assert post.text_html is None
+
+
+async def test_rendered_text_none_without_text(service: PostingService, calls: Calls) -> None:
+    assert await service.rendered_text(Post(slug="abc123")) is None
+    calls.render_markdown.assert_not_called()
 
 
 async def test_groups(service: PostingService, session: MagicMock, calls: Calls) -> None:

@@ -3,14 +3,9 @@ from sqlalchemy import String, Table
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
+from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
 from endless_moe.models import Base, User
-from endless_moe.models.user import (
-    USERNAME_MAX_LENGTH,
-    USERNAME_MIN_LENGTH,
-    USERNAME_PATTERN,
-    USERNAME_UNIQUE_INDEX,
-    validate_username,
-)
+from endless_moe.models.user import USERNAME_UNIQUE_INDEX, validate_username
 
 
 def _users() -> Table:

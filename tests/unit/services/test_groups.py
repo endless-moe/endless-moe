@@ -6,7 +6,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.models import Group
-from endless_moe.services.groups import GroupNotFound, get_group, list_groups
+from endless_moe.services.groups import GroupNotFound, get_group, list_group_paths, list_groups
 
 
 def _sql(statement: Any) -> str:
@@ -21,6 +21,14 @@ async def test_list_groups_ordered_by_path(session: MagicMock) -> None:
     assert await list_groups(cast(AsyncSession, session)) == groups
     assert session.scalars.await_args is not None
     assert "ORDER BY groups.path" in _sql(session.scalars.await_args.args[0])
+
+
+async def test_list_group_paths(session: MagicMock) -> None:
+    session.scalars.return_value = ["anime", "games"]
+
+    assert await list_group_paths(cast(AsyncSession, session)) == {"anime", "games"}
+    assert session.scalars.await_args is not None
+    assert _sql(session.scalars.await_args.args[0]) == "SELECT groups.path \nFROM groups"
 
 
 async def test_get_group_lowercases_path(session: MagicMock) -> None:
