@@ -11,13 +11,12 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from endless_moe.lib.url_slug import title_url_slug
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
 from endless_moe.models.group import Group
+from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
 
 TITLE_MAX_LENGTH = 500
 LINK_MAX_LENGTH = 2000
 TEXT_MAX_LENGTH = 50_000
-TAG_MAX_LENGTH = 200
-TAGS_MAX_COUNT = 10
 
 # the control characters (Unicode category Cc) text may contain; Postgres can't store NUL
 _TEXT_CONTROLS = frozenset("\n\t")
@@ -32,11 +31,6 @@ _LINK_ADAPTER: TypeAdapter[AnyUrl] = TypeAdapter(
 
 def _has_control(value: str, allowed: frozenset[str] = frozenset()) -> bool:
     return any(unicodedata.category(c) == "Cc" and c not in allowed for c in value)
-
-
-def _tag_character(c: str) -> bool:
-    # letters, marks, numbers, punctuation, symbols; the only whitespace is a plain space
-    return c == " " or unicodedata.category(c)[0] in "LMNPS"
 
 
 def validate_title(value: str) -> None:
@@ -73,23 +67,6 @@ def validate_text(value: str) -> None:
         raise ValueError(f"Text may not exceed {TEXT_MAX_LENGTH} characters.")
     if _has_control(value, _TEXT_CONTROLS):
         raise ValueError("Text can't contain control characters other than tabs and line breaks.")
-
-
-def validate_tags(tags: list[str]) -> None:
-    """
-    Raise `ValueError` if `tags` breaks a tag rule; the message names the first offending tag.
-
-    Checks only; `services.posts.normalize_tags` lowercases, trims and dedupes before this.
-    """
-    if len(tags) > TAGS_MAX_COUNT:
-        raise ValueError(f"Posts may have at most {TAGS_MAX_COUNT} tags.")
-    for tag in tags:
-        if len(tag) > TAG_MAX_LENGTH:
-            raise ValueError(f'Tag "{tag}" is over {TAG_MAX_LENGTH} characters.')
-        if any(not part or part != part.strip(" ") for part in tag.split(".")):
-            raise ValueError(f'Tag "{tag}" has an empty part; use "." only between words.')
-        if not all(_tag_character(c) for c in tag):
-            raise ValueError(f'Tag "{tag}" contains control, format, or whitespace characters.')
 
 
 class Post(IdMixin, SlugMixin, TimestampMixin, Base):

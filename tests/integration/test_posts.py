@@ -1,14 +1,11 @@
-import os
 import re
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 import httpx2
 import pytest
 
-# black box: talks to a running stack over HTTP, never imports the app
-BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
-# random per run: the accounts outlive the run, and may be on a deployed stack
+# random per run: the account outlives the run, and may be on a deployed stack
 PASSWORD = secrets.token_urlsafe(18)
 SEED_GROUP_PATHS = (
     "anime",
@@ -23,28 +20,6 @@ SEED_GROUP_PATHS = (
     "technology",
 )
 FIRST_ITEM = re.compile(r'<article class="post-listing-item">.*?</article>', re.DOTALL)
-
-
-@pytest.fixture
-def client() -> Iterator[httpx2.Client]:
-    with httpx2.Client(base_url=BASE_URL) as client:
-        yield client
-
-
-@pytest.fixture
-def member(client: httpx2.Client, new_invite_code: Callable[[], str]) -> httpx2.Client:
-    """Return `client`, logged in as a new user."""
-    username = f"it-{secrets.token_hex(4)}"
-    data = {
-        "invite_code": new_invite_code(),
-        "username": username,
-        "password": PASSWORD,
-        "password_confirm": PASSWORD,
-    }
-    assert client.post("/register", data=data).status_code == 303
-    login = client.post("/login", data={"username": username, "password": PASSWORD})
-    assert login.status_code == 303
-    return client
 
 
 def _title() -> str:

@@ -16,10 +16,10 @@ from endless_moe.models.group import Group
 from endless_moe.models.post import (
     Post,
     validate_link,
-    validate_tags,
     validate_text,
     validate_title,
 )
+from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.services.groups import GroupNotFound, get_group, list_group_paths, list_groups
 from endless_moe.services.posts import (
@@ -28,7 +28,6 @@ from endless_moe.services.posts import (
     get_post,
     list_posts,
     normalize_link,
-    normalize_tags,
     normalize_text,
 )
 from endless_moe.services.rate_limits import (
@@ -38,6 +37,7 @@ from endless_moe.services.rate_limits import (
     rate_limit_key,
     retry_after,
 )
+from endless_moe.services.tags import normalize_tags
 from endless_moe.services.users import UserNotFound, get_user_by_username
 
 POSTS_PER_PAGE = 25
@@ -170,16 +170,6 @@ class PostingService:
     async def post(self, slug: str) -> Post | None:
         """Return the post with `slug`, case-insensitively, with its group and author loaded."""
         return await get_post(self.session, slug)
-
-    async def rendered_text(self, post: Post) -> str | None:
-        """Return `post`'s stored HTML, else its text rendered now, unsaved; `None` if no text."""
-        if post.text_html is not None:
-            return post.text_html
-        if post.text is None:
-            return None
-        return render_markdown(
-            post.text, post.markdown_id_prefix, await list_group_paths(self.session)
-        )
 
     async def groups(self) -> list[Group]:
         """Return every group, ordered by path."""

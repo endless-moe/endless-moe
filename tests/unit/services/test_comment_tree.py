@@ -1,0 +1,210 @@
+from endless_moe.models import Comment
+from endless_moe.services.comment_tree import (
+    MAX_NESTING_DEPTH,
+    CommentNode,
+    TreeToken,
+    build_tree,
+    flatten_tree,
+)
+
+
+def _chain(length: int) -> list[CommentNode]:
+    # comment n replies to comment n - 1
+    comments = [Comment(id=n, parent_id=n - 1 if n else None, slug=f"c{n}") for n in range(length)]
+    return build_tree(comments, {n: "" for n in range(length)})
+
+
+def _starts(tokens: list[TreeToken]) -> list[TreeToken]:
+    return [t for t in tokens if t.kind == "comment_start"]
+
+
+def _slug(token: TreeToken) -> str:
+    assert token.node is not None
+    return token.node.comment.slug
+
+
+def test_build_tree_nests_and_orders() -> None:
+    a = Comment(id=1, parent_id=None, slug="a")
+    a1 = Comment(id=2, parent_id=1, slug="a1")
+    b = Comment(id=3, parent_id=None, slug="b")
+    a2 = Comment(id=4, parent_id=1, slug="a2")
+
+    roots = build_tree([a, a1, b, a2], {1: "", 2: "", 3: "", 4: ""})
+
+    assert [n.comment for n in roots] == [a, b]
+    assert [n.comment for n in roots[0].replies] == [a1, a2]
+    assert roots[1].replies == []
+    assert [n.depth for n in roots] == [0, 0]
+    assert [n.depth for n in roots[0].replies] == [1, 1]
+    assert roots[0].parent is None
+    assert all(n.parent is roots[0] for n in roots[0].replies)
+
+
+def test_build_tree_child_before_parent() -> None:
+    parent = Comment(id=1, parent_id=None, slug="parent")
+    child = Comment(id=2, parent_id=1, slug="child")
+
+    roots = build_tree([child, parent], {1: "", 2: ""})
+
+    assert [n.comment for n in roots] == [parent]
+    assert [n.comment for n in roots[0].replies] == [child]
+    assert roots[0].replies[0].depth == 1
+
+
+def test_build_tree_grandchild_first() -> None:
+    parent = Comment(id=1, parent_id=None, slug="parent")
+    child = Comment(id=2, parent_id=1, slug="child")
+    grandchild = Comment(id=3, parent_id=2, slug="grandchild")
+
+    roots = build_tree([grandchild, child, parent], {1: "", 2: "", 3: ""})
+
+    assert [n.comment for n in roots] == [parent]
+    assert [n.comment for n in roots[0].replies[0].replies] == [grandchild]
+    assert roots[0].replies[0].replies[0].depth == 2
+
+
+def test_build_tree_empty() -> None:
+    assert build_tree([], {}) == []
+
+
+def test_flatten_empty() -> None:
+    assert flatten_tree([]) == []
+
+
+def test_build_tree_text_html() -> None:
+    comments = [
+        Comment(id=1, parent_id=None, slug="a"),
+        Comment(id=2, parent_id=1, slug="b"),
+    ]
+
+    roots = build_tree(comments, {1: "<p>one</p>", 2: "<p>two</p>"})
+
+    assert roots[0].text_html == "<p>one</p>"
+    assert roots[0].replies[0].text_html == "<p>two</p>"
+
+
+def test_flatten_simple_tree() -> None:
+    comments = [
+        Comment(id=1, parent_id=None, slug="a"),
+        Comment(id=2, parent_id=1, slug="a1"),
+        Comment(id=3, parent_id=None, slug="b"),
+    ]
+
+    tokens = flatten_tree(build_tree(comments, {1: "", 2: "", 3: ""}))
+
+    assert [t.kind for t in tokens] == [
+        "comment_start",
+        "replies_start",
+        "comment_start",
+        "comment_end",
+        "replies_end",
+        "comment_end",
+        "comment_start",
+        "comment_end",
+    ]
+    assert [(_slug(t), t.depth) for t in _starts(tokens)] == [("a", 0), ("a1", 1), ("b", 0)]
+
+
+def test_flatten_reply_counts() -> None:
+    comments = [
+        Comment(id=1, parent_id=None, slug="a"),
+        Comment(id=2, parent_id=1, slug="a1"),
+        Comment(id=3, parent_id=1, slug="a2"),
+        Comment(id=4, parent_id=None, slug="b"),
+    ]
+
+    tokens = flatten_tree(build_tree(comments, {1: "", 2: "", 3: "", 4: ""}))
+
+    assert [(_slug(t), t.replies) for t in _starts(tokens)] == [
+        ("a", 2),
+        ("a1", 0),
+        ("a2", 0),
+        ("b", 0),
+    ]
+
+
+def test_flatten_cap_boundary() -> None:
+    roots = _chain(MAX_NESTING_DEPTH + 3)
+
+    tokens = flatten_tree(roots)
+
+    starts = _starts(tokens)
+    assert len(starts) == MAX_NESTING_DEPTH + 3
+    for depth, token in enumerate(starts[: MAX_NESTING_DEPTH + 1]):
+        assert token.depth == depth
+        assert token.reply_to is None
+    assert starts[MAX_NESTING_DEPTH - 1].replies == 1
+    assert starts[MAX_NESTING_DEPTH].replies == 0
+    for token in starts[MAX_NESTING_DEPTH + 1 :]:
+        assert token.node is not None
+        assert token.depth == MAX_NESTING_DEPTH
+        assert token.replies == 0
+        assert token.reply_to is token.node.parent
+        assert token.reply_to is not None
+    assert [t.kind for t in tokens].count("replies_start") == MAX_NESTING_DEPTH
+
+
+def test_flatten_cap_small() -> None:
+    # r > a > b, which has replies c (with reply d) and e, all past max_depth=2
+    comments = [
+        Comment(id=1, parent_id=None, slug="r"),
+        Comment(id=2, parent_id=1, slug="a"),
+        Comment(id=3, parent_id=2, slug="b"),
+        Comment(id=4, parent_id=3, slug="c"),
+        Comment(id=5, parent_id=4, slug="d"),
+        Comment(id=6, parent_id=3, slug="e"),
+    ]
+
+    tokens = flatten_tree(build_tree(comments, {n: "" for n in range(1, 7)}), max_depth=2)
+
+    assert [
+        (_slug(t), t.depth, t.replies, t.reply_to and t.reply_to.comment.slug)
+        for t in _starts(tokens)
+    ] == [
+        ("r", 0, 1, None),
+        ("a", 1, 1, None),
+        ("b", 2, 0, None),
+        ("c", 2, 0, "b"),
+        ("d", 2, 0, "c"),
+        ("e", 2, 0, "b"),
+    ]
+    # c, d and e close before a's replies do: they render as siblings of b
+    assert [_slug(t) if t.kind == "comment_start" else t.kind for t in tokens] == [
+        "r",
+        "replies_start",
+        "a",
+        "replies_start",
+        "b",
+        "comment_end",
+        "c",
+        "comment_end",
+        "d",
+        "comment_end",
+        "e",
+        "comment_end",
+        "replies_end",
+        "comment_end",
+        "replies_end",
+        "comment_end",
+    ]
+
+
+def test_deep_chain_2000() -> None:
+    roots = _chain(2000)
+
+    tokens = flatten_tree(roots)
+
+    open_replies = deepest = 0
+    for token in tokens:
+        if token.kind == "replies_start":
+            open_replies += 1
+            deepest = max(deepest, open_replies)
+        elif token.kind == "replies_end":
+            open_replies -= 1
+    assert open_replies == 0
+    assert deepest == MAX_NESTING_DEPTH
+    assert len(_starts(tokens)) == 2000
+    node = roots[0]
+    while node.replies:
+        node = node.replies[0]
+    assert node.depth == 1999

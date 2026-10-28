@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_post_macros.html" import post_meta with context %}
+{% from "_comment_macros.html" import comment_start, comment_end, comment_form with context %}
 
 {% block title %}{{ post.title }}{% endblock %}
 
@@ -13,4 +14,24 @@
   {{ post_meta(post) }}
   {% if text_html %}<div class="post-text">{{ text_html | safe }}</div>{% endif %}
 </article>
+
+<section class="comments">
+  <h2>{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
+  {% if thread.tokens %}
+  {# flat tokens, not recursion: a reply chain can be deeper than Jinja's recursion allows #}
+  <ol class="comment-tree">
+  {% for token in thread.tokens %}
+    {% if token.kind == "comment_start" %}{{ comment_start(token) }}
+    {% elif token.kind == "replies_start" %}<ol class="comment-tree-replies">
+    {% elif token.kind == "replies_end" %}</ol>
+    {% else %}{{ comment_end() }}
+    {% endif %}
+  {% endfor %}
+  </ol>
+  {% endif %}
+  {% if request.state.user %}
+  {% set refused = submitted_comment if submitted_comment and not submitted_comment["parent"] else none %}
+  {{ comment_form(comments_url, none, refused["values"] if refused else {}, refused["errors"] if refused else {}) }}
+  {% endif %}
+</section>
 {% endblock %}

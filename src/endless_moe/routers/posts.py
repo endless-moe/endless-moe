@@ -1,16 +1,17 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentUser, Posting, load_user
+from endless_moe.deps import Commenting, CurrentUser, Posting, load_user
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
-    TAG_MAX_LENGTH,
-    TAGS_MAX_COUNT,
     TEXT_MAX_LENGTH,
     TITLE_MAX_LENGTH,
+    Post,
 )
+from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.routers import FormStr, Router, rate_limited, too_many_attempts
+from endless_moe.services.commenting import CommentingService, CommentInvalid
 from endless_moe.services.posting import PostingService, SubmissionInvalid
 from endless_moe.services.posts import PostPage
 from endless_moe.services.rate_limits import RateLimited
@@ -89,7 +90,11 @@ async def group_page(
 
 
 async def _post_page(
-    request: Request, posting: PostingService, slug: str, requested_path: str
+    request: Request,
+    posting: PostingService,
+    commenting: CommentingService,
+    slug: str,
+    requested_path: str,
 ) -> Response:
     post = await posting.post(slug)
     if post is None:
@@ -97,24 +102,91 @@ async def _post_page(
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
+    return await _render_post(request, commenting, post)
+
+
+async def _render_post(
+    request: Request,
+    commenting: CommentingService,
+    post: Post,
+    *,
+    submitted_comment: dict[str, object] | None = None,
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    thread = await commenting.thread(post)
     context = {
         "post": post,
-        "text_html": await posting.rendered_text(post),
+        "text_html": thread.text_html,
+        "thread": thread,
         "submit_url": _submit_url(post.group),
+        # by slug only: url_path can end in a title slug
+        "comments_url": f"/~{post.group.path}/{post.slug}/comments",
+        # the refused comment form's parent, values and errors; None on a normal view
+        "submitted_comment": submitted_comment,
+        "text_max_length": TEXT_MAX_LENGTH,
+        "tag_max_length": TAG_MAX_LENGTH,
+        "tags_max_count": TAGS_MAX_COUNT,
     }
-    return templates.TemplateResponse(request, "post.html", context)
+    return templates.TemplateResponse(request, "post.html", context, status_code=status_code)
 
 
 @router.get("/~{group_path}/{slug}")
-async def post_page(request: Request, posting: Posting, group_path: str, slug: str) -> Response:
-    return await _post_page(request, posting, slug, f"/~{group_path}/{slug}")
+async def post_page(
+    request: Request, posting: Posting, commenting: Commenting, group_path: str, slug: str
+) -> Response:
+    return await _post_page(request, posting, commenting, slug, f"/~{group_path}/{slug}")
 
 
 @router.get("/~{group_path}/{slug}/{title_slug}")
 async def post_page_titled(
-    request: Request, posting: Posting, group_path: str, slug: str, title_slug: str
+    request: Request,
+    posting: Posting,
+    commenting: Commenting,
+    group_path: str,
+    slug: str,
+    title_slug: str,
 ) -> Response:
-    return await _post_page(request, posting, slug, f"/~{group_path}/{slug}/{title_slug}")
+    return await _post_page(
+        request, posting, commenting, slug, f"/~{group_path}/{slug}/{title_slug}"
+    )
+
+
+@router.post("/~{group_path}/{post_slug}/comments")
+async def comment(
+    request: Request,
+    user: CurrentUser,
+    posting: Posting,
+    commenting: Commenting,
+    post_slug: str,
+    text: FormStr = "",
+    tags: FormStr = "",
+    parent: FormStr = "",
+) -> Response:
+    if user is None:
+        return _to_login()
+    # found by slug only; the group in the URL is ignored
+    post = await posting.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    try:
+        comment = await commenting.submit(
+            user=user, post=post, parent_slug=parent or None, text=text, tags=tags
+        )
+    except CommentInvalid as error:
+        return await _render_post(
+            request,
+            commenting,
+            post,
+            submitted_comment={
+                "parent": error.parent_slug,
+                "values": error.values,
+                "errors": error.errors,
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    return RedirectResponse(
+        f"{post.url_path}#comment-{comment.slug}", status_code=status.HTTP_303_SEE_OTHER
+    )
 
 
 @router.get("/submit")

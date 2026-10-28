@@ -1,7 +1,6 @@
 """Post input normalization, creation, and listing and post page queries."""
 
 import re
-import unicodedata
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select, tuple_
@@ -58,22 +57,6 @@ def normalize_text(raw: str) -> str | None:
     return text or None
 
 
-def normalize_tags(raw: str) -> list[str]:
-    """
-    Return the tags in `raw`, one per line, in first-seen order without duplicates.
-
-    Each is NFKC-normalized and lowercased, with `_` read as a space, whitespace runs in each
-    `.`-separated part collapsed to one space, and the parts trimmed. Blank lines are dropped.
-    """
-    tags: list[str] = []
-    for line in raw.splitlines():
-        folded = unicodedata.normalize("NFKC", line).lower().replace("_", " ")
-        tag = ".".join(" ".join(part.split()) for part in folded.split("."))
-        if tag and tag not in tags:
-            tags.append(tag)
-    return tags
-
-
 async def create_post(
     session: AsyncSession,
     *,
@@ -84,7 +67,7 @@ async def create_post(
     text: str | None,
     tags: list[str],
 ) -> Post:
-    """Insert a post; `group` and `user` are set on it as loaded, so no query loads them."""
+    """Insert a post; `group` and `user` are set on it as already loaded."""
     post = await insert_with_slug(
         session,
         Post,
@@ -103,8 +86,8 @@ async def create_post(
 async def get_post(session: AsyncSession, slug: str) -> Post | None:
     """Return the post with `slug`, case-insensitively, with its group and author loaded."""
     slug = slug.lower()
-    # skips the query for input no slug matches, including NUL, which Postgres rejects in
-    # text parameters
+    # skips the query when the input can't be a slug, including input with NUL, which
+    # Postgres rejects in text parameters
     if not is_slug(slug):
         return None
     return await session.scalar(select(Post).where(Post.slug == slug).options(*_RELATIONS))

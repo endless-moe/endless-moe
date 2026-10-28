@@ -285,30 +285,6 @@ async def test_post(service: PostingService, session: MagicMock, calls: Calls) -
     calls.get_post.assert_awaited_once_with(session, "abc123")
 
 
-async def test_rendered_text_prefers_stored(service: PostingService, calls: Calls) -> None:
-    post = Post(slug="abc123", text="x", text_html="<p>stored</p>")
-
-    assert await service.rendered_text(post) == "<p>stored</p>"
-    calls.render_markdown.assert_not_called()
-
-
-async def test_rendered_text_renders_live_when_null(
-    service: PostingService, session: MagicMock, calls: Calls
-) -> None:
-    post = Post(slug="abc123", text="x")
-
-    assert await service.rendered_text(post) == "<p>html</p>"
-    calls.list_group_paths.assert_awaited_once_with(session)
-    calls.render_markdown.assert_called_once_with("x", "post-abc123", {"anime"})
-    # rendered for this view only
-    assert post.text_html is None
-
-
-async def test_rendered_text_none_without_text(service: PostingService, calls: Calls) -> None:
-    assert await service.rendered_text(Post(slug="abc123")) is None
-    calls.render_markdown.assert_not_called()
-
-
 async def test_groups(service: PostingService, session: MagicMock, calls: Calls) -> None:
     assert await service.groups() == calls.list_groups.return_value
     calls.list_groups.assert_awaited_once_with(session)

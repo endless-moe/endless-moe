@@ -1,0 +1,334 @@
+from collections import Counter
+from collections.abc import Callable
+from datetime import UTC, datetime
+from html.parser import HTMLParser
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from endless_moe.models import Comment, Post, User
+from endless_moe.services.comment_tree import build_tree, flatten_tree
+from endless_moe.services.commenting import CommentInvalid, Thread
+from endless_moe.services.comments import CommentNotFound
+
+AUTHOR = User(id=8, username="Commenter")
+COMMENTS_URL = "/~anime/abc123/comments"
+
+
+def _comment(
+    id: int, slug: str, parent_id: int | None = None, *, text_html: str = "<p>x</p>"
+) -> Comment:
+    return Comment(
+        id=id,
+        slug=slug,
+        parent_id=parent_id,
+        text="x",
+        text_html=text_html,
+        tags=[],
+        created_at=datetime(2026, 10, 18, 13, 0, tzinfo=UTC),
+        user=AUTHOR,
+    )
+
+
+def _thread(comments: list[Comment]) -> Thread:
+    roots = build_tree(comments, {c.id: c.text_html or "" for c in comments})
+    return Thread(None, flatten_tree(roots), len(comments))
+
+
+def _chain(length: int) -> list[Comment]:
+    # comment n replies to comment n - 1
+    return [_comment(n, f"c{n}", n - 1 if n else None) for n in range(length)]
+
+
+class _Page(HTMLParser):
+    """Records every id, and each comment's attributes and enclosing articles and lists."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ids: list[str] = []
+        self.comments: dict[str, dict[str, str | None]] = {}
+        # per comment id: the ids or classes of the articles and lists around it, outermost first
+        self.enclosing: dict[str, list[str]] = {}
+        self._open: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        id = attributes.get("id")
+        if id is not None:
+            self.ids.append(id)
+        if tag == "article" and attributes.get("class") == "comment":
+            assert id is not None
+            self.comments[id] = attributes
+            self.enclosing[id] = list(self._open)
+        # only tracks elements that always have an end tag
+        if tag in ("article", "ol"):
+            self._open.append(id or attributes.get("class") or tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("article", "ol"):
+            self._open.pop()
+
+
+def _parse(html: str) -> _Page:
+    page = _Page()
+    page.feed(html)
+    return page
+
+
+def _section(html: str) -> str:
+    start = html.index('<section class="comments"')
+    return html[start : html.index("</section>", start)]
+
+
+@pytest.fixture
+def post(posting: MagicMock, make_post: Callable[..., Post]) -> Post:
+    post = make_post()
+    posting.post.return_value = post
+    return post
+
+
+def test_tree_nests(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    commenting.thread.return_value = _thread(
+        [_comment(1, "a"), _comment(2, "a1", 1), _comment(3, "b")]
+    )
+
+    page = _parse(client.get(post.url_path).text)
+
+    assert page.enclosing["comment-a"][-1] == "comment-tree"
+    assert page.enclosing["comment-a1"][-2:] == ["comment-a", "comment-tree-replies"]
+    assert page.enclosing["comment-b"][-1] == "comment-tree"
+    a, a1 = page.comments["comment-a"], page.comments["comment-a1"]
+    assert (a["data-comment-depth"], a["data-comment-replies"]) == ("0", "1")
+    assert (a1["data-comment-depth"], a1["data-comment-replies"]) == ("1", "0")
+
+
+def test_comment_text_is_html(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    commenting.thread.return_value = _thread(
+        [_comment(1, "a", text_html="<p><strong>x</strong></p>")]
+    )
+
+    text = client.get(post.url_path).text
+
+    assert '<div class="comment-text"><p><strong>x</strong></p></div>' in text
+
+
+def test_comment_header(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    comment = _comment(1, "a")
+    comment.tags = ["spoilers.frieren", "joke"]
+    commenting.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    # user pages 404 when logged out
+    assert '<span class="comment-author">Commenter</span>' in section
+    assert 'datetime="2026-10-18T13:00:00+00:00"' in section
+    assert "<li>spoilers.frieren</li><li>joke</li>" in section
+
+
+def test_comment_author_linked_logged_in(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<a class="comment-author" href="/user/Commenter">Commenter</a>' in section
+
+
+@pytest.mark.parametrize(
+    ("count", "heading"), [(0, "0 comments"), (1, "1 comment"), (2, "2 comments")]
+)
+def test_count_heading(
+    client: TestClient, commenting: MagicMock, post: Post, count: int, heading: str
+) -> None:
+    commenting.thread.return_value = Thread(None, [], count)
+
+    assert f"<h2>{heading}</h2>" in client.get(post.url_path).text
+
+
+def test_logged_out_has_no_forms(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "<form" not in section
+    assert "comment-reply" not in section
+    assert "log in" not in section.lower()
+
+
+def test_logged_in_forms(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert section.count('<form method="post" action="/~anime/abc123/comments#') == 3
+    assert 'action="/~anime/abc123/comments#text-post"' in section
+    assert 'action="/~anime/abc123/comments#comment-a1"' in section
+    assert section.count('<details class="comment-reply">') == 2
+    assert section.count('name="parent"') == 2
+    assert '<input type="hidden" name="parent" value="a">' in section
+    assert '<input type="hidden" name="parent" value="a1">' in section
+    # the top-level form comes after the tree
+    assert section.rindex("<form") > section.rindex("</ol>")
+
+
+def test_form_ids_unique(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "a"), _comment(2, "b")])
+
+    page = _parse(client.get(post.url_path).text)
+
+    assert [id for id, n in Counter(page.ids).items() if n > 1] == []
+    assert {"text-post", "text-a", "text-b", "tags-hint-a"} <= set(page.ids)
+
+
+def test_form_labels_and_hints_match_fields(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert 'for="text-a"' in section
+    assert 'for="tags-a"' in section
+    assert 'aria-describedby="tags-hint-a"' in section
+
+
+def test_reply_to_link_past_cap(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    commenting.thread.return_value = _thread(_chain(102))
+
+    text = client.get(post.url_path).text
+
+    assert _parse(text).comments["comment-c101"]["data-comment-depth"] == "100"
+    article = text[text.index('id="comment-c101"') :]
+    assert article.index(
+        '<a class="comment-reply-to" href="#comment-c100">Reply to Commenter</a>'
+    ) < article.index("</article>")
+    assert 'class="comment-reply-to"' not in text[: text.index('id="comment-c101"')]
+
+
+def test_deep_chain_renders(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    commenting.thread.return_value = _thread(_chain(2000))
+
+    response = client.get(post.url_path)
+
+    assert response.status_code == 200
+    assert len(_parse(response.text).comments) == 2000
+
+
+def test_comment_logged_out_redirects(
+    client: TestClient, commenting: MagicMock, post: Post
+) -> None:
+    response = client.post(COMMENTS_URL, data={"text": "Hi"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    commenting.submit.assert_not_awaited()
+
+
+def test_comment_unknown_post(
+    client: TestClient, posting: MagicMock, commenting: MagicMock, logged_in: User
+) -> None:
+    response = client.post(COMMENTS_URL, data={"text": "Hi"})
+
+    assert response.status_code == 404
+    posting.post.assert_awaited_once_with("abc123")
+    commenting.submit.assert_not_awaited()
+
+
+def test_comment_top_level(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.return_value = _comment(1, "k3x9qa")
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(
+        "/~manga/abc123/comments", data={"text": "Hi", "tags": "a", "parent": ""}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
+    commenting.submit.assert_awaited_once_with(
+        user=logged_in, post=post, parent_slug=None, text="Hi", tags="a"
+    )
+
+
+def test_comment_missing_fields(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.return_value = _comment(1, "k3x9qa")
+
+    client.post(COMMENTS_URL)
+
+    commenting.submit.assert_awaited_once_with(
+        user=logged_in, post=post, parent_slug=None, text="", tags=""
+    )
+
+
+def test_comment_reply_passes_parent(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.return_value = _comment(2, "m4y8rb", 1)
+
+    client.post(COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"})
+
+    assert commenting.submit.await_args is not None
+    assert commenting.submit.await_args.kwargs["parent_slug"] == "k3x9qa"
+
+
+def test_comment_unknown_parent(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.side_effect = CommentNotFound("gone12")
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi", "parent": "gone12"})
+
+    assert response.status_code == 404
+
+
+def test_comment_invalid_top_level(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "k3x9qa")])
+    commenting.submit.side_effect = CommentInvalid(
+        None, {"text": "x <b>", "tags": "a\nb"}, {"tags": "Tag error."}
+    )
+
+    response = client.post(COMMENTS_URL, data={"text": "x <b>", "tags": "A\nB"})
+
+    assert response.status_code == 422
+    commenting.thread.assert_awaited_once_with(post)
+    section = _section(response.text)
+    assert ">x &lt;b&gt;</textarea>" in section
+    assert ">a\nb</textarea>" in section
+    assert '<p class="form-error" id="tags-error-post">Tag error.</p>' in section
+    assert 'aria-describedby="tags-hint-post tags-error-post"' in section
+    assert '<details class="comment-reply" open>' not in section
+    assert 'role="alert"' not in section
+    # the reply form stays empty
+    assert "tags-error-k3x9qa" not in section
+
+
+def test_comment_invalid_reply(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "k3x9qa"), _comment(2, "m4y8rb")])
+    commenting.submit.side_effect = CommentInvalid(
+        "k3x9qa", {"text": "", "tags": ""}, {"text": "Comments can't be blank."}
+    )
+
+    response = client.post(COMMENTS_URL, data={"text": "", "parent": "K3X9QA"})
+
+    assert response.status_code == 422
+    section = _section(response.text)
+    assert section.count('<details class="comment-reply" open>') == 1
+    reply = section[section.index('id="comment-k3x9qa"') : section.index('id="comment-m4y8rb"')]
+    assert '<details class="comment-reply" open>' in reply
+    assert '<p class="form-error" id="text-error-k3x9qa">' in reply
+    assert 'role="alert"' not in section
+    # the top-level form stays empty
+    assert "text-error-post" not in section

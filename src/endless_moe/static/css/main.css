@@ -312,12 +312,14 @@ main {
 
 .post-domain,
 .post-meta,
-.post-permalink {
+.post-permalink,
+.comment-header {
   color: var(--foreground-secondary);
   font-size: 0.8rem;
 }
 
-.post-meta {
+.post-meta,
+.comment-header {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
@@ -339,7 +341,8 @@ main {
 }
 
 .post-link,
-.post-text {
+.post-text,
+.comment-text {
   overflow-wrap: anywhere;
 }
 
@@ -351,123 +354,139 @@ main {
   margin-top: 0.8rem;
 }
 
-/* rendered Markdown */
+/* rendered Markdown, in posts and comments */
 
-.post-text > :first-child {
+:is(.post-text, .comment-text) > :first-child {
   margin-top: 0;
 }
 
-.post-text > :last-child {
+:is(.post-text, .comment-text) > :last-child {
   margin-bottom: 0;
 }
 
-.post-text p,
-.post-text ul,
-.post-text ol,
-.post-text pre,
-.post-text blockquote,
-.post-text table {
+:is(.post-text, .comment-text) p,
+:is(.post-text, .comment-text) ul,
+:is(.post-text, .comment-text) ol,
+:is(.post-text, .comment-text) pre,
+:is(.post-text, .comment-text) blockquote,
+:is(.post-text, .comment-text) table {
   margin: 0 0 0.6rem;
 }
 
-.post-text h2,
-.post-text h3,
-.post-text h4,
-.post-text h5,
-.post-text h6 {
+:is(.post-text, .comment-text) h2,
+:is(.post-text, .comment-text) h3,
+:is(.post-text, .comment-text) h4,
+:is(.post-text, .comment-text) h5,
+:is(.post-text, .comment-text) h6 {
   margin: 0.8rem 0 0.4rem;
   line-height: 1.2;
 }
 
-.post-text h2 {
+:is(.post-text, .comment-text) h2 {
   margin: 1.2rem 0 0.6rem;
   font-size: 1.25rem;
 }
 
-.post-text h3 {
+:is(.post-text, .comment-text) h3 {
   font-size: 1.1rem;
 }
 
-.post-text h4 {
+:is(.post-text, .comment-text) h4 {
   font-size: 1rem;
 }
 
-.post-text h5,
-.post-text h6 {
+:is(.post-text, .comment-text) h5,
+:is(.post-text, .comment-text) h6 {
   font-size: 0.875rem;
 }
 
-.post-text h6 {
+:is(.post-text, .comment-text) h6 {
   color: var(--foreground-secondary);
 }
 
-.post-text ul,
-.post-text ol {
+:is(.post-text, .comment-text) ul,
+:is(.post-text, .comment-text) ol {
   padding-left: 1.6rem;
 }
 
-.post-text li > p,
-.post-text li > ul,
-.post-text li > ol {
+/*
+ * bullets by nesting within the text; browser defaults count the lists around it, which in
+ * comments include the comment tree
+ */
+:is(.post-text, .comment-text) ul {
+  list-style-type: disc;
+}
+
+:is(.post-text, .comment-text) :is(ul, ol) ul {
+  list-style-type: circle;
+}
+
+:is(.post-text, .comment-text) :is(ul, ol) :is(ul, ol) ul {
+  list-style-type: square;
+}
+
+:is(.post-text, .comment-text) li > p,
+:is(.post-text, .comment-text) li > ul,
+:is(.post-text, .comment-text) li > ol {
   margin-bottom: 0.3rem;
 }
 
-.post-text li > :last-child {
+:is(.post-text, .comment-text) li > :last-child {
   margin-bottom: 0;
 }
 
 /* items of a loose list (blank lines between items) wrap their text in <p> */
-.post-text li:has(> p) + li {
+:is(.post-text, .comment-text) li:has(> p) + li {
   margin-top: 0.3rem;
 }
 
-.post-text blockquote {
+:is(.post-text, .comment-text) blockquote {
   padding-left: 0.6rem;
   border-left: 3px solid var(--border);
   color: var(--foreground-secondary);
 }
 
-.post-text code {
+:is(.post-text, .comment-text) code {
   padding: 0 0.2rem;
   background: var(--background-secondary);
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.8rem;
 }
 
-.post-text pre {
+:is(.post-text, .comment-text) pre {
   padding: 0.4rem 0.6rem;
   background: var(--background-secondary);
   overflow-x: auto;
-  /* code lines keep their breaks and spacing; .post-text breaks words anywhere */
+  /* code lines keep their breaks and spacing; :is(.post-text, .comment-text) breaks words anywhere */
   overflow-wrap: normal;
 }
 
-.post-text pre code {
+:is(.post-text, .comment-text) pre code {
   padding: 0;
 }
 
-.post-text hr {
+:is(.post-text, .comment-text) hr {
   border: 0;
   border-top: 1px solid var(--border);
 }
 
 /* wide tables scroll instead of widening the page */
-.post-text table {
+:is(.post-text, .comment-text) table {
   display: block;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
 }
 
-.post-text th,
-.post-text td {
+:is(.post-text, .comment-text) th,
+:is(.post-text, .comment-text) td {
   padding: 0.2rem 0.6rem;
   border: 1px solid var(--border);
   /* words in cells stay whole, so a table too wide for the page scrolls */
   overflow-wrap: normal;
 }
 
-.post-text th {
+:is(.post-text, .comment-text) th {
   background: var(--background-secondary);
 }
 
@@ -515,6 +534,115 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
  * A later "reveal on hover" setting adds a class to <body> and excludes
  * `body.<class> .spoiler:hover` from the hidden rules under `@media (hover: hover)`.
  */
+
+/* comments */
+
+.comments {
+  margin-top: 1.6rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--border);
+}
+
+.comment-tree,
+.comment-tree-replies {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment-tree {
+  margin-top: 0.8rem;
+}
+
+.comment-tree-replies {
+  margin-left: 0.4rem;
+  padding-left: 0.6rem;
+  border-left: 1px solid var(--border);
+}
+
+.comment-itself {
+  padding: 0.4rem 0;
+}
+
+.comment-text {
+  margin-top: 0.2rem;
+}
+
+/* shown only where the flattening rules below set content */
+.comment-text::before {
+  display: block;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+.comment-reply > summary {
+  width: fit-content;
+  margin-top: 0.2rem;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.comment-reply[open] > summary {
+  margin-bottom: 0.4rem;
+}
+
+/*
+ * Flattening, ported from Tildes' flatten-single-replies-above-depth mixin: from a depth on,
+ * a reply that is the only reply of an only reply doesn't indent, and its text starts with
+ * "(Reply to above comment)". Each selector starts with (depth - 2) .comment-tree-replies.
+ * Depth 10 on wide screens, 7 below 45rem, 4 below 30rem; the narrower rules match a
+ * superset of the wider ones. The thresholds assume the 50rem main column.
+ */
+
+.comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies
+  .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
+  > .comment[data-comment-replies="1"] > .comment-tree-replies {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
+}
+
+.comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies
+  .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
+  > .comment[data-comment-replies="1"] > .comment-tree-replies
+  > .comment-tree-item > .comment > .comment-itself > .comment-text::before {
+  content: "(Reply to above comment)";
+}
+
+@media (width < 45rem) {
+  .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies
+    .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
+    > .comment[data-comment-replies="1"] > .comment-tree-replies {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies
+    .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
+    > .comment[data-comment-replies="1"] > .comment-tree-replies
+    > .comment-tree-item > .comment > .comment-itself > .comment-text::before {
+    content: "(Reply to above comment)";
+  }
+}
+
+@media (width < 30rem) {
+  .comment-tree-replies .comment-tree-replies
+    .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
+    > .comment[data-comment-replies="1"] > .comment-tree-replies {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .comment-tree-replies .comment-tree-replies
+    .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
+    > .comment[data-comment-replies="1"] > .comment-tree-replies
+    > .comment-tree-item > .comment > .comment-itself > .comment-text::before {
+    content: "(Reply to above comment)";
+  }
+}
 
 .pagination {
   margin-top: 0.8rem;

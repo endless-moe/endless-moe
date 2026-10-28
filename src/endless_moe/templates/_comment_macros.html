@@ -1,0 +1,76 @@
+{#
+  The post page's comment tree loop calls these per token; htmx partials (later) reuse them.
+  Import with context: they read request, comments_url, submitted_comment and the field limits.
+#}
+
+{#
+  ids end in -post (the top-level form, replying to the post) or -<parent slug>: a page has
+  one form per comment, plus the top-level one. Comment slugs are 6+ characters, so "post"
+  can't be one.
+  The action's fragment scrolls a 422 re-render to the refused form; a success redirect's
+  Location carries its own fragment instead.
+#}
+{% macro comment_form(action, parent_slug, values, errors) %}
+{% set suffix = parent_slug or "post" %}
+<form method="post" action="{{ action }}#{{ 'comment-' ~ parent_slug if parent_slug else 'text-post' }}" class="comment-form" novalidate>
+  {% if parent_slug %}<input type="hidden" name="parent" value="{{ parent_slug }}">{% endif %}
+  <div class="form-group">
+    <label class="form-label" for="text-{{ suffix }}">Comment</label>
+    <textarea class="form-input" id="text-{{ suffix }}" name="text" rows="5" required
+      maxlength="{{ text_max_length }}"
+      {% if errors.text %}aria-invalid="true" aria-describedby="text-error-{{ suffix }}"{% endif %}>{{ values.text }}</textarea>
+    {% if errors.text %}<p class="form-error" id="text-error-{{ suffix }}">{{ errors.text }}</p>{% endif %}
+  </div>
+  <div class="form-group">
+    <label class="form-label" for="tags-{{ suffix }}">Tags <span class="form-optional">(optional)</span></label>
+    {# own aria attributes: the hint and the error both describe this field #}
+    <textarea class="form-input" id="tags-{{ suffix }}" name="tags" rows="2"
+      aria-describedby="tags-hint-{{ suffix }}{% if errors.tags %} tags-error-{{ suffix }}{% endif %}"
+      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
+    <p class="form-hint" id="tags-hint-{{ suffix }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.spice and wolf</i>.</p>
+    {% if errors.tags %}<p class="form-error" id="tags-error-{{ suffix }}">{{ errors.tags }}</p>{% endif %}
+  </div>
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">{% if parent_slug %}Reply{% else %}Comment{% endif %}</button>
+  </div>
+</form>
+{% endmacro %}
+
+{# opens the comment's list item and article; its replies list, if any, goes before comment_end #}
+{% macro comment_start(token) %}
+{% set comment = token.node.comment %}
+<li class="comment-tree-item">
+<article id="comment-{{ comment.slug }}" class="comment" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}">
+<div class="comment-itself">
+  <div class="comment-header">
+    {# user pages 404 when logged out, so only link for logged-in viewers #}
+    {% if request.state.user %}
+    <a class="comment-author" href="/user/{{ comment.user.username }}">{{ comment.user.username }}</a>
+    {% else %}
+    <span class="comment-author">{{ comment.user.username }}</span>
+    {% endif %}
+    <time datetime="{{ comment.created_at.isoformat() }}"
+      title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
+    {% if token.reply_to %}
+    <a class="comment-reply-to" href="#comment-{{ token.reply_to.comment.slug }}">Reply to {{ token.reply_to.comment.user.username }}</a>
+    {% endif %}
+  </div>
+  {% if comment.tags %}
+  <ul class="post-tags">{% for tag in comment.tags %}<li>{{ tag }}</li>{% endfor %}</ul>
+  {% endif %}
+  <div class="comment-text">{{ token.node.text_html | safe }}</div>
+  {% if request.state.user %}
+  {# subscripts: refused.values would be the dict method #}
+  {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}
+  <details class="comment-reply"{% if refused %} open{% endif %}>
+    <summary>Reply</summary>
+    {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {}) }}
+  </details>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro comment_end() %}
+</article>
+</li>
+{% endmacro %}

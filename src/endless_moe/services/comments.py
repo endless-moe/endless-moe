@@ -1,0 +1,67 @@
+"""Comment creation and post page queries."""
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
+from sqlalchemy.orm.attributes import set_committed_value
+
+from endless_moe.db import insert_with_slug
+from endless_moe.errors import NotFound
+from endless_moe.lib.slug import is_slug
+from endless_moe.models.comment import Comment
+from endless_moe.models.post import Post
+from endless_moe.models.user import User
+
+
+class CommentNotFound(NotFound):
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"no comment {slug}")
+        self.slug = slug
+
+
+async def create_comment(
+    session: AsyncSession,
+    *,
+    post: Post,
+    user: User,
+    parent: Comment | None,
+    text: str,
+    tags: list[str],
+) -> Comment:
+    """Insert a comment; `post` and `user` are set on it as already loaded."""
+    comment = await insert_with_slug(
+        session,
+        Comment,
+        post_id=post.id,
+        user_id=user.id,
+        parent_id=None if parent is None else parent.id,
+        text=text,
+        tags=tags,
+    )
+    set_committed_value(comment, "post", post)
+    set_committed_value(comment, "user", user)
+    return comment
+
+
+async def get_comment(session: AsyncSession, post: Post, slug: str) -> Comment | None:
+    """Return the comment on `post` with `slug`, case-insensitively; relations not loaded."""
+    slug = slug.lower()
+    # skips the query when the input can't be a slug, including input with NUL, which
+    # Postgres rejects in text parameters
+    if not is_slug(slug):
+        return None
+    return await session.scalar(
+        select(Comment).where(Comment.post_id == post.id, Comment.slug == slug)
+    )
+
+
+async def list_comments(session: AsyncSession, post: Post) -> list[Comment]:
+    """Return every comment on `post`, oldest first, with authors loaded."""
+    # inner join: user_id is NOT NULL
+    query = (
+        select(Comment)
+        .where(Comment.post_id == post.id)
+        .options(joinedload(Comment.user, innerjoin=True))
+        .order_by(Comment.created_at, Comment.id)
+    )
+    return list(await session.scalars(query))

@@ -6,15 +6,13 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from endless_moe.models import Base, Group, Post
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
-    TAG_MAX_LENGTH,
-    TAGS_MAX_COUNT,
     TEXT_MAX_LENGTH,
     TITLE_MAX_LENGTH,
     validate_link,
-    validate_tags,
     validate_text,
     validate_title,
 )
+from endless_moe.models.tags import TAGS_MAX_COUNT
 
 
 def _posts() -> Table:
@@ -26,7 +24,9 @@ def _ddl(element: object) -> str:
     return str(element.compile(dialect=dialect))  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("title", ["x", "Frieren season 2", "a" * TITLE_MAX_LENGTH, "呪術廻戦"])
+@pytest.mark.parametrize(
+    "title", ["x", "My Little Pony: Friendship is Magic", "a" * TITLE_MAX_LENGTH, "呪術廻戦"]
+)
 def test_validate_title_accepts(title: str) -> None:
     validate_title(title)
 
@@ -97,51 +97,6 @@ def test_validate_text_accepts(text: str) -> None:
 def test_validate_text_rejects(text: str) -> None:
     with pytest.raises(ValueError):
         validate_text(text)
-
-
-@pytest.mark.parametrize(
-    "tags",
-    [
-        [],
-        ["spoilers"],
-        [
-            "spoilers.banished from the hero's party, "
-            "i decided to live a quiet life in the countryside"
-        ],
-        ["lucky☆star", "re:zero", "fate/stay night", "呪術廻戦", "studio.kyoto animation"],
-        ["a" * TAG_MAX_LENGTH],
-        [f"tag {n}" for n in range(TAGS_MAX_COUNT)],
-    ],
-)
-def test_validate_tags_accepts(tags: list[str]) -> None:
-    validate_tags(tags)
-
-
-@pytest.mark.parametrize(
-    "tags",
-    [
-        [f"tag {n}" for n in range(TAGS_MAX_COUNT + 1)],
-        ["a" * (TAG_MAX_LENGTH + 1)],
-        ["a..b"],
-        [".a"],
-        ["a."],
-        ["."],
-        ["a . b"],
-        [" a"],
-        ["tab\there"],
-        ["nul\x00byte"],
-        ["zero\u200bwidth"],
-        ["no\u00a0break"],
-    ],
-)
-def test_validate_tags_rejects(tags: list[str]) -> None:
-    with pytest.raises(ValueError):
-        validate_tags(tags)
-
-
-def test_validate_tags_names_offending_tag() -> None:
-    with pytest.raises(ValueError, match=r'"a\.\.b"'):
-        validate_tags(["fine", "a..b"])
 
 
 def test_url_path_includes_title_slug() -> None:

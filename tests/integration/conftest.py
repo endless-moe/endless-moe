@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 import httpx2
 import pytest
 
+# black box: talks to a running stack over HTTP, never imports the app
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
 # runs the admin CLI inside the stack; override to point at another deployment
 ADMIN_CLI = shlex.split(
@@ -51,3 +52,27 @@ def new_invite_code(admin_client: httpx2.Client) -> Callable[[], str]:
         return match.group(1)
 
     return generate
+
+
+@pytest.fixture
+def client() -> Iterator[httpx2.Client]:
+    with httpx2.Client(base_url=BASE_URL) as client:
+        yield client
+
+
+@pytest.fixture
+def member(client: httpx2.Client, new_invite_code: Callable[[], str]) -> httpx2.Client:
+    """Return `client`, logged in as a new user."""
+    username = f"it-{secrets.token_hex(4)}"
+    # random per user: the account outlives the run, and may be on a deployed stack
+    password = secrets.token_urlsafe(18)
+    data = {
+        "invite_code": new_invite_code(),
+        "username": username,
+        "password": password,
+        "password_confirm": password,
+    }
+    assert client.post("/register", data=data).status_code == 303
+    login = client.post("/login", data={"username": username, "password": password})
+    assert login.status_code == 303
+    return client

@@ -1,0 +1,105 @@
+"""
+Comment threads as trees, and the flat token list the post template renders them from.
+
+Both functions iterate with explicit stacks: a reply chain can be deeper than Python's
+recursion limit.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal
+
+from endless_moe.models.comment import Comment
+
+# deepest rendered nesting; deeper comments render flat at this depth with a "Reply to" link
+MAX_NESTING_DEPTH = 100
+
+
+# eq=False: nodes compare by identity; field comparison would walk the whole tree
+@dataclass(eq=False)
+class CommentNode:
+    comment: Comment
+    text_html: str
+    # true depth; top-level is 0
+    depth: int = 0
+    # repr=False: parent and replies refer to each other
+    parent: CommentNode | None = field(default=None, repr=False)
+    replies: list[CommentNode] = field(default_factory=list, repr=False)
+
+
+def build_tree(comments: list[Comment], text_html: Mapping[int, str]) -> list[CommentNode]:
+    """
+    Return the top-level nodes of `comments`, each level in input order.
+
+    `text_html` is keyed by comment id. Every `parent_id` must be the id of a comment in
+    `comments`. A reply listed before its parent still nests under it.
+    """
+    nodes = {c.id: CommentNode(c, text_html[c.id]) for c in comments}
+    roots: list[CommentNode] = []
+    for comment in comments:
+        node = nodes[comment.id]
+        if comment.parent_id is None:
+            roots.append(node)
+        else:
+            node.parent = nodes[comment.parent_id]
+            node.parent.replies.append(node)
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        for reply in node.replies:
+            reply.depth = node.depth + 1
+        stack.extend(node.replies)
+    return roots
+
+
+@dataclass(frozen=True)
+class TreeToken:
+    kind: Literal["comment_start", "replies_start", "replies_end", "comment_end"]
+    # the rest are set on comment_start only
+    node: CommentNode | None = None
+    # rendered depth, min(true depth, max_depth)
+    depth: int = 0
+    # replies rendered nested under this comment
+    replies: int = 0
+    # the parent, for comments rendered flat past max_depth
+    reply_to: CommentNode | None = None
+
+
+_REPLIES_START = TreeToken("replies_start")
+_REPLIES_END = TreeToken("replies_end")
+_COMMENT_END = TreeToken("comment_end")
+
+
+def flatten_tree(roots: list[CommentNode], max_depth: int = MAX_NESTING_DEPTH) -> list[TreeToken]:
+    """
+    Return the tree under `roots` as pre-order tokens, for markup without template recursion.
+
+    A comment above `max_depth` with replies wraps them in `replies_start` and `replies_end`
+    between its `comment_start` and `comment_end`. A comment at `max_depth` renders without
+    nested replies; its descendants follow it in pre-order at `max_depth`, each with
+    `reply_to` set to its parent.
+    """
+    tokens: list[TreeToken] = []
+    stack: list[CommentNode | TreeToken] = list(reversed(roots))
+    while stack:
+        item = stack.pop()
+        if isinstance(item, TreeToken):
+            tokens.append(item)
+        elif item.replies and item.depth < max_depth:
+            tokens.append(
+                TreeToken("comment_start", item, depth=item.depth, replies=len(item.replies))
+            )
+            tokens.append(_REPLIES_START)
+            stack.extend((_COMMENT_END, _REPLIES_END, *reversed(item.replies)))
+        else:
+            tokens.append(
+                TreeToken(
+                    "comment_start",
+                    item,
+                    depth=min(item.depth, max_depth),
+                    reply_to=item.parent if item.depth > max_depth else None,
+                )
+            )
+            tokens.append(_COMMENT_END)
+            stack.extend(reversed(item.replies))
+    return tokens

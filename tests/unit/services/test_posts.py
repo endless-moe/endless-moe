@@ -18,7 +18,6 @@ from endless_moe.services.posts import (
     get_post,
     list_posts,
     normalize_link,
-    normalize_tags,
     normalize_text,
 )
 
@@ -69,26 +68,6 @@ def test_normalize_link(raw: str, link: str | None) -> None:
 )
 def test_normalize_text(raw: str, text: str | None) -> None:
     assert normalize_text(raw) == text
-
-
-@pytest.mark.parametrize(
-    ("raw", "tags"),
-    [
-        ("", []),
-        ("Spoilers\r\nCross Game\r\n", ["spoilers", "cross game"]),
-        ("  Studio . Kyoto   Animation  ", ["studio.kyoto animation"]),
-        ("light_novel", ["light novel"]),
-        # full-width letters, which NFKC folds to ASCII
-        ("Ｆｒｉｅｒｅｎ", ["frieren"]),  # noqa: RUF001
-        ("a\n\n   \nb", ["a", "b"]),
-        ("dupe\nDUPE\nother\ndupe", ["dupe", "other"]),
-        ("hero's party, quiet life", ["hero's party, quiet life"]),
-        # left for validate_tags to refuse
-        ("a..b\n.", ["a..b", "."]),
-    ],
-)
-def test_normalize_tags(raw: str, tags: list[str]) -> None:
-    assert normalize_tags(raw) == tags
 
 
 async def test_create_post_sets_relations(
