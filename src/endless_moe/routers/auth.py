@@ -8,7 +8,15 @@ from endless_moe.login_cookie import (
     read_login_token,
     set_login_cookie,
 )
-from endless_moe.routers import FormStr, Router, client_host, rate_limited, too_many_attempts
+from endless_moe.routers import (
+    FormStr,
+    Router,
+    client_host,
+    is_htmx,
+    rate_limited,
+    see_other,
+    too_many_attempts,
+)
 from endless_moe.services.auth import RegistrationInvalid
 from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.users import PASSWORD_MIN_LENGTH
@@ -32,9 +40,10 @@ def _register_page(
     form_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
+    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "register.html",
+        "_register_form.html" if is_htmx(request) else "register.html",
         {
             "invite_code": invite_code,
             "username": username,
@@ -55,8 +64,12 @@ def _login_page(
     error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
+    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
-        request, "login.html", {"username": username, "error": error}, status_code=status_code
+        request,
+        "_login_form.html" if is_htmx(request) else "login.html",
+        {"username": username, "error": error},
+        status_code=status_code,
     )
 
 
@@ -101,7 +114,7 @@ async def register(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         )
         return rate_limited(page, error)
-    return RedirectResponse("/register/complete", status_code=status.HTTP_303_SEE_OTHER)
+    return see_other(request, "/register/complete")
 
 
 @router.get("/register/complete")
@@ -146,7 +159,7 @@ async def login(
             error=LOGIN_FAILED,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    response = _home()
+    response = see_other(request, "/")
     set_login_cookie(response, token, settings)
     return response
 

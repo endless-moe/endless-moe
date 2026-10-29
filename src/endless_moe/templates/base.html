@@ -6,6 +6,10 @@
   <meta name="color-scheme" content="light dark">
   <title>{% block title_full %}{% block title %}{% endblock %} - endless.moe{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
+  {# prefix: the second spelling htmx reads besides hx-, remove default of "data-hx-" #}
+  <meta name="htmx-config" content='{"prefix":""}'>
+  <script src="{{ url_for('static', path='js/htmx-4.0.0.min.js') }}" defer></script>
+  <script src="{{ url_for('static', path='js/htmx-forms.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/spoilers.js') }}" defer></script>
 </head>
 <body>

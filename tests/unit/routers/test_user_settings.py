@@ -150,3 +150,65 @@ def test_revoke_malformed_skips_service(
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#invites"
     inviting.revoke.assert_not_awaited()
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_generate_htmx_returns_section(
+    client: TestClient, inviting: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/settings/invites", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section id="invites"')
+    assert "<html" not in response.text
+    assert "ABCDE-FGHJK-MNPQR" in response.text
+    assert 'hx-post="/settings/invites" hx-target="#invites"' in response.text
+    assert [name for name, _, _ in inviting.mock_calls] == ["generate", "overview"]
+    inviting.generate.assert_awaited_once_with(logged_in)
+
+
+def test_generate_htmx_no_invites_left(
+    client: TestClient, inviting: MagicMock, logged_in: User
+) -> None:
+    inviting.generate.side_effect = NoInvitesLeft()
+
+    response = client.post("/settings/invites", headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.startswith('<section id="invites"')
+    assert NO_INVITES_LEFT in response.text
+
+
+def test_revoke_htmx_returns_section(
+    client: TestClient, inviting: MagicMock, logged_in: User
+) -> None:
+    response = client.post(
+        "/settings/invites/revoke", data={"code": "abcde-fghjk-mnpqr"}, headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section id="invites"')
+    inviting.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+
+
+def test_revoke_htmx_malformed_code(
+    client: TestClient, inviting: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/settings/invites/revoke", data={"code": "nope"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section id="invites"')
+    inviting.revoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["/settings/invites", "/settings/invites/revoke"])
+def test_invites_htmx_logged_out(client: TestClient, inviting: MagicMock, path: str) -> None:
+    response = client.post(path, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/login"
+    assert "location" not in response.headers
+    inviting.generate.assert_not_awaited()
+    inviting.revoke.assert_not_awaited()

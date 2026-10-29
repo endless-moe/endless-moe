@@ -10,7 +10,15 @@ from endless_moe.models.post import (
     Post,
 )
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
-from endless_moe.routers import FormStr, Router, rate_limited, too_many_attempts
+from endless_moe.routers import (
+    FormStr,
+    Router,
+    is_htmx,
+    rate_limited,
+    see_other,
+    too_many_attempts,
+)
+from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.commenting import CommentingService, CommentInvalid
 from endless_moe.services.posting import PostingService, SubmissionInvalid
 from endless_moe.services.posts import PostPage
@@ -55,9 +63,10 @@ async def _submit_page(
     form_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
+    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "submit.html",
+        "_submit_form.html" if is_htmx(request) else "submit.html",
         {
             "groups": await posting.groups(),
             "values": values,
@@ -105,6 +114,17 @@ async def _post_page(
     return await _render_post(request, commenting, post)
 
 
+def _comments_context(post: Post) -> dict[str, object]:
+    """Return what the comment macros in _comment_macros.html read, other than the request."""
+    return {
+        # by slug only: url_path can end in a title slug
+        "comments_url": f"/~{post.group.path}/{post.slug}/comments",
+        "text_max_length": TEXT_MAX_LENGTH,
+        "tag_max_length": TAG_MAX_LENGTH,
+        "tags_max_count": TAGS_MAX_COUNT,
+    }
+
+
 async def _render_post(
     request: Request,
     commenting: CommentingService,
@@ -119,13 +139,9 @@ async def _render_post(
         "text_html": thread.text_html,
         "thread": thread,
         "submit_url": _submit_url(post.group),
-        # by slug only: url_path can end in a title slug
-        "comments_url": f"/~{post.group.path}/{post.slug}/comments",
+        **_comments_context(post),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
-        "text_max_length": TEXT_MAX_LENGTH,
-        "tag_max_length": TAG_MAX_LENGTH,
-        "tags_max_count": TAGS_MAX_COUNT,
     }
     return templates.TemplateResponse(request, "post.html", context, status_code=status_code)
 
@@ -163,7 +179,7 @@ async def comment(
     parent: FormStr = "",
 ) -> Response:
     if user is None:
-        return _to_login()
+        return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     post = await posting.post(post_slug)
     if post is None:
@@ -173,6 +189,19 @@ async def comment(
             user=user, post=post, parent_slug=parent or None, text=text, tags=tags
         )
     except CommentInvalid as error:
+        if is_htmx(request):
+            # the refused form alone, to swap in place
+            return templates.TemplateResponse(
+                request,
+                "_comment_form.html",
+                {
+                    **_comments_context(post),
+                    "parent_slug": error.parent_slug,
+                    "values": error.values,
+                    "errors": error.errors,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
         return await _render_post(
             request,
             commenting,
@@ -183,6 +212,22 @@ async def comment(
                 "errors": error.errors,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    if is_htmx(request):
+        # depth 0 with no "Reply to" link, whatever the comment's place in the tree: the next
+        # page load renders it at its depth. htmx-forms.js nests it under its parent.
+        token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
+        return templates.TemplateResponse(
+            request,
+            "_comment_created.html",
+            {
+                **_comments_context(post),
+                "submitted_comment": None,
+                "token": token,
+                # slugs are lowercase; submit found the parent case-insensitively
+                "parent_slug": parent.lower() or None,
+            },
+            status_code=status.HTTP_201_CREATED,
         )
     return RedirectResponse(
         f"{post.url_path}#comment-{comment.slug}", status_code=status.HTTP_303_SEE_OTHER
@@ -210,7 +255,7 @@ async def submit(
     tags: FormStr = "",
 ) -> Response:
     if user is None:
-        return _to_login()
+        return see_other(request, "/login")
     try:
         post = await posting.submit(
             user=user, group_path=group, title=title, link=link, text=text, tags=tags
@@ -232,4 +277,4 @@ async def submit(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         )
         return rate_limited(page, error)
-    return RedirectResponse(post.url_path, status_code=status.HTTP_303_SEE_OTHER)
+    return see_other(request, post.url_path)

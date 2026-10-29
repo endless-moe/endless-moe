@@ -56,6 +56,7 @@ def posting() -> MagicMock:
 def inviting() -> MagicMock:
     mock: MagicMock = create_autospec(InvitingService, instance=True)
     mock.set_invites_available.return_value = _profile_user()
+    mock.invite_target.return_value = _profile_user()
     return mock
 
 
@@ -262,3 +263,77 @@ def test_set_invites_unparseable_rerenders(
     assert f'value="{value.strip()}"' in response.text
     inviting.set_invites_available.assert_not_awaited()
     posting.user_page.assert_awaited_once_with("someone", None)
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_set_invites_htmx_invalid_returns_section(
+    client: TestClient, posting: MagicMock, inviting: MagicMock, admin: User
+) -> None:
+    response = client.post(
+        "/user/someone/invites", data={"invites_available": " -1 "}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert response.text.startswith('<section class="admin-tools" id="admin-tools"')
+    assert "<html" not in response.text
+    assert 'value="-1"' in response.text
+    assert "Enter a whole number from 0 to 1000." in response.text
+    assert 'hx-post="/user/SomeOne/invites" hx-target="#admin-tools"' in response.text
+    assert "Saved." not in response.text
+    inviting.invite_target.assert_awaited_once_with("someone")
+    inviting.set_invites_available.assert_not_awaited()
+    posting.user_page.assert_not_awaited()
+
+
+def test_set_invites_htmx_success_shows_saved(
+    client: TestClient, posting: MagicMock, inviting: MagicMock, admin: User
+) -> None:
+    target = _profile_user()
+    target.invites_available = 5
+    inviting.set_invites_available.return_value = target
+
+    response = client.post("/user/someone/invites", data={"invites_available": "5"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section class="admin-tools" id="admin-tools"')
+    assert 'value="5"' in response.text
+    assert '<span class="invites-saved" role="status">Saved.</span>' in response.text
+    inviting.set_invites_available.assert_awaited_once_with(username="someone", value=5)
+    posting.user_page.assert_not_awaited()
+
+
+def test_set_invites_htmx_unknown_user(
+    client: TestClient, inviting: MagicMock, admin: User
+) -> None:
+    inviting.invite_target.side_effect = UserNotFound("nobody")
+
+    response = client.post("/user/nobody/invites", data={"invites_available": "x"}, headers=HTMX)
+
+    assert response.status_code == 404
+
+
+def test_set_invites_plain_has_no_saved_note(
+    client: TestClient, inviting: MagicMock, admin: User
+) -> None:
+    response = client.post("/user/someone/invites", data={"invites_available": "5"})
+
+    assert response.status_code == 303
+    assert "Saved." not in client.get("/user/SomeOne").text
+
+
+def test_set_invites_htmx_not_admin_forbidden(
+    client: TestClient, inviting: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/user/SomeOne/invites", data={"invites_available": "3"}, headers=HTMX)
+
+    assert response.status_code == 403
+    assert "hx-redirect" not in response.headers
+
+
+def test_set_invites_htmx_logged_out_not_found(client: TestClient, inviting: MagicMock) -> None:
+    response = client.post("/user/SomeOne/invites", data={"invites_available": "3"}, headers=HTMX)
+
+    assert response.status_code == 404
+    assert "hx-redirect" not in response.headers

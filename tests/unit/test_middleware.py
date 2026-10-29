@@ -227,6 +227,15 @@ def test_app_static_has_security_headers() -> None:
     assert response.headers["cross-origin-resource-policy"] == "same-origin"
 
 
+@pytest.mark.parametrize("path", ["js/htmx-4.0.0.min.js", "js/htmx-forms.js"])
+def test_app_static_htmx_has_security_headers(path: str) -> None:
+    response = TestClient(app).get(f"/static/{path}")
+
+    assert response.status_code == 200
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
+
+
 def test_app_docs_exempt_from_csp() -> None:
     response = TestClient(create_app(Settings(environment="local"))).get("/api-docs")
 

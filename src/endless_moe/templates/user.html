@@ -11,23 +11,6 @@
 </dl>
 
 {% if request.state.user.is_admin %}
-<section class="admin-tools">
-  <h2>Admin</h2>
-  {% if profile_user.is_admin %}
-  <p>Admin account</p>
-  {% else %}
-  <form method="post" action="/user/{{ profile_user.username }}/invites" novalidate>
-    <div class="form-group">
-      <label class="form-label" for="invites_available">Invites available</label>
-      <input class="form-input" id="invites_available" name="invites_available" type="number"
-        min="0" max="{{ invites_available_max }}" required
-        value="{{ profile_user.invites_available if invites_value is none else invites_value }}"
-        {% if invites_error %}aria-invalid="true" aria-describedby="invites_available-error"{% endif %}>
-      {% if invites_error %}<p class="form-error" id="invites_available-error">{{ invites_error }}</p>{% endif %}
-    </div>
-    <button class="btn btn-primary" type="submit">Set</button>
-  </form>
-  {% endif %}
-</section>
+{% include "_admin_tools.html" %}
 {% endif %}
 {% endblock %}

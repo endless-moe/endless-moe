@@ -110,7 +110,17 @@ def test_comment_text_is_html(client: TestClient, commenting: MagicMock, post: P
 
     text = client.get(post.url_path).text
 
-    assert '<div class="comment-text"><p><strong>x</strong></p></div>' in text
+    assert '<div class="comment-text" hx-ignore><p><strong>x</strong></p></div>' in text
+
+
+def test_user_text_ignored_by_htmx(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    thread = _thread([_comment(1, "a")])
+    commenting.thread.return_value = Thread("<p>Hi</p>", thread.tokens, thread.count)
+
+    text = client.get(post.url_path).text
+
+    assert '<div class="post-text" hx-ignore>' in text
+    assert '<div class="comment-text" hx-ignore>' in text
 
 
 def test_comment_header(client: TestClient, commenting: MagicMock, post: Post) -> None:
@@ -144,7 +154,7 @@ def test_count_heading(
 ) -> None:
     commenting.thread.return_value = Thread(None, [], count)
 
-    assert f"<h2>{heading}</h2>" in client.get(post.url_path).text
+    assert f'<h2 data-comment-count="{count}">{heading}</h2>' in client.get(post.url_path).text
 
 
 def test_logged_out_has_no_forms(client: TestClient, commenting: MagicMock, post: Post) -> None:
@@ -164,7 +174,7 @@ def test_logged_in_forms(
 
     section = _section(client.get(post.url_path).text)
 
-    assert section.count('<form method="post" action="/~anime/abc123/comments#') == 3
+    assert section.count('method="post" action="/~anime/abc123/comments#') == 3
     assert 'action="/~anime/abc123/comments#text-post"' in section
     assert 'action="/~anime/abc123/comments#comment-a1"' in section
     assert section.count('<details class="comment-reply">') == 2
@@ -184,6 +194,7 @@ def test_form_ids_unique(
 
     assert [id for id, n in Counter(page.ids).items() if n > 1] == []
     assert {"text-post", "text-a", "text-b", "tags-hint-a"} <= set(page.ids)
+    assert {"comment-form-post", "comment-form-a", "comment-form-b"} <= set(page.ids)
 
 
 def test_form_labels_and_hints_match_fields(
@@ -332,3 +343,105 @@ def test_comment_invalid_reply(
     assert 'role="alert"' not in section
     # the top-level form stays empty
     assert "text-error-post" not in section
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_comment_htmx_top_level_created(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.return_value = _comment(2, "c1")
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
+
+    assert response.status_code == 201
+    text = response.text
+    page = _parse(text)
+    assert list(page.comments) == ["comment-c1"]
+    assert page.comments["comment-c1"]["data-comment-depth"] == "0"
+    form = text[text.index('<form id="comment-form-post"') :]
+    assert text.index('<article id="comment-c1"') < text.index('<form id="comment-form-post"')
+    assert "></textarea>" in form[: form.index("</textarea>") + len("</textarea>")]
+    assert 'name="parent"' not in form
+    assert "<html" not in text
+    assert "<section" not in text
+    commenting.thread.assert_not_awaited()
+
+
+def test_comment_htmx_reply_created(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.return_value = _comment(2, "c2", 1)
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi", "parent": "C1"}, headers=HTMX)
+
+    assert response.status_code == 201
+    page = _parse(response.text)
+    assert list(page.comments) == ["comment-c2"]
+    # depth 0 whatever the comment's place in the tree; the next page load renders it there
+    assert page.comments["comment-c2"]["data-comment-depth"] == "0"
+    assert "comment-reply-to" not in response.text
+    form = response.text[response.text.rindex("<form") :]
+    assert form.startswith('<form id="comment-form-c1"')
+    assert '<input type="hidden" name="parent" value="c1">' in form
+    commenting.thread.assert_not_awaited()
+
+
+def test_comment_htmx_created_has_reply_form(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.return_value = _comment(1, "c1")
+
+    text = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX).text
+
+    item = text[text.index('<li class="comment-tree-item">') : text.index("</li>")]
+    assert '<details class="comment-reply">' in item
+    assert '<form id="comment-form-c1"' in item
+
+
+def test_comment_htmx_invalid_returns_form(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.submit.side_effect = CommentInvalid(
+        "c1", {"text": "x <b>", "tags": ""}, {"text": "Too long."}
+    )
+
+    response = client.post(COMMENTS_URL, data={"text": "x <b>", "parent": "c1"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.startswith('<form id="comment-form-c1"')
+    assert ">x &lt;b&gt;</textarea>" in response.text
+    assert '<p class="form-error" id="text-error-c1">Too long.</p>' in response.text
+    assert "<section" not in response.text
+    commenting.thread.assert_not_awaited()
+
+
+def test_comment_htmx_logged_out(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/login"
+    assert "location" not in response.headers
+    commenting.submit.assert_not_awaited()
+
+
+def test_comment_htmx_unknown_post(
+    client: TestClient, posting: MagicMock, commenting: MagicMock, logged_in: User
+) -> None:
+    response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
+
+    assert response.status_code == 404
+    commenting.submit.assert_not_awaited()
+
+
+def test_comment_forms_use_htmx(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert section.count("<form") == 3
+    assert section.count(f'hx-post="{COMMENTS_URL}" hx-target="this"') == 3
+    assert section.count('hx-status:201="swap:none"') == 3

@@ -236,3 +236,47 @@ def test_login_failures_lock_out_client(
     assert int(locked.headers["retry-after"]) > 3500
     assert "Too many attempts." in locked.text
     assert not _logged_in_as(client, username)
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_htmx_register_and_login(client: httpx2.Client, new_invite_code: Callable[[], str]) -> None:
+    username = _new_username()
+    data = {
+        "invite_code": new_invite_code(),
+        "username": username,
+        "password": PASSWORD,
+        "password_confirm": PASSWORD,
+    }
+
+    created = client.post("/register", data=data, headers=HTMX)
+    login = client.post("/login", data={"username": username, "password": PASSWORD}, headers=HTMX)
+
+    assert created.status_code == 204
+    assert created.headers["hx-redirect"] == "/register/complete"
+    assert login.status_code == 204
+    assert login.headers["hx-redirect"] == "/"
+    # the session cookie set on the 204
+    assert _logged_in_as(client, username)
+
+
+def test_htmx_register_invalid_returns_form(
+    client: httpx2.Client, new_invite_code: Callable[[], str]
+) -> None:
+    password = secrets.token_urlsafe(18)
+    response = client.post(
+        "/register",
+        data={
+            "invite_code": new_invite_code(),
+            "username": "my user",
+            "password": password,
+            "password_confirm": password,
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert response.text.startswith('<form id="register-form"')
+    assert "Usernames must be" in response.text
+    assert password not in response.text

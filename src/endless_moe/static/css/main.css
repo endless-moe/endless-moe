@@ -231,6 +231,13 @@ main {
   filter: brightness(1.1);
 }
 
+/* htmx adds .htmx-request to the form while its request is in flight */
+.htmx-request [type="submit"],
+[type="submit"].htmx-request {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .btn-link {
   padding: 0;
   border: 0;
@@ -705,5 +712,10 @@ textarea.form-input {
 
 .admin-tools > p {
   margin: 0;
+  font-size: 0.8rem;
+}
+
+.invites-saved {
+  margin-left: 0.6rem;
   font-size: 0.8rem;
 }

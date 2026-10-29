@@ -3,11 +3,11 @@ import pkgutil
 import warnings
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from endless_moe import routers
-from endless_moe.routers import Router
+from endless_moe.routers import Router, is_htmx, see_other
 
 
 @pytest.fixture
@@ -78,3 +78,42 @@ def test_routers_use_router(name: str) -> None:
     module = importlib.import_module(f"{routers.__name__}.{name}")
 
     assert type(module.router) is Router
+
+
+def _request(headers: dict[str, str], method: str = "POST") -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": method,
+            "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [({"HX-Request": "true"}, True), ({}, False), ({"HX-Request": "false"}, False)],
+)
+def test_is_htmx(headers: dict[str, str], expected: bool) -> None:
+    assert is_htmx(_request(headers)) is expected
+
+
+def test_is_htmx_get() -> None:
+    # only POST responses change shape, so GET responses need no Vary: HX-Request
+    assert is_htmx(_request({"HX-Request": "true"}, method="GET")) is False
+
+
+def test_see_other_plain() -> None:
+    response = see_other(_request({}), "/x")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/x"
+
+
+def test_see_other_htmx() -> None:
+    response = see_other(_request({"HX-Request": "true"}), "/x")
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/x"
+    assert "location" not in response.headers
+    assert response.body == b""

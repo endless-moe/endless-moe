@@ -20,7 +20,12 @@ from endless_moe.services.invites import (
     list_live_invite_codes,
     revoke_invite_code,
 )
-from endless_moe.services.users import UserNotFound, lock_user, lock_user_by_username
+from endless_moe.services.users import (
+    UserNotFound,
+    get_user_by_username,
+    lock_user,
+    lock_user_by_username,
+)
 
 INVITES_AVAILABLE_MAX = 1000
 
@@ -79,6 +84,16 @@ class InvitingService:
         """
         await revoke_invite_code(self.session, user=user, code=code)
         await self.session.commit()
+
+    async def invite_target(self, username: str) -> User:
+        """
+        Return the user named `username` (case-insensitive) for the admin invites form; writes
+        nothing. Raises `UserNotFound` if they don't exist.
+        """
+        target = await get_user_by_username(self.session, username)
+        if target is None:
+            raise UserNotFound(username)
+        return target
 
     async def set_invites_available(self, *, username: str, value: int) -> User:
         """

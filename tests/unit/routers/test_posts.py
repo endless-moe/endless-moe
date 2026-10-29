@@ -138,7 +138,7 @@ def test_post_page(
     assert '<h1 class="heading-main">NGNL season 2 announced</h1>' in response.text
     assert "<title>NGNL season 2 announced - endless.moe</title>" in response.text
     assert '<a href="https://example.com/news" rel="nofollow ugc">' in response.text
-    assert '<div class="post-text"><p>rendered</p></div>' in response.text
+    assert '<div class="post-text" hx-ignore><p>rendered</p></div>' in response.text
     posting.post.assert_awaited_once_with("abc123")
     commenting.thread.assert_awaited_once_with(post)
 
@@ -388,3 +388,69 @@ def test_submit_rate_limited(client: TestClient, posting: MagicMock, logged_in: 
     assert response.headers["retry-after"] == "1200"
     assert "Too many attempts. Try again in 20 minutes." in response.text
     assert 'value="NGNL season 2 announced"' in response.text
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_submit_htmx_invalid_returns_form(
+    client: TestClient, posting: MagicMock, logged_in: User
+) -> None:
+    posting.groups.return_value = [
+        Group(id=1, path="anime", short_description="Japanese animation"),
+        Group(id=2, path="manga", short_description="Japanese comics"),
+    ]
+    posting.submit.side_effect = SubmissionInvalid(
+        {"group": "manga", "title": "", "link": "", "text": "Body", "tags": ""},
+        {"title": "Titles can't be blank."},
+    )
+
+    response = client.post("/submit", data=FIELDS, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.startswith('<form id="submit-form"')
+    assert "<html" not in response.text
+    assert "Titles can&#39;t be blank." in response.text
+    assert ">Body</textarea>" in response.text
+    assert '<option value="anime">~anime</option>' in response.text
+    assert '<option value="manga" selected>~manga</option>' in response.text
+
+
+def test_submit_htmx_rate_limited(client: TestClient, posting: MagicMock, logged_in: User) -> None:
+    posting.submit.side_effect = RateLimited(timedelta(minutes=20))
+
+    response = client.post("/submit", data=FIELDS, headers=HTMX)
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1200"
+    assert response.text.startswith('<form id="submit-form"')
+    assert '<p class="form-error" role="alert">Too many attempts.' in response.text
+
+
+def test_submit_htmx_success(
+    client: TestClient, posting: MagicMock, logged_in: User, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    posting.submit.return_value = post
+
+    response = client.post("/submit", data=FIELDS, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == post.url_path
+    assert "location" not in response.headers
+
+
+def test_submit_htmx_logged_out(client: TestClient, posting: MagicMock) -> None:
+    response = client.post("/submit", data=FIELDS, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/login"
+    assert "location" not in response.headers
+    posting.submit.assert_not_awaited()
+
+
+def test_submit_page_has_htmx_form(client: TestClient, posting: MagicMock, logged_in: User) -> None:
+    text = client.get("/submit").text
+
+    assert 'hx-post="/submit"' in text
+    assert 'id="submit-form"' in text

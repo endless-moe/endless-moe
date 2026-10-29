@@ -144,3 +144,41 @@ def test_generate_without_invites_refused(
     assert "You have no invites remaining." in response.text
     assert f">{b}</a>" in response.text
     assert _codes(client.get("/settings").text) == []
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_htmx_generate_and_revoke(admin_client: httpx2.Client) -> None:
+    before = set(_codes(admin_client.get("/settings").text))
+
+    generated = admin_client.post("/settings/invites", headers=HTMX)
+
+    assert generated.status_code == 200
+    assert generated.text.startswith('<section id="invites">')
+    (code,) = set(_codes(generated.text)) - before
+    assert code in _codes(admin_client.get("/settings").text)
+
+    revoked = admin_client.post("/settings/invites/revoke", data={"code": code}, headers=HTMX)
+
+    assert revoked.status_code == 200
+    assert revoked.text.startswith('<section id="invites">')
+    assert code not in _codes(revoked.text)
+    assert code not in _codes(admin_client.get("/settings").text)
+
+
+def test_htmx_set_invites_saved(
+    client: httpx2.Client, admin_client: httpx2.Client, new_invite_code: Callable[[], str]
+) -> None:
+    b = _register(client, new_invite_code())
+    _log_in(client, b)
+
+    response = admin_client.post(
+        f"/user/{b}/invites", data={"invites_available": "3"}, headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section class="admin-tools" id="admin-tools">')
+    assert "Saved." in response.text
+    assert 'value="3"' in response.text
+    assert "You can generate 3 more invite codes." in client.get("/settings").text

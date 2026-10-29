@@ -12,11 +12,13 @@
   <p class="post-link"><a href="{{ post.link }}" rel="nofollow ugc">{{ post.link }}</a></p>
   {% endif %}
   {{ post_meta(post) }}
-  {% if text_html %}<div class="post-text">{{ text_html | safe }}</div>{% endif %}
+  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  {% if text_html %}<div class="post-text" hx-ignore>{{ text_html | safe }}</div>{% endif %}
 </article>
 
 <section class="comments">
-  <h2>{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
+  {# htmx-forms.js counts up from data-comment-count when it inserts a comment #}
+  <h2 data-comment-count="{{ thread.count }}">{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
   {% if thread.tokens %}
   {# flat tokens, not recursion: a reply chain can be deeper than Jinja's recursion allows #}
   <ol class="comment-tree">

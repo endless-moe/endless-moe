@@ -490,3 +490,122 @@ def test_sidebar_username_escaped(client: TestClient, auth: MagicMock, account: 
 
     assert "<b>x</b>" not in response.text
     assert "&lt;b&gt;x&lt;/b&gt;" in response.text
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_login_htmx_failure_returns_form(client: TestClient) -> None:
+    response = client.post(
+        "/login", data={"username": " MyUser ", "password": PASSWORD}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert response.text.startswith("<form")
+    assert "<html" not in response.text
+    assert 'id="login-form"' in response.text
+    assert 'value="MyUser"' in response.text
+    assert "Incorrect username or password." in response.text
+    password_input = response.text[response.text.index('id="password"') :]
+    assert "value=" not in password_input[: password_input.index(">")]
+
+
+def test_login_htmx_rate_limited(client: TestClient, auth: MagicMock) -> None:
+    auth.log_in.side_effect = RateLimited(timedelta(seconds=61))
+
+    response = client.post(
+        "/login", data={"username": "MyUser", "password": PASSWORD}, headers=HTMX
+    )
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "61"
+    assert response.text.startswith('<form id="login-form"')
+    assert "Too many attempts. Try again in 2 minutes." in response.text
+
+
+def test_login_htmx_success(client: TestClient, auth: MagicMock) -> None:
+    auth.log_in.return_value = "new-token"
+
+    response = client.post(
+        "/login", data={"username": "MyUser", "password": PASSWORD}, headers=HTMX
+    )
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/"
+    assert response.cookies["session"] == "new-token"
+    assert "location" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/login", "/register"])
+def test_htmx_get_gets_full_page(client: TestClient, path: str) -> None:
+    assert client.get(path, headers=HTMX).text.startswith("<!doctype html>")
+
+
+def test_login_page_has_htmx_form(client: TestClient) -> None:
+    text = client.get("/login").text
+
+    assert 'hx-post="/login"' in text
+    assert 'id="login-form"' in text
+
+
+def test_register_htmx_invalid_returns_form(client: TestClient, auth: MagicMock) -> None:
+    _refuse(auth, errors={"password": "Too short.", "password_confirm": "Doesn't match."})
+
+    response = client.post(
+        "/register",
+        data={"invite_code": INVITE_CODE, "username": "MyUser", "password": "x"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert response.text.startswith('<form id="register-form"')
+    assert "<html" not in response.text
+    assert "data-keep-passwords" in response.text
+    assert "Too short." in response.text
+    assert "Doesn&#39;t match." in response.text
+    assert 'aria-invalid="true" aria-describedby="password-error"' in response.text
+    assert 'aria-invalid="true" aria-describedby="password_confirm-error"' in response.text
+
+
+def test_register_htmx_rate_limited(client: TestClient, auth: MagicMock) -> None:
+    auth.register.side_effect = RateLimited(timedelta(minutes=30))
+
+    response = client.post("/register", data={"username": "MyUser"}, headers=HTMX)
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1800"
+    assert response.text.startswith('<form id="register-form"')
+    assert "Too many attempts. Try again in 30 minutes." in response.text
+
+
+def test_register_htmx_success(client: TestClient) -> None:
+    response = client.post(
+        "/register",
+        data={"invite_code": INVITE_CODE, "username": "MyUser", "password": PASSWORD},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/register/complete"
+    assert "location" not in response.headers
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX])
+@pytest.mark.parametrize("refusal", ["invalid", "rate_limited"])
+def test_register_never_echoes_password(
+    client: TestClient, auth: MagicMock, headers: dict[str, str], refusal: str
+) -> None:
+    password = "hunter2-unique-9f3"
+    if refusal == "invalid":
+        _refuse(auth, errors={"password_confirm": "Doesn't match."})
+    else:
+        auth.register.side_effect = RateLimited(timedelta(minutes=30))
+
+    response = client.post(
+        "/register",
+        data={"invite_code": INVITE_CODE, "username": "MyUser", "password": password},
+        headers=headers,
+    )
+
+    assert response.status_code in (422, 429)
+    assert password not in response.text

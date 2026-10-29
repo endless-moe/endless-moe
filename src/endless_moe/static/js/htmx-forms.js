@@ -1,0 +1,152 @@
+// Client side of the htmx forms: an inline message for responses that don't swap, focus
+// after an error swap, typed passwords kept across an error swap on forms with
+// `data-keep-passwords` (the server never sends them back), a form's status message removed
+// once its fields change, and new comments inserted into the tree. Delegated from
+// `document`, so forms added later don't need setup.
+"use strict";
+
+// statuses that swap the form's error partial (see form_attrs in _htmx_macros.html)
+const SWAPPED_ERRORS = [422, 429];
+
+// per request (htmx's ctx): the swap target's id and the typed passwords by input id, from
+// `htmx:before:swap` until `htmx:after:swap`
+const pendingSwaps = new WeakMap();
+
+function showUnexpectedError(form) {
+  form.querySelector(":scope > .htmx-error")?.remove();
+  const message = document.createElement("p");
+  message.className = "form-error htmx-error";
+  message.setAttribute("role", "alert");
+  message.textContent = "Couldn't send. Try again.";
+  form.prepend(message);
+}
+
+// One htmx form submit, in event order (the listeners below use these):
+//   htmx:before:request   before the POST is sent, with the HX-Request header
+//   htmx:after:request    response received and read (ctx.response.status, ctx.text)
+//   htmx:response:error   status 400 or above
+//   then HX-Redirect, if present: htmx navigates and swaps nothing
+//   htmx:before:swap      before the response replaces ctx.target per its hx-status rule
+//   htmx:after:swap       after; with outerHTML, event.target is the new element
+// A network failure or timeout fires htmx:error instead of the response events.
+// event.detail.ctx is the same object for every event of one request.
+
+document.addEventListener("htmx:before:request", (event) => {
+  event.target.querySelector(":scope > .htmx-error")?.remove();
+});
+
+document.addEventListener("htmx:response:error", (event) => {
+  if (!SWAPPED_ERRORS.includes(event.detail.ctx.response.status)) {
+    showUnexpectedError(event.target);
+  }
+});
+
+// editing a field removes the form's status message, such as "Saved."
+// clears the server's response to the fields as they were submitted
+document.addEventListener("input", (event) => {
+  event.target.form?.querySelector(':scope > [role="status"]')?.remove();
+});
+
+// network failure or timeout
+document.addEventListener("htmx:error", (event) => {
+  showUnexpectedError(event.target);
+});
+
+document.addEventListener("htmx:before:swap", (event) => {
+  const { ctx } = event.detail;
+  if (!SWAPPED_ERRORS.includes(ctx.response.status)) {
+    return;
+  }
+  const passwords = new Map();
+  if (event.target.matches("form[data-keep-passwords]")) {
+    for (const input of event.target.querySelectorAll('input[type="password"]')) {
+      passwords.set(input.id, input.value);
+    }
+  }
+  // every swap target has an id; outerHTML replaces the element, so it's re-queried after
+  pendingSwaps.set(ctx, { id: ctx.target.id, passwords });
+});
+
+document.addEventListener("htmx:after:swap", (event) => {
+  const { ctx } = event.detail;
+  const pending = pendingSwaps.get(ctx);
+  if (!pending) {
+    return;
+  }
+  pendingSwaps.delete(ctx);
+  const swapped = document.getElementById(pending.id);
+  if (!swapped) {
+    return;
+  }
+  for (const [inputId, value] of pending.passwords) {
+    const input = swapped.querySelector(`#${CSS.escape(inputId)}`);
+    if (input) {
+      input.value = value;
+    }
+  }
+  const invalid =
+    swapped.querySelector('[aria-invalid="true"]') ?? swapped.querySelector(".form-error");
+  if (invalid) {
+    if (!invalid.matches("input, select, textarea, button")) {
+      invalid.setAttribute("tabindex", "-1");
+    }
+    invalid.focus();
+  }
+});
+
+// A new comment (201, not swapped): the response is the comment's list item and a fresh form.
+// A reply goes first among its parent's replies, a top-level comment last in the tree, so
+// each lands next to the form it was written in; a reload shows them oldest first. Counts
+// are the page's plus one: the page may be stale, and stays consistent with itself.
+document.addEventListener("htmx:after:request", (event) => {
+  const form = event.target;
+  const { ctx } = event.detail;
+  if (ctx.response.status !== 201 || !form.matches(".comment-form")) {
+    return;
+  }
+  const template = document.createElement("template");
+  template.innerHTML = ctx.text;
+  const newItem = template.content.querySelector("li.comment-tree-item");
+  // a direct child: newItem holds its own Reply form
+  const freshForm = [...template.content.children].find((child) =>
+    child.matches("form.comment-form"),
+  );
+  const newArticle = newItem.querySelector("article.comment");
+  const parent = form.querySelector('input[name="parent"]')?.value;
+
+  if (parent) {
+    const parentArticle = document.getElementById(`comment-${parent}`);
+    // nested even past the nesting cap, where a page load renders it flat after its parent
+    let replies = parentArticle.querySelector(":scope > ol.comment-tree-replies");
+    if (!replies) {
+      replies = document.createElement("ol");
+      replies.className = "comment-tree-replies";
+      parentArticle.append(replies);
+    }
+    replies.prepend(newItem);
+    parentArticle.dataset.commentReplies = Number(parentArticle.dataset.commentReplies) + 1;
+    form.closest("details").open = false;
+  } else {
+    const section = form.closest(".comments");
+    let tree = section.querySelector(":scope > ol.comment-tree");
+    if (!tree) {
+      tree = document.createElement("ol");
+      tree.className = "comment-tree";
+      form.before(tree);
+    }
+    tree.append(newItem);
+  }
+
+  form.replaceWith(freshForm);
+  htmx.process(newItem);
+  htmx.process(freshForm);
+
+  const heading = document.querySelector(".comments > h2[data-comment-count]");
+  const count = Number(heading.dataset.commentCount) + 1;
+  heading.dataset.commentCount = count;
+  heading.textContent = `${count} comment${count === 1 ? "" : "s"}`;
+
+  newArticle.setAttribute("tabindex", "-1");
+  newArticle.focus();
+  newArticle.scrollIntoView({ block: "nearest" });
+});

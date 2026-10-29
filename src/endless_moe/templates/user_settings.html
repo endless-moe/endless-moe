@@ -5,41 +5,5 @@
 {% block main_heading %}Settings{% endblock %}
 
 {% block content %}
-<section id="invites">
-  <h2>Invites</h2>
-  {% if invite_error %}<p class="form-error" role="alert">{{ invite_error }}</p>{% endif %}
-
-  {% set remaining = overview.remaining %}
-  <p>
-    {% if remaining is none %}
-    You can generate unlimited invite codes.
-    {% elif remaining == 0 %}
-    You have no invites to give out.
-    {% else %}
-    You can generate {{ remaining }} more invite code{{ "" if remaining == 1 else "s" }}.
-    {% endif %}
-  </p>
-
-  {% if remaining is none or remaining > 0 %}
-  <form method="post" action="/settings/invites">
-    <button class="btn btn-primary" type="submit">Generate invite code</button>
-  </form>
-  {% endif %}
-
-  {% if overview.codes %}
-  <ul class="invite-list">
-    {% for code in overview.codes %}
-    {% set expires = code.created_at + invite_expiry %}
-    <li>
-      <code class="invite-code">{{ code.code | invite_code }}</code>
-      <span class="invite-expiry">expires <time datetime="{{ expires.isoformat() }}">{{ expires.strftime('%Y-%m-%d %H:%M %Z') }}</time></span>
-      <form method="post" action="/settings/invites/revoke">
-        <input type="hidden" name="code" value="{{ code.code }}">
-        <button class="btn-link" type="submit">Revoke</button>
-      </form>
-    </li>
-    {% endfor %}
-  </ul>
-  {% endif %}
-</section>
+{% include "_invites_section.html" %}
 {% endblock %}

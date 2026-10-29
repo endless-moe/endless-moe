@@ -1,0 +1,56 @@
+{# the submit page includes this; htmx requests get it alone -#}
+{% from "_htmx_macros.html" import form_attrs -%}
+{% macro field_error(name) -%}
+  {% if errors[name] %}<p class="form-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
+{%- endmacro -%}
+
+{% macro invalid(name) %}{% if errors[name] %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}{%- endmacro -%}
+<form id="submit-form" method="post" action="/submit" {{ form_attrs("/submit") }} novalidate>
+  {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
+
+  <div class="form-group">
+    <label class="form-label" for="group">Group</label>
+    <select class="form-input form-input-narrow" id="group" name="group" required {{ invalid("group") }}>
+      <option value="">Choose a group</option>
+      {% for group in groups %}
+      <option value="{{ group.path }}"{% if group.path == values.group %} selected{% endif %}>~{{ group.path }}</option>
+      {% endfor %}
+    </select>
+    {{ field_error("group") }}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="title">Title</label>
+    <input class="form-input" id="title" name="title" type="text" value="{{ values.title }}"
+      required maxlength="{{ title_max_length }}" {{ invalid("title") }}>
+    {{ field_error("title") }}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="link">Link <span class="form-optional">(optional)</span></label>
+    <input class="form-input" id="link" name="link" type="url" value="{{ values.link }}"
+      maxlength="{{ link_max_length }}" {{ invalid("link") }}>
+    {{ field_error("link") }}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="text">Text <span class="form-optional">(optional)</span></label>
+    <textarea class="form-input" id="text" name="text" rows="8"
+      maxlength="{{ text_max_length }}" {{ invalid("text") }}>{{ values.text }}</textarea>
+    {{ field_error("text") }}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="tags">Tags <span class="form-optional">(optional)</span></label>
+    {# own aria attributes: the hint and the error both describe this field #}
+    <textarea class="form-input" id="tags" name="tags" rows="4"
+      aria-describedby="tags-hint{% if errors.tags %} tags-error{% endif %}"
+      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
+    <p class="form-hint" id="tags-hint">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.frieren</i>.</p>
+    {{ field_error("tags") }}
+  </div>
+
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Submit</button>
+  </div>
+</form>

@@ -3,8 +3,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.deps import CurrentUser, Inviting, Posting, load_user
 from endless_moe.models.user import User
-from endless_moe.routers import FormStr, Router
-from endless_moe.services.inviting import INVITES_AVAILABLE_MAX
+from endless_moe.routers import FormStr, Router, is_htmx
+from endless_moe.services.inviting import INVITES_AVAILABLE_MAX, InvitingService
 from endless_moe.services.posting import PostingService
 from endless_moe.services.posts import PostPage
 from endless_moe.templating import templates
@@ -38,10 +38,49 @@ def _user_page(
     )
 
 
-async def _invites_invalid_page(
-    request: Request, posting: PostingService, username: str, submitted: str
+def _admin_tools(
+    request: Request,
+    target: User,
+    *,
+    invites_value: str | None = None,
+    invites_error: str | None = None,
+    invites_saved: bool = False,
+    status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    """Re-render the user page with the invites error and `submitted`, stripped, in the form."""
+    return templates.TemplateResponse(
+        request,
+        "_admin_tools.html",
+        {
+            "profile_user": target,
+            "invites_value": invites_value,
+            "invites_error": invites_error,
+            "invites_saved": invites_saved,
+            "invites_available_max": INVITES_AVAILABLE_MAX,
+        },
+        status_code=status_code,
+    )
+
+
+async def _invites_invalid_page(
+    request: Request,
+    posting: PostingService,
+    inviting: InvitingService,
+    username: str,
+    submitted: str,
+) -> HTMLResponse:
+    """
+    Re-render the user page with the invites error and `submitted`, stripped, in the form.
+
+    htmx requests get the admin tools alone, without loading the user's posts.
+    """
+    if is_htmx(request):
+        return _admin_tools(
+            request,
+            await inviting.invite_target(username),
+            invites_value=submitted.strip(),
+            invites_error=INVITES_INVALID,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
     profile_user, page = await posting.user_page(username, None)
     return _user_page(
         request,
@@ -87,8 +126,10 @@ async def set_invites_available(
         # int() strips whitespace; ValueError past 4300 digits as well as for non-integers
         value = int(invites_available)
     except ValueError:
-        return await _invites_invalid_page(request, posting, username, invites_available)
+        return await _invites_invalid_page(request, posting, inviting, username, invites_available)
     if not 0 <= value <= INVITES_AVAILABLE_MAX:
-        return await _invites_invalid_page(request, posting, username, invites_available)
+        return await _invites_invalid_page(request, posting, inviting, username, invites_available)
     target = await inviting.set_invites_available(username=username, value=value)
+    if is_htmx(request):
+        return _admin_tools(request, target, invites_saved=True)
     return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)

@@ -4,7 +4,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from endless_moe.deps import CurrentUser, Inviting, load_user
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.models.user import User
-from endless_moe.routers import FormStr, Router
+from endless_moe.routers import FormStr, Router, is_htmx, see_other
 from endless_moe.services.inviting import InvitingService, NoInvitesLeft
 from endless_moe.templating import templates
 
@@ -29,10 +29,14 @@ async def _user_settings_page(
     invite_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    """Render the whole page, loading every section's data; each section has its own error."""
+    """
+    Render the whole page, loading every section's data; each section has its own error.
+
+    htmx requests get the invites section alone, to swap in place.
+    """
     return templates.TemplateResponse(
         request,
-        "user_settings.html",
+        "_invites_section.html" if is_htmx(request) else "user_settings.html",
         {
             "overview": await inviting.overview(user),
             "invite_expiry": inviting.expiry,
@@ -52,7 +56,7 @@ async def user_settings_page(request: Request, user: CurrentUser, inviting: Invi
 @router.post("/settings/invites")
 async def generate_invite(request: Request, user: CurrentUser, inviting: Inviting) -> Response:
     if user is None:
-        return _to_login()
+        return see_other(request, "/login")
     try:
         await inviting.generate(user)
     except NoInvitesLeft:
@@ -63,15 +67,21 @@ async def generate_invite(request: Request, user: CurrentUser, inviting: Invitin
             invite_error=NO_INVITES_LEFT,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+    if is_htmx(request):
+        return await _user_settings_page(request, inviting, user)
     return _to_user_settings("invites")
 
 
 @router.post("/settings/invites/revoke")
-async def revoke_invite(user: CurrentUser, inviting: Inviting, code: FormStr = "") -> Response:
+async def revoke_invite(
+    request: Request, user: CurrentUser, inviting: Inviting, code: FormStr = ""
+) -> Response:
     if user is None:
-        return _to_login()
+        return see_other(request, "/login")
     # a malformed code can't match any stored one
     normalized = normalize_invite_code(code)
     if normalized is not None:
         await inviting.revoke(user, normalized)
+    if is_htmx(request):
+        return await _user_settings_page(request, inviting, user)
     return _to_user_settings("invites")

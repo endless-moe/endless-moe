@@ -1,3 +1,4 @@
+import re
 import secrets
 from html.parser import HTMLParser
 
@@ -34,10 +35,21 @@ def _new_post(client: httpx2.Client) -> str:
     return response.headers["location"]
 
 
-def _comment(client: httpx2.Client, post_path: str, **fields: str) -> httpx2.Response:
+HTMX = {"HX-Request": "true"}
+
+
+def _comment(
+    client: httpx2.Client,
+    post_path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    **fields: str,
+) -> httpx2.Response:
     # /~group/slug/title_slug
     _, group, slug, _ = post_path.split("/")
-    return client.post(f"/{group}/{slug}/comments", data={"text": "Hi", "tags": ""} | fields)
+    return client.post(
+        f"/{group}/{slug}/comments", data={"text": "Hi", "tags": ""} | fields, headers=headers
+    )
 
 
 def _comment_slug(response: httpx2.Response, post_path: str) -> str:
@@ -60,7 +72,7 @@ def test_comment_reply_and_nested_reply(member: httpx2.Client) -> None:
     c3 = _comment_slug(_comment(member, post_path, text="third", parent=c2), post_path)
 
     page = member.get(post_path)
-    assert "<h2>3 comments</h2>" in page.text
+    assert '<h2 data-comment-count="3">3 comments</h2>' in page.text
     articles = _Articles()
     articles.feed(page.text)
     assert articles.enclosing[f"comment-{c1}"] == []
@@ -133,4 +145,39 @@ def test_parent_from_other_post_404(member: httpx2.Client) -> None:
     response = _comment(member, post_b, parent=parent)
 
     assert response.status_code == 404
-    assert "<h2>0 comments</h2>" in member.get(post_b).text
+    assert '<h2 data-comment-count="0">0 comments</h2>' in member.get(post_b).text
+
+
+def test_htmx_reply_created(member: httpx2.Client) -> None:
+    post_path = _new_post(member)
+    parent = _comment_slug(_comment(member, post_path), post_path)
+
+    response = _comment(member, post_path, text="**bold**", parent=parent.upper(), headers=HTMX)
+
+    assert response.status_code == 201
+    assert "<html" not in response.text
+    match = re.search(r'<article id="comment-([a-z0-9]+)"', response.text)
+    assert match is not None
+    reply = match.group(1)
+    # the author's name and the rendered text, from the committed comment
+    assert 'class="comment-author"' in response.text
+    assert "<strong>bold</strong>" in response.text
+    # the fresh form for the same parent, slug as stored
+    assert f'<form id="comment-form-{parent}"' in response.text
+    assert f'<input type="hidden" name="parent" value="{parent}">' in response.text
+    page = member.get(post_path).text
+    assert '<h2 data-comment-count="2">2 comments</h2>' in page
+    articles = _Articles()
+    articles.feed(page)
+    assert articles.enclosing[f"comment-{reply}"] == [f"comment-{parent}"]
+
+
+def test_htmx_blank_comment_returns_form(member: httpx2.Client) -> None:
+    post_path = _new_post(member)
+
+    response = _comment(member, post_path, text=" ", headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.startswith('<form id="comment-form-post"')
+    assert "Comments can&#39;t be blank." in response.text
+    assert '<h2 data-comment-count="0">0 comments</h2>' in member.get(post_path).text

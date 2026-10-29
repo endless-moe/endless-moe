@@ -1,7 +1,9 @@
 {#
-  The post page's comment tree loop calls these per token; htmx partials (later) reuse them.
+  The post page's comment tree loop calls these per token; the htmx partials
+  _comment_created.html and _comment_form.html reuse them.
   Import with context: they read request, comments_url, submitted_comment and the field limits.
 #}
+{% from "_htmx_macros.html" import form_attrs %}
 
 {#
   ids end in -post (the top-level form, replying to the post) or -<parent slug>: a page has
@@ -9,10 +11,12 @@
   can't be one.
   The action's fragment scrolls a 422 re-render to the refused form; a success redirect's
   Location carries its own fragment instead.
+  With htmx, a 201 doesn't swap: htmx-forms.js inserts the new comment and replaces the form.
 #}
-{% macro comment_form(action, parent_slug, values, errors) %}
-{% set suffix = parent_slug or "post" %}
-<form method="post" action="{{ action }}#{{ 'comment-' ~ parent_slug if parent_slug else 'text-post' }}" class="comment-form" novalidate>
+{% macro comment_form(action, parent_slug, values, errors) -%}
+{% set suffix = parent_slug or "post" -%}
+<form id="comment-form-{{ suffix }}" method="post" action="{{ action }}#{{ 'comment-' ~ parent_slug if parent_slug else 'text-post' }}" class="comment-form"
+  {{ form_attrs(action) }} hx-status:201="swap:none" novalidate>
   {% if parent_slug %}<input type="hidden" name="parent" value="{{ parent_slug }}">{% endif %}
   <div class="form-group">
     <label class="form-label" for="text-{{ suffix }}">Comment</label>
@@ -58,7 +62,8 @@
   {% if comment.tags %}
   <ul class="post-tags">{% for tag in comment.tags %}<li>{{ tag }}</li>{% endfor %}</ul>
   {% endif %}
-  <div class="comment-text">{{ token.node.text_html | safe }}</div>
+  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  <div class="comment-text" hx-ignore>{{ token.node.text_html | safe }}</div>
   {% if request.state.user %}
   {# subscripts: refused.values would be the dict method #}
   {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}

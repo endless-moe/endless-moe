@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.services.rate_limits import RateLimited
 
@@ -51,3 +51,20 @@ def too_many_attempts(error: RateLimited) -> str:
 def rate_limited(response: HTMLResponse, error: RateLimited) -> HTMLResponse:
     response.headers["retry-after"] = str(math.ceil(error.retry_after.total_seconds()))
     return response
+
+
+def is_htmx(request: Request) -> bool:
+    """
+    Return whether `request` is an htmx form submission.
+
+    Only POST responses change shape for htmx, so no response needs `Vary: HX-Request`; a GET
+    carrying the header gets the full page.
+    """
+    return request.method == "POST" and request.headers.get("hx-request") == "true"
+
+
+def see_other(request: Request, url: str) -> Response:
+    # htmx follows a 303 itself and would swap the target page into the form
+    if is_htmx(request):
+        return Response(status_code=204, headers={"hx-redirect": url})
+    return RedirectResponse(url, status_code=303)

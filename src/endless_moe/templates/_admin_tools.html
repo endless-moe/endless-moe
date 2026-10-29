@@ -1,0 +1,22 @@
+{# the user page includes this for admins; htmx requests get it alone -#}
+{% from "_htmx_macros.html" import form_attrs -%}
+<section class="admin-tools" id="admin-tools">
+  <h2>Admin</h2>
+  {% if profile_user.is_admin %}
+  <p>Admin account</p>
+  {% else %}
+  {% set action = "/user/" ~ profile_user.username ~ "/invites" %}
+  <form method="post" action="{{ action }}" {{ form_attrs(action, target="#admin-tools") }} novalidate>
+    <div class="form-group">
+      <label class="form-label" for="invites_available">Invites available</label>
+      <input class="form-input" id="invites_available" name="invites_available" type="number"
+        min="0" max="{{ invites_available_max }}" required
+        value="{{ profile_user.invites_available if invites_value is none else invites_value }}"
+        {% if invites_error %}aria-invalid="true" aria-describedby="invites_available-error"{% endif %}>
+      {% if invites_error %}<p class="form-error" id="invites_available-error">{{ invites_error }}</p>{% endif %}
+    </div>
+    <button class="btn btn-primary" type="submit">Set</button>
+    {% if invites_saved %}<span class="invites-saved" role="status">Saved.</span>{% endif %}
+  </form>
+  {% endif %}
+</section>

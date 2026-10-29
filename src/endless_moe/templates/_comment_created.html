@@ -1,0 +1,8 @@
+{#
+  htmx response to a new comment: its list item at depth 0 with its own Reply form, then a
+  fresh form for the same parent. htmx-forms.js places the item in the tree and replaces the
+  submitted form.
+-#}
+{% from "_comment_macros.html" import comment_start, comment_end, comment_form with context -%}
+{{ comment_start(token) }}{{ comment_end() }}
+{{ comment_form(comments_url, parent_slug, {}, {}) }}

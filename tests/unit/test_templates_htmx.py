@@ -1,0 +1,60 @@
+from collections.abc import Iterator
+from unittest.mock import create_autospec
+
+import pytest
+from fastapi.testclient import TestClient
+
+from endless_moe.deps import get_auth
+from endless_moe.main import app
+from endless_moe.services.auth import AuthService
+from endless_moe.templating import templates
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = None
+    app.dependency_overrides[get_auth] = lambda: auth
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def test_base_loads_htmx(client: TestClient) -> None:
+    text = client.get("/login").text
+
+    assert """<meta name="htmx-config" content='{"prefix":""}'>""" in text
+    htmx = text.index('<script src="http://testserver/static/js/htmx-4.0.0.min.js" defer>')
+    forms = text.index('<script src="http://testserver/static/js/htmx-forms.js" defer>')
+    assert text.index('<meta name="htmx-config"') < htmx < forms
+
+
+def test_form_attrs() -> None:
+    template = templates.env.from_string(
+        '{% from "_htmx_macros.html" import form_attrs %}<form {{ form_attrs("/x") }}>'
+    )
+
+    html = template.render()
+
+    for attribute in [
+        'hx-post="/x"',
+        'hx-target="this"',
+        'hx-swap="outerHTML"',
+        'hx-status:4xx="swap:none"',
+        'hx-status:5xx="swap:none"',
+        'hx-status:422="swap:outerHTML"',
+        'hx-status:429="swap:outerHTML"',
+        'hx-disable="find [type=submit]"',
+    ]:
+        assert attribute in html
+
+
+def test_form_attrs_target_and_swap() -> None:
+    template = templates.env.from_string(
+        '{% from "_htmx_macros.html" import form_attrs %}'
+        '<form {{ form_attrs("/x", target="#y", swap="innerHTML") }}>'
+    )
+
+    html = template.render()
+
+    assert 'hx-target="#y"' in html
+    assert 'hx-status:422="swap:innerHTML"' in html

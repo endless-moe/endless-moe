@@ -20,6 +20,7 @@ from endless_moe.services.users import UserNotFound
 EXPIRY = timedelta(days=10)
 
 _PATCHED = (
+    "get_user_by_username",
     "lock_user",
     "lock_user_by_username",
     "count_live_invite_codes",
@@ -33,6 +34,7 @@ _PATCHED = (
 class Calls:
     """The functions `InvitingService` calls, each replaced by an autospecced mock."""
 
+    get_user_by_username: MagicMock
     lock_user: MagicMock
     lock_user_by_username: MagicMock
     count_live_invite_codes: MagicMock
@@ -59,6 +61,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     for name, mock in mocks.items():
         monkeypatch.setattr(inviting_module, name, mock)
     calls = Calls(**mocks)
+    calls.get_user_by_username.return_value = User(
+        id=3, username="SomeOne", is_admin=False, invites_available=2
+    )
     calls.lock_user.return_value = _member(1)
     calls.lock_user_by_username.return_value = User(
         id=3, username="SomeOne", is_admin=False, invites_available=0
@@ -161,6 +166,22 @@ async def test_revoke(service: InvitingService, session: MagicMock, calls: Calls
 
     calls.revoke_invite_code.assert_awaited_once_with(session, user=user, code="ABCDEFGHJKMNPQR")
     session.commit.assert_awaited_once()
+
+
+async def test_invite_target(service: InvitingService, session: MagicMock, calls: Calls) -> None:
+    target = await service.invite_target("someone")
+
+    assert target is calls.get_user_by_username.return_value
+    calls.get_user_by_username.assert_awaited_once_with(session, "someone")
+    calls.lock_user_by_username.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_invite_target_unknown(service: InvitingService, calls: Calls) -> None:
+    calls.get_user_by_username.return_value = None
+
+    with pytest.raises(UserNotFound):
+        await service.invite_target("someone")
 
 
 async def test_set_invites_available(
