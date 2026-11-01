@@ -1,6 +1,7 @@
 import re
+from datetime import datetime
 
-from sqlalchemy import CheckConstraint, Index, String, false, func, text
+from sqlalchemy import CheckConstraint, DateTime, Index, String, false, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
@@ -34,20 +35,29 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     # username, not slug, is the public handle, so a small space is fine
     slug_length = 5
 
-    # stored as entered; uniqueness is case-insensitive, display is not
-    username: Mapped[str] = mapped_column(String(USERNAME_MAX_LENGTH))
+    # stored as entered; uniqueness is case-insensitive, display is not. NULL once deleted.
+    username: Mapped[str | None] = mapped_column(String(USERNAME_MAX_LENGTH))
 
     # string from lib.hashing; unbounded so parameter changes still fit. Deferred so it
-    # never loads unasked and can't leak through a repr or traceback.
-    password_hash: Mapped[str] = mapped_column(String, deferred=True)
+    # never loads unasked and can't leak through a repr or traceback. NULL once deleted.
+    password_hash: Mapped[str | None] = mapped_column(String, deferred=True)
 
     # set only by the CLI (endless_moe.cli)
     is_admin: Mapped[bool] = mapped_column(server_default=false())
     # registrations this user's invite codes may still admit; ignored for admins
     invites_available: Mapped[int] = mapped_column(server_default="0")
+    # account deletion; set once, never cleared. Users aren't purged, so no SoftDeleteMixin.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(text(rf"username ~ '\A{USERNAME_PATTERN}\Z'"), name="username_shape"),
         Index(USERNAME_UNIQUE_INDEX, func.lower(username), unique=True),
         CheckConstraint(text("invites_available >= 0"), name="invites_available_not_negative"),
+        CheckConstraint(
+            text(
+                "(username IS NULL) = (deleted_at IS NOT NULL)"
+                " AND (password_hash IS NULL) = (deleted_at IS NOT NULL)"
+            ),
+            name="deleted_identity",
+        ),
     )

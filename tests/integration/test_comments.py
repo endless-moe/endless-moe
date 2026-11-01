@@ -130,7 +130,7 @@ def test_blank_comment_422(member: httpx2.Client) -> None:
 
     assert response.status_code == 422
     assert "Comments can&#39;t be blank." in response.text
-    assert '<details class="comment-reply" open>' in response.text
+    assert f'<details class="comment-reply" name="actions-{parent}" open>' in response.text
 
 
 def test_unknown_post_404(member: httpx2.Client) -> None:

@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from endless_moe.lib.url_slug import title_url_slug
-from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
+from endless_moe.models.base import Base, IdMixin, SlugMixin, SoftDeleteMixin, TimestampMixin
 from endless_moe.models.group import Group
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
@@ -69,7 +69,7 @@ def validate_text(value: str) -> None:
         raise ValueError("Text can't contain control characters other than tabs and line breaks.")
 
 
-class Post(IdMixin, SlugMixin, TimestampMixin, Base):
+class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, Base):
     __tablename__ = "posts"
 
     # 32^5 is about 33 million; a collision only lengthens that one slug
@@ -77,7 +77,8 @@ class Post(IdMixin, SlugMixin, TimestampMixin, Base):
 
     group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="RESTRICT"))
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
-    title: Mapped[str] = mapped_column(String(TITLE_MAX_LENGTH))
+    # NULL only after being purged
+    title: Mapped[str | None] = mapped_column(String(TITLE_MAX_LENGTH))
     link: Mapped[str | None] = mapped_column(String(LINK_MAX_LENGTH))
     # Markdown source
     text: Mapped[str | None] = mapped_column(Text)
@@ -91,6 +92,9 @@ class Post(IdMixin, SlugMixin, TimestampMixin, Base):
 
     __table_args__ = (
         CheckConstraint(sql_text("length(trim(title)) > 0"), name="title_not_blank"),
+        CheckConstraint(
+            sql_text("title IS NOT NULL OR deleted_at IS NOT NULL"), name="content_until_deleted"
+        ),
         CheckConstraint(sql_text(f"length(text) <= {TEXT_MAX_LENGTH}"), name="text_length"),
         CheckConstraint(sql_text(f"cardinality(tags) <= {TAGS_MAX_COUNT}"), name="tags_count"),
         Index("ix_posts_tags", "tags", postgresql_using="gin"),
@@ -98,8 +102,11 @@ class Post(IdMixin, SlugMixin, TimestampMixin, Base):
 
     @property
     def url_path(self) -> str:
-        """Canonical path of the post's page; needs `group` loaded."""
+        """Canonical path of the post's page, slugless once deleted; needs `group` loaded."""
         path = f"/~{self.group.path}/{self.slug}"
+        # a purged post's title is NULL, and a purged post is always deleted
+        if self.deleted_at is not None or self.title is None:
+            return path
         title_slug = title_url_slug(self.title)
         return f"{path}/{title_slug}" if title_slug else path
 

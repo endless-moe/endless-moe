@@ -1,5 +1,6 @@
 import io
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
@@ -8,12 +9,21 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from endless_moe import cli
 from endless_moe.config import get_settings
 from endless_moe.models import User
-from endless_moe.services.admins import AdminInvalid
+from endless_moe.services.admins import AdminInvalid, ReservationInvalid
+from endless_moe.services.purging import PurgeCounts
 from endless_moe.services.users import UserNotFound
 
 PASSWORD = "mai waifu"
 
-_PATCHED = ("create_admin", "set_admin", "create_engine", "create_session_factory", "getpass")
+_PATCHED = (
+    "create_admin",
+    "set_admin",
+    "reserve_username",
+    "purge_deleted_content",
+    "create_engine",
+    "create_session_factory",
+    "getpass",
+)
 
 
 @dataclass
@@ -22,6 +32,8 @@ class Calls:
 
     create_admin: MagicMock
     set_admin: MagicMock
+    reserve_username: MagicMock
+    purge_deleted_content: MagicMock
     create_engine: MagicMock
     create_session_factory: MagicMock
     getpass: MagicMock
@@ -44,6 +56,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> Calls:
     calls.create_admin.return_value = User(id=7, username="MyUser", is_admin=True)
     calls.set_admin.return_value = User(id=7, username="MyUser")
     calls.getpass.return_value = PASSWORD
+    calls.purge_deleted_content.return_value = PurgeCounts(posts=2, comments=5)
     return calls
 
 
@@ -176,6 +189,36 @@ def test_set_admin_unknown_user(calls: Calls, capsys: pytest.CaptureFixture[str]
     assert cli.main(["make-admin", "nobody"]) == 1
 
     assert capsys.readouterr().err == "No user named nobody.\n"
+
+
+def test_reserve_username(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["reserve-username", "Endless_Moe"]) == 0
+
+    calls.reserve_username.assert_awaited_once_with(calls.session, username="Endless_Moe")
+    assert capsys.readouterr().out == "Reserved Endless_Moe.\n"
+
+
+def test_reserve_username_invalid(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None:
+    calls.reserve_username.side_effect = ReservationInvalid(
+        "The username MyUser belongs to an existing user."
+    )
+
+    assert cli.main(["reserve-username", "MyUser"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == "The username MyUser belongs to an existing user.\n"
+    assert captured.out == ""
+
+
+def test_purge_deleted(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["purge-deleted"]) == 0
+
+    assert calls.purge_deleted_content.await_args is not None
+    assert calls.purge_deleted_content.await_args.args == (calls.session,)
+    now = calls.purge_deleted_content.await_args.kwargs["now"]
+    assert now.tzinfo is UTC
+    assert abs(datetime.now(UTC) - now) < timedelta(minutes=1)
+    assert capsys.readouterr().out == "Purged posts: 2, comments: 5.\n"
 
 
 def test_engine_from_settings(calls: Calls) -> None:

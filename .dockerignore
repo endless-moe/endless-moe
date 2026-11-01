@@ -6,4 +6,5 @@
 !uv.lock
 !migrations
 !alembic.ini
+!docker/crontab
 **/__pycache__

@@ -1,6 +1,6 @@
 {# the settings page includes this; htmx requests get it alone -#}
 {% from "_htmx_macros.html" import form_attrs -%}
-<section id="invites">
+<section class="settings-section" id="invites">
   <h2>Invites</h2>
   {% if invite_error %}<p class="form-error" role="alert">{{ invite_error }}</p>{% endif %}
 

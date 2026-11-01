@@ -1,3 +1,15 @@
+# cron runner for the purge service: one stage per architecture, each pinned to its release
+# checksum; TARGETARCH picks one, and only that one is downloaded
+FROM scratch AS supercronic-amd64
+ADD --checksum=sha256:cc232108374e8e2b537045f2d5eaa1229f619db314c3ba6a14d38b35dc0aa123 --chmod=755 \
+    https://github.com/aptible/supercronic/releases/download/v0.2.51/supercronic-linux-amd64 /supercronic
+
+FROM scratch AS supercronic-arm64
+ADD --checksum=sha256:4ae22576a78223d8ccdf5f3b3660a5cbb5288416bf0ca96afc4a36d195932b94 --chmod=755 \
+    https://github.com/aptible/supercronic/releases/download/v0.2.51/supercronic-linux-arm64 /supercronic
+
+FROM supercronic-${TARGETARCH} AS supercronic
+
 FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS build
 
 # precompile .pyc for faster startup, copy files out of cache mount instead of
@@ -25,6 +37,9 @@ COPY src ./src
 # same image runs migrations: `alembic upgrade head`
 COPY migrations ./migrations
 COPY alembic.ini ./
+# the purge service runs `supercronic /app/crontab`
+COPY --from=supercronic /supercronic /usr/local/bin/supercronic
+COPY docker/crontab ./crontab
 
 # PYTHONPATH rather than installing project as package
 ENV PATH="/app/.venv/bin:$PATH" \

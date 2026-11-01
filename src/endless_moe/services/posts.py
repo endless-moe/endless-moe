@@ -1,9 +1,11 @@
-"""Post input normalization, creation, and listing and post page queries."""
+"""Post input normalization, creation, deletion, purging, and listing and post page queries."""
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, cast
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import CursorResult, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -83,6 +85,28 @@ async def create_post(
     return post
 
 
+async def delete_user_posts(session: AsyncSession, *, user: User, at: datetime) -> None:
+    """Mark every post by `user` not already deleted as deleted at `at`."""
+    await session.execute(
+        update(Post).where(Post.user_id == user.id, Post.deleted_at.is_(None)).values(deleted_at=at)
+    )
+
+
+async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int:
+    """
+    Erase the content of posts deleted before `before` and not purged yet; return how many.
+
+    The rows stay. Every live post has a title, so a NULL title marks a purged one.
+    """
+    result = await session.execute(
+        update(Post)
+        .where(Post.deleted_at < before, Post.title.is_not(None))
+        .values(title=None, link=None, text=None, text_html=None, tags=[])
+        .execution_options(synchronize_session=False)
+    )
+    return cast(CursorResult[Any], result).rowcount
+
+
 async def get_post(session: AsyncSession, slug: str) -> Post | None:
     """Return the post with `slug`, case-insensitively, with its group and author loaded."""
     slug = slug.lower()
@@ -102,17 +126,19 @@ async def list_posts(
     after: str | None = None,
 ) -> PostPage:
     """
-    Return up to `limit` posts, newest first, with group and author loaded.
+    Return up to `limit` posts, newest first, with group and author loaded; deleted posts
+    are left out for every viewer.
 
     With `group`, only posts in that group or a group under it (`anime` covers
     `anime.episodes`). With `user`, only that user's posts. `after` is a post slug,
-    case-insensitive: the page starts with the post ordered right after it. Ties on
-    `created_at` break on `id`, so every post has one position.
+    case-insensitive: the page starts with the post ordered right after it, deleted or not.
+    Ties on `created_at` break on `id`, so every post has one position.
     Raises `PostNotFound` for an unknown `after`.
     """
     # one extra row tells whether a next page exists
     query = (
         select(Post)
+        .where(Post.deleted_at.is_(None))
         .options(*_RELATIONS)
         .order_by(Post.created_at.desc(), Post.id.desc())
         .limit(limit + 1)
@@ -131,6 +157,8 @@ async def list_posts(
     if after is not None:
         slug = after.lower()
         cursor = None
+        # the cursor post may have been deleted since the page linking here was served;
+        # deleted or not, its position is where the next page starts
         # as in get_post
         if is_slug(slug):
             cursor = (

@@ -185,6 +185,33 @@ main {
   margin-bottom: 0.2rem;
 }
 
+/* checkbox, then its label; hints and errors wrap to their own line */
+.form-check {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 0.4rem;
+  align-items: start;
+}
+
+.form-check > :is(.form-hint, .form-error) {
+  grid-column: 2;
+}
+
+/* a group of radio buttons under one legend */
+.form-choice {
+  border: 0;
+  margin-inline: 0;
+  padding: 0;
+}
+
+.form-choice > legend {
+  padding: 0;
+}
+
+.form-choice > .form-check + .form-check {
+  margin-top: 0.3rem;
+}
+
 .form-input {
   display: block;
   width: 100%;
@@ -236,6 +263,16 @@ main {
 [type="submit"].htmx-request {
   opacity: 0.6;
   cursor: progress;
+}
+
+.btn-danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--primary-foreground);
+}
+
+.btn-danger:hover {
+  filter: brightness(1.1);
 }
 
 .btn-link {
@@ -359,6 +396,24 @@ main {
 
 .post-text {
   margin-top: 0.8rem;
+}
+
+/* deleted content an admin sees inside the retention window */
+.deleted-visible > .comment-itself,
+.post.deleted-visible {
+  outline: 2px solid var(--error);
+  outline-offset: 0.2rem;
+}
+
+.deleted-label {
+  margin: 0 0 0.2rem;
+  color: var(--error);
+  font-size: 0.8rem;
+}
+
+.delete-control p {
+  margin: 0.2rem 0;
+  font-size: 0.8rem;
 }
 
 /* rendered Markdown, in posts and comments */
@@ -582,16 +637,45 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   font-size: 0.8rem;
 }
 
-.comment-reply > summary {
-  width: fit-content;
+/*
+ * Post and comment controls: the summaries share one row and an open control's content goes
+ * on its own line below it. Browsers that can't lay out a details element as contents stack
+ * the controls instead.
+ */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.8rem;
   margin-top: 0.2rem;
+}
+
+.actions > details {
+  display: contents;
+}
+
+.actions > details::details-content {
+  flex-basis: 100%;
+  order: 1;
+}
+
+.actions > details > summary {
+  width: fit-content;
   color: var(--foreground-secondary);
   font-size: 0.8rem;
+  list-style: none;
   cursor: pointer;
 }
 
-.comment-reply[open] > summary {
-  margin-bottom: 0.4rem;
+.actions > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.actions > details[open] > summary {
+  color: var(--foreground);
+}
+
+.comment-reply[open]::details-content {
+  margin-top: 0.4rem;
 }
 
 /*
@@ -702,6 +786,12 @@ textarea.form-input {
 .invite-expiry {
   color: var(--foreground-secondary);
   font-size: 0.8rem;
+}
+
+.settings-section + .settings-section {
+  margin-top: 1.6rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--border);
 }
 
 .admin-tools {

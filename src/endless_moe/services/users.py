@@ -1,4 +1,4 @@
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -12,6 +12,8 @@ from endless_moe.lib.hashing import (
     normalize_secret,
     verify_secret,
 )
+from endless_moe.lib.usernames import username_hash
+from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
 
 # NIST SP 800-63B floor without a second factor; no composition rules
@@ -84,9 +86,21 @@ def _violated_constraint(error: IntegrityError) -> str | None:
 
 
 async def username_is_taken(session: AsyncSession, username: str) -> bool:
-    """Return whether `username` is in use, case-insensitively. Advisory only; can race."""
-    existing = await session.scalar(select(User.id).where(_by_username(username)))
-    return existing is not None
+    """
+    Return whether a user holds `username`, case-insensitively, or it is reserved.
+
+    Reserved names are deleted users' and those an admin reserved (`reserved_usernames`).
+    Advisory only; can race.
+    """
+    query = select(
+        or_(
+            select(User.id).where(_by_username(username)).exists(),
+            select(ReservedUsername.name_hash)
+            .where(ReservedUsername.name_hash == username_hash(username))
+            .exists(),
+        )
+    )
+    return bool(await session.scalar(query))
 
 
 async def create_user(session: AsyncSession, *, username: str, password_hash: str) -> User:
@@ -164,7 +178,8 @@ async def authenticate(session: AsyncSession, *, username: str, password: str) -
         user = await session.scalar(
             select(User).where(_by_username(username)).options(undefer(User.password_hash))
         )
-    if user is None:
+    # a deleted user has no password hash (and no username, so the query can't find one)
+    if user is None or user.password_hash is None:
         await verify_secret(secret=password, hashed=_DUMMY_HASH)
         return None
     if not await verify_secret(secret=password, hashed=user.password_hash):

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
 from sqlalchemy import BigInteger, DateTime, Identity, MetaData, String, func
@@ -12,6 +12,10 @@ NAMING_CONVENTION = {
     "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
     "pk": "pk_%(table_name)s",
 }
+
+
+# how long deleted posts and comments stay visible to admins before the purge erases them
+DELETED_RETENTION = timedelta(days=30)
 
 
 class Base(DeclarativeBase):
@@ -49,3 +53,20 @@ class TimestampMixin:
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class SoftDeleteMixin:
+    """
+    Author deletion. `deleted_at` is set once and never cleared.
+
+    The row stays; the purge nulls its content columns once `purge_at` has passed.
+    """
+
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def purge_at(self) -> datetime | None:
+        """When the purge erases the content; `None` when not deleted."""
+        if self.deleted_at is None:
+            return None
+        return self.deleted_at + DELETED_RETENTION

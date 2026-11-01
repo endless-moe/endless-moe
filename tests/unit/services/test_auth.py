@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import MagicMock, call, create_autospec
 
@@ -598,6 +598,14 @@ async def test_current_user(
     assert await auth.current_user("token") is user
     calls.login_session_user_id.assert_awaited_once_with(redis, "token")
     calls.get_user.assert_awaited_once_with(session, user.id)
+
+
+async def test_current_user_deleted_user_is_none(auth: AuthService, calls: Calls) -> None:
+    # a session from another browser, left over after the account was deleted
+    calls.login_session_user_id.return_value = 7
+    calls.get_user.return_value = User(id=7, deleted_at=datetime(2026, 10, 29, tzinfo=UTC))
+
+    assert await auth.current_user("token") is None
 
 
 async def test_current_user_without_token(auth: AuthService, calls: Calls) -> None:

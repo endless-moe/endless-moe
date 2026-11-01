@@ -36,6 +36,10 @@ def test_checks_in_db() -> None:
     ddl = _ddl(CreateTable(_comments()))
     assert "ck_comments_text_not_blank" in ddl
     assert "length(trim(text)) > 0" in ddl
+    assert (
+        "CONSTRAINT ck_comments_content_until_deleted"
+        " CHECK (text IS NOT NULL OR deleted_at IS NOT NULL)" in ddl
+    )
     assert f"length(text) <= {TEXT_MAX_LENGTH}" in ddl
     assert f"cardinality(tags) <= {TAGS_MAX_COUNT}" in ddl
     assert "ON DELETE RESTRICT" in ddl
@@ -44,7 +48,8 @@ def test_checks_in_db() -> None:
 def test_column_types() -> None:
     columns = _comments().c
     assert isinstance(columns.text.type, Text)
-    assert not columns.text.nullable
+    assert columns.text.nullable
+    assert columns.deleted_at.nullable
     assert isinstance(columns.text_html.type, Text)
     assert columns.text_html.nullable
     assert columns.parent_id.nullable

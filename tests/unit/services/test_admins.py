@@ -4,16 +4,24 @@ from typing import cast
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.lib.usernames import username_hash
 from endless_moe.models import User
 from endless_moe.services import admins as admins_module
-from endless_moe.services.admins import AdminInvalid, create_admin, set_admin
+from endless_moe.services.admins import (
+    AdminInvalid,
+    ReservationInvalid,
+    create_admin,
+    reserve_username,
+    set_admin,
+)
 from endless_moe.services.users import UsernameTaken, UserNotFound
 
 PASSWORD = "mai waifu"
 
-_PATCHED = ("hash_secret", "create_user", "lock_user_by_username")
+_PATCHED = ("hash_secret", "create_user", "get_user_by_username", "lock_user_by_username")
 
 
 @dataclass
@@ -22,6 +30,7 @@ class Calls:
 
     hash_secret: MagicMock
     create_user: MagicMock
+    get_user_by_username: MagicMock
     lock_user_by_username: MagicMock
 
 
@@ -33,6 +42,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls = Calls(**mocks)
     calls.hash_secret.return_value = "hashed"
     calls.create_user.return_value = User(id=7, username="MyUser", is_admin=False)
+    calls.get_user_by_username.return_value = None
     calls.lock_user_by_username.return_value = User(id=7, username="MyUser", is_admin=False)
     return calls
 
@@ -117,4 +127,36 @@ async def test_set_admin_unknown(session: MagicMock, calls: Calls) -> None:
         await set_admin(cast(AsyncSession, session), username="nobody", is_admin=True)
 
     assert raised.value.username == "nobody"
+    session.commit.assert_not_awaited()
+
+
+async def test_reserve_username(session: MagicMock, calls: Calls) -> None:
+    await reserve_username(cast(AsyncSession, session), username=" Endless_Moe ")
+
+    calls.get_user_by_username.assert_awaited_once_with(session, "Endless_Moe")
+    statement = session.execute.await_args.args[0]
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    compiled = statement.compile(dialect=dialect)
+    assert "INSERT INTO reserved_usernames" in str(compiled)
+    assert "ON CONFLICT DO NOTHING" in str(compiled)
+    assert compiled.params == {"name_hash": username_hash("endless_moe"), "reason": "reserved"}
+    session.commit.assert_awaited_once()
+
+
+async def test_reserve_username_invalid(session: MagicMock, calls: Calls) -> None:
+    with pytest.raises(ReservationInvalid, match="Usernames must be"):
+        await reserve_username(cast(AsyncSession, session), username="a")
+
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_reserve_username_held_by_user(session: MagicMock, calls: Calls) -> None:
+    calls.get_user_by_username.return_value = User(id=7, username="MyUser")
+
+    with pytest.raises(ReservationInvalid) as raised:
+        await reserve_username(cast(AsyncSession, session), username="myuser")
+
+    assert str(raised.value) == "The username myuser belongs to an existing user."
+    session.execute.assert_not_awaited()
     session.commit.assert_not_awaited()

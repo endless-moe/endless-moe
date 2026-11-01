@@ -5,12 +5,20 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 from fastapi.testclient import TestClient
 
-from endless_moe.deps import get_auth, get_inviting
+from endless_moe.config import Settings, get_settings
+from endless_moe.deps import get_auth, get_inviting, get_user_deletion
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
 from endless_moe.routers.user_settings import NO_INVITES_LEFT
 from endless_moe.services.auth import AuthService
 from endless_moe.services.inviting import InviteOverview, InvitingService, NoInvitesLeft
+from endless_moe.services.rate_limits import RateLimited
+from endless_moe.services.user_deletion import (
+    NO_CONTENT_CHOICE,
+    WRONG_USERNAME,
+    UserDeletionInvalid,
+    UserDeletionService,
+)
 
 
 def _code() -> InviteCode:
@@ -36,9 +44,16 @@ def inviting() -> MagicMock:
 
 
 @pytest.fixture
-def client(auth: MagicMock, inviting: MagicMock) -> Iterator[TestClient]:
+def user_deletion() -> MagicMock:
+    mock: MagicMock = create_autospec(UserDeletionService, instance=True)
+    return mock
+
+
+@pytest.fixture
+def client(auth: MagicMock, inviting: MagicMock, user_deletion: MagicMock) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_inviting] = lambda: inviting
+    app.dependency_overrides[get_user_deletion] = lambda: user_deletion
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -74,7 +89,7 @@ def test_user_settings_lists_codes(
 
     assert response.status_code == 200
     assert '<h1 class="heading-main">Settings</h1>' in response.text
-    assert '<section id="invites">' in response.text
+    assert '<section class="settings-section" id="invites">' in response.text
     assert "<h2>Invites</h2>" in response.text
     assert '<code class="invite-code">ABCDE-FGHJK-MNPQR</code>' in response.text
     assert 'datetime="2026-10-30T12:00:00+00:00"' in response.text
@@ -161,7 +176,7 @@ def test_generate_htmx_returns_section(
     response = client.post("/settings/invites", headers=HTMX)
 
     assert response.status_code == 200
-    assert response.text.startswith('<section id="invites"')
+    assert response.text.startswith('<section class="settings-section" id="invites"')
     assert "<html" not in response.text
     assert "ABCDE-FGHJK-MNPQR" in response.text
     assert 'hx-post="/settings/invites" hx-target="#invites"' in response.text
@@ -177,7 +192,7 @@ def test_generate_htmx_no_invites_left(
     response = client.post("/settings/invites", headers=HTMX)
 
     assert response.status_code == 422
-    assert response.text.startswith('<section id="invites"')
+    assert response.text.startswith('<section class="settings-section" id="invites"')
     assert NO_INVITES_LEFT in response.text
 
 
@@ -189,7 +204,7 @@ def test_revoke_htmx_returns_section(
     )
 
     assert response.status_code == 200
-    assert response.text.startswith('<section id="invites"')
+    assert response.text.startswith('<section class="settings-section" id="invites"')
     inviting.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
 
 
@@ -199,7 +214,7 @@ def test_revoke_htmx_malformed_code(
     response = client.post("/settings/invites/revoke", data={"code": "nope"}, headers=HTMX)
 
     assert response.status_code == 200
-    assert response.text.startswith('<section id="invites"')
+    assert response.text.startswith('<section class="settings-section" id="invites"')
     inviting.revoke.assert_not_awaited()
 
 
@@ -212,3 +227,130 @@ def test_invites_htmx_logged_out(client: TestClient, inviting: MagicMock, path: 
     assert "location" not in response.headers
     inviting.generate.assert_not_awaited()
     inviting.revoke.assert_not_awaited()
+
+
+DELETE_FORM = {"password": "mai waifu", "username": "MyUser", "content": "keep"}
+
+
+def test_settings_links_delete_account(client: TestClient, logged_in: User) -> None:
+    assert 'href="/settings/delete-account"' in client.get("/settings").text
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_delete_account_requires_login(
+    client: TestClient, user_deletion: MagicMock, method: str
+) -> None:
+    response = client.request(method, "/settings/delete-account")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    user_deletion.delete.assert_not_awaited()
+
+
+def test_delete_account_form(client: TestClient, logged_in: User) -> None:
+    response = client.get("/settings/delete-account")
+
+    assert response.status_code == 200
+    text = response.text
+    assert '<h1 class="heading-main">Delete account</h1>' in text
+    assert "Your username can never be registered again." in text
+    assert 'method="post" action="/settings/delete-account"' in text
+    assert "hx-post" not in text
+    assert 'name="content" type="radio" value="delete" required>' in text
+    assert 'name="content" type="radio" value="keep"\n' in text
+    assert "You will never be able to delete them." in text
+    assert "Delete my account" in text
+
+
+def test_delete_account(
+    client: TestClient, auth: MagicMock, user_deletion: MagicMock, logged_in: User
+) -> None:
+    # TestClient talks plain HTTP, which a Secure cookie is never sent over
+    settings = Settings(database_url="", redis_url="", environment="local")
+    app.dependency_overrides[get_settings] = lambda: settings
+
+    response = client.post("/settings/delete-account", data=DELETE_FORM)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/account-deleted"
+    user_deletion.delete.assert_awaited_once_with(
+        user=logged_in,
+        password="mai waifu",
+        username="MyUser",
+        delete_content=False,
+    )
+    auth.log_out.assert_awaited_once_with("token")
+    assert 'session=""' in response.headers["set-cookie"]
+    assert "max-age=0" in response.headers["set-cookie"].lower()
+    assert response.headers["clear-site-data"] == '"cache"'
+
+
+@pytest.mark.parametrize(
+    ("fields", "delete_content"),
+    [
+        ({}, None),
+        ({"content": "delete"}, True),
+        ({"content": "keep"}, False),
+        ({"content": "other"}, None),
+    ],
+)
+def test_delete_account_content_choice(
+    client: TestClient,
+    user_deletion: MagicMock,
+    logged_in: User,
+    fields: dict[str, str],
+    delete_content: bool | None,
+) -> None:
+    client.post("/settings/delete-account", data={"password": "x", "username": "MyUser"} | fields)
+
+    assert user_deletion.delete.await_args is not None
+    assert user_deletion.delete.await_args.kwargs["delete_content"] is delete_content
+
+
+def test_delete_account_invalid(
+    client: TestClient, auth: MagicMock, user_deletion: MagicMock, logged_in: User
+) -> None:
+    user_deletion.delete.side_effect = UserDeletionInvalid(
+        {"username": WRONG_USERNAME, "content": NO_CONTENT_CHOICE}
+    )
+
+    response = client.post(
+        "/settings/delete-account",
+        data={"password": "mai waifu", "username": " Wrong ", "content": "delete"},
+    )
+
+    assert response.status_code == 422
+    text = response.text
+    assert "That isn&#39;t your username." in text
+    assert "Choose what happens to your posts and comments." in text
+    assert 'aria-describedby="content-error"' in text
+    assert 'value="Wrong"' in text
+    assert 'value="delete" required checked>' in text
+    assert 'value="keep"\n' in text
+    # the password is never echoed back
+    assert "mai waifu" not in text
+    password_input = text[text.index('id="password"') :]
+    assert "value=" not in password_input[: password_input.index(">")]
+    auth.log_out.assert_not_awaited()
+    assert "set-cookie" not in response.headers
+
+
+def test_delete_account_rate_limited(
+    client: TestClient, user_deletion: MagicMock, logged_in: User
+) -> None:
+    user_deletion.delete.side_effect = RateLimited(timedelta(minutes=20))
+
+    response = client.post("/settings/delete-account", data=DELETE_FORM)
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1200"
+    assert "Too many attempts. Try again in 20 minutes." in response.text
+    assert "mai waifu" not in response.text
+
+
+def test_account_deleted_page(client: TestClient) -> None:
+    response = client.get("/account-deleted")
+
+    assert response.status_code == 200
+    assert '<h1 class="heading-main">Account deleted</h1>' in response.text
+    assert "Your account has been deleted." in response.text

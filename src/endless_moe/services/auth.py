@@ -180,10 +180,18 @@ class AuthService:
             await delete_login_session(self.redis, token)
 
     async def current_user(self, token: str | None) -> User | None:
-        """Return the user `token` logs in as; a session whose user is gone counts as none."""
+        """
+        Return the user `token` logs in as.
+
+        A session whose user is gone or deleted counts as none: account deletion ends only the
+        deleting request's session, as sessions aren't indexed by user.
+        """
         if token is None:
             return None
         user_id = await login_session_user_id(self.redis, token)
         if user_id is None:
             return None
-        return await get_user(self.session, user_id)
+        user = await get_user(self.session, user_id)
+        if user is None or user.deleted_at is not None:
+            return None
+        return user

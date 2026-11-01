@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import Result
+from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe import db
@@ -15,10 +15,12 @@ from endless_moe.services.posts import (
     PostNotFound,
     PostPage,
     create_post,
+    delete_user_posts,
     get_post,
     list_posts,
     normalize_link,
     normalize_text,
+    purge_deleted_posts,
 )
 
 CREATED = datetime(2008, 1, 25, 5, 10, tzinfo=UTC)
@@ -153,8 +155,20 @@ async def test_list_posts_first_page(session: MagicMock) -> None:
     assert "ORDER BY posts.created_at DESC, posts.id DESC" in sql
     assert "LIMIT" in sql
     assert 3 in _params(_listed(session)).values()  # limit + 1
-    assert "WHERE" not in sql
+    assert "WHERE posts.deleted_at IS NULL ORDER BY" in sql
     session.execute.assert_not_awaited()
+
+
+async def test_list_posts_excludes_deleted(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.scalars.return_value = []
+
+    await _list(session, group=Group(id=4, path="anime"), user=User(id=7), after="p2")
+
+    assert "WHERE posts.deleted_at IS NULL AND" in _sql(_listed(session))
+    # the cursor post is found even when deleted
+    assert session.execute.await_args is not None
+    assert "deleted_at" not in _sql(session.execute.await_args.args[0])
 
 
 async def test_list_posts_extra_row_means_next_page(session: MagicMock) -> None:
@@ -187,7 +201,7 @@ async def test_list_posts_by_user(session: MagicMock) -> None:
 
     await _list(session, user=User(id=7, username="MyUser"))
 
-    assert "WHERE posts.user_id = " in _sql(_listed(session))
+    assert "AND posts.user_id = " in _sql(_listed(session))
     assert 7 in _params(_listed(session)).values()
 
 
@@ -224,3 +238,42 @@ async def test_list_posts_after_not_a_slug(session: MagicMock, after: str) -> No
 
     session.execute.assert_not_awaited()
     session.scalars.assert_not_awaited()
+
+
+async def test_delete_user_posts(session: MagicMock) -> None:
+    at = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
+
+    await delete_user_posts(cast(AsyncSession, session), user=User(id=7, username="MyUser"), at=at)
+
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    sql = _sql(statement)
+    assert sql.startswith("UPDATE posts SET ")
+    assert "deleted_at=%(deleted_at)s" in sql
+    assert "WHERE posts.user_id = " in sql
+    assert "AND posts.deleted_at IS NULL" in sql
+    params = _params(statement)
+    assert params["deleted_at"] == at
+    assert 7 in params.values()
+
+
+async def test_purge_deleted_posts(session: MagicMock) -> None:
+    result = create_autospec(CursorResult, instance=True)
+    result.rowcount = 2
+    session.execute.return_value = result
+    before = datetime(2026, 10, 31, tzinfo=UTC)
+
+    assert await purge_deleted_posts(cast(AsyncSession, session), before=before) == 2
+
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    sql = _sql(statement)
+    assert "WHERE posts.deleted_at < %(deleted_at_1)s" in sql
+    assert "AND posts.title IS NOT NULL" in sql
+    params = _params(statement)
+    assert params["deleted_at_1"] == before
+    assert params["title"] is None
+    assert params["link"] is None
+    assert params["text"] is None
+    assert params["text_html"] is None
+    assert params["tags"] == []

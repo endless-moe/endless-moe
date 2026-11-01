@@ -14,6 +14,7 @@ from endless_moe.deps import (
     get_posting,
     get_redis,
     get_session,
+    get_user_deletion,
 )
 
 
@@ -60,6 +61,18 @@ def test_get_auth_wraps_session_redis_and_settings() -> None:
     assert auth.session is session
     assert auth.redis is redis
     assert auth.settings is settings
+
+
+def test_get_user_deletion_wraps_session_redis_and_settings() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
+
+    user_deletion = get_user_deletion(session, redis, settings)
+
+    assert user_deletion.session is session
+    assert user_deletion.redis is redis
+    assert user_deletion.settings is settings
 
 
 def test_get_posting_wraps_session_redis_and_settings() -> None:

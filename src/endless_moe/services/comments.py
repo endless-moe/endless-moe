@@ -1,6 +1,9 @@
-"""Comment creation and post page queries."""
+"""Comment creation, deletion, purging, and post page queries."""
 
-from sqlalchemy import select
+from datetime import datetime
+from typing import Any, cast
+
+from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -41,6 +44,30 @@ async def create_comment(
     set_committed_value(comment, "post", post)
     set_committed_value(comment, "user", user)
     return comment
+
+
+async def delete_user_comments(session: AsyncSession, *, user: User, at: datetime) -> None:
+    """Mark every comment by `user` not already deleted as deleted at `at`."""
+    await session.execute(
+        update(Comment)
+        .where(Comment.user_id == user.id, Comment.deleted_at.is_(None))
+        .values(deleted_at=at)
+    )
+
+
+async def purge_deleted_comments(session: AsyncSession, *, before: datetime) -> int:
+    """
+    Erase the content of comments deleted before `before` and not purged yet; return how many.
+
+    The rows stay. Every live comment has text, so NULL text marks a purged one.
+    """
+    result = await session.execute(
+        update(Comment)
+        .where(Comment.deleted_at < before, Comment.text.is_not(None))
+        .values(text=None, text_html=None, tags=[])
+        .execution_options(synchronize_session=False)
+    )
+    return cast(CursorResult[Any], result).rowcount
 
 
 async def get_comment(session: AsyncSession, post: Post, slug: str) -> Comment | None:

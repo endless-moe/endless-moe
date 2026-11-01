@@ -93,7 +93,7 @@ def _adjust_tokens(state: StateCore) -> None:
                 token.attrSet("class", f"align-{match[1]}")
         elif token.type == "fence":
             # drops the `language-*` class: there's no syntax highlighting, and the sanitizer
-            # allows no class on <code>
+            # doesn't allow a class on <code>
             token.info = ""
         elif token.type == "paragraph_open" and token.meta.get("spoiler"):
             # paragraph form: inline parsing already turned a closed `>!…!<` into a spoiler span

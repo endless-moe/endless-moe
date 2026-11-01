@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from endless_moe.models import Comment, Post, User
 from endless_moe.services.comment_tree import build_tree, flatten_tree
-from endless_moe.services.commenting import CommentInvalid, Thread
+from endless_moe.services.commenting import CommentInvalid, NotCommentAuthor, Thread
 from endless_moe.services.comments import CommentNotFound
 
 AUTHOR = User(id=8, username="Commenter")
@@ -177,7 +177,7 @@ def test_logged_in_forms(
     assert section.count('method="post" action="/~anime/abc123/comments#') == 3
     assert 'action="/~anime/abc123/comments#text-post"' in section
     assert 'action="/~anime/abc123/comments#comment-a1"' in section
-    assert section.count('<details class="comment-reply">') == 2
+    assert section.count('<details class="comment-reply" name="actions-') == 2
     assert section.count('name="parent"') == 2
     assert '<input type="hidden" name="parent" value="a">' in section
     assert '<input type="hidden" name="parent" value="a1">' in section
@@ -312,13 +312,13 @@ def test_comment_invalid_top_level(
     response = client.post(COMMENTS_URL, data={"text": "x <b>", "tags": "A\nB"})
 
     assert response.status_code == 422
-    commenting.thread.assert_awaited_once_with(post)
+    commenting.thread.assert_awaited_once_with(post, viewer_is_admin=False)
     section = _section(response.text)
     assert ">x &lt;b&gt;</textarea>" in section
     assert ">a\nb</textarea>" in section
     assert '<p class="form-error" id="tags-error-post">Tag error.</p>' in section
     assert 'aria-describedby="tags-hint-post tags-error-post"' in section
-    assert '<details class="comment-reply" open>' not in section
+    assert '" open>' not in section
     assert 'role="alert"' not in section
     # the reply form stays empty
     assert "tags-error-k3x9qa" not in section
@@ -336,9 +336,9 @@ def test_comment_invalid_reply(
 
     assert response.status_code == 422
     section = _section(response.text)
-    assert section.count('<details class="comment-reply" open>') == 1
+    assert section.count('" open>') == 1
     reply = section[section.index('id="comment-k3x9qa"') : section.index('id="comment-m4y8rb"')]
-    assert '<details class="comment-reply" open>' in reply
+    assert '<details class="comment-reply" name="actions-k3x9qa" open>' in reply
     assert '<p class="form-error" id="text-error-k3x9qa">' in reply
     assert 'role="alert"' not in section
     # the top-level form stays empty
@@ -396,7 +396,7 @@ def test_comment_htmx_created_has_reply_form(
     text = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX).text
 
     item = text[text.index('<li class="comment-tree-item">') : text.index("</li>")]
-    assert '<details class="comment-reply">' in item
+    assert '<details class="comment-reply" name="actions-c1">' in item
     assert '<form id="comment-form-c1"' in item
 
 
@@ -445,3 +445,199 @@ def test_comment_forms_use_htmx(
     assert section.count("<form") == 3
     assert section.count(f'hx-post="{COMMENTS_URL}" hx-target="this"') == 3
     assert section.count('hx-status:201="swap:none"') == 3
+
+
+DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
+DELETE_URL = f"{COMMENTS_URL}/k3x9qa/delete"
+
+
+def _admin(client: TestClient, auth: MagicMock) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+
+
+def test_delete_comment_logged_out(client: TestClient, commenting: MagicMock, post: Post) -> None:
+    response = client.post(DELETE_URL)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    commenting.delete_comment.assert_not_awaited()
+
+
+def test_delete_comment(
+    client: TestClient, posting: MagicMock, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    commenting.delete_comment.return_value = _comment(1, "k3x9qa")
+
+    response = client.post("/~manga/abc123/comments/K3X9QA/delete")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
+    posting.post.assert_awaited_once_with("abc123")
+    commenting.delete_comment.assert_awaited_once_with(user=logged_in, post=post, slug="K3X9QA")
+
+
+def test_delete_comment_unknown_post(
+    client: TestClient, commenting: MagicMock, logged_in: User
+) -> None:
+    assert client.post(DELETE_URL).status_code == 404
+    commenting.delete_comment.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(NotCommentAuthor("k3x9qa"), 403), (CommentNotFound("k3x9qa"), 404)]
+)
+def test_delete_comment_not_author(
+    client: TestClient,
+    commenting: MagicMock,
+    post: Post,
+    logged_in: User,
+    error: Exception,
+    status_code: int,
+) -> None:
+    commenting.delete_comment.side_effect = error
+
+    assert client.post(DELETE_URL).status_code == status_code
+
+
+def test_deleted_comment_placeholder(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    gone = _comment(1, "a", text_html="<p>secret</p>")
+    gone.deleted_at = DELETED_AT
+    gone.tags = ["secret-tag"]
+    reply = _comment(2, "a1", 1)
+    roots = build_tree([gone, reply], {1: None, 2: "<p>x</p>"})
+    commenting.thread.return_value = Thread(None, flatten_tree(roots), 1)
+
+    section = _section(client.get(post.url_path).text)
+    article = section[: section.index('id="comment-a1"')]
+
+    assert '<span class="comment-author">[deleted]</span>' in article
+    assert '<div class="comment-text">[deleted]</div>' in article
+    assert "secret" not in section
+    assert "Commenter" not in article
+    assert 'datetime="2026-10-18T13:00:00+00:00"' in article
+    assert "deleted-visible" not in section
+    # replies to a deleted comment are refused
+    assert 'name="parent" value="a"' not in section
+    assert 'name="parent" value="a1"' in section
+
+
+def test_deleted_comment_reply_to_label(
+    client: TestClient, commenting: MagicMock, post: Post
+) -> None:
+    comments = _chain(102)
+    comments[100].deleted_at = DELETED_AT
+    text_html: dict[int, str | None] = {c.id: "<p>x</p>" for c in comments}
+    text_html[100] = None
+    commenting.thread.return_value = Thread(None, flatten_tree(build_tree(comments, text_html)), 0)
+
+    text = client.get(post.url_path).text
+
+    assert '<a class="comment-reply-to" href="#comment-c100">Reply to [deleted]</a>' in text
+
+
+def test_deleted_comment_admin_outline(
+    client: TestClient, auth: MagicMock, commenting: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    gone = _comment(1, "a", text_html="<p>secret</p>")
+    gone.deleted_at = DELETED_AT
+    commenting.thread.return_value = _thread([gone])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert 'class="comment deleted-visible"' in section
+    assert "Deleted by author · purges Nov 19" in section
+    assert "<p>secret</p>" in section
+    assert '<a class="comment-author" href="/user/Commenter">Commenter</a>' in section
+    # admins can't reply to deleted comments either
+    assert 'name="parent" value="a"' not in section
+
+
+def test_deleted_user_author(
+    client: TestClient, auth: MagicMock, commenting: MagicMock, post: Post
+) -> None:
+    comments = _chain(102)
+    for comment in comments:
+        comment.user = User(id=8, username=None, deleted_at=DELETED_AT)
+    commenting.thread.return_value = _thread(comments)
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<span class="comment-author">[deleted]</span>' in section
+    assert "Reply to [deleted]<" in section
+    assert 'href="/user/' not in section
+    _admin(client, auth)
+    section = _section(client.get(post.url_path).text)
+    assert '<span class="comment-author">[deleted user]</span>' in section
+    assert "Reply to [deleted user]<" in section
+    assert 'href="/user/' not in section
+
+
+@pytest.mark.parametrize(("user_id", "shown"), [(8, True), (9, False)])
+def test_comment_delete_control_only_for_author(
+    client: TestClient,
+    auth: MagicMock,
+    commenting: MagicMock,
+    post: Post,
+    user_id: int,
+    shown: bool,
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=user_id, username="Someone")
+    comment = _comment(1, "a")
+    comment.user_id = 8
+    commenting.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert ('action="/~anime/abc123/comments/a/delete"' in section) is shown
+    assert ("Delete this comment" in section) is shown
+    # one group per comment: opening one control closes the other
+    assert ('<details class="delete-control" name="actions-a">' in section) is shown
+    assert '<details class="comment-reply" name="actions-a">' in section
+
+
+def test_deleted_post_has_no_reply_forms(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    post.deleted_at = DELETED_AT
+    commenting.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "<form" not in section
+    assert "comment-reply" not in section
+
+
+def test_deleted_post_comment_delete_control(
+    client: TestClient, auth: MagicMock, commenting: MagicMock, post: Post
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = AUTHOR
+    post.deleted_at = DELETED_AT
+    comment = _comment(1, "a")
+    comment.user_id = AUTHOR.id
+    commenting.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    # the comment's author can still delete it; only new comments are refused
+    assert 'action="/~anime/abc123/comments/a/delete"' in section
+    assert "Delete this comment" in section
+    assert "comment-reply" not in section
+
+
+def test_delete_comment_on_deleted_post(
+    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+) -> None:
+    post.deleted_at = DELETED_AT
+    commenting.delete_comment.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(DELETE_URL)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime/abc123#comment-k3x9qa"
+    commenting.delete_comment.assert_awaited_once_with(user=logged_in, post=post, slug="k3x9qa")

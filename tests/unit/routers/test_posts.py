@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import quote
 
@@ -10,7 +10,7 @@ from endless_moe.models import Group, Post, User
 from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.services.commenting import Thread
 from endless_moe.services.groups import GroupNotFound
-from endless_moe.services.posting import SubmissionInvalid
+from endless_moe.services.posting import NotPostAuthor, SubmissionInvalid
 from endless_moe.services.posts import PostNotFound, PostPage
 from endless_moe.services.rate_limits import RateLimited
 
@@ -140,7 +140,26 @@ def test_post_page(
     assert '<a href="https://example.com/news" rel="nofollow ugc">' in response.text
     assert '<div class="post-text" hx-ignore><p>rendered</p></div>' in response.text
     posting.post.assert_awaited_once_with("abc123")
-    commenting.thread.assert_awaited_once_with(post)
+    commenting.thread.assert_awaited_once_with(post, viewer_is_admin=False)
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+def test_post_page_passes_viewer_is_admin(
+    client: TestClient,
+    auth: MagicMock,
+    posting: MagicMock,
+    commenting: MagicMock,
+    make_post: Callable[..., Post],
+    is_admin: bool,
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=9, username="Someone", is_admin=is_admin)
+    post = make_post()
+    posting.post.return_value = post
+
+    client.get(post.url_path)
+
+    commenting.thread.assert_awaited_once_with(post, viewer_is_admin=is_admin)
 
 
 def test_pages_load_spoiler_script(
@@ -454,3 +473,136 @@ def test_submit_page_has_htmx_form(client: TestClient, posting: MagicMock, logge
 
     assert 'hx-post="/submit"' in text
     assert 'id="submit-form"' in text
+
+
+DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
+
+
+def test_delete_post_logged_out(client: TestClient, posting: MagicMock) -> None:
+    response = client.post("/~anime/abc123/delete")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    posting.delete_post.assert_not_awaited()
+
+
+def test_delete_post(
+    client: TestClient, posting: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    posting.delete_post.return_value = post
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post("/~manga/ABC123/delete")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime/abc123"
+    posting.delete_post.assert_awaited_once_with(user=logged_in, slug="ABC123")
+
+
+def test_delete_post_not_author(client: TestClient, posting: MagicMock, logged_in: User) -> None:
+    posting.delete_post.side_effect = NotPostAuthor("abc123")
+
+    assert client.post("/~anime/abc123/delete").status_code == 403
+
+
+def test_deleted_post_page_hides_title(
+    client: TestClient, posting: MagicMock, commenting: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(
+        title="Secret title", link="https://example.com/secret", text="x", tags=["secret-tag"]
+    )
+    post.deleted_at = DELETED_AT
+    posting.post.return_value = post
+    commenting.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    response = client.get("/~anime/abc123")
+
+    assert response.status_code == 200
+    assert "Secret title" not in response.text
+    assert "secret" not in response.text
+    assert "MyUser" not in response.text
+    assert "<title>[deleted] - endless.moe</title>" in response.text
+    assert '<h1 class="heading-main">[deleted]</h1>' in response.text
+    assert '<a href="/~anime">~anime</a>' in response.text
+    assert 'datetime="2026-10-18T12:00:00+00:00"' in response.text
+    assert "deleted-visible" not in response.text
+
+
+def test_deleted_post_admin_sees_content(
+    client: TestClient,
+    auth: MagicMock,
+    posting: MagicMock,
+    commenting: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    post = make_post(title="Secret title")
+    post.deleted_at = DELETED_AT
+    posting.post.return_value = post
+    commenting.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert '<h1 class="heading-main">Secret title</h1>' in text
+    assert '<article class="post deleted-visible">' in text
+    assert "Deleted by author · purges Nov 19" in text
+    assert "<p>secret text</p>" in text
+    # admins can't delete other users' posts, and this post is deleted already
+    assert "/delete" not in text
+
+
+def test_deleted_post_no_comment_form(
+    client: TestClient,
+    posting: MagicMock,
+    commenting: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    posting.post.return_value = post
+    commenting.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert "comment-form-post" not in text
+    assert 'class="comment-form"' not in text
+
+
+@pytest.mark.parametrize(("user_id", "shown"), [(7, True), (9, False)])
+def test_delete_control_only_for_author(
+    client: TestClient,
+    auth: MagicMock,
+    posting: MagicMock,
+    make_post: Callable[..., Post],
+    user_id: int,
+    shown: bool,
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=user_id, username="Someone")
+    post = make_post()
+    post.user_id = 7
+    posting.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert ('action="/~anime/abc123/delete"' in text) is shown
+    assert ("Delete this post" in text) is shown
+
+
+def test_post_by_deleted_user(
+    client: TestClient, auth: MagicMock, posting: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post.user = User(id=7, username=None, deleted_at=DELETED_AT)
+    posting.front_page.return_value = PostPage([post], None)
+
+    assert '<span class="post-author">[deleted]</span>' in client.get("/").text
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    text = client.get("/").text
+    assert '<span class="post-author">[deleted user]</span>' in text
+    assert 'class="post-author" href=' not in text

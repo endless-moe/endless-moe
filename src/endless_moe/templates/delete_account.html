@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Delete account{% endblock %}
+
+{% block main_heading %}Delete account{% endblock %}
+
+{% block content %}
+<p>This can't be undone. Your username can never be registered again.</p>
+
+{# plain POST, no htmx; the password is never echoed back #}
+<form id="delete-account-form" class="form-narrow" method="post" action="/settings/delete-account" novalidate>
+  {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
+
+  <div class="form-group">
+    <label class="form-label" for="password">Password</label>
+    <input class="form-input" id="password" name="password" type="password"
+      autocomplete="current-password" required
+      {% if errors.password %}aria-invalid="true" aria-describedby="password-error"{% endif %}>
+    {% if errors.password %}<p class="form-error" id="password-error">{{ errors.password }}</p>{% endif %}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="username">Username</label>
+    <input class="form-input" id="username" name="username" type="text"
+      value="{{ values.username }}" autocomplete="off" required
+      aria-describedby="username-hint{% if errors.username %} username-error{% endif %}"
+      {% if errors.username %}aria-invalid="true"{% endif %}>
+    <p class="form-hint" id="username-hint">Type your username to confirm.</p>
+    {% if errors.username %}<p class="form-error" id="username-error">{{ errors.username }}</p>{% endif %}
+  </div>
+
+  <fieldset class="form-group form-choice"{% if errors.content %} aria-describedby="content-error"{% endif %}>
+    <legend class="form-label">Your posts and comments</legend>
+    <div class="form-check">
+      <input id="content-delete" name="content" type="radio" value="delete" required{% if values.content == "delete" %} checked{% endif %}>
+      <label for="content-delete">Delete them all.</label>
+    </div>
+    <div class="form-check">
+      <input id="content-keep" name="content" type="radio" value="keep"{% if values.content == "keep" %} checked{% endif %}
+        aria-describedby="content-keep-hint">
+      <label for="content-keep">Keep them up, shown as by [deleted].</label>
+      <p class="form-hint" id="content-keep-hint">You will never be able to delete them.</p>
+    </div>
+    {% if errors.content %}<p class="form-error" id="content-error">{{ errors.content }}</p>{% endif %}
+  </fieldset>
+
+  <div class="form-buttons">
+    <button class="btn btn-danger" type="submit">Delete my account</button>
+  </div>
+</form>
+{% endblock %}

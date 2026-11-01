@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
+
 import pytest
-from sqlalchemy import Table, Text
+from sqlalchemy import DateTime, Table, Text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex, CreateTable
 
@@ -105,6 +107,17 @@ def test_url_path_includes_title_slug() -> None:
     assert post.url_path == "/~anime.episodes/abc123/hello_world"
 
 
+def test_url_path_deleted() -> None:
+    post = Post(
+        slug="abc12",
+        title="NGNL season 2",
+        deleted_at=datetime(2026, 10, 1, tzinfo=UTC),
+        group=Group(path="anime"),
+    )
+
+    assert post.url_path == "/~anime/abc12"
+
+
 def test_url_path_without_title_slug() -> None:
     post = Post(slug="abc123", title="?!", group=Group(path="anime"))
 
@@ -144,6 +157,10 @@ def test_relationships_never_lazy_load() -> None:
 def test_checks_in_db() -> None:
     ddl = _ddl(CreateTable(_posts()))
     assert "ck_posts_title_not_blank" in ddl
+    assert (
+        "CONSTRAINT ck_posts_content_until_deleted"
+        " CHECK (title IS NOT NULL OR deleted_at IS NOT NULL)" in ddl
+    )
     assert f"length(text) <= {TEXT_MAX_LENGTH}" in ddl
     assert f"cardinality(tags) <= {TAGS_MAX_COUNT}" in ddl
     assert "ON DELETE RESTRICT" in ddl
@@ -151,6 +168,10 @@ def test_checks_in_db() -> None:
 
 def test_column_types() -> None:
     columns = _posts().c
+    assert columns.title.nullable
+    assert isinstance(columns.deleted_at.type, DateTime)
+    assert columns.deleted_at.type.timezone
+    assert columns.deleted_at.nullable
     assert columns.title.type.length == TITLE_MAX_LENGTH  # type: ignore[attr-defined]
     assert columns.link.type.length == LINK_MAX_LENGTH  # type: ignore[attr-defined]
     assert columns.link.nullable

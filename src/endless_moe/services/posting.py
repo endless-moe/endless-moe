@@ -7,10 +7,13 @@ through to the primitives so routes never take a session.
 Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
 """
 
+from datetime import UTC, datetime
+
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
@@ -23,6 +26,7 @@ from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.services.groups import GroupNotFound, get_group, list_group_paths, list_groups
 from endless_moe.services.posts import (
+    PostNotFound,
     PostPage,
     create_post,
     get_post,
@@ -56,6 +60,12 @@ class SubmissionInvalid(Exception):
         super().__init__(f"submission invalid: {', '.join(errors)}")
         self.values = values
         self.errors = errors
+
+
+class NotPostAuthor(NotAllowed):
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"not the author of post {slug}")
+        self.slug = slug
 
 
 def _validate(
@@ -137,6 +147,23 @@ class PostingService:
         await self.session.commit()
         # after the commit so only saved posts count toward the limit
         await count_attempt(self.redis, limit_key)
+        return post
+
+    async def delete_post(self, *, user: User, slug: str) -> Post:
+        """
+        Mark the post with `slug` deleted by its author, commit, and return it with its group.
+
+        Deleting a deleted post changes nothing. Raises `PostNotFound` for an unknown `slug`,
+        `NotPostAuthor` when `user` didn't write it.
+        """
+        post = await get_post(self.session, slug)
+        if post is None:
+            raise PostNotFound(slug)
+        if post.user_id != user.id:
+            raise NotPostAuthor(post.slug)
+        if post.deleted_at is None:
+            post.deleted_at = datetime.now(UTC)
+            await self.session.commit()
         return post
 
     async def front_page(self, after: str | None) -> PostPage:

@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
+from endless_moe.lib.usernames import username_hash
 from endless_moe.models import Base, User
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
 from endless_moe.services import users
@@ -50,6 +51,11 @@ def _unique_violation(constraint: str) -> IntegrityError:
 
 def _sql(statement: Any) -> str:
     return str(statement.compile(compile_kwargs={"literal_binds": True}))
+
+
+def _params(statement: Any) -> dict[str, Any]:
+    params: dict[str, Any] = statement.compile().params
+    return params
 
 
 @dataclass
@@ -130,7 +136,29 @@ async def test_username_is_taken(session: MagicMock) -> None:
 async def test_username_is_taken_folds_case_in_sql(session: MagicMock) -> None:
     await username_is_taken(cast(AsyncSession, session), "MyUser")
 
-    assert "lower(users.username) = 'myuser'" in _sql(_statement(session))
+    # bound, not literal: literal_binds can't render the hash's bytes
+    assert "lower(users.username) = " in str(_statement(session).compile())
+    assert "myuser" in _params(_statement(session)).values()
+
+
+async def test_username_is_taken_reserved(session: MagicMock) -> None:
+    session.scalar.return_value = True
+
+    assert await username_is_taken(cast(AsyncSession, session), "admin")
+
+    # one query: either a user holds the name, or its hash is reserved
+    session.scalar.assert_awaited_once()
+    sql = str(_statement(session).compile())
+    assert "SELECT (EXISTS (SELECT users.id" in sql
+    assert " OR (EXISTS (SELECT reserved_usernames.name_hash" in sql
+    assert "reserved_usernames.name_hash = " in sql
+    assert username_hash("admin") in _params(_statement(session)).values()
+
+
+async def test_username_is_taken_reserved_case_insensitive(session: MagicMock) -> None:
+    await username_is_taken(cast(AsyncSession, session), "ADMIN")
+
+    assert username_hash("admin") in _params(_statement(session)).values()
 
 
 async def test_create_returns_new_row(session: MagicMock, calls: Calls) -> None:
@@ -329,6 +357,15 @@ async def test_authenticate_wrong_password(session: MagicMock, calls: Calls, acc
 
 async def test_authenticate_unknown_user_verifies_dummy(session: MagicMock, calls: Calls) -> None:
     # an unknown username costs the same as a wrong password
+    assert await _authenticate(session) is None
+    calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed=_DUMMY_HASH)
+
+
+async def test_authenticate_deleted_user_verifies_dummy(
+    session: MagicMock, calls: Calls, account: User
+) -> None:
+    account.password_hash = None
+
     assert await _authenticate(session) is None
     calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed=_DUMMY_HASH)
 

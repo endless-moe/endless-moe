@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import MagicMock, call, create_autospec
 
@@ -11,8 +11,13 @@ from endless_moe.config import Settings
 from endless_moe.models import Group, Post, User
 from endless_moe.services import posting as posting_module
 from endless_moe.services.groups import GroupNotFound
-from endless_moe.services.posting import POSTS_PER_PAGE, PostingService, SubmissionInvalid
-from endless_moe.services.posts import PostPage
+from endless_moe.services.posting import (
+    POSTS_PER_PAGE,
+    NotPostAuthor,
+    PostingService,
+    SubmissionInvalid,
+)
+from endless_moe.services.posts import PostNotFound, PostPage
 from endless_moe.services.rate_limits import RateLimited, rate_limit_key
 from endless_moe.services.users import UserNotFound
 
@@ -288,3 +293,53 @@ async def test_post(service: PostingService, session: MagicMock, calls: Calls) -
 async def test_groups(service: PostingService, session: MagicMock, calls: Calls) -> None:
     assert await service.groups() == calls.list_groups.return_value
     calls.list_groups.assert_awaited_once_with(session)
+
+
+DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
+
+
+async def test_delete_post(
+    service: PostingService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
+    calls.get_post.return_value = post
+
+    assert await service.delete_post(user=USER, slug="ABC12") is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12")
+    assert post.deleted_at is not None
+    session.commit.assert_awaited_once_with()
+
+
+async def test_delete_post_unknown(
+    service: PostingService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(PostNotFound):
+        await service.delete_post(user=USER, slug="gone1")
+
+    session.commit.assert_not_awaited()
+
+
+async def test_delete_post_not_author(
+    service: PostingService, session: MagicMock, calls: Calls
+) -> None:
+    post = Post(id=3, slug="abc12", user_id=8)
+    calls.get_post.return_value = post
+
+    with pytest.raises(NotPostAuthor):
+        await service.delete_post(user=USER, slug="abc12")
+
+    assert post.deleted_at is None
+    session.commit.assert_not_awaited()
+
+
+async def test_delete_post_already_deleted_is_noop(
+    service: PostingService, session: MagicMock, calls: Calls
+) -> None:
+    post = Post(id=3, slug="abc12", user_id=USER.id, deleted_at=DELETED_AT)
+    calls.get_post.return_value = post
+
+    assert await service.delete_post(user=USER, slug="abc12") is post
+
+    assert post.deleted_at == DELETED_AT
+    session.commit.assert_not_awaited()

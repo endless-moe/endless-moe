@@ -12,6 +12,7 @@ from endless_moe.services.auth import AuthService
 from endless_moe.services.commenting import CommentingService
 from endless_moe.services.inviting import InvitingService
 from endless_moe.services.posting import PostingService
+from endless_moe.services.user_deletion import UserDeletionService
 
 
 async def get_session(request: Request) -> AsyncGenerator[AsyncSession]:
@@ -36,6 +37,15 @@ def get_auth(session: DbSession, redis: RedisClient, settings: AppSettings) -> A
 
 
 Auth = Annotated[AuthService, Depends(get_auth)]
+
+
+def get_user_deletion(
+    session: DbSession, redis: RedisClient, settings: AppSettings
+) -> UserDeletionService:
+    return UserDeletionService(session, redis, settings)
+
+
+UserDeletion = Annotated[UserDeletionService, Depends(get_user_deletion)]
 
 
 def get_posting(session: DbSession, redis: RedisClient, settings: AppSettings) -> PostingService:
@@ -64,7 +74,7 @@ async def load_user(request: Request, auth: Auth, settings: AppSettings) -> User
     Return the logged-in user, or `None`.
 
     Also stored on `request.state.user` for templates. A session whose user no longer exists
-    counts as logged out.
+    or is deleted counts as logged out.
     """
     user = await auth.current_user(read_login_token(request, settings))
     request.state.user = user

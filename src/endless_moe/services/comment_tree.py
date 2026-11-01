@@ -1,7 +1,7 @@
 """
 Comment threads as trees, and the flat token list the post template renders them from.
 
-Both functions iterate with explicit stacks: a reply chain can be deeper than Python's
+The functions iterate with explicit stacks: a reply chain can be deeper than Python's
 recursion limit.
 """
 
@@ -19,7 +19,8 @@ MAX_NESTING_DEPTH = 100
 @dataclass(eq=False)
 class CommentNode:
     comment: Comment
-    text_html: str
+    # None when the comment is hidden from the viewer: render the placeholder
+    text_html: str | None
     # true depth; top-level is 0
     depth: int = 0
     # repr=False: parent and replies refer to each other
@@ -27,7 +28,7 @@ class CommentNode:
     replies: list[CommentNode] = field(default_factory=list, repr=False)
 
 
-def build_tree(comments: list[Comment], text_html: Mapping[int, str]) -> list[CommentNode]:
+def build_tree(comments: list[Comment], text_html: Mapping[int, str | None]) -> list[CommentNode]:
     """
     Return the top-level nodes of `comments`, each level in input order.
 
@@ -50,6 +51,27 @@ def build_tree(comments: list[Comment], text_html: Mapping[int, str]) -> list[Co
             reply.depth = node.depth + 1
         stack.extend(node.replies)
     return roots
+
+
+def prune_hidden(roots: list[CommentNode]) -> list[CommentNode]:
+    """
+    Remove every hidden node with no visible node below it; return the remaining roots.
+
+    Hidden means `text_html is None`. Order is kept. Changes the nodes' `replies` in place.
+    """
+    # pre-order: every node comes before its descendants, so reversed, after them
+    order: list[CommentNode] = []
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        order.append(node)
+        stack.extend(node.replies)
+    kept: set[CommentNode] = set()
+    for node in reversed(order):
+        node.replies = [r for r in node.replies if r in kept]
+        if node.text_html is not None or node.replies:
+            kept.add(node)
+    return [r for r in roots if r in kept]
 
 
 @dataclass(frozen=True)

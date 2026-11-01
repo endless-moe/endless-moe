@@ -50,6 +50,24 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # erases deleted posts and comments past the retention window, daily at 08:00 UTC
+  # (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
+  purge:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    command: ["supercronic", "/app/crontab"]
+    env_file: .env
+    volumes:
+      - ./src:/app/src
+      - ./docker/crontab:/app/crontab
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
   postgres:
     image: postgres:18-alpine
     env_file: .env

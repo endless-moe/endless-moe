@@ -245,7 +245,7 @@ def test_set_invites_out_of_range_rerenders(
     assert "Enter a whole number from 0 to 1000." in response.text
     assert f'value="{value}"' in response.text
     assert 'aria-describedby="invites_available-error"' in response.text
-    assert _post().title in response.text
+    assert "Houseki no Kuni season 2 announced" in response.text
     inviting.set_invites_available.assert_not_awaited()
     posting.user_page.assert_awaited_once_with("someone", None)
 

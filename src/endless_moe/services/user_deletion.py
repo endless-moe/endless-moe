@@ -1,0 +1,104 @@
+"""
+User deletion: the operation the delete-account route performs.
+
+Commits its own work; the primitives it calls don't. Failed attempts are rate limited per
+user, as each one checks the password.
+"""
+
+from datetime import UTC, datetime
+
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from endless_moe.config import Settings
+from endless_moe.lib.usernames import username_hash
+from endless_moe.models.reserved_username import RESERVED_REASON_DELETED, ReservedUsername
+from endless_moe.models.user import User
+from endless_moe.services.comments import delete_user_comments
+from endless_moe.services.invites import delete_unused_invite_codes
+from endless_moe.services.posts import delete_user_posts
+from endless_moe.services.rate_limits import (
+    RateLimited,
+    attempt_count,
+    count_attempt,
+    rate_limit_key,
+    retry_after,
+)
+from endless_moe.services.users import authenticate, lock_user
+
+WRONG_USERNAME = "That isn't your username."
+NO_CONTENT_CHOICE = "Choose what happens to your posts and comments."
+WRONG_PASSWORD = "Wrong password."
+
+
+class UserDeletionInvalid(Exception):
+    """Deletion refused; `errors` maps form field names to messages."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__(f"user deletion invalid: {', '.join(errors)}")
+        self.errors = errors
+
+
+class UserDeletionService:
+    def __init__(self, session: AsyncSession, redis: Redis, settings: Settings) -> None:
+        self.session = session
+        self.redis = redis
+        self.settings = settings
+
+    async def delete(
+        self,
+        *,
+        user: User,
+        password: str,
+        username: str,
+        delete_content: bool | None,
+    ) -> None:
+        """
+        Delete `user`'s account and commit; with `delete_content`, their posts and comments too.
+
+        The username, case-insensitively, and the password must match. `delete_content` is None
+        when no choice was made, which is refused; when False, the content stays up and can
+        never be deleted. Raises `UserDeletionInvalid` with every field error; the password is
+        checked only once the other fields pass. Raises `RateLimited`, checking nothing, once the
+        user has failed `delete_account_failure_limit` times in the window.
+
+        The username's hash moves to `reserved_usernames`; the username, password, admin role,
+        invites and unused invite codes go. The caller ends the login session.
+        """
+        failures = rate_limit_key("delete-account-failure", str(user.id))
+        if await attempt_count(self.redis, failures) >= self.settings.delete_account_failure_limit:
+            raise RateLimited(await retry_after(self.redis, failures))
+
+        # a logged-in user always has a username
+        current_username = user.username or ""
+        errors = {}
+        if username.strip().lower() != current_username.lower():
+            errors["username"] = WRONG_USERNAME
+        if delete_content is None:
+            errors["content"] = NO_CONTENT_CHOICE
+        if errors:
+            raise UserDeletionInvalid(errors)
+        if await authenticate(self.session, username=current_username, password=password) is None:
+            await count_attempt(self.redis, failures)
+            raise UserDeletionInvalid({"password": WRONG_PASSWORD})
+
+        now = datetime.now(UTC)
+        locked = await lock_user(self.session, user.id)
+        if locked.username is None:
+            # deleted by a concurrent request since the password check
+            return
+        self.session.add(
+            ReservedUsername(
+                name_hash=username_hash(locked.username), reason=RESERVED_REASON_DELETED
+            )
+        )
+        locked.username = None
+        locked.password_hash = None
+        locked.is_admin = False
+        locked.invites_available = 0
+        locked.deleted_at = now
+        await delete_unused_invite_codes(self.session, user=locked)
+        if delete_content:
+            await delete_user_posts(self.session, user=locked, at=now)
+            await delete_user_comments(self.session, user=locked, at=now)
+        await self.session.commit()

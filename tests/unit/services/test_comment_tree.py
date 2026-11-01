@@ -5,6 +5,7 @@ from endless_moe.services.comment_tree import (
     TreeToken,
     build_tree,
     flatten_tree,
+    prune_hidden,
 )
 
 
@@ -208,3 +209,55 @@ def test_deep_chain_2000() -> None:
     while node.replies:
         node = node.replies[0]
     assert node.depth == 1999
+
+
+def _tree(text_html: dict[int, str | None], parents: dict[int, int | None]) -> list[CommentNode]:
+    comments = [Comment(id=n, parent_id=parents[n], slug=f"c{n}") for n in text_html]
+    return build_tree(comments, text_html)
+
+
+def test_prune_hidden_keeps_placeholder_with_visible_reply() -> None:
+    roots = _tree({1: None, 2: "<p>reply</p>"}, {1: None, 2: 1})
+
+    pruned = prune_hidden(roots)
+
+    assert pruned == roots
+    assert [n.comment.id for n in pruned[0].replies] == [2]
+
+
+def test_prune_hidden_drops_hidden_leaf() -> None:
+    roots = _tree({1: "<p>a</p>", 2: None, 3: None}, {1: None, 2: 1, 3: None})
+
+    pruned = prune_hidden(roots)
+
+    assert [n.comment.id for n in pruned] == [1]
+    assert pruned[0].replies == []
+
+
+def test_prune_hidden_drops_hidden_chain() -> None:
+    roots = _tree({1: None, 2: None, 3: None}, {1: None, 2: 1, 3: 2})
+
+    assert prune_hidden(roots) == []
+
+
+def test_prune_hidden_keeps_order() -> None:
+    text_html: dict[int, str | None] = {1: "a", 2: None, 3: "c", 4: None, 5: "e", 6: "f"}
+    parents: dict[int, int | None] = {1: None, 2: None, 3: None, 4: 3, 5: 3, 6: 4}
+    roots = _tree(text_html, parents)
+
+    pruned = prune_hidden(roots)
+
+    assert [n.comment.id for n in pruned] == [1, 3]
+    assert [n.comment.id for n in pruned[1].replies] == [4, 5]
+    assert [n.comment.id for n in pruned[1].replies[0].replies] == [6]
+
+
+def test_prune_hidden_deep_chain() -> None:
+    length = 5000
+    text_html: dict[int, str | None] = {n: None for n in range(length)}
+    text_html[length - 1] = "<p>last</p>"
+    roots = _tree(text_html, {n: n - 1 if n else None for n in range(length)})
+
+    assert prune_hidden(roots) == roots
+    text_html[length - 1] = None
+    assert prune_hidden(_tree(text_html, {n: n - 1 if n else None for n in range(length)})) == []

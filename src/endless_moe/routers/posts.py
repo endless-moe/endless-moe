@@ -119,6 +119,8 @@ def _comments_context(post: Post) -> dict[str, object]:
     return {
         # by slug only: url_path can end in a title slug
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
+        # a deleted post can't have new comments or replies added
+        "comments_open": post.deleted_at is None,
         "text_max_length": TEXT_MAX_LENGTH,
         "tag_max_length": TAG_MAX_LENGTH,
         "tags_max_count": TAGS_MAX_COUNT,
@@ -133,7 +135,8 @@ async def _render_post(
     submitted_comment: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    thread = await commenting.thread(post)
+    user = request.state.user
+    thread = await commenting.thread(post, viewer_is_admin=bool(user and user.is_admin))
     context = {
         "post": post,
         "text_html": thread.text_html,
@@ -232,6 +235,37 @@ async def comment(
     return RedirectResponse(
         f"{post.url_path}#comment-{comment.slug}", status_code=status.HTTP_303_SEE_OTHER
     )
+
+
+@router.post("/~{group_path}/{post_slug}/delete")
+async def delete_post(
+    request: Request, user: CurrentUser, posting: Posting, post_slug: str
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await posting.delete_post(user=user, slug=post_slug)
+    # slugless now that it's deleted
+    return see_other(request, post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/delete")
+async def delete_comment(
+    request: Request,
+    user: CurrentUser,
+    posting: Posting,
+    commenting: Commenting,
+    post_slug: str,
+    comment_slug: str,
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await posting.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    comment = await commenting.delete_comment(user=user, post=post, slug=comment_slug)
+    return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
 @router.get("/submit")

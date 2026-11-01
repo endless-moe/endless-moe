@@ -88,3 +88,15 @@ def test_invites_available_defaults_zero_and_not_negative() -> None:
     check = "CONSTRAINT ck_users_invites_available_not_negative CHECK (invites_available >= 0)"
     assert "invites_available INTEGER DEFAULT '0' NOT NULL" in ddl
     assert check in ddl
+
+
+def test_identity_nullable_once_deleted() -> None:
+    columns = _users().c
+    assert columns.username.nullable
+    assert columns.password_hash.nullable
+    assert columns.deleted_at.nullable
+    check = (
+        "CONSTRAINT ck_users_deleted_identity CHECK ((username IS NULL) = (deleted_at IS NOT NULL)"
+        " AND (password_hash IS NULL) = (deleted_at IS NOT NULL))"
+    )
+    assert check in _ddl()

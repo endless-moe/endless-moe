@@ -155,14 +155,14 @@ def test_htmx_generate_and_revoke(admin_client: httpx2.Client) -> None:
     generated = admin_client.post("/settings/invites", headers=HTMX)
 
     assert generated.status_code == 200
-    assert generated.text.startswith('<section id="invites">')
+    assert generated.text.startswith('<section class="settings-section" id="invites">')
     (code,) = set(_codes(generated.text)) - before
     assert code in _codes(admin_client.get("/settings").text)
 
     revoked = admin_client.post("/settings/invites/revoke", data={"code": code}, headers=HTMX)
 
     assert revoked.status_code == 200
-    assert revoked.text.startswith('<section id="invites">')
+    assert revoked.text.startswith('<section class="settings-section" id="invites">')
     assert code not in _codes(revoked.text)
     assert code not in _codes(admin_client.get("/settings").text)
 

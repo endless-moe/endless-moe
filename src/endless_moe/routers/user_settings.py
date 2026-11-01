@@ -1,11 +1,21 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentUser, Inviting, load_user
+from endless_moe.deps import AppSettings, Auth, CurrentUser, Inviting, UserDeletion, load_user
 from endless_moe.lib.invite_codes import normalize_invite_code
+from endless_moe.login_cookie import clear_login_cookie, read_login_token
 from endless_moe.models.user import User
-from endless_moe.routers import FormStr, Router, is_htmx, see_other
+from endless_moe.routers import (
+    FormStr,
+    Router,
+    is_htmx,
+    rate_limited,
+    see_other,
+    too_many_attempts,
+)
 from endless_moe.services.inviting import InvitingService, NoInvitesLeft
+from endless_moe.services.rate_limits import RateLimited
+from endless_moe.services.user_deletion import UserDeletionInvalid
 from endless_moe.templating import templates
 
 router = Router(tags=["user settings"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -85,3 +95,76 @@ async def revoke_invite(
     if is_htmx(request):
         return await _user_settings_page(request, inviting, user)
     return _to_user_settings("invites")
+
+
+def _delete_account_page(
+    request: Request,
+    *,
+    values: dict[str, object] | None = None,
+    errors: dict[str, str] | None = None,
+    form_error: str | None = None,
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "delete_account.html",
+        {"values": values or {}, "errors": errors or {}, "form_error": form_error},
+        status_code=status_code,
+    )
+
+
+@router.get("/settings/delete-account")
+async def delete_account_form(request: Request, user: CurrentUser) -> Response:
+    if user is None:
+        return _to_login()
+    return _delete_account_page(request)
+
+
+@router.post("/settings/delete-account")
+async def delete_account(
+    request: Request,
+    user: CurrentUser,
+    user_deletion: UserDeletion,
+    auth: Auth,
+    settings: AppSettings,
+    password: FormStr = "",
+    username: FormStr = "",
+    content: FormStr = "",
+) -> Response:
+    if user is None:
+        return _to_login()
+    # radio buttons send nothing until one is chosen
+    values: dict[str, object] = {"username": username.strip(), "content": content}
+    try:
+        await user_deletion.delete(
+            user=user,
+            password=password,
+            username=username,
+            delete_content={"delete": True, "keep": False}.get(content),
+        )
+    except UserDeletionInvalid as error:
+        return _delete_account_page(
+            request,
+            values=values,
+            errors=error.errors,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        page = _delete_account_page(
+            request,
+            values=values,
+            form_error=too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    # as the logout route does
+    await auth.log_out(read_login_token(request, settings))
+    response = RedirectResponse("/account-deleted", status_code=status.HTTP_303_SEE_OTHER)
+    clear_login_cookie(response, settings)
+    response.headers["clear-site-data"] = '"cache"'
+    return response
+
+
+@router.get("/account-deleted")
+async def account_deleted(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "account_deleted.html")

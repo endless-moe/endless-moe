@@ -71,6 +71,13 @@ async def revoke_invite_code(session: AsyncSession, *, user: User, code: str) ->
     )
 
 
+async def delete_unused_invite_codes(session: AsyncSession, *, user: User) -> None:
+    """Delete every unused code `user` created; used codes stay, recording who invited whom."""
+    await session.execute(
+        delete(InviteCode).where(InviteCode.user_id == user.id, InviteCode.used_by_id.is_(None))
+    )
+
+
 async def invite_code_is_live(session: AsyncSession, *, code: str, expiry: timedelta) -> bool:
     """Return whether `code` is live, without locking it. Advisory only; can race."""
     existing = await session.scalar(

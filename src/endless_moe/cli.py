@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from functools import partial
 from getpass import getpass
 
@@ -16,7 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import get_settings
 from endless_moe.db import create_engine, create_session_factory
-from endless_moe.services.admins import AdminInvalid, create_admin, set_admin
+from endless_moe.services.admins import (
+    AdminInvalid,
+    ReservationInvalid,
+    create_admin,
+    reserve_username,
+    set_admin,
+)
+from endless_moe.services.purging import purge_deleted_content
 from endless_moe.services.users import UserNotFound
 
 
@@ -39,6 +47,13 @@ def _parser() -> argparse.ArgumentParser:
     make.add_argument("username")
     remove = commands.add_parser("remove-admin", help="remove a user's admin role")
     remove.add_argument("username")
+    reserve = commands.add_parser(
+        "reserve-username", help="keep a username from ever being registered"
+    )
+    reserve.add_argument("username")
+    commands.add_parser(
+        "purge-deleted", help="erase posts and comments deleted past the retention window"
+    )
     return parser
 
 
@@ -87,6 +102,16 @@ async def _set_admin(session: AsyncSession, *, username: str, is_admin: bool) ->
     return f"{user.username} is no longer an admin."
 
 
+async def _reserve_username(session: AsyncSession, *, username: str) -> str:
+    await reserve_username(session, username=username)
+    return f"Reserved {username}."
+
+
+async def _purge_deleted(session: AsyncSession) -> str:
+    counts = await purge_deleted_content(session, now=datetime.now(UTC))
+    return f"Purged posts: {counts.posts}, comments: {counts.comments}."
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command `argv` names; return the exit status."""
     args = _parser().parse_args(argv)
@@ -95,11 +120,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "create-admin":
             password = _read_password(args.password_stdin)
             operation = partial(_create_admin, username=args.username, password=password)
+        elif args.command == "reserve-username":
+            operation = partial(_reserve_username, username=args.username)
+        elif args.command == "purge-deleted":
+            operation = _purge_deleted
         else:
             is_admin = args.command == "make-admin"
             operation = partial(_set_admin, username=args.username, is_admin=is_admin)
         message = asyncio.run(_with_session(operation))
-    except (_CommandFailed, AdminInvalid) as error:
+    except (_CommandFailed, AdminInvalid, ReservationInvalid) as error:
         print(error, file=sys.stderr)
         return 1
     print(message)

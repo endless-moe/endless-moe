@@ -1,9 +1,12 @@
+from datetime import UTC, datetime
+
 import pytest
 from sqlalchemy import MetaData, String
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.schema import CreateTable
 
+from endless_moe.models import Post
 from endless_moe.models.base import NAMING_CONVENTION, Base, IdMixin, SlugMixin, TimestampMixin
 
 
@@ -54,3 +57,13 @@ def test_timestamps_timezone_aware() -> None:
     ddl = _widget_ddl()
     assert "created_at TIMESTAMP WITH TIME ZONE" in ddl
     assert "updated_at TIMESTAMP WITH TIME ZONE" in ddl
+
+
+def test_purge_at() -> None:
+    post = Post(deleted_at=datetime(2026, 10, 1, 12, 0, tzinfo=UTC))
+
+    assert post.purge_at == datetime(2026, 10, 31, 12, 0, tzinfo=UTC)
+
+
+def test_purge_at_not_deleted() -> None:
+    assert Post().purge_at is None

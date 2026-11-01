@@ -15,6 +15,7 @@ from endless_moe.services.invites import (
     MAX_INVITE_CODE_ATTEMPTS,
     count_live_invite_codes,
     create_invite_code,
+    delete_unused_invite_codes,
     invite_code_is_live,
     list_live_invite_codes,
     lock_live_invite_code,
@@ -171,6 +172,17 @@ async def test_revoke_scoped_to_owner_and_unused(session: MagicMock, user: User)
         "AND invite_codes.user_id = %(user_id_1)s::BIGINT AND invite_codes.used_by_id IS NULL"
     )
     assert _params(statement) == {"code_1": "ABCDEFGHJKMNPQR", "user_id_1": 7}
+
+
+async def test_delete_unused_invite_codes(session: MagicMock, user: User) -> None:
+    await delete_unused_invite_codes(cast(AsyncSession, session), user=user)
+
+    statement = _statement(session.execute)
+    assert _sql(statement) == (
+        "DELETE FROM invite_codes WHERE invite_codes.user_id = %(user_id_1)s::BIGINT "
+        "AND invite_codes.used_by_id IS NULL"
+    )
+    assert _params(statement) == {"user_id_1": 7}
 
 
 async def test_lock_live_invite_code_for_update(session: MagicMock) -> None:

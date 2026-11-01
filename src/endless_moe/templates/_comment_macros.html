@@ -1,7 +1,8 @@
 {#
   The post page's comment tree loop calls these per token; the htmx partials
   _comment_created.html and _comment_form.html reuse them.
-  Import with context: they read request, comments_url, submitted_comment and the field limits.
+  Import with context: they read request, comments_url, comments_open, submitted_comment and
+  the field limits.
 #}
 {% from "_htmx_macros.html" import form_attrs %}
 
@@ -40,15 +41,28 @@
 </form>
 {% endmacro %}
 
-{# opens the comment's list item and article; its replies list, if any, goes before comment_end #}
+{#
+  opens the comment's list item and article; its replies list, if any, goes before comment_end.
+  A node with text_html none is hidden from the viewer: "[deleted]" stands in for author, tags
+  and text.
+#}
 {% macro comment_start(token) %}
 {% set comment = token.node.comment %}
+{% set viewer = request.state.user %}
+{% set hidden = token.node.text_html is none %}
 <li class="comment-tree-item">
-<article id="comment-{{ comment.slug }}" class="comment" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}">
+<article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and not hidden %} deleted-visible{% endif %}" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}">
 <div class="comment-itself">
+  {% if comment.deleted_at and not hidden %}
+  <p class="deleted-label">Deleted by author · purges {{ comment.purge_at.strftime('%b %-d') }}</p>
+  {% endif %}
   <div class="comment-header">
+    {% if hidden %}
+    <span class="comment-author">[deleted]</span>
+    {% elif comment.user.deleted_at %}
+    <span class="comment-author">{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
     {# user pages 404 when logged out, so only link for logged-in viewers #}
-    {% if request.state.user %}
+    {% elif viewer %}
     <a class="comment-author" href="/user/{{ comment.user.username }}">{{ comment.user.username }}</a>
     {% else %}
     <span class="comment-author">{{ comment.user.username }}</span>
@@ -56,21 +70,39 @@
     <time datetime="{{ comment.created_at.isoformat() }}"
       title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
     {% if token.reply_to %}
-    <a class="comment-reply-to" href="#comment-{{ token.reply_to.comment.slug }}">Reply to {{ token.reply_to.comment.user.username }}</a>
+    {% set parent = token.reply_to %}
+    <a class="comment-reply-to" href="#comment-{{ parent.comment.slug }}">Reply to {% if parent.text_html is none %}[deleted]{% elif parent.comment.user.deleted_at %}{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}{% else %}{{ parent.comment.user.username }}{% endif %}</a>
     {% endif %}
   </div>
+  {% if hidden %}
+  <div class="comment-text">[deleted]</div>
+  {% else %}
   {% if comment.tags %}
   <ul class="post-tags">{% for tag in comment.tags %}<li>{{ tag }}</li>{% endfor %}</ul>
   {% endif %}
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   <div class="comment-text" hx-ignore>{{ token.node.text_html | safe }}</div>
-  {% if request.state.user %}
+  {% endif %}
+  {% if viewer and not comment.deleted_at and (viewer.id == comment.user_id or comments_open) %}
+  <div class="actions">
+  {% if viewer.id == comment.user_id %}
+  <details class="delete-control" name="actions-{{ comment.slug }}">
+    <summary>Delete</summary>
+    <p>This can't be undone.</p>
+    <form method="post" action="{{ comments_url }}/{{ comment.slug }}/delete">
+      <button class="btn btn-danger" type="submit">Delete this comment</button>
+    </form>
+  </details>
+  {% endif %}
+  {% if comments_open %}
   {# subscripts: refused.values would be the dict method #}
   {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}
-  <details class="comment-reply"{% if refused %} open{% endif %}>
+  <details class="comment-reply" name="actions-{{ comment.slug }}"{% if refused %} open{% endif %}>
     <summary>Reply</summary>
     {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {}) }}
   </details>
+  {% endif %}
+  </div>
   {% endif %}
 </div>
 {% endmacro %}

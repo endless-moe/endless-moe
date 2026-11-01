@@ -12,13 +12,13 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
+from endless_moe.models.base import Base, IdMixin, SlugMixin, SoftDeleteMixin, TimestampMixin
 from endless_moe.models.post import TEXT_MAX_LENGTH, Post
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
 
 
-class Comment(IdMixin, SlugMixin, TimestampMixin, Base):
+class Comment(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, Base):
     __tablename__ = "comments"
 
     # 32^6 is about 1 billion; a collision only lengthens that one slug
@@ -28,8 +28,8 @@ class Comment(IdMixin, SlugMixin, TimestampMixin, Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     # NULL for a top-level comment
     parent_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
-    # Markdown source
-    text: Mapped[str] = mapped_column(Text)
+    # Markdown source; NULL only after being purged
+    text: Mapped[str | None] = mapped_column(Text)
     # `text` rendered when submitted; NULL renders live on view
     text_html: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
@@ -47,6 +47,9 @@ class Comment(IdMixin, SlugMixin, TimestampMixin, Base):
             ["post_id", "parent_id"], ["comments.post_id", "comments.id"], ondelete="RESTRICT"
         ),
         CheckConstraint(sql_text("length(trim(text)) > 0"), name="text_not_blank"),
+        CheckConstraint(
+            sql_text("text IS NOT NULL OR deleted_at IS NOT NULL"), name="content_until_deleted"
+        ),
         CheckConstraint(sql_text(f"length(text) <= {TEXT_MAX_LENGTH}"), name="text_length"),
         CheckConstraint(sql_text(f"cardinality(tags) <= {TAGS_MAX_COUNT}"), name="tags_count"),
         Index("ix_comments_tags", "tags", postgresql_using="gin"),
