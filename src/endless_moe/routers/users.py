@@ -1,12 +1,12 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.data.posts import PostPage
 from endless_moe.deps import CurrentUser, Inviting, Posting, load_user
 from endless_moe.models.user import User
 from endless_moe.routers import FormStr, Router, is_htmx
 from endless_moe.services.inviting import INVITES_AVAILABLE_MAX, InvitingService
 from endless_moe.services.posting import PostingService
-from endless_moe.services.posts import PostPage
 from endless_moe.templating import templates
 
 router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(load_user)])

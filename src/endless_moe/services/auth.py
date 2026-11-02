@@ -14,21 +14,17 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
-from endless_moe.lib.hashing import hash_secret, normalize_secret
-from endless_moe.lib.invite_codes import normalize_invite_code
-from endless_moe.lib.network import client_network
-from endless_moe.models.user import User
-from endless_moe.services.invites import (
+from endless_moe.data.invites import (
     invite_code_is_live,
     lock_live_invite_code,
     mark_invite_code_used,
 )
-from endless_moe.services.login_sessions import (
+from endless_moe.data.login_sessions import (
     create_login_session,
     delete_login_session,
     login_session_user_id,
 )
-from endless_moe.services.rate_limits import (
+from endless_moe.data.rate_limits import (
     RateLimited,
     attempt_count,
     count_attempt,
@@ -36,7 +32,7 @@ from endless_moe.services.rate_limits import (
     rate_limit_key,
     retry_after,
 )
-from endless_moe.services.users import (
+from endless_moe.data.users import (
     UsernameTaken,
     authenticate,
     create_user,
@@ -45,6 +41,10 @@ from endless_moe.services.users import (
     prepare_credentials,
     username_is_taken,
 )
+from endless_moe.lib.hashing import hash_secret, normalize_secret
+from endless_moe.lib.invite_codes import normalize_invite_code
+from endless_moe.lib.network import client_network
+from endless_moe.models.user import User
 
 INVITE_CODE_INVALID = "That invite code isn't valid."
 

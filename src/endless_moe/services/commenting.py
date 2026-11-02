@@ -9,6 +9,14 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.comments import (
+    CommentNotFound,
+    create_comment,
+    get_comment,
+    list_comments,
+)
+from endless_moe.data.groups import list_group_paths
+from endless_moe.data.posts import normalize_text
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.comment import Comment
@@ -16,14 +24,6 @@ from endless_moe.models.post import Post, validate_text
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.services.comment_tree import TreeToken, build_tree, flatten_tree, prune_hidden
-from endless_moe.services.comments import (
-    CommentNotFound,
-    create_comment,
-    get_comment,
-    list_comments,
-)
-from endless_moe.services.groups import list_group_paths
-from endless_moe.services.posts import normalize_text
 from endless_moe.services.tags import normalize_tags
 
 BLANK_TEXT = "Comments can't be blank."

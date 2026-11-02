@@ -1,6 +1,8 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.data.posts import PostPage
+from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import Commenting, CurrentUser, Posting, load_user
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
@@ -21,8 +23,6 @@ from endless_moe.routers import (
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.commenting import CommentingService, CommentInvalid
 from endless_moe.services.posting import PostingService, SubmissionInvalid
-from endless_moe.services.posts import PostPage
-from endless_moe.services.rate_limits import RateLimited
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])

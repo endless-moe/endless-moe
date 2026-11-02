@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.users import UsernameTaken, UserNotFound
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import User
 from endless_moe.services import admins as admins_module
@@ -17,7 +18,6 @@ from endless_moe.services.admins import (
     reserve_username,
     set_admin,
 )
-from endless_moe.services.users import UsernameTaken, UserNotFound
 
 PASSWORD = "mai waifu"
 

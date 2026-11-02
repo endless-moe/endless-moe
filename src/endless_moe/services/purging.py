@@ -10,9 +10,9 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.comments import purge_deleted_comments
+from endless_moe.data.posts import purge_deleted_posts
 from endless_moe.models.base import DELETED_RETENTION
-from endless_moe.services.comments import purge_deleted_comments
-from endless_moe.services.posts import purge_deleted_posts
 
 
 @dataclass(frozen=True)

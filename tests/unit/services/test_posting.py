@@ -8,18 +8,18 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.groups import GroupNotFound
+from endless_moe.data.posts import PostNotFound, PostPage
+from endless_moe.data.rate_limits import RateLimited, rate_limit_key
+from endless_moe.data.users import UserNotFound
 from endless_moe.models import Group, Post, User
 from endless_moe.services import posting as posting_module
-from endless_moe.services.groups import GroupNotFound
 from endless_moe.services.posting import (
     POSTS_PER_PAGE,
     NotPostAuthor,
     PostingService,
     SubmissionInvalid,
 )
-from endless_moe.services.posts import PostNotFound, PostPage
-from endless_moe.services.rate_limits import RateLimited, rate_limit_key
-from endless_moe.services.users import UserNotFound
 
 USER = User(id=7, username="MyUser")
 LIMIT_KEY = rate_limit_key("post", "7")

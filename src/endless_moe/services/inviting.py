@@ -12,20 +12,20 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
-from endless_moe.errors import NotAllowed
-from endless_moe.models import InviteCode, User
-from endless_moe.services.invites import (
+from endless_moe.data.invites import (
     count_live_invite_codes,
     create_invite_code,
     list_live_invite_codes,
     revoke_invite_code,
 )
-from endless_moe.services.users import (
+from endless_moe.data.users import (
     UserNotFound,
     get_user_by_username,
     lock_user,
     lock_user_by_username,
 )
+from endless_moe.errors import NotAllowed
+from endless_moe.models import InviteCode, User
 
 INVITES_AVAILABLE_MAX = 1000
 

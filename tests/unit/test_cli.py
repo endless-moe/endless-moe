@@ -8,10 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from endless_moe import cli
 from endless_moe.config import get_settings
+from endless_moe.data.users import UserNotFound
 from endless_moe.models import User
 from endless_moe.services.admins import AdminInvalid, ReservationInvalid
 from endless_moe.services.purging import PurgeCounts
-from endless_moe.services.users import UserNotFound
 
 PASSWORD = "mai waifu"
 

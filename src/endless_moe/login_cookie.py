@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import Request, Response
 
 from endless_moe.config import Settings
-from endless_moe.services.login_sessions import LOGIN_SESSION_TTL
+from endless_moe.data.login_sessions import LOGIN_SESSION_TTL
 
 # `__Host-` makes browsers reject the cookie unless it's Secure, Path=/, and has no Domain,
 # so a subdomain can't set or overwrite it. Unusable over plain HTTP.

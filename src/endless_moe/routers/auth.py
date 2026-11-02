@@ -1,6 +1,8 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.data.rate_limits import RateLimited
+from endless_moe.data.users import PASSWORD_MIN_LENGTH
 from endless_moe.deps import AppSettings, Auth, CurrentUser, load_user
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
 from endless_moe.login_cookie import (
@@ -18,8 +20,6 @@ from endless_moe.routers import (
     too_many_attempts,
 )
 from endless_moe.services.auth import RegistrationInvalid
-from endless_moe.services.rate_limits import RateLimited
-from endless_moe.services.users import PASSWORD_MIN_LENGTH
 from endless_moe.templating import templates
 
 router = Router(tags=["auth"], include_in_schema=False, dependencies=[Depends(load_user)])

@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from redis.asyncio import Redis
 
-from endless_moe.services.rate_limits import (
+from endless_moe.data.rate_limits import (
     RATE_LIMIT_WINDOW,
     attempt_count,
     count_attempt,

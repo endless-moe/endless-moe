@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     redis_url: str
     # defaults to production so a missing variable keeps every protection on
     environment: Literal["local", "production"] = "production"
-    # attempts allowed per rate-limit window (an hour); see services/rate_limits.py
+    # attempts allowed per rate-limit window (an hour); see data/rate_limits.py
     login_ip_limit: int = 20
     # failed logins per client network and username; reaching it locks that pair out for
     # `login_failure_lockout_minutes`

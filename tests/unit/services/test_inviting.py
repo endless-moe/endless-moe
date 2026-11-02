@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import InviteCode, User
 from endless_moe.services import inviting as inviting_module
@@ -15,7 +16,6 @@ from endless_moe.services.inviting import (
     InvitingService,
     NoInvitesLeft,
 )
-from endless_moe.services.users import UserNotFound
 
 EXPIRY = timedelta(days=10)
 

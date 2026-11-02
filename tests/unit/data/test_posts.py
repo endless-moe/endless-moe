@@ -9,9 +9,8 @@ from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe import db
-from endless_moe.models import Group, Post, User
-from endless_moe.services import posts
-from endless_moe.services.posts import (
+from endless_moe.data import posts
+from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
     create_post,
@@ -22,6 +21,7 @@ from endless_moe.services.posts import (
     normalize_text,
     purge_deleted_posts,
 )
+from endless_moe.models import Group, Post, User
 
 CREATED = datetime(2008, 1, 25, 5, 10, tzinfo=UTC)
 

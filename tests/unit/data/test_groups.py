@@ -5,8 +5,8 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, list_groups
 from endless_moe.models import Group
-from endless_moe.services.groups import GroupNotFound, get_group, list_group_paths, list_groups
 
 
 def _sql(statement: Any) -> str:

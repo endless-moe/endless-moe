@@ -13,12 +13,8 @@ from sqlalchemy.engine import Result
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
-from endless_moe.lib.usernames import username_hash
-from endless_moe.models import Base, User
-from endless_moe.models.user import USERNAME_UNIQUE_INDEX
-from endless_moe.services import users
-from endless_moe.services.users import (
+from endless_moe.data import users
+from endless_moe.data.users import (
     _DUMMY_HASH,
     PASSWORD_MIN_LENGTH,
     UsernameTaken,
@@ -34,6 +30,10 @@ from endless_moe.services.users import (
     username_is_taken,
     validate_password,
 )
+from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
+from endless_moe.lib.usernames import username_hash
+from endless_moe.models import Base, User
+from endless_moe.models.user import USERNAME_UNIQUE_INDEX
 
 
 def _integrity_error(cause: Exception) -> IntegrityError:

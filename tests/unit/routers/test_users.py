@@ -5,6 +5,8 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 from fastapi.testclient import TestClient
 
+from endless_moe.data.posts import PostNotFound, PostPage
+from endless_moe.data.users import UserNotFound
 from endless_moe.deps import get_auth, get_inviting, get_posting
 from endless_moe.errors import NotAllowed
 from endless_moe.main import app
@@ -12,8 +14,6 @@ from endless_moe.models import Group, Post, User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.inviting import InvitingService
 from endless_moe.services.posting import PostingService
-from endless_moe.services.posts import PostNotFound, PostPage
-from endless_moe.services.users import UserNotFound
 
 
 def _profile_user(*, is_admin: bool = False) -> User:

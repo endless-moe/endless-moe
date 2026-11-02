@@ -8,10 +8,10 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import ReservedUsername, User
 from endless_moe.services import user_deletion
-from endless_moe.services.rate_limits import RateLimited, rate_limit_key
 from endless_moe.services.user_deletion import (
     NO_CONTENT_CHOICE,
     WRONG_PASSWORD,

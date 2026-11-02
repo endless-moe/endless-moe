@@ -2,13 +2,13 @@ from datetime import timedelta
 
 from redis.asyncio import Redis
 
-from endless_moe.lib.tokens import token_digest
-from endless_moe.services.login_sessions import (
+from endless_moe.data.login_sessions import (
     LOGIN_SESSION_TTL,
     create_login_session,
     delete_login_session,
     login_session_user_id,
 )
+from endless_moe.lib.tokens import token_digest
 
 
 def test_ttl() -> None:

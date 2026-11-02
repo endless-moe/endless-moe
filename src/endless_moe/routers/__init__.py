@@ -13,7 +13,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.services.rate_limits import RateLimited
+from endless_moe.data.rate_limits import RateLimited
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
 FormStr = Annotated[str, Form()]

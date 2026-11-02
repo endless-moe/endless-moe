@@ -8,9 +8,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe import db
-from endless_moe.models import Comment, Post, User
-from endless_moe.services import comments
-from endless_moe.services.comments import (
+from endless_moe.data import comments
+from endless_moe.data.comments import (
     CommentNotFound,
     create_comment,
     delete_user_comments,
@@ -18,6 +17,7 @@ from endless_moe.services.comments import (
     list_comments,
     purge_deleted_comments,
 )
+from endless_moe.models import Comment, Post, User
 
 
 def _sql(statement: Any) -> str:

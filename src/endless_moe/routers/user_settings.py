@@ -1,6 +1,7 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import AppSettings, Auth, CurrentUser, Inviting, UserDeletion, load_user
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.login_cookie import clear_login_cookie, read_login_token
@@ -14,7 +15,6 @@ from endless_moe.routers import (
     too_many_attempts,
 )
 from endless_moe.services.inviting import InvitingService, NoInvitesLeft
-from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.user_deletion import UserDeletionInvalid
 from endless_moe.templating import templates
 

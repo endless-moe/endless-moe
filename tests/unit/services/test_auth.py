@@ -8,11 +8,11 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.rate_limits import RateLimited, rate_limit_key
+from endless_moe.data.users import UsernameTaken
 from endless_moe.models import InviteCode, User
 from endless_moe.services import auth as auth_service
 from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
-from endless_moe.services.rate_limits import RateLimited, rate_limit_key
-from endless_moe.services.users import UsernameTaken
 
 PASSWORD = "mai waifu"
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"

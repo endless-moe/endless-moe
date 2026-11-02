@@ -6,13 +6,13 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
+from endless_moe.data.groups import GroupNotFound
+from endless_moe.data.posts import PostNotFound, PostPage
+from endless_moe.data.rate_limits import RateLimited
 from endless_moe.models import Group, Post, User
 from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.services.commenting import Thread
-from endless_moe.services.groups import GroupNotFound
 from endless_moe.services.posting import NotPostAuthor, SubmissionInvalid
-from endless_moe.services.posts import PostNotFound, PostPage
-from endless_moe.services.rate_limits import RateLimited
 
 
 def test_front_page_empty(client: TestClient, posting: MagicMock) -> None:

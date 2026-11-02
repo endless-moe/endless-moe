@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, call, create_autospec
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.services import comments as comments_module
-from endless_moe.services import posts as posts_module
+from endless_moe.data import comments as comments_module
+from endless_moe.data import posts as posts_module
 from endless_moe.services import purging as purging_module
 from endless_moe.services.purging import PurgeCounts, purge_deleted_content
 

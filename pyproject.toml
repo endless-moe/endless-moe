@@ -85,6 +85,7 @@ layers = [
     "endless_moe.deps | endless_moe.error_pages",
     "endless_moe.middleware | endless_moe.login_cookie | endless_moe.templating",
     "endless_moe.services",
+    "endless_moe.data",
     "endless_moe.db",
     "endless_moe.models",
     "endless_moe.lib | endless_moe.config | endless_moe.errors",
@@ -95,6 +96,7 @@ name = "Domain code doesn't import the web framework"
 type = "forbidden"
 source_modules = [
     "endless_moe.services",
+    "endless_moe.data",
     "endless_moe.db",
     "endless_moe.models",
     "endless_moe.lib",

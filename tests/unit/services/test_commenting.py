@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, call, create_autospec
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.comments import CommentNotFound
 from endless_moe.models import Comment, Post, User
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.services import commenting as commenting_module
@@ -18,7 +19,6 @@ from endless_moe.services.commenting import (
     NotCommentAuthor,
     Thread,
 )
-from endless_moe.services.comments import CommentNotFound
 
 USER = User(id=7, username="MyUser")
 PARENT = Comment(id=11, slug="k3x9qa")

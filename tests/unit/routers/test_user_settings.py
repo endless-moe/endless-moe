@@ -6,13 +6,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.config import Settings, get_settings
+from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import get_auth, get_inviting, get_user_deletion
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
 from endless_moe.routers.user_settings import NO_INVITES_LEFT
 from endless_moe.services.auth import AuthService
 from endless_moe.services.inviting import InviteOverview, InvitingService, NoInvitesLeft
-from endless_moe.services.rate_limits import RateLimited
 from endless_moe.services.user_deletion import (
     NO_CONTENT_CHOICE,
     WRONG_USERNAME,

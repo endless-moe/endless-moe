@@ -11,20 +11,20 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
-from endless_moe.lib.usernames import username_hash
-from endless_moe.models.reserved_username import RESERVED_REASON_DELETED, ReservedUsername
-from endless_moe.models.user import User
-from endless_moe.services.comments import delete_user_comments
-from endless_moe.services.invites import delete_unused_invite_codes
-from endless_moe.services.posts import delete_user_posts
-from endless_moe.services.rate_limits import (
+from endless_moe.data.comments import delete_user_comments
+from endless_moe.data.invites import delete_unused_invite_codes
+from endless_moe.data.posts import delete_user_posts
+from endless_moe.data.rate_limits import (
     RateLimited,
     attempt_count,
     count_attempt,
     rate_limit_key,
     retry_after,
 )
-from endless_moe.services.users import authenticate, lock_user
+from endless_moe.data.users import authenticate, lock_user
+from endless_moe.lib.usernames import username_hash
+from endless_moe.models.reserved_username import RESERVED_REASON_DELETED, ReservedUsername
+from endless_moe.models.user import User
 
 WRONG_USERNAME = "That isn't your username."
 NO_CONTENT_CHOICE = "Choose what happens to your posts and comments."

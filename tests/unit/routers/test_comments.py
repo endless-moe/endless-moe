@@ -7,10 +7,10 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
+from endless_moe.data.comments import CommentNotFound
 from endless_moe.models import Comment, Post, User
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.commenting import CommentInvalid, NotCommentAuthor, Thread
-from endless_moe.services.comments import CommentNotFound
 
 AUTHOR = User(id=8, username="Commenter")
 COMMENTS_URL = "/~anime/abc123/comments"

@@ -16,6 +16,7 @@ from getpass import getpass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import get_settings
+from endless_moe.data.users import UserNotFound
 from endless_moe.db import create_engine, create_session_factory
 from endless_moe.services.admins import (
     AdminInvalid,
@@ -25,7 +26,6 @@ from endless_moe.services.admins import (
     set_admin,
 )
 from endless_moe.services.purging import purge_deleted_content
-from endless_moe.services.users import UserNotFound
 
 
 class _CommandFailed(Exception):

@@ -5,13 +5,13 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 from fastapi.testclient import TestClient
 
+from endless_moe.data.posts import PostPage
 from endless_moe.deps import get_auth, get_commenting, get_posting
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.commenting import CommentingService, Thread
 from endless_moe.services.posting import PostingService
-from endless_moe.services.posts import PostPage
 
 
 @pytest.fixture

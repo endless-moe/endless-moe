@@ -8,11 +8,7 @@ that the caller is an admin.
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.lib.hashing import hash_secret
-from endless_moe.lib.usernames import username_hash
-from endless_moe.models.reserved_username import RESERVED_REASON_RESERVED, ReservedUsername
-from endless_moe.models.user import User, validate_username
-from endless_moe.services.users import (
+from endless_moe.data.users import (
     UsernameTaken,
     UserNotFound,
     create_user,
@@ -20,6 +16,10 @@ from endless_moe.services.users import (
     lock_user_by_username,
     prepare_credentials,
 )
+from endless_moe.lib.hashing import hash_secret
+from endless_moe.lib.usernames import username_hash
+from endless_moe.models.reserved_username import RESERVED_REASON_RESERVED, ReservedUsername
+from endless_moe.models.user import User, validate_username
 
 
 class AdminInvalid(Exception):

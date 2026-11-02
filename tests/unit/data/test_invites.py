@@ -8,10 +8,8 @@ from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import functions
 
-from endless_moe.lib.invite_codes import generate_invite_code
-from endless_moe.models import InviteCode, User
-from endless_moe.services import invites
-from endless_moe.services.invites import (
+from endless_moe.data import invites
+from endless_moe.data.invites import (
     MAX_INVITE_CODE_ATTEMPTS,
     count_live_invite_codes,
     create_invite_code,
@@ -22,6 +20,8 @@ from endless_moe.services.invites import (
     mark_invite_code_used,
     revoke_invite_code,
 )
+from endless_moe.lib.invite_codes import generate_invite_code
+from endless_moe.models import InviteCode, User
 
 EXPIRY = timedelta(days=10)
 LIVE_SQL = "invite_codes.used_by_id IS NULL AND invite_codes.created_at > now() - %(now_1)s"
