@@ -13,11 +13,11 @@ from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
 from endless_moe.models import Group, Post, User
-from endless_moe.services import posting as posting_module
-from endless_moe.services.posting import (
+from endless_moe.services import posts as post_service_module
+from endless_moe.services.posts import (
     POSTS_PER_PAGE,
     NotPostAuthor,
-    PostingService,
+    PostService,
     SubmissionInvalid,
 )
 
@@ -41,7 +41,7 @@ _PATCHED = (
 
 @dataclass
 class Calls:
-    """The functions `PostingService` calls, each replaced by an autospecced mock."""
+    """The functions `PostService` calls, each replaced by an autospecced mock."""
 
     get_group: MagicMock
     list_groups: MagicMock
@@ -63,9 +63,9 @@ def group() -> Group:
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
-    mocks = {name: create_autospec(getattr(posting_module, name)) for name in _PATCHED}
+    mocks = {name: create_autospec(getattr(post_service_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
-        monkeypatch.setattr(posting_module, name, mock)
+        monkeypatch.setattr(post_service_module, name, mock)
     calls = Calls(**mocks)
     calls.get_group.return_value = group
     calls.list_groups.return_value = [group]
@@ -93,12 +93,12 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def service(session: MagicMock, redis: MagicMock, settings: Settings) -> PostingService:
-    return PostingService(cast(AsyncSession, session), cast(Redis, redis), settings)
+def service(session: MagicMock, redis: MagicMock, settings: Settings) -> PostService:
+    return PostService(cast(AsyncSession, session), cast(Redis, redis), settings)
 
 
 async def _submit(
-    service: PostingService,
+    service: PostService,
     *,
     group_path: str = "anime",
     title: str = "Title",
@@ -112,7 +112,7 @@ async def _submit(
 
 
 async def test_submit_creates_normalized_post(
-    service: PostingService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     post = await _submit(
         service,
@@ -136,7 +136,7 @@ async def test_submit_creates_normalized_post(
 
 
 async def test_submit_empty_optional_fields_are_none(
-    service: PostingService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     await _submit(service, link="  ", text=" \r\n ", tags="\r\n")
 
@@ -146,7 +146,7 @@ async def test_submit_empty_optional_fields_are_none(
 
 
 async def test_submit_commits_then_counts(
-    service: PostingService, session: MagicMock, calls: Calls, redis: MagicMock
+    service: PostService, session: MagicMock, calls: Calls, redis: MagicMock
 ) -> None:
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="x")
     order = MagicMock()
@@ -164,7 +164,7 @@ async def test_submit_commits_then_counts(
 
 
 async def test_submit_stores_rendered_text(
-    service: PostingService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: Calls
 ) -> None:
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="one\ntwo")
 
@@ -175,7 +175,7 @@ async def test_submit_stores_rendered_text(
     assert post.text_html == "<p>html</p>"
 
 
-async def test_submit_without_text_skips_render(service: PostingService, calls: Calls) -> None:
+async def test_submit_without_text_skips_render(service: PostService, calls: Calls) -> None:
     post = await _submit(service)
 
     calls.render_markdown.assert_not_called()
@@ -184,7 +184,7 @@ async def test_submit_without_text_skips_render(service: PostingService, calls: 
 
 
 async def test_submit_under_limit_allowed(
-    service: PostingService, calls: Calls, settings: Settings
+    service: PostService, calls: Calls, settings: Settings
 ) -> None:
     calls.attempt_count.return_value = settings.post_user_limit - 1
 
@@ -194,7 +194,7 @@ async def test_submit_under_limit_allowed(
 
 
 async def test_submit_at_limit_refused_before_checking(
-    service: PostingService, session: MagicMock, calls: Calls, settings: Settings, redis: MagicMock
+    service: PostService, session: MagicMock, calls: Calls, settings: Settings, redis: MagicMock
 ) -> None:
     calls.attempt_count.return_value = settings.post_user_limit
 
@@ -210,7 +210,7 @@ async def test_submit_at_limit_refused_before_checking(
 
 
 async def test_submit_collects_every_error(
-    service: PostingService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: Calls
 ) -> None:
     calls.get_group.return_value = None
 
@@ -230,7 +230,7 @@ async def test_submit_collects_every_error(
     session.commit.assert_not_awaited()
 
 
-async def test_submit_refused_values_normalized(service: PostingService, calls: Calls) -> None:
+async def test_submit_refused_values_normalized(service: PostService, calls: Calls) -> None:
     with pytest.raises(SubmissionInvalid) as raised:
         await _submit(
             service, title="  bad\x00title  ", link=" example.com ", text="a\r\nb", tags="A\r\nB"
@@ -246,13 +246,13 @@ async def test_submit_refused_values_normalized(service: PostingService, calls: 
     }
 
 
-async def test_front_page(service: PostingService, session: MagicMock, calls: Calls) -> None:
+async def test_front_page(service: PostService, session: MagicMock, calls: Calls) -> None:
     assert await service.front_page("p2") is calls.list_posts.return_value
     calls.list_posts.assert_awaited_once_with(session, limit=POSTS_PER_PAGE, after="p2")
 
 
 async def test_group_page(
-    service: PostingService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     assert await service.group_page("Anime", None) == (group, calls.list_posts.return_value)
     calls.get_group.assert_awaited_once_with(session, "Anime")
@@ -261,7 +261,7 @@ async def test_group_page(
     )
 
 
-async def test_group_page_unknown(service: PostingService, calls: Calls) -> None:
+async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
@@ -270,13 +270,13 @@ async def test_group_page_unknown(service: PostingService, calls: Calls) -> None
     calls.list_posts.assert_not_awaited()
 
 
-async def test_user_page(service: PostingService, session: MagicMock, calls: Calls) -> None:
+async def test_user_page(service: PostService, session: MagicMock, calls: Calls) -> None:
     assert await service.user_page("myuser", "p2") == (USER, calls.list_posts.return_value)
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
     calls.list_posts.assert_awaited_once_with(session, limit=POSTS_PER_PAGE, user=USER, after="p2")
 
 
-async def test_user_page_unknown(service: PostingService, calls: Calls) -> None:
+async def test_user_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
@@ -285,12 +285,12 @@ async def test_user_page_unknown(service: PostingService, calls: Calls) -> None:
     calls.list_posts.assert_not_awaited()
 
 
-async def test_post(service: PostingService, session: MagicMock, calls: Calls) -> None:
+async def test_post(service: PostService, session: MagicMock, calls: Calls) -> None:
     assert await service.post("abc123") is None
     calls.get_post.assert_awaited_once_with(session, "abc123")
 
 
-async def test_groups(service: PostingService, session: MagicMock, calls: Calls) -> None:
+async def test_groups(service: PostService, session: MagicMock, calls: Calls) -> None:
     assert await service.groups() == calls.list_groups.return_value
     calls.list_groups.assert_awaited_once_with(session)
 
@@ -299,7 +299,7 @@ DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
 
 
 async def test_delete_post(
-    service: PostingService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
     calls.get_post.return_value = post
@@ -311,9 +311,7 @@ async def test_delete_post(
     session.commit.assert_awaited_once_with()
 
 
-async def test_delete_post_unknown(
-    service: PostingService, session: MagicMock, calls: Calls
-) -> None:
+async def test_delete_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(PostNotFound):
         await service.delete_post(user=USER, slug="gone1")
 
@@ -321,7 +319,7 @@ async def test_delete_post_unknown(
 
 
 async def test_delete_post_not_author(
-    service: PostingService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: Calls
 ) -> None:
     post = Post(id=3, slug="abc12", user_id=8)
     calls.get_post.return_value = post
@@ -334,7 +332,7 @@ async def test_delete_post_not_author(
 
 
 async def test_delete_post_already_deleted_is_noop(
-    service: PostingService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: Calls
 ) -> None:
     post = Post(id=3, slug="abc12", user_id=USER.id, deleted_at=DELETED_AT)
     calls.get_post.return_value = post

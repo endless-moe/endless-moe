@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.models import Comment, Post, User
 from endless_moe.services.comment_tree import build_tree, flatten_tree
-from endless_moe.services.commenting import CommentInvalid, NotCommentAuthor, Thread
+from endless_moe.services.comments import CommentInvalid, NotCommentAuthor, Thread
 
 AUTHOR = User(id=8, username="Commenter")
 COMMENTS_URL = "/~anime/abc123/comments"
@@ -82,14 +82,14 @@ def _section(html: str) -> str:
 
 
 @pytest.fixture
-def post(posting: MagicMock, make_post: Callable[..., Post]) -> Post:
+def post(post_service: MagicMock, make_post: Callable[..., Post]) -> Post:
     post = make_post()
-    posting.post.return_value = post
+    post_service.post.return_value = post
     return post
 
 
-def test_tree_nests(client: TestClient, commenting: MagicMock, post: Post) -> None:
-    commenting.thread.return_value = _thread(
+def test_tree_nests(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = _thread(
         [_comment(1, "a"), _comment(2, "a1", 1), _comment(3, "b")]
     )
 
@@ -103,8 +103,8 @@ def test_tree_nests(client: TestClient, commenting: MagicMock, post: Post) -> No
     assert (a1["data-comment-depth"], a1["data-comment-replies"]) == ("1", "0")
 
 
-def test_comment_text_is_html(client: TestClient, commenting: MagicMock, post: Post) -> None:
-    commenting.thread.return_value = _thread(
+def test_comment_text_is_html(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = _thread(
         [_comment(1, "a", text_html="<p><strong>x</strong></p>")]
     )
 
@@ -113,9 +113,11 @@ def test_comment_text_is_html(client: TestClient, commenting: MagicMock, post: P
     assert '<div class="comment-text" hx-ignore><p><strong>x</strong></p></div>' in text
 
 
-def test_user_text_ignored_by_htmx(client: TestClient, commenting: MagicMock, post: Post) -> None:
+def test_user_text_ignored_by_htmx(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
     thread = _thread([_comment(1, "a")])
-    commenting.thread.return_value = Thread("<p>Hi</p>", thread.tokens, thread.count)
+    comment_service.thread.return_value = Thread("<p>Hi</p>", thread.tokens, thread.count)
 
     text = client.get(post.url_path).text
 
@@ -123,10 +125,10 @@ def test_user_text_ignored_by_htmx(client: TestClient, commenting: MagicMock, po
     assert '<div class="comment-text" hx-ignore>' in text
 
 
-def test_comment_header(client: TestClient, commenting: MagicMock, post: Post) -> None:
+def test_comment_header(client: TestClient, comment_service: MagicMock, post: Post) -> None:
     comment = _comment(1, "a")
     comment.tags = ["spoilers.frieren", "joke"]
-    commenting.thread.return_value = _thread([comment])
+    comment_service.thread.return_value = _thread([comment])
 
     section = _section(client.get(post.url_path).text)
 
@@ -137,9 +139,9 @@ def test_comment_header(client: TestClient, commenting: MagicMock, post: Post) -
 
 
 def test_comment_author_linked_logged_in(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "a")])
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
 
     section = _section(client.get(post.url_path).text)
 
@@ -150,15 +152,17 @@ def test_comment_author_linked_logged_in(
     ("count", "heading"), [(0, "0 comments"), (1, "1 comment"), (2, "2 comments")]
 )
 def test_count_heading(
-    client: TestClient, commenting: MagicMock, post: Post, count: int, heading: str
+    client: TestClient, comment_service: MagicMock, post: Post, count: int, heading: str
 ) -> None:
-    commenting.thread.return_value = Thread(None, [], count)
+    comment_service.thread.return_value = Thread(None, [], count)
 
     assert f'<h2 data-comment-count="{count}">{heading}</h2>' in client.get(post.url_path).text
 
 
-def test_logged_out_has_no_forms(client: TestClient, commenting: MagicMock, post: Post) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "a")])
+def test_logged_out_has_no_forms(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
 
     section = _section(client.get(post.url_path).text)
 
@@ -168,9 +172,9 @@ def test_logged_out_has_no_forms(client: TestClient, commenting: MagicMock, post
 
 
 def test_logged_in_forms(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
+    comment_service.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
 
     section = _section(client.get(post.url_path).text)
 
@@ -186,9 +190,9 @@ def test_logged_in_forms(
 
 
 def test_form_ids_unique(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "a"), _comment(2, "b")])
+    comment_service.thread.return_value = _thread([_comment(1, "a"), _comment(2, "b")])
 
     page = _parse(client.get(post.url_path).text)
 
@@ -198,9 +202,9 @@ def test_form_ids_unique(
 
 
 def test_form_labels_and_hints_match_fields(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "a")])
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
 
     section = _section(client.get(post.url_path).text)
 
@@ -209,8 +213,8 @@ def test_form_labels_and_hints_match_fields(
     assert 'aria-describedby="tags-hint-a"' in section
 
 
-def test_reply_to_link_past_cap(client: TestClient, commenting: MagicMock, post: Post) -> None:
-    commenting.thread.return_value = _thread(_chain(102))
+def test_reply_to_link_past_cap(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = _thread(_chain(102))
 
     text = client.get(post.url_path).text
 
@@ -222,8 +226,8 @@ def test_reply_to_link_past_cap(client: TestClient, commenting: MagicMock, post:
     assert 'class="comment-reply-to"' not in text[: text.index('id="comment-c101"')]
 
 
-def test_deep_chain_renders(client: TestClient, commenting: MagicMock, post: Post) -> None:
-    commenting.thread.return_value = _thread(_chain(2000))
+def test_deep_chain_renders(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = _thread(_chain(2000))
 
     response = client.get(post.url_path)
 
@@ -232,29 +236,29 @@ def test_deep_chain_renders(client: TestClient, commenting: MagicMock, post: Pos
 
 
 def test_comment_logged_out_redirects(
-    client: TestClient, commenting: MagicMock, post: Post
+    client: TestClient, comment_service: MagicMock, post: Post
 ) -> None:
     response = client.post(COMMENTS_URL, data={"text": "Hi"})
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    commenting.submit.assert_not_awaited()
+    comment_service.submit.assert_not_awaited()
 
 
 def test_comment_unknown_post(
-    client: TestClient, posting: MagicMock, commenting: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: User
 ) -> None:
     response = client.post(COMMENTS_URL, data={"text": "Hi"})
 
     assert response.status_code == 404
-    posting.post.assert_awaited_once_with("abc123")
-    commenting.submit.assert_not_awaited()
+    post_service.post.assert_awaited_once_with("abc123")
+    comment_service.submit.assert_not_awaited()
 
 
 def test_comment_top_level(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.return_value = _comment(1, "k3x9qa")
+    comment_service.submit.return_value = _comment(1, "k3x9qa")
 
     # the group in the URL is ignored: the post is found by slug
     response = client.post(
@@ -263,38 +267,38 @@ def test_comment_top_level(
 
     assert response.status_code == 303
     assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
-    commenting.submit.assert_awaited_once_with(
+    comment_service.submit.assert_awaited_once_with(
         user=logged_in, post=post, parent_slug=None, text="Hi", tags="a"
     )
 
 
 def test_comment_missing_fields(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.return_value = _comment(1, "k3x9qa")
+    comment_service.submit.return_value = _comment(1, "k3x9qa")
 
     client.post(COMMENTS_URL)
 
-    commenting.submit.assert_awaited_once_with(
+    comment_service.submit.assert_awaited_once_with(
         user=logged_in, post=post, parent_slug=None, text="", tags=""
     )
 
 
 def test_comment_reply_passes_parent(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.return_value = _comment(2, "m4y8rb", 1)
+    comment_service.submit.return_value = _comment(2, "m4y8rb", 1)
 
     client.post(COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"})
 
-    assert commenting.submit.await_args is not None
-    assert commenting.submit.await_args.kwargs["parent_slug"] == "k3x9qa"
+    assert comment_service.submit.await_args is not None
+    assert comment_service.submit.await_args.kwargs["parent_slug"] == "k3x9qa"
 
 
 def test_comment_unknown_parent(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.side_effect = CommentNotFound("gone12")
+    comment_service.submit.side_effect = CommentNotFound("gone12")
 
     response = client.post(COMMENTS_URL, data={"text": "Hi", "parent": "gone12"})
 
@@ -302,17 +306,17 @@ def test_comment_unknown_parent(
 
 
 def test_comment_invalid_top_level(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "k3x9qa")])
-    commenting.submit.side_effect = CommentInvalid(
+    comment_service.thread.return_value = _thread([_comment(1, "k3x9qa")])
+    comment_service.submit.side_effect = CommentInvalid(
         None, {"text": "x <b>", "tags": "a\nb"}, {"tags": "Tag error."}
     )
 
     response = client.post(COMMENTS_URL, data={"text": "x <b>", "tags": "A\nB"})
 
     assert response.status_code == 422
-    commenting.thread.assert_awaited_once_with(post, viewer_is_admin=False)
+    comment_service.thread.assert_awaited_once_with(post, viewer_is_admin=False)
     section = _section(response.text)
     assert ">x &lt;b&gt;</textarea>" in section
     assert ">a\nb</textarea>" in section
@@ -325,10 +329,10 @@ def test_comment_invalid_top_level(
 
 
 def test_comment_invalid_reply(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "k3x9qa"), _comment(2, "m4y8rb")])
-    commenting.submit.side_effect = CommentInvalid(
+    comment_service.thread.return_value = _thread([_comment(1, "k3x9qa"), _comment(2, "m4y8rb")])
+    comment_service.submit.side_effect = CommentInvalid(
         "k3x9qa", {"text": "", "tags": ""}, {"text": "Comments can't be blank."}
     )
 
@@ -349,9 +353,9 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_comment_htmx_top_level_created(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.return_value = _comment(2, "c1")
+    comment_service.submit.return_value = _comment(2, "c1")
 
     response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
 
@@ -366,13 +370,13 @@ def test_comment_htmx_top_level_created(
     assert 'name="parent"' not in form
     assert "<html" not in text
     assert "<section" not in text
-    commenting.thread.assert_not_awaited()
+    comment_service.thread.assert_not_awaited()
 
 
 def test_comment_htmx_reply_created(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.return_value = _comment(2, "c2", 1)
+    comment_service.submit.return_value = _comment(2, "c2", 1)
 
     response = client.post(COMMENTS_URL, data={"text": "Hi", "parent": "C1"}, headers=HTMX)
 
@@ -385,13 +389,13 @@ def test_comment_htmx_reply_created(
     form = response.text[response.text.rindex("<form") :]
     assert form.startswith('<form id="comment-form-c1"')
     assert '<input type="hidden" name="parent" value="c1">' in form
-    commenting.thread.assert_not_awaited()
+    comment_service.thread.assert_not_awaited()
 
 
 def test_comment_htmx_created_has_reply_form(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.return_value = _comment(1, "c1")
+    comment_service.submit.return_value = _comment(1, "c1")
 
     text = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX).text
 
@@ -401,9 +405,9 @@ def test_comment_htmx_created_has_reply_form(
 
 
 def test_comment_htmx_invalid_returns_form(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.submit.side_effect = CommentInvalid(
+    comment_service.submit.side_effect = CommentInvalid(
         "c1", {"text": "x <b>", "tags": ""}, {"text": "Too long."}
     )
 
@@ -414,31 +418,33 @@ def test_comment_htmx_invalid_returns_form(
     assert ">x &lt;b&gt;</textarea>" in response.text
     assert '<p class="form-error" id="text-error-c1">Too long.</p>' in response.text
     assert "<section" not in response.text
-    commenting.thread.assert_not_awaited()
+    comment_service.thread.assert_not_awaited()
 
 
-def test_comment_htmx_logged_out(client: TestClient, commenting: MagicMock, post: Post) -> None:
+def test_comment_htmx_logged_out(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
     response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/login"
     assert "location" not in response.headers
-    commenting.submit.assert_not_awaited()
+    comment_service.submit.assert_not_awaited()
 
 
 def test_comment_htmx_unknown_post(
-    client: TestClient, posting: MagicMock, commenting: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: User
 ) -> None:
     response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
 
     assert response.status_code == 404
-    commenting.submit.assert_not_awaited()
+    comment_service.submit.assert_not_awaited()
 
 
 def test_comment_forms_use_htmx(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
-    commenting.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
+    comment_service.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
 
     section = _section(client.get(post.url_path).text)
 
@@ -456,32 +462,40 @@ def _admin(client: TestClient, auth: MagicMock) -> None:
     auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
 
 
-def test_delete_comment_logged_out(client: TestClient, commenting: MagicMock, post: Post) -> None:
+def test_delete_comment_logged_out(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
     response = client.post(DELETE_URL)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    commenting.delete_comment.assert_not_awaited()
+    comment_service.delete_comment.assert_not_awaited()
 
 
 def test_delete_comment(
-    client: TestClient, posting: MagicMock, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    logged_in: User,
 ) -> None:
-    commenting.delete_comment.return_value = _comment(1, "k3x9qa")
+    comment_service.delete_comment.return_value = _comment(1, "k3x9qa")
 
     response = client.post("/~manga/abc123/comments/K3X9QA/delete")
 
     assert response.status_code == 303
     assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
-    posting.post.assert_awaited_once_with("abc123")
-    commenting.delete_comment.assert_awaited_once_with(user=logged_in, post=post, slug="K3X9QA")
+    post_service.post.assert_awaited_once_with("abc123")
+    comment_service.delete_comment.assert_awaited_once_with(
+        user=logged_in, post=post, slug="K3X9QA"
+    )
 
 
 def test_delete_comment_unknown_post(
-    client: TestClient, commenting: MagicMock, logged_in: User
+    client: TestClient, comment_service: MagicMock, logged_in: User
 ) -> None:
     assert client.post(DELETE_URL).status_code == 404
-    commenting.delete_comment.assert_not_awaited()
+    comment_service.delete_comment.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -489,26 +503,26 @@ def test_delete_comment_unknown_post(
 )
 def test_delete_comment_not_author(
     client: TestClient,
-    commenting: MagicMock,
+    comment_service: MagicMock,
     post: Post,
     logged_in: User,
     error: Exception,
     status_code: int,
 ) -> None:
-    commenting.delete_comment.side_effect = error
+    comment_service.delete_comment.side_effect = error
 
     assert client.post(DELETE_URL).status_code == status_code
 
 
 def test_deleted_comment_placeholder(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
     gone = _comment(1, "a", text_html="<p>secret</p>")
     gone.deleted_at = DELETED_AT
     gone.tags = ["secret-tag"]
     reply = _comment(2, "a1", 1)
     roots = build_tree([gone, reply], {1: None, 2: "<p>x</p>"})
-    commenting.thread.return_value = Thread(None, flatten_tree(roots), 1)
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 1)
 
     section = _section(client.get(post.url_path).text)
     article = section[: section.index('id="comment-a1"')]
@@ -525,13 +539,15 @@ def test_deleted_comment_placeholder(
 
 
 def test_deleted_comment_reply_to_label(
-    client: TestClient, commenting: MagicMock, post: Post
+    client: TestClient, comment_service: MagicMock, post: Post
 ) -> None:
-    comments = _chain(102)
-    comments[100].deleted_at = DELETED_AT
-    text_html: dict[int, str | None] = {c.id: "<p>x</p>" for c in comments}
+    chain = _chain(102)
+    chain[100].deleted_at = DELETED_AT
+    text_html: dict[int, str | None] = {c.id: "<p>x</p>" for c in chain}
     text_html[100] = None
-    commenting.thread.return_value = Thread(None, flatten_tree(build_tree(comments, text_html)), 0)
+    comment_service.thread.return_value = Thread(
+        None, flatten_tree(build_tree(chain, text_html)), 0
+    )
 
     text = client.get(post.url_path).text
 
@@ -539,12 +555,12 @@ def test_deleted_comment_reply_to_label(
 
 
 def test_deleted_comment_admin_outline(
-    client: TestClient, auth: MagicMock, commenting: MagicMock, post: Post
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     _admin(client, auth)
     gone = _comment(1, "a", text_html="<p>secret</p>")
     gone.deleted_at = DELETED_AT
-    commenting.thread.return_value = _thread([gone])
+    comment_service.thread.return_value = _thread([gone])
 
     section = _section(client.get(post.url_path).text)
 
@@ -557,12 +573,12 @@ def test_deleted_comment_admin_outline(
 
 
 def test_deleted_user_author(
-    client: TestClient, auth: MagicMock, commenting: MagicMock, post: Post
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    comments = _chain(102)
-    for comment in comments:
+    chain = _chain(102)
+    for comment in chain:
         comment.user = User(id=8, username=None, deleted_at=DELETED_AT)
-    commenting.thread.return_value = _thread(comments)
+    comment_service.thread.return_value = _thread(chain)
 
     section = _section(client.get(post.url_path).text)
 
@@ -580,7 +596,7 @@ def test_deleted_user_author(
 def test_comment_delete_control_only_for_author(
     client: TestClient,
     auth: MagicMock,
-    commenting: MagicMock,
+    comment_service: MagicMock,
     post: Post,
     user_id: int,
     shown: bool,
@@ -589,7 +605,7 @@ def test_comment_delete_control_only_for_author(
     auth.current_user.return_value = User(id=user_id, username="Someone")
     comment = _comment(1, "a")
     comment.user_id = 8
-    commenting.thread.return_value = _thread([comment])
+    comment_service.thread.return_value = _thread([comment])
 
     section = _section(client.get(post.url_path).text)
 
@@ -601,10 +617,10 @@ def test_comment_delete_control_only_for_author(
 
 
 def test_deleted_post_has_no_reply_forms(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
     post.deleted_at = DELETED_AT
-    commenting.thread.return_value = _thread([_comment(1, "a")])
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
 
     section = _section(client.get(post.url_path).text)
 
@@ -613,14 +629,14 @@ def test_deleted_post_has_no_reply_forms(
 
 
 def test_deleted_post_comment_delete_control(
-    client: TestClient, auth: MagicMock, commenting: MagicMock, post: Post
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     client.cookies.set("session", "token")
     auth.current_user.return_value = AUTHOR
     post.deleted_at = DELETED_AT
     comment = _comment(1, "a")
     comment.user_id = AUTHOR.id
-    commenting.thread.return_value = _thread([comment])
+    comment_service.thread.return_value = _thread([comment])
 
     section = _section(client.get(post.url_path).text)
 
@@ -631,13 +647,15 @@ def test_deleted_post_comment_delete_control(
 
 
 def test_delete_comment_on_deleted_post(
-    client: TestClient, commenting: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
     post.deleted_at = DELETED_AT
-    commenting.delete_comment.return_value = _comment(1, "k3x9qa")
+    comment_service.delete_comment.return_value = _comment(1, "k3x9qa")
 
     response = client.post(DELETE_URL)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime/abc123#comment-k3x9qa"
-    commenting.delete_comment.assert_awaited_once_with(user=logged_in, post=post, slug="k3x9qa")
+    comment_service.delete_comment.assert_awaited_once_with(
+        user=logged_in, post=post, slug="k3x9qa"
+    )

@@ -43,7 +43,7 @@ class InviteOverview:
     remaining: int | None
 
 
-class InvitingService:
+class InviteService:
     def __init__(self, session: AsyncSession, settings: Settings) -> None:
         self.session = session
         self.expiry = timedelta(days=settings.invite_expiry_days)

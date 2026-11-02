@@ -9,12 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.deps import (
     get_auth,
-    get_commenting,
-    get_inviting,
-    get_posting,
+    get_comment_service,
+    get_invite_service,
+    get_post_service,
     get_redis,
     get_session,
-    get_user_deletion,
+    get_user_service,
 )
 
 
@@ -63,41 +63,41 @@ def test_get_auth_wraps_session_redis_and_settings() -> None:
     assert auth.settings is settings
 
 
-def test_get_user_deletion_wraps_session_redis_and_settings() -> None:
+def test_get_user_service_wraps_session_redis_and_settings() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
     settings = Settings(database_url="", redis_url="")
 
-    user_deletion = get_user_deletion(session, redis, settings)
+    user_service = get_user_service(session, redis, settings)
 
-    assert user_deletion.session is session
-    assert user_deletion.redis is redis
-    assert user_deletion.settings is settings
+    assert user_service.session is session
+    assert user_service.redis is redis
+    assert user_service.settings is settings
 
 
-def test_get_posting_wraps_session_redis_and_settings() -> None:
+def test_get_post_service_wraps_session_redis_and_settings() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
     settings = Settings(database_url="", redis_url="")
 
-    posting = get_posting(session, redis, settings)
+    post_service = get_post_service(session, redis, settings)
 
-    assert posting.session is session
-    assert posting.redis is redis
-    assert posting.settings is settings
+    assert post_service.session is session
+    assert post_service.redis is redis
+    assert post_service.settings is settings
 
 
-def test_get_commenting_wraps_session() -> None:
+def test_get_comment_service_wraps_session() -> None:
     session = cast(AsyncSession, object())
 
-    assert get_commenting(session).session is session
+    assert get_comment_service(session).session is session
 
 
-def test_get_inviting_wraps_session_and_expiry() -> None:
+def test_get_invite_service_wraps_session_and_expiry() -> None:
     session = cast(AsyncSession, object())
     settings = Settings(database_url="", redis_url="", invite_expiry_days=3)
 
-    inviting = get_inviting(session, settings)
+    invite_service = get_invite_service(session, settings)
 
-    assert inviting.session is session
-    assert inviting.expiry == timedelta(days=3)
+    assert invite_service.session is session
+    assert invite_service.expiry == timedelta(days=3)

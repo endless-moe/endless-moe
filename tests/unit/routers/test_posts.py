@@ -11,23 +11,23 @@ from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.models import Group, Post, User
 from endless_moe.models.post import TITLE_MAX_LENGTH
-from endless_moe.services.commenting import Thread
-from endless_moe.services.posting import NotPostAuthor, SubmissionInvalid
+from endless_moe.services.comments import Thread
+from endless_moe.services.posts import NotPostAuthor, SubmissionInvalid
 
 
-def test_front_page_empty(client: TestClient, posting: MagicMock) -> None:
+def test_front_page_empty(client: TestClient, post_service: MagicMock) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
     assert "No posts yet." in response.text
-    posting.front_page.assert_awaited_once_with(None)
+    post_service.front_page.assert_awaited_once_with(None)
 
 
 def test_front_page_link_post(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
     post = make_post(link="https://www.example.com/news", tags=["spoilers.cross game", "season 2"])
-    posting.front_page.return_value = PostPage([post], None)
+    post_service.front_page.return_value = PostPage([post], None)
 
     text = client.get("/").text
 
@@ -42,10 +42,10 @@ def test_front_page_link_post(
 
 
 def test_front_page_text_post_links_to_post(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
-    posting.front_page.return_value = PostPage([post], None)
+    post_service.front_page.return_value = PostPage([post], None)
 
     text = client.get("/").text
 
@@ -53,30 +53,30 @@ def test_front_page_text_post_links_to_post(
     assert "nofollow" not in text
 
 
-def test_front_page_after(client: TestClient, posting: MagicMock) -> None:
+def test_front_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/?after=xyz789")
 
-    posting.front_page.assert_awaited_once_with("xyz789")
+    post_service.front_page.assert_awaited_once_with("xyz789")
 
 
 def test_next_page_link(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    posting.front_page.return_value = PostPage([make_post()], "abc123")
+    post_service.front_page.return_value = PostPage([make_post()], "abc123")
 
     assert 'href="?after=abc123"' in client.get("/").text
 
 
 def test_no_next_link_on_last_page(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    posting.front_page.return_value = PostPage([make_post()], None)
+    post_service.front_page.return_value = PostPage([make_post()], None)
 
     assert "?after=" not in client.get("/").text
 
 
-def test_unknown_after_not_found(client: TestClient, posting: MagicMock) -> None:
-    posting.front_page.side_effect = PostNotFound("gone")
+def test_unknown_after_not_found(client: TestClient, post_service: MagicMock) -> None:
+    post_service.front_page.side_effect = PostNotFound("gone")
 
     response = client.get("/?after=gone")
 
@@ -85,9 +85,9 @@ def test_unknown_after_not_found(client: TestClient, posting: MagicMock) -> None
 
 
 def test_title_escaped(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    posting.front_page.return_value = PostPage([make_post(title="<script>x</script>")], None)
+    post_service.front_page.return_value = PostPage([make_post(title="<script>x</script>")], None)
 
     text = client.get("/").text
 
@@ -95,20 +95,20 @@ def test_title_escaped(
     assert "&lt;script&gt;x&lt;/script&gt;" in text
 
 
-def test_group_page(client: TestClient, posting: MagicMock) -> None:
+def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     response = client.get("/~anime")
 
     assert response.status_code == 200
     assert '<h1 class="heading-main">~anime</h1>' in response.text
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
-    posting.group_page.assert_awaited_once_with("anime", None)
+    post_service.group_page.assert_awaited_once_with("anime", None)
 
 
-def test_group_page_after(client: TestClient, posting: MagicMock) -> None:
+def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?after=xyz789")
 
-    posting.group_page.assert_awaited_once_with("anime", "xyz789")
+    post_service.group_page.assert_awaited_once_with("anime", "xyz789")
 
 
 def test_group_page_redirects_to_canonical_case(client: TestClient) -> None:
@@ -119,18 +119,23 @@ def test_group_page_redirects_to_canonical_case(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize("error", [GroupNotFound("nope"), PostNotFound("gone")])
-def test_group_page_not_found(client: TestClient, posting: MagicMock, error: Exception) -> None:
-    posting.group_page.side_effect = error
+def test_group_page_not_found(
+    client: TestClient, post_service: MagicMock, error: Exception
+) -> None:
+    post_service.group_page.side_effect = error
 
     assert client.get("/~nope").status_code == 404
 
 
 def test_post_page(
-    client: TestClient, posting: MagicMock, commenting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
 ) -> None:
     post = make_post(link="https://example.com/news", text="x")
-    posting.post.return_value = post
-    commenting.thread.return_value = Thread("<p>rendered</p>", [], 0)
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>rendered</p>", [], 0)
 
     response = client.get(post.url_path)
 
@@ -139,34 +144,34 @@ def test_post_page(
     assert "<title>NGNL season 2 announced - endless.moe</title>" in response.text
     assert '<a href="https://example.com/news" rel="nofollow ugc">' in response.text
     assert '<div class="post-text" hx-ignore><p>rendered</p></div>' in response.text
-    posting.post.assert_awaited_once_with("abc123")
-    commenting.thread.assert_awaited_once_with(post, viewer_is_admin=False)
+    post_service.post.assert_awaited_once_with("abc123")
+    comment_service.thread.assert_awaited_once_with(post, viewer_is_admin=False)
 
 
 @pytest.mark.parametrize("is_admin", [False, True])
 def test_post_page_passes_viewer_is_admin(
     client: TestClient,
     auth: MagicMock,
-    posting: MagicMock,
-    commenting: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
     make_post: Callable[..., Post],
     is_admin: bool,
 ) -> None:
     client.cookies.set("session", "token")
     auth.current_user.return_value = User(id=9, username="Someone", is_admin=is_admin)
     post = make_post()
-    posting.post.return_value = post
+    post_service.post.return_value = post
 
     client.get(post.url_path)
 
-    commenting.thread.assert_awaited_once_with(post, viewer_is_admin=is_admin)
+    comment_service.thread.assert_awaited_once_with(post, viewer_is_admin=is_admin)
 
 
 def test_pages_load_spoiler_script(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
     post = make_post(text="||x||")
-    posting.post.return_value = post
+    post_service.post.return_value = post
 
     # url_for gives an absolute URL
     script = '<script src="http://testserver/static/js/spoilers.js" defer></script>'
@@ -181,10 +186,10 @@ def test_spoiler_script_served(client: TestClient) -> None:
 
 
 def test_post_page_without_text(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
-    posting.post.return_value = post
+    post_service.post.return_value = post
 
     assert "post-text" not in client.get(post.url_path).text
 
@@ -200,11 +205,11 @@ def test_post_page_without_text(
 )
 def test_post_page_redirects_to_canonical(
     client: TestClient,
-    posting: MagicMock,
+    post_service: MagicMock,
     path: str,
     make_post: Callable[..., Post],
 ) -> None:
-    posting.post.return_value = make_post()
+    post_service.post.return_value = make_post()
 
     response = client.get(path)
 
@@ -213,18 +218,18 @@ def test_post_page_redirects_to_canonical(
 
 
 def test_post_page_without_title_slug(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    posting.post.return_value = make_post(title="?!")
+    post_service.post.return_value = make_post(title="?!")
 
     assert client.get("/~anime/abc123").status_code == 200
     assert client.get("/~anime/abc123/x").headers["location"] == "/~anime/abc123"
 
 
 def test_non_ascii_title_redirect_followable(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    posting.post.return_value = make_post(title="呪術廻戦")
+    post_service.post.return_value = make_post(title="呪術廻戦")
 
     location = client.get("/~anime/abc123").headers["location"]
 
@@ -237,10 +242,10 @@ def test_post_page_not_found(client: TestClient) -> None:
 
 
 def test_sidebar_submit_link(
-    client: TestClient, posting: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
-    posting.post.return_value = post
+    post_service.post.return_value = post
 
     assert 'href="/submit"' in client.get("/").text
     assert 'href="/submit?group=anime"' in client.get("/~anime").text
@@ -248,17 +253,17 @@ def test_sidebar_submit_link(
 
 
 def test_author_linked_logged_in(
-    client: TestClient, posting: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
 ) -> None:
-    posting.front_page.return_value = PostPage([make_post()], None)
+    post_service.front_page.return_value = PostPage([make_post()], None)
 
     assert '<a class="post-author" href="/user/MyUser">MyUser</a>' in client.get("/").text
 
 
 def test_author_not_linked_logged_out(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    posting.front_page.return_value = PostPage([make_post()], None)
+    post_service.front_page.return_value = PostPage([make_post()], None)
 
     text = client.get("/").text
 
@@ -291,16 +296,16 @@ FIELDS = {
 }
 
 
-def test_submit_form_requires_login(client: TestClient, posting: MagicMock) -> None:
+def test_submit_form_requires_login(client: TestClient, post_service: MagicMock) -> None:
     response = client.get("/submit")
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    posting.groups.assert_not_awaited()
+    post_service.groups.assert_not_awaited()
 
 
-def test_submit_form_renders(client: TestClient, posting: MagicMock, logged_in: User) -> None:
-    posting.groups.return_value = [
+def test_submit_form_renders(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
+    post_service.groups.return_value = [
         Group(id=1, path="anime", short_description="Japanese animation"),
         Group(id=2, path="games"),
     ]
@@ -316,17 +321,17 @@ def test_submit_form_renders(client: TestClient, posting: MagicMock, logged_in: 
 
 
 def test_submit_redirects_to_post(
-    client: TestClient, posting: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
-    posting.submit.return_value = post
+    post_service.submit.return_value = post
 
     response = client.post("/submit", data=FIELDS)
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
     # normalization is the service's job
-    posting.submit.assert_awaited_once_with(
+    post_service.submit.assert_awaited_once_with(
         user=logged_in,
         group_path="anime",
         title="NGNL season 2 announced",
@@ -338,11 +343,11 @@ def test_submit_redirects_to_post(
 
 def test_submit_non_ascii_title_redirect(
     client: TestClient,
-    posting: MagicMock,
+    post_service: MagicMock,
     logged_in: User,
     make_post: Callable[..., Post],
 ) -> None:
-    posting.submit.return_value = make_post(title="呪術廻戦")
+    post_service.submit.return_value = make_post(title="呪術廻戦")
 
     response = client.post("/submit", data=FIELDS)
 
@@ -350,32 +355,34 @@ def test_submit_non_ascii_title_redirect(
 
 
 def test_submit_missing_fields_reach_service(
-    client: TestClient, posting: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: User
 ) -> None:
-    posting.submit.side_effect = SubmissionInvalid({}, {"group": "Choose a group to post in."})
+    post_service.submit.side_effect = SubmissionInvalid({}, {"group": "Choose a group to post in."})
 
     response = client.post("/submit", data={"title": "Only a title"})
 
     assert response.status_code == 422
-    posting.submit.assert_awaited_once_with(
+    post_service.submit.assert_awaited_once_with(
         user=logged_in, group_path="", title="Only a title", link="", text="", tags=""
     )
 
 
-def test_submit_logged_out_redirects_to_login(client: TestClient, posting: MagicMock) -> None:
+def test_submit_logged_out_redirects_to_login(client: TestClient, post_service: MagicMock) -> None:
     # login session ended between loading the form and posting it
     response = client.post("/submit", data=FIELDS)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    posting.submit.assert_not_awaited()
+    post_service.submit.assert_not_awaited()
 
 
-def test_submit_refused_rerenders(client: TestClient, posting: MagicMock, logged_in: User) -> None:
-    posting.groups.return_value = [
+def test_submit_refused_rerenders(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    post_service.groups.return_value = [
         Group(id=1, path="anime", short_description="Japanese animation")
     ]
-    posting.submit.side_effect = SubmissionInvalid(
+    post_service.submit.side_effect = SubmissionInvalid(
         {
             "group": "anime",
             "title": "",
@@ -398,8 +405,8 @@ def test_submit_refused_rerenders(client: TestClient, posting: MagicMock, logged
     assert '<option value="anime" selected>~anime</option>' in response.text
 
 
-def test_submit_rate_limited(client: TestClient, posting: MagicMock, logged_in: User) -> None:
-    posting.submit.side_effect = RateLimited(timedelta(minutes=20))
+def test_submit_rate_limited(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
+    post_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
     response = client.post("/submit", data=FIELDS)
 
@@ -413,13 +420,13 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_submit_htmx_invalid_returns_form(
-    client: TestClient, posting: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: User
 ) -> None:
-    posting.groups.return_value = [
+    post_service.groups.return_value = [
         Group(id=1, path="anime", short_description="Japanese animation"),
         Group(id=2, path="manga", short_description="Japanese comics"),
     ]
-    posting.submit.side_effect = SubmissionInvalid(
+    post_service.submit.side_effect = SubmissionInvalid(
         {"group": "manga", "title": "", "link": "", "text": "Body", "tags": ""},
         {"title": "Titles can't be blank."},
     )
@@ -435,8 +442,10 @@ def test_submit_htmx_invalid_returns_form(
     assert '<option value="manga" selected>~manga</option>' in response.text
 
 
-def test_submit_htmx_rate_limited(client: TestClient, posting: MagicMock, logged_in: User) -> None:
-    posting.submit.side_effect = RateLimited(timedelta(minutes=20))
+def test_submit_htmx_rate_limited(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    post_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
     response = client.post("/submit", data=FIELDS, headers=HTMX)
 
@@ -447,10 +456,10 @@ def test_submit_htmx_rate_limited(client: TestClient, posting: MagicMock, logged
 
 
 def test_submit_htmx_success(
-    client: TestClient, posting: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
-    posting.submit.return_value = post
+    post_service.submit.return_value = post
 
     response = client.post("/submit", data=FIELDS, headers=HTMX)
 
@@ -459,16 +468,18 @@ def test_submit_htmx_success(
     assert "location" not in response.headers
 
 
-def test_submit_htmx_logged_out(client: TestClient, posting: MagicMock) -> None:
+def test_submit_htmx_logged_out(client: TestClient, post_service: MagicMock) -> None:
     response = client.post("/submit", data=FIELDS, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/login"
     assert "location" not in response.headers
-    posting.submit.assert_not_awaited()
+    post_service.submit.assert_not_awaited()
 
 
-def test_submit_page_has_htmx_form(client: TestClient, posting: MagicMock, logged_in: User) -> None:
+def test_submit_page_has_htmx_form(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
     text = client.get("/submit").text
 
     assert 'hx-post="/submit"' in text
@@ -478,44 +489,49 @@ def test_submit_page_has_htmx_form(client: TestClient, posting: MagicMock, logge
 DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
 
 
-def test_delete_post_logged_out(client: TestClient, posting: MagicMock) -> None:
+def test_delete_post_logged_out(client: TestClient, post_service: MagicMock) -> None:
     response = client.post("/~anime/abc123/delete")
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    posting.delete_post.assert_not_awaited()
+    post_service.delete_post.assert_not_awaited()
 
 
 def test_delete_post(
-    client: TestClient, posting: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
 ) -> None:
     post = make_post()
     post.deleted_at = DELETED_AT
-    posting.delete_post.return_value = post
+    post_service.delete_post.return_value = post
 
     # the group in the URL is ignored: the post is found by slug
     response = client.post("/~manga/ABC123/delete")
 
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime/abc123"
-    posting.delete_post.assert_awaited_once_with(user=logged_in, slug="ABC123")
+    post_service.delete_post.assert_awaited_once_with(user=logged_in, slug="ABC123")
 
 
-def test_delete_post_not_author(client: TestClient, posting: MagicMock, logged_in: User) -> None:
-    posting.delete_post.side_effect = NotPostAuthor("abc123")
+def test_delete_post_not_author(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    post_service.delete_post.side_effect = NotPostAuthor("abc123")
 
     assert client.post("/~anime/abc123/delete").status_code == 403
 
 
 def test_deleted_post_page_hides_title(
-    client: TestClient, posting: MagicMock, commenting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
 ) -> None:
     post = make_post(
         title="Secret title", link="https://example.com/secret", text="x", tags=["secret-tag"]
     )
     post.deleted_at = DELETED_AT
-    posting.post.return_value = post
-    commenting.thread.return_value = Thread(None, [], 0, post_hidden=True)
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
 
     response = client.get("/~anime/abc123")
 
@@ -533,16 +549,16 @@ def test_deleted_post_page_hides_title(
 def test_deleted_post_admin_sees_content(
     client: TestClient,
     auth: MagicMock,
-    posting: MagicMock,
-    commenting: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
     auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
     post = make_post(title="Secret title")
     post.deleted_at = DELETED_AT
-    posting.post.return_value = post
-    commenting.thread.return_value = Thread("<p>secret text</p>", [], 0)
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
 
     text = client.get("/~anime/abc123").text
 
@@ -556,15 +572,15 @@ def test_deleted_post_admin_sees_content(
 
 def test_deleted_post_no_comment_form(
     client: TestClient,
-    posting: MagicMock,
-    commenting: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
     make_post: Callable[..., Post],
     logged_in: User,
 ) -> None:
     post = make_post()
     post.deleted_at = DELETED_AT
-    posting.post.return_value = post
-    commenting.thread.return_value = Thread(None, [], 0, post_hidden=True)
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
 
     text = client.get("/~anime/abc123").text
 
@@ -576,7 +592,7 @@ def test_deleted_post_no_comment_form(
 def test_delete_control_only_for_author(
     client: TestClient,
     auth: MagicMock,
-    posting: MagicMock,
+    post_service: MagicMock,
     make_post: Callable[..., Post],
     user_id: int,
     shown: bool,
@@ -585,7 +601,7 @@ def test_delete_control_only_for_author(
     auth.current_user.return_value = User(id=user_id, username="Someone")
     post = make_post()
     post.user_id = 7
-    posting.post.return_value = post
+    post_service.post.return_value = post
 
     text = client.get(post.url_path).text
 
@@ -594,11 +610,11 @@ def test_delete_control_only_for_author(
 
 
 def test_post_by_deleted_user(
-    client: TestClient, auth: MagicMock, posting: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
     post.user = User(id=7, username=None, deleted_at=DELETED_AT)
-    posting.front_page.return_value = PostPage([post], None)
+    post_service.front_page.return_value = PostPage([post], None)
 
     assert '<span class="post-author">[deleted]</span>' in client.get("/").text
     client.cookies.set("session", "token")

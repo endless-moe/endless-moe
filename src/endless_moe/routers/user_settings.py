@@ -2,7 +2,14 @@ from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import AppSettings, Auth, CurrentUser, Inviting, UserDeletion, load_user
+from endless_moe.deps import (
+    AppSettings,
+    Auth,
+    CurrentUser,
+    InviteServiceDep,
+    UserServiceDep,
+    load_user,
+)
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.login_cookie import clear_login_cookie, read_login_token
 from endless_moe.models.user import User
@@ -14,8 +21,8 @@ from endless_moe.routers import (
     see_other,
     too_many_attempts,
 )
-from endless_moe.services.inviting import InvitingService, NoInvitesLeft
-from endless_moe.services.user_deletion import UserDeletionInvalid
+from endless_moe.services.invites import InviteService, NoInvitesLeft
+from endless_moe.services.users import UserDeletionInvalid
 from endless_moe.templating import templates
 
 router = Router(tags=["user settings"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -33,7 +40,7 @@ def _to_user_settings(section: str) -> RedirectResponse:
 
 async def _user_settings_page(
     request: Request,
-    inviting: InvitingService,
+    invite_service: InviteService,
     user: User,
     *,
     invite_error: str | None = None,
@@ -48,8 +55,8 @@ async def _user_settings_page(
         request,
         "_invites_section.html" if is_htmx(request) else "user_settings.html",
         {
-            "overview": await inviting.overview(user),
-            "invite_expiry": inviting.expiry,
+            "overview": await invite_service.overview(user),
+            "invite_expiry": invite_service.expiry,
             "invite_error": invite_error,
         },
         status_code=status_code,
@@ -57,43 +64,47 @@ async def _user_settings_page(
 
 
 @router.get("/settings")
-async def user_settings_page(request: Request, user: CurrentUser, inviting: Inviting) -> Response:
+async def user_settings_page(
+    request: Request, user: CurrentUser, invite_service: InviteServiceDep
+) -> Response:
     if user is None:
         return _to_login()
-    return await _user_settings_page(request, inviting, user)
+    return await _user_settings_page(request, invite_service, user)
 
 
 @router.post("/settings/invites")
-async def generate_invite(request: Request, user: CurrentUser, inviting: Inviting) -> Response:
+async def generate_invite(
+    request: Request, user: CurrentUser, invite_service: InviteServiceDep
+) -> Response:
     if user is None:
         return see_other(request, "/login")
     try:
-        await inviting.generate(user)
+        await invite_service.generate(user)
     except NoInvitesLeft:
         return await _user_settings_page(
             request,
-            inviting,
+            invite_service,
             user,
             invite_error=NO_INVITES_LEFT,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     if is_htmx(request):
-        return await _user_settings_page(request, inviting, user)
+        return await _user_settings_page(request, invite_service, user)
     return _to_user_settings("invites")
 
 
 @router.post("/settings/invites/revoke")
 async def revoke_invite(
-    request: Request, user: CurrentUser, inviting: Inviting, code: FormStr = ""
+    request: Request, user: CurrentUser, invite_service: InviteServiceDep, code: FormStr = ""
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
     # a malformed code can't match any stored one
     normalized = normalize_invite_code(code)
     if normalized is not None:
-        await inviting.revoke(user, normalized)
+        await invite_service.revoke(user, normalized)
     if is_htmx(request):
-        return await _user_settings_page(request, inviting, user)
+        return await _user_settings_page(request, invite_service, user)
     return _to_user_settings("invites")
 
 
@@ -124,7 +135,7 @@ async def delete_account_form(request: Request, user: CurrentUser) -> Response:
 async def delete_account(
     request: Request,
     user: CurrentUser,
-    user_deletion: UserDeletion,
+    user_service: UserServiceDep,
     auth: Auth,
     settings: AppSettings,
     password: FormStr = "",
@@ -136,7 +147,7 @@ async def delete_account(
     # radio buttons send nothing until one is chosen
     values: dict[str, object] = {"username": username.strip(), "content": content}
     try:
-        await user_deletion.delete(
+        await user_service.delete(
             user=user,
             password=password,
             username=username,

@@ -6,12 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.posts import PostPage
-from endless_moe.deps import get_auth, get_commenting, get_posting
+from endless_moe.deps import get_auth, get_comment_service, get_post_service
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User
 from endless_moe.services.auth import AuthService
-from endless_moe.services.commenting import CommentingService, Thread
-from endless_moe.services.posting import PostingService
+from endless_moe.services.comments import CommentService, Thread
+from endless_moe.services.posts import PostService
 
 
 @pytest.fixture
@@ -49,8 +49,8 @@ def auth() -> MagicMock:
 
 
 @pytest.fixture
-def posting() -> MagicMock:
-    mock: MagicMock = create_autospec(PostingService, instance=True)
+def post_service() -> MagicMock:
+    mock: MagicMock = create_autospec(PostService, instance=True)
     mock.front_page.return_value = PostPage([], None)
     mock.group_page.return_value = (
         Group(id=1, path="anime", short_description="Japanese animation"),
@@ -62,17 +62,19 @@ def posting() -> MagicMock:
 
 
 @pytest.fixture
-def commenting() -> MagicMock:
-    mock: MagicMock = create_autospec(CommentingService, instance=True)
+def comment_service() -> MagicMock:
+    mock: MagicMock = create_autospec(CommentService, instance=True)
     mock.thread.return_value = Thread(None, [], 0)
     return mock
 
 
 @pytest.fixture
-def client(auth: MagicMock, posting: MagicMock, commenting: MagicMock) -> Iterator[TestClient]:
+def client(
+    auth: MagicMock, post_service: MagicMock, comment_service: MagicMock
+) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
-    app.dependency_overrides[get_posting] = lambda: posting
-    app.dependency_overrides[get_commenting] = lambda: commenting
+    app.dependency_overrides[get_post_service] = lambda: post_service
+    app.dependency_overrides[get_comment_service] = lambda: comment_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

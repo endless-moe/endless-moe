@@ -10,10 +10,10 @@ from endless_moe.config import Settings
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import InviteCode, User
-from endless_moe.services import inviting as inviting_module
-from endless_moe.services.inviting import (
+from endless_moe.services import invites as invite_service_module
+from endless_moe.services.invites import (
     InviteOverview,
-    InvitingService,
+    InviteService,
     NoInvitesLeft,
 )
 
@@ -32,7 +32,7 @@ _PATCHED = (
 
 @dataclass
 class Calls:
-    """The functions `InvitingService` calls, each replaced by an autospecced mock."""
+    """The functions `InviteService` calls, each replaced by an autospecced mock."""
 
     get_user_by_username: MagicMock
     lock_user: MagicMock
@@ -57,9 +57,9 @@ def _codes(count: int) -> list[InviteCode]:
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    mocks = {name: create_autospec(getattr(inviting_module, name)) for name in _PATCHED}
+    mocks = {name: create_autospec(getattr(invite_service_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
-        monkeypatch.setattr(inviting_module, name, mock)
+        monkeypatch.setattr(invite_service_module, name, mock)
     calls = Calls(**mocks)
     calls.get_user_by_username.return_value = User(
         id=3, username="SomeOne", is_admin=False, invites_available=2
@@ -75,11 +75,11 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
 
 @pytest.fixture
-def service(session: MagicMock) -> InvitingService:
-    return InvitingService(cast(AsyncSession, session), Settings(database_url="", redis_url=""))
+def service(session: MagicMock) -> InviteService:
+    return InviteService(cast(AsyncSession, session), Settings(database_url="", redis_url=""))
 
 
-async def test_overview_member(service: InvitingService, session: MagicMock, calls: Calls) -> None:
+async def test_overview_member(service: InviteService, session: MagicMock, calls: Calls) -> None:
     user = _member(3)
     codes = _codes(2)
     calls.list_live_invite_codes.return_value = codes
@@ -89,20 +89,20 @@ async def test_overview_member(service: InvitingService, session: MagicMock, cal
     session.commit.assert_not_awaited()
 
 
-async def test_overview_never_negative(service: InvitingService, calls: Calls) -> None:
+async def test_overview_never_negative(service: InviteService, calls: Calls) -> None:
     calls.list_live_invite_codes.return_value = _codes(2)
 
     assert (await service.overview(_member(1))).remaining == 0
 
 
-async def test_overview_admin_unlimited(service: InvitingService, calls: Calls) -> None:
+async def test_overview_admin_unlimited(service: InviteService, calls: Calls) -> None:
     calls.list_live_invite_codes.return_value = _codes(2)
 
     assert (await service.overview(_admin())).remaining is None
 
 
 async def test_generate_locks_then_creates(
-    service: InvitingService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
     locked = calls.lock_user.return_value
     order = MagicMock()
@@ -123,7 +123,7 @@ async def test_generate_locks_then_creates(
 
 
 async def test_generate_uses_locked_row(
-    service: InvitingService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
     calls.lock_user.return_value = _member(0)
 
@@ -134,7 +134,7 @@ async def test_generate_uses_locked_row(
 
 
 async def test_generate_at_allowance_refused(
-    service: InvitingService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
     calls.count_live_invite_codes.return_value = 1
 
@@ -148,7 +148,7 @@ async def test_generate_at_allowance_refused(
 
 
 async def test_generate_admin_ignores_allowance(
-    service: InvitingService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
     calls.lock_user.return_value = _admin()
 
@@ -159,7 +159,7 @@ async def test_generate_admin_ignores_allowance(
     session.commit.assert_awaited_once()
 
 
-async def test_revoke(service: InvitingService, session: MagicMock, calls: Calls) -> None:
+async def test_revoke(service: InviteService, session: MagicMock, calls: Calls) -> None:
     user = _member(1)
 
     await service.revoke(user, "ABCDEFGHJKMNPQR")
@@ -168,7 +168,7 @@ async def test_revoke(service: InvitingService, session: MagicMock, calls: Calls
     session.commit.assert_awaited_once()
 
 
-async def test_invite_target(service: InvitingService, session: MagicMock, calls: Calls) -> None:
+async def test_invite_target(service: InviteService, session: MagicMock, calls: Calls) -> None:
     target = await service.invite_target("someone")
 
     assert target is calls.get_user_by_username.return_value
@@ -177,7 +177,7 @@ async def test_invite_target(service: InvitingService, session: MagicMock, calls
     session.commit.assert_not_awaited()
 
 
-async def test_invite_target_unknown(service: InvitingService, calls: Calls) -> None:
+async def test_invite_target_unknown(service: InviteService, calls: Calls) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
@@ -185,7 +185,7 @@ async def test_invite_target_unknown(service: InvitingService, calls: Calls) -> 
 
 
 async def test_set_invites_available(
-    service: InvitingService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
     target = await service.set_invites_available(username="someone", value=3)
 
@@ -203,7 +203,7 @@ async def test_set_invites_available(
     ],
 )
 async def test_set_invites_unknown_or_admin_target(
-    service: InvitingService,
+    service: InviteService,
     session: MagicMock,
     calls: Calls,
     target: User | None,

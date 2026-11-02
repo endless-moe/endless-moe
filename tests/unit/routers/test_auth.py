@@ -11,12 +11,12 @@ from endless_moe.data.login_sessions import LOGIN_SESSION_TTL
 from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import PASSWORD_MIN_LENGTH
-from endless_moe.deps import get_auth, get_posting
+from endless_moe.deps import get_auth, get_post_service
 from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.routers.auth import LOGIN_FAILED
 from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
-from endless_moe.services.posting import PostingService
+from endless_moe.services.posts import PostService
 
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 PASSWORD = "mai waifu"
@@ -42,17 +42,17 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def posting() -> MagicMock:
-    """Return a mock `PostingService` with an empty front page."""
-    mock: MagicMock = create_autospec(PostingService, instance=True)
+def post_service() -> MagicMock:
+    """Return a mock `PostService` with an empty front page."""
+    mock: MagicMock = create_autospec(PostService, instance=True)
     mock.front_page.return_value = PostPage([], None)
     return mock
 
 
 @pytest.fixture
-def client(auth: MagicMock, posting: MagicMock, settings: Settings) -> Iterator[TestClient]:
+def client(auth: MagicMock, post_service: MagicMock, settings: Settings) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
-    app.dependency_overrides[get_posting] = lambda: posting
+    app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_settings] = lambda: settings
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()

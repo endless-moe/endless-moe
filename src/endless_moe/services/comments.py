@@ -71,7 +71,7 @@ class Thread:
     post_hidden: bool = False
 
 
-class CommentingService:
+class CommentService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 

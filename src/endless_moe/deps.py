@@ -9,10 +9,10 @@ from endless_moe.config import Settings, get_settings
 from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
 from endless_moe.services.auth import AuthService
-from endless_moe.services.commenting import CommentingService
-from endless_moe.services.inviting import InvitingService
-from endless_moe.services.posting import PostingService
-from endless_moe.services.user_deletion import UserDeletionService
+from endless_moe.services.comments import CommentService
+from endless_moe.services.invites import InviteService
+from endless_moe.services.posts import PostService
+from endless_moe.services.users import UserService
 
 
 async def get_session(request: Request) -> AsyncGenerator[AsyncSession]:
@@ -39,34 +39,32 @@ def get_auth(session: DbSession, redis: RedisClient, settings: AppSettings) -> A
 Auth = Annotated[AuthService, Depends(get_auth)]
 
 
-def get_user_deletion(
-    session: DbSession, redis: RedisClient, settings: AppSettings
-) -> UserDeletionService:
-    return UserDeletionService(session, redis, settings)
+def get_user_service(session: DbSession, redis: RedisClient, settings: AppSettings) -> UserService:
+    return UserService(session, redis, settings)
 
 
-UserDeletion = Annotated[UserDeletionService, Depends(get_user_deletion)]
+UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 
 
-def get_posting(session: DbSession, redis: RedisClient, settings: AppSettings) -> PostingService:
-    return PostingService(session, redis, settings)
+def get_post_service(session: DbSession, redis: RedisClient, settings: AppSettings) -> PostService:
+    return PostService(session, redis, settings)
 
 
-Posting = Annotated[PostingService, Depends(get_posting)]
+PostServiceDep = Annotated[PostService, Depends(get_post_service)]
 
 
-def get_commenting(session: DbSession) -> CommentingService:
-    return CommentingService(session)
+def get_comment_service(session: DbSession) -> CommentService:
+    return CommentService(session)
 
 
-Commenting = Annotated[CommentingService, Depends(get_commenting)]
+CommentServiceDep = Annotated[CommentService, Depends(get_comment_service)]
 
 
-def get_inviting(session: DbSession, settings: AppSettings) -> InvitingService:
-    return InvitingService(session, settings)
+def get_invite_service(session: DbSession, settings: AppSettings) -> InviteService:
+    return InviteService(session, settings)
 
 
-Inviting = Annotated[InvitingService, Depends(get_inviting)]
+InviteServiceDep = Annotated[InviteService, Depends(get_invite_service)]
 
 
 async def load_user(request: Request, auth: Auth, settings: AppSettings) -> User | None:

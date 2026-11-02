@@ -2,11 +2,11 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.posts import PostPage
-from endless_moe.deps import CurrentUser, Inviting, Posting, load_user
+from endless_moe.deps import CurrentUser, InviteServiceDep, PostServiceDep, load_user
 from endless_moe.models.user import User
 from endless_moe.routers import FormStr, Router, is_htmx
-from endless_moe.services.inviting import INVITES_AVAILABLE_MAX, InvitingService
-from endless_moe.services.posting import PostingService
+from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
+from endless_moe.services.posts import PostService
 from endless_moe.templating import templates
 
 router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -63,8 +63,8 @@ def _admin_tools(
 
 async def _invites_invalid_page(
     request: Request,
-    posting: PostingService,
-    inviting: InvitingService,
+    post_service: PostService,
+    invite_service: InviteService,
     username: str,
     submitted: str,
 ) -> HTMLResponse:
@@ -76,12 +76,12 @@ async def _invites_invalid_page(
     if is_htmx(request):
         return _admin_tools(
             request,
-            await inviting.invite_target(username),
+            await invite_service.invite_target(username),
             invites_value=submitted.strip(),
             invites_error=INVITES_INVALID,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    profile_user, page = await posting.user_page(username, None)
+    profile_user, page = await post_service.user_page(username, None)
     return _user_page(
         request,
         profile_user,
@@ -94,12 +94,16 @@ async def _invites_invalid_page(
 
 @router.get("/user/{username}")
 async def user_page(
-    request: Request, user: CurrentUser, posting: Posting, username: str, after: str | None = None
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    username: str,
+    after: str | None = None,
 ) -> Response:
     # logged out, every username is a 404, so the page can't confirm a username exists
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    profile_user, page = await posting.user_page(username, after)
+    profile_user, page = await post_service.user_page(username, after)
     if profile_user.username != username:
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
@@ -111,8 +115,8 @@ async def user_page(
 async def set_invites_available(
     request: Request,
     user: CurrentUser,
-    inviting: Inviting,
-    posting: Posting,
+    invite_service: InviteServiceDep,
+    post_service: PostServiceDep,
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
@@ -126,10 +130,14 @@ async def set_invites_available(
         # int() strips whitespace; ValueError past 4300 digits as well as for non-integers
         value = int(invites_available)
     except ValueError:
-        return await _invites_invalid_page(request, posting, inviting, username, invites_available)
+        return await _invites_invalid_page(
+            request, post_service, invite_service, username, invites_available
+        )
     if not 0 <= value <= INVITES_AVAILABLE_MAX:
-        return await _invites_invalid_page(request, posting, inviting, username, invites_available)
-    target = await inviting.set_invites_available(username=username, value=value)
+        return await _invites_invalid_page(
+            request, post_service, invite_service, username, invites_available
+        )
+    target = await invite_service.set_invites_available(username=username, value=value)
     if is_htmx(request):
         return _admin_tools(request, target, invites_saved=True)
     return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)

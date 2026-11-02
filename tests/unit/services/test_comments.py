@@ -9,13 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.models import Comment, Post, User
 from endless_moe.models.post import TEXT_MAX_LENGTH
-from endless_moe.services import commenting as commenting_module
+from endless_moe.services import comments as comment_service_module
 from endless_moe.services.comment_tree import CommentNode, TreeToken
-from endless_moe.services.commenting import (
+from endless_moe.services.comments import (
     BLANK_TEXT,
-    CommentingService,
     CommentInvalid,
     CommentsClosed,
+    CommentService,
     NotCommentAuthor,
     Thread,
 )
@@ -37,7 +37,7 @@ _PATCHED = (
 
 @dataclass
 class Calls:
-    """The functions `CommentingService` calls, each replaced by an autospecced mock."""
+    """The functions `CommentService` calls, each replaced by an autospecced mock."""
 
     create_comment: MagicMock
     get_comment: MagicMock
@@ -56,9 +56,9 @@ def post() -> Post:
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    mocks = {name: create_autospec(getattr(commenting_module, name)) for name in _PATCHED}
+    mocks = {name: create_autospec(getattr(comment_service_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
-        monkeypatch.setattr(commenting_module, name, mock)
+        monkeypatch.setattr(comment_service_module, name, mock)
     calls = Calls(**mocks)
     calls.create_comment.return_value = Comment(id=12, slug="m4y8rb", text="Hi")
     calls.get_comment.return_value = PARENT
@@ -72,12 +72,12 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
 
 @pytest.fixture
-def service(session: MagicMock) -> CommentingService:
-    return CommentingService(cast(AsyncSession, session))
+def service(session: MagicMock) -> CommentService:
+    return CommentService(cast(AsyncSession, session))
 
 
 async def _submit(
-    service: CommentingService,
+    service: CommentService,
     post: Post,
     *,
     parent_slug: str | None = None,
@@ -88,7 +88,7 @@ async def _submit(
 
 
 async def test_submit_top_level(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.render_markdown, "render_markdown")
@@ -116,7 +116,7 @@ async def test_submit_top_level(
 
 
 async def test_submit_reply(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     await _submit(service, post, parent_slug="K3X9QA")
 
@@ -126,7 +126,7 @@ async def test_submit_reply(
 
 
 async def test_submit_unknown_parent(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     calls.get_comment.return_value = None
 
@@ -141,7 +141,7 @@ async def test_submit_unknown_parent(
 
 @pytest.mark.parametrize("text", ["", "   ", "\r\n\r\n"])
 async def test_submit_blank_text(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post, text: str
+    service: CommentService, session: MagicMock, calls: Calls, post: Post, text: str
 ) -> None:
     with pytest.raises(CommentInvalid) as caught:
         await _submit(service, post, parent_slug="K3X9QA", text=text, tags="a")
@@ -154,7 +154,7 @@ async def test_submit_blank_text(
     session.commit.assert_not_awaited()
 
 
-async def test_submit_collects_errors(service: CommentingService, calls: Calls, post: Post) -> None:
+async def test_submit_collects_errors(service: CommentService, calls: Calls, post: Post) -> None:
     tags = "\n".join(f"Tag {n}" for n in range(11))
 
     with pytest.raises(CommentInvalid) as caught:
@@ -167,7 +167,7 @@ async def test_submit_collects_errors(service: CommentingService, calls: Calls, 
 
 
 async def test_thread_stored_html_skips_group_paths(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     post.text = "x"
     post.text_html = "<p>stored post</p>"
@@ -182,7 +182,7 @@ async def test_thread_stored_html_skips_group_paths(
 
 
 async def test_thread_live_renders_once(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     post.text = "post text"
     comments = [
@@ -207,9 +207,7 @@ async def test_thread_live_renders_once(
     session.commit.assert_not_awaited()
 
 
-async def test_thread_post_without_text(
-    service: CommentingService, calls: Calls, post: Post
-) -> None:
+async def test_thread_post_without_text(service: CommentService, calls: Calls, post: Post) -> None:
     thread = await service.thread(post, viewer_is_admin=False)
 
     assert thread.text_html is None
@@ -217,7 +215,7 @@ async def test_thread_post_without_text(
 
 
 async def test_thread_tokens_and_count(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     comments = [
         Comment(id=1, slug="k3x9qa", text_html="<p>a</p>"),
@@ -243,7 +241,7 @@ DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
 
 
 async def test_delete_comment(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id)
     calls.get_comment.return_value = comment
@@ -256,7 +254,7 @@ async def test_delete_comment(
 
 
 async def test_delete_comment_unknown(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     calls.get_comment.return_value = None
 
@@ -267,7 +265,7 @@ async def test_delete_comment_unknown(
 
 
 async def test_delete_comment_not_author(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     comment = Comment(id=11, slug="k3x9qa", user_id=8)
     calls.get_comment.return_value = comment
@@ -280,7 +278,7 @@ async def test_delete_comment_not_author(
 
 
 async def test_delete_comment_already_deleted_is_noop(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id, deleted_at=DELETED_AT)
     calls.get_comment.return_value = comment
@@ -292,7 +290,7 @@ async def test_delete_comment_already_deleted_is_noop(
 
 
 async def test_submit_on_deleted_post(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     post.deleted_at = DELETED_AT
 
@@ -305,7 +303,7 @@ async def test_submit_on_deleted_post(
 
 
 async def test_submit_reply_to_deleted(
-    service: CommentingService, session: MagicMock, calls: Calls, post: Post
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", deleted_at=DELETED_AT)
 
@@ -317,7 +315,7 @@ async def test_submit_reply_to_deleted(
 
 
 async def test_thread_hides_deleted_comment_with_replies(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     comments = [
         Comment(id=1, slug="k3x9qa", text="gone", text_html="<p>gone</p>", deleted_at=DELETED_AT),
@@ -333,7 +331,7 @@ async def test_thread_hides_deleted_comment_with_replies(
 
 
 async def test_thread_prunes_fully_deleted_branch(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     comments = [
         Comment(id=1, slug="k3x9qa", text="gone", deleted_at=DELETED_AT),
@@ -353,7 +351,7 @@ async def test_thread_prunes_fully_deleted_branch(
 
 
 async def test_thread_admin_sees_deleted_branch(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     comments = [
         Comment(id=1, slug="k3x9qa", text="gone", deleted_at=DELETED_AT),
@@ -372,7 +370,7 @@ async def test_thread_admin_sees_deleted_branch(
 
 
 async def test_thread_admin_purged_comment_is_placeholder(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     comments = [
         Comment(id=1, slug="k3x9qa", text=None, text_html=None, deleted_at=DELETED_AT),
@@ -387,7 +385,7 @@ async def test_thread_admin_purged_comment_is_placeholder(
 
 
 async def test_thread_deleted_post_hidden(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     post.text = "secret text"
     post.deleted_at = DELETED_AT
@@ -401,7 +399,7 @@ async def test_thread_deleted_post_hidden(
 
 
 async def test_thread_deleted_post_hidden_ignores_stored_html(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     post.text = "secret text"
     post.text_html = "<p>secret text</p>"
@@ -412,9 +410,7 @@ async def test_thread_deleted_post_hidden_ignores_stored_html(
     assert thread.text_html is None
 
 
-async def test_thread_deleted_post_admin(
-    service: CommentingService, calls: Calls, post: Post
-) -> None:
+async def test_thread_deleted_post_admin(service: CommentService, calls: Calls, post: Post) -> None:
     post.text = "secret text"
     post.deleted_at = DELETED_AT
 
@@ -425,9 +421,7 @@ async def test_thread_deleted_post_admin(
     calls.render_markdown.assert_called_once_with("secret text", "post-abc12", {"anime"})
 
 
-async def test_thread_purged_post_admin(
-    service: CommentingService, calls: Calls, post: Post
-) -> None:
+async def test_thread_purged_post_admin(service: CommentService, calls: Calls, post: Post) -> None:
     post.title = None
     post.deleted_at = DELETED_AT
 
@@ -438,7 +432,7 @@ async def test_thread_purged_post_admin(
 
 
 async def test_thread_count_excludes_deleted(
-    service: CommentingService, calls: Calls, post: Post
+    service: CommentService, calls: Calls, post: Post
 ) -> None:
     calls.list_comments.return_value = [
         Comment(id=1, slug="k3x9qa", text_html="<p>a</p>", deleted_at=DELETED_AT),

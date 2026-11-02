@@ -7,17 +7,17 @@ from fastapi.testclient import TestClient
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import get_auth, get_inviting, get_user_deletion
+from endless_moe.deps import get_auth, get_invite_service, get_user_service
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
 from endless_moe.routers.user_settings import NO_INVITES_LEFT
 from endless_moe.services.auth import AuthService
-from endless_moe.services.inviting import InviteOverview, InvitingService, NoInvitesLeft
-from endless_moe.services.user_deletion import (
+from endless_moe.services.invites import InviteOverview, InviteService, NoInvitesLeft
+from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
     WRONG_USERNAME,
     UserDeletionInvalid,
-    UserDeletionService,
+    UserService,
 )
 
 
@@ -35,8 +35,8 @@ def auth() -> MagicMock:
 
 
 @pytest.fixture
-def inviting() -> MagicMock:
-    mock: MagicMock = create_autospec(InvitingService, instance=True)
+def invite_service() -> MagicMock:
+    mock: MagicMock = create_autospec(InviteService, instance=True)
     # an instance attribute set in __init__, which autospec doesn't see
     mock.expiry = timedelta(days=10)
     mock.overview.return_value = InviteOverview([_code()], 2)
@@ -44,16 +44,18 @@ def inviting() -> MagicMock:
 
 
 @pytest.fixture
-def user_deletion() -> MagicMock:
-    mock: MagicMock = create_autospec(UserDeletionService, instance=True)
+def user_service() -> MagicMock:
+    mock: MagicMock = create_autospec(UserService, instance=True)
     return mock
 
 
 @pytest.fixture
-def client(auth: MagicMock, inviting: MagicMock, user_deletion: MagicMock) -> Iterator[TestClient]:
+def client(
+    auth: MagicMock, invite_service: MagicMock, user_service: MagicMock
+) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
-    app.dependency_overrides[get_inviting] = lambda: inviting
-    app.dependency_overrides[get_user_deletion] = lambda: user_deletion
+    app.dependency_overrides[get_invite_service] = lambda: invite_service
+    app.dependency_overrides[get_user_service] = lambda: user_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -71,19 +73,19 @@ def logged_in(client: TestClient, auth: MagicMock) -> User:
     [("GET", "/settings"), ("POST", "/settings/invites"), ("POST", "/settings/invites/revoke")],
 )
 def test_user_settings_requires_login(
-    client: TestClient, inviting: MagicMock, method: str, path: str
+    client: TestClient, invite_service: MagicMock, method: str, path: str
 ) -> None:
     response = client.request(method, path)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    inviting.overview.assert_not_awaited()
-    inviting.generate.assert_not_awaited()
-    inviting.revoke.assert_not_awaited()
+    invite_service.overview.assert_not_awaited()
+    invite_service.generate.assert_not_awaited()
+    invite_service.revoke.assert_not_awaited()
 
 
 def test_user_settings_lists_codes(
-    client: TestClient, inviting: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: User
 ) -> None:
     response = client.get("/settings")
 
@@ -96,17 +98,21 @@ def test_user_settings_lists_codes(
     assert 'name="code" value="ABCDEFGHJKMNPQR"' in response.text
     assert "You can generate 2 more invite codes." in response.text
     assert "Generate invite code" in response.text
-    inviting.overview.assert_awaited_once_with(logged_in)
+    invite_service.overview.assert_awaited_once_with(logged_in)
 
 
-def test_user_settings_singular(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
-    inviting.overview.return_value = InviteOverview([], 1)
+def test_user_settings_singular(
+    client: TestClient, invite_service: MagicMock, logged_in: User
+) -> None:
+    invite_service.overview.return_value = InviteOverview([], 1)
 
     assert "You can generate 1 more invite code." in client.get("/settings").text
 
 
-def test_user_settings_none_left(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
-    inviting.overview.return_value = InviteOverview([], 0)
+def test_user_settings_none_left(
+    client: TestClient, invite_service: MagicMock, logged_in: User
+) -> None:
+    invite_service.overview.return_value = InviteOverview([], 0)
 
     text = client.get("/settings").text
 
@@ -115,8 +121,10 @@ def test_user_settings_none_left(client: TestClient, inviting: MagicMock, logged
     assert 'action="/settings/invites"' not in text
 
 
-def test_user_settings_admin(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
-    inviting.overview.return_value = InviteOverview([], None)
+def test_user_settings_admin(
+    client: TestClient, invite_service: MagicMock, logged_in: User
+) -> None:
+    invite_service.overview.return_value = InviteOverview([], None)
 
     text = client.get("/settings").text
 
@@ -124,16 +132,16 @@ def test_user_settings_admin(client: TestClient, inviting: MagicMock, logged_in:
     assert 'action="/settings/invites"' in text
 
 
-def test_generate_redirects(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
+def test_generate_redirects(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
     response = client.post("/settings/invites")
 
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#invites"
-    inviting.generate.assert_awaited_once_with(logged_in)
+    invite_service.generate.assert_awaited_once_with(logged_in)
 
 
-def test_generate_none_left(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
-    inviting.generate.side_effect = NoInvitesLeft
+def test_generate_none_left(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
+    invite_service.generate.side_effect = NoInvitesLeft
 
     response = client.post("/settings/invites")
 
@@ -142,36 +150,36 @@ def test_generate_none_left(client: TestClient, inviting: MagicMock, logged_in: 
     assert '<code class="invite-code">ABCDE-FGHJK-MNPQR</code>' in response.text
 
 
-def test_revoke_redirects(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
+def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
     response = client.post("/settings/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"})
 
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#invites"
-    inviting.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
 
 
-def test_revoke_normalizes(client: TestClient, inviting: MagicMock, logged_in: User) -> None:
+def test_revoke_normalizes(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
     client.post("/settings/invites/revoke", data={"code": " abcde-fghjk-mnpqr "})
 
-    inviting.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
 
 
 @pytest.mark.parametrize("data", [{}, {"code": "nope"}], ids=["missing", "malformed"])
 def test_revoke_malformed_skips_service(
-    client: TestClient, inviting: MagicMock, logged_in: User, data: dict[str, str]
+    client: TestClient, invite_service: MagicMock, logged_in: User, data: dict[str, str]
 ) -> None:
     response = client.post("/settings/invites/revoke", data=data)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#invites"
-    inviting.revoke.assert_not_awaited()
+    invite_service.revoke.assert_not_awaited()
 
 
 HTMX = {"HX-Request": "true"}
 
 
 def test_generate_htmx_returns_section(
-    client: TestClient, inviting: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: User
 ) -> None:
     response = client.post("/settings/invites", headers=HTMX)
 
@@ -180,14 +188,14 @@ def test_generate_htmx_returns_section(
     assert "<html" not in response.text
     assert "ABCDE-FGHJK-MNPQR" in response.text
     assert 'hx-post="/settings/invites" hx-target="#invites"' in response.text
-    assert [name for name, _, _ in inviting.mock_calls] == ["generate", "overview"]
-    inviting.generate.assert_awaited_once_with(logged_in)
+    assert [name for name, _, _ in invite_service.mock_calls] == ["generate", "overview"]
+    invite_service.generate.assert_awaited_once_with(logged_in)
 
 
 def test_generate_htmx_no_invites_left(
-    client: TestClient, inviting: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: User
 ) -> None:
-    inviting.generate.side_effect = NoInvitesLeft()
+    invite_service.generate.side_effect = NoInvitesLeft()
 
     response = client.post("/settings/invites", headers=HTMX)
 
@@ -197,7 +205,7 @@ def test_generate_htmx_no_invites_left(
 
 
 def test_revoke_htmx_returns_section(
-    client: TestClient, inviting: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: User
 ) -> None:
     response = client.post(
         "/settings/invites/revoke", data={"code": "abcde-fghjk-mnpqr"}, headers=HTMX
@@ -205,28 +213,28 @@ def test_revoke_htmx_returns_section(
 
     assert response.status_code == 200
     assert response.text.startswith('<section class="settings-section" id="invites"')
-    inviting.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
 
 
 def test_revoke_htmx_malformed_code(
-    client: TestClient, inviting: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: User
 ) -> None:
     response = client.post("/settings/invites/revoke", data={"code": "nope"}, headers=HTMX)
 
     assert response.status_code == 200
     assert response.text.startswith('<section class="settings-section" id="invites"')
-    inviting.revoke.assert_not_awaited()
+    invite_service.revoke.assert_not_awaited()
 
 
 @pytest.mark.parametrize("path", ["/settings/invites", "/settings/invites/revoke"])
-def test_invites_htmx_logged_out(client: TestClient, inviting: MagicMock, path: str) -> None:
+def test_invites_htmx_logged_out(client: TestClient, invite_service: MagicMock, path: str) -> None:
     response = client.post(path, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/login"
     assert "location" not in response.headers
-    inviting.generate.assert_not_awaited()
-    inviting.revoke.assert_not_awaited()
+    invite_service.generate.assert_not_awaited()
+    invite_service.revoke.assert_not_awaited()
 
 
 DELETE_FORM = {"password": "mai waifu", "username": "MyUser", "content": "keep"}
@@ -238,13 +246,13 @@ def test_settings_links_delete_account(client: TestClient, logged_in: User) -> N
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_delete_account_requires_login(
-    client: TestClient, user_deletion: MagicMock, method: str
+    client: TestClient, user_service: MagicMock, method: str
 ) -> None:
     response = client.request(method, "/settings/delete-account")
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    user_deletion.delete.assert_not_awaited()
+    user_service.delete.assert_not_awaited()
 
 
 def test_delete_account_form(client: TestClient, logged_in: User) -> None:
@@ -263,7 +271,7 @@ def test_delete_account_form(client: TestClient, logged_in: User) -> None:
 
 
 def test_delete_account(
-    client: TestClient, auth: MagicMock, user_deletion: MagicMock, logged_in: User
+    client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: User
 ) -> None:
     # TestClient talks plain HTTP, which a Secure cookie is never sent over
     settings = Settings(database_url="", redis_url="", environment="local")
@@ -273,7 +281,7 @@ def test_delete_account(
 
     assert response.status_code == 303
     assert response.headers["location"] == "/account-deleted"
-    user_deletion.delete.assert_awaited_once_with(
+    user_service.delete.assert_awaited_once_with(
         user=logged_in,
         password="mai waifu",
         username="MyUser",
@@ -296,21 +304,21 @@ def test_delete_account(
 )
 def test_delete_account_content_choice(
     client: TestClient,
-    user_deletion: MagicMock,
+    user_service: MagicMock,
     logged_in: User,
     fields: dict[str, str],
     delete_content: bool | None,
 ) -> None:
     client.post("/settings/delete-account", data={"password": "x", "username": "MyUser"} | fields)
 
-    assert user_deletion.delete.await_args is not None
-    assert user_deletion.delete.await_args.kwargs["delete_content"] is delete_content
+    assert user_service.delete.await_args is not None
+    assert user_service.delete.await_args.kwargs["delete_content"] is delete_content
 
 
 def test_delete_account_invalid(
-    client: TestClient, auth: MagicMock, user_deletion: MagicMock, logged_in: User
+    client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: User
 ) -> None:
-    user_deletion.delete.side_effect = UserDeletionInvalid(
+    user_service.delete.side_effect = UserDeletionInvalid(
         {"username": WRONG_USERNAME, "content": NO_CONTENT_CHOICE}
     )
 
@@ -336,9 +344,9 @@ def test_delete_account_invalid(
 
 
 def test_delete_account_rate_limited(
-    client: TestClient, user_deletion: MagicMock, logged_in: User
+    client: TestClient, user_service: MagicMock, logged_in: User
 ) -> None:
-    user_deletion.delete.side_effect = RateLimited(timedelta(minutes=20))
+    user_service.delete.side_effect = RateLimited(timedelta(minutes=20))
 
     response = client.post("/settings/delete-account", data=DELETE_FORM)
 

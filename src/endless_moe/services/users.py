@@ -39,7 +39,7 @@ class UserDeletionInvalid(Exception):
         self.errors = errors
 
 
-class UserDeletionService:
+class UserService:
     def __init__(self, session: AsyncSession, redis: Redis, settings: Settings) -> None:
         self.session = session
         self.redis = redis

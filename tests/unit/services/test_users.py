@@ -11,13 +11,13 @@ from endless_moe.config import Settings
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import ReservedUsername, User
-from endless_moe.services import user_deletion
-from endless_moe.services.user_deletion import (
+from endless_moe.services import users as user_service_module
+from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
     WRONG_PASSWORD,
     WRONG_USERNAME,
     UserDeletionInvalid,
-    UserDeletionService,
+    UserService,
 )
 
 PASSWORD = "mai waifu"
@@ -37,7 +37,7 @@ _PATCHED = (
 
 @dataclass
 class Calls:
-    """The functions `UserDeletionService` calls, each replaced by an autospecced mock."""
+    """The functions `UserService` calls, each replaced by an autospecced mock."""
 
     authenticate: MagicMock
     lock_user: MagicMock
@@ -63,9 +63,9 @@ def locked() -> User:
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
-    mocks = {name: create_autospec(getattr(user_deletion, name)) for name in _PATCHED}
+    mocks = {name: create_autospec(getattr(user_service_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
-        monkeypatch.setattr(user_deletion, name, mock)
+        monkeypatch.setattr(user_service_module, name, mock)
     calls = Calls(**mocks)
     calls.authenticate.return_value = user
     calls.lock_user.return_value = locked
@@ -82,13 +82,13 @@ def redis() -> MagicMock:
 
 
 @pytest.fixture
-def service(session: MagicMock, redis: MagicMock) -> UserDeletionService:
+def service(session: MagicMock, redis: MagicMock) -> UserService:
     settings = Settings(database_url="", redis_url="")
-    return UserDeletionService(cast(AsyncSession, session), cast(Redis, redis), settings)
+    return UserService(cast(AsyncSession, session), cast(Redis, redis), settings)
 
 
 async def _delete(
-    service: UserDeletionService,
+    service: UserService,
     user: User,
     *,
     username: str = "MyUser",
@@ -111,7 +111,7 @@ def _reserved(session: MagicMock) -> ReservedUsername:
 
 
 async def test_delete_rate_limited(
-    service: UserDeletionService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
 ) -> None:
     calls.attempt_count.return_value = 6
 
@@ -125,7 +125,7 @@ async def test_delete_rate_limited(
 
 
 async def test_delete_wrong_username(
-    service: UserDeletionService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: User
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
         await _delete(service, user, username="SomeoneElse")
@@ -137,7 +137,7 @@ async def test_delete_wrong_username(
 
 
 async def test_delete_username_case_insensitive(
-    service: UserDeletionService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: User
 ) -> None:
     await _delete(service, user, username=" MYUSER ")
 
@@ -146,7 +146,7 @@ async def test_delete_username_case_insensitive(
 
 
 async def test_delete_no_content_choice(
-    service: UserDeletionService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: User
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
         await _delete(service, user, username="wrong", delete_content=None)
@@ -157,7 +157,7 @@ async def test_delete_no_content_choice(
 
 
 async def test_delete_wrong_password(
-    service: UserDeletionService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
 ) -> None:
     calls.authenticate.return_value = None
 
@@ -171,7 +171,7 @@ async def test_delete_wrong_password(
 
 
 async def test_delete_keeps_content(
-    service: UserDeletionService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
 ) -> None:
     await _delete(service, user)
 
@@ -192,7 +192,7 @@ async def test_delete_keeps_content(
 
 
 async def test_delete_all_content(
-    service: UserDeletionService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
 ) -> None:
     await _delete(service, user, delete_content=True)
 
@@ -202,7 +202,7 @@ async def test_delete_all_content(
 
 
 async def test_delete_concurrently_deleted(
-    service: UserDeletionService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
 ) -> None:
     locked.username = None
 

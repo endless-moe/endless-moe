@@ -94,7 +94,7 @@ def _validate(
     return link, errors
 
 
-class PostingService:
+class PostService:
     def __init__(self, session: AsyncSession, redis: Redis, settings: Settings) -> None:
         self.session = session
         self.redis = redis

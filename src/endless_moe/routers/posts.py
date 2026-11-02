@@ -3,7 +3,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import Commenting, CurrentUser, Posting, load_user
+from endless_moe.deps import CommentServiceDep, CurrentUser, PostServiceDep, load_user
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
@@ -21,8 +21,8 @@ from endless_moe.routers import (
     too_many_attempts,
 )
 from endless_moe.services.comment_tree import CommentNode, TreeToken
-from endless_moe.services.commenting import CommentingService, CommentInvalid
-from endless_moe.services.posting import PostingService, SubmissionInvalid
+from endless_moe.services.comments import CommentInvalid, CommentService
+from endless_moe.services.posts import PostService, SubmissionInvalid
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -56,7 +56,7 @@ def _to_login() -> RedirectResponse:
 
 async def _submit_page(
     request: Request,
-    posting: PostingService,
+    post_service: PostService,
     *,
     values: dict[str, str],
     errors: dict[str, str] | None = None,
@@ -68,7 +68,7 @@ async def _submit_page(
         request,
         "_submit_form.html" if is_htmx(request) else "submit.html",
         {
-            "groups": await posting.groups(),
+            "groups": await post_service.groups(),
             "values": values,
             "errors": errors or {},
             "form_error": form_error,
@@ -83,16 +83,18 @@ async def _submit_page(
 
 
 @router.get("/")
-async def front_page(request: Request, posting: Posting, after: str | None = None) -> Response:
-    page = await posting.front_page(after)
+async def front_page(
+    request: Request, post_service: PostServiceDep, after: str | None = None
+) -> Response:
+    page = await post_service.front_page(after)
     return _listing_page(request, page)
 
 
 @router.get("/~{group_path}")
 async def group_page(
-    request: Request, posting: Posting, group_path: str, after: str | None = None
+    request: Request, post_service: PostServiceDep, group_path: str, after: str | None = None
 ) -> Response:
-    group, page = await posting.group_page(group_path, after)
+    group, page = await post_service.group_page(group_path, after)
     if group.path != group_path:
         return _moved(f"/~{group.path}")
     return _listing_page(request, page, group)
@@ -100,18 +102,18 @@ async def group_page(
 
 async def _post_page(
     request: Request,
-    posting: PostingService,
-    commenting: CommentingService,
+    post_service: PostService,
+    comment_service: CommentService,
     slug: str,
     requested_path: str,
 ) -> Response:
-    post = await posting.post(slug)
+    post = await post_service.post(slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
-    return await _render_post(request, commenting, post)
+    return await _render_post(request, comment_service, post)
 
 
 def _comments_context(post: Post) -> dict[str, object]:
@@ -129,14 +131,14 @@ def _comments_context(post: Post) -> dict[str, object]:
 
 async def _render_post(
     request: Request,
-    commenting: CommentingService,
+    comment_service: CommentService,
     post: Post,
     *,
     submitted_comment: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     user = request.state.user
-    thread = await commenting.thread(post, viewer_is_admin=bool(user and user.is_admin))
+    thread = await comment_service.thread(post, viewer_is_admin=bool(user and user.is_admin))
     context = {
         "post": post,
         "text_html": thread.text_html,
@@ -151,22 +153,26 @@ async def _render_post(
 
 @router.get("/~{group_path}/{slug}")
 async def post_page(
-    request: Request, posting: Posting, commenting: Commenting, group_path: str, slug: str
+    request: Request,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    group_path: str,
+    slug: str,
 ) -> Response:
-    return await _post_page(request, posting, commenting, slug, f"/~{group_path}/{slug}")
+    return await _post_page(request, post_service, comment_service, slug, f"/~{group_path}/{slug}")
 
 
 @router.get("/~{group_path}/{slug}/{title_slug}")
 async def post_page_titled(
     request: Request,
-    posting: Posting,
-    commenting: Commenting,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
     group_path: str,
     slug: str,
     title_slug: str,
 ) -> Response:
     return await _post_page(
-        request, posting, commenting, slug, f"/~{group_path}/{slug}/{title_slug}"
+        request, post_service, comment_service, slug, f"/~{group_path}/{slug}/{title_slug}"
     )
 
 
@@ -174,8 +180,8 @@ async def post_page_titled(
 async def comment(
     request: Request,
     user: CurrentUser,
-    posting: Posting,
-    commenting: Commenting,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
     post_slug: str,
     text: FormStr = "",
     tags: FormStr = "",
@@ -184,11 +190,11 @@ async def comment(
     if user is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
-    post = await posting.post(post_slug)
+    post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     try:
-        comment = await commenting.submit(
+        comment = await comment_service.submit(
             user=user, post=post, parent_slug=parent or None, text=text, tags=tags
         )
     except CommentInvalid as error:
@@ -207,7 +213,7 @@ async def comment(
             )
         return await _render_post(
             request,
-            commenting,
+            comment_service,
             post,
             submitted_comment={
                 "parent": error.parent_slug,
@@ -239,12 +245,12 @@ async def comment(
 
 @router.post("/~{group_path}/{post_slug}/delete")
 async def delete_post(
-    request: Request, user: CurrentUser, posting: Posting, post_slug: str
+    request: Request, user: CurrentUser, post_service: PostServiceDep, post_slug: str
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
-    post = await posting.delete_post(user=user, slug=post_slug)
+    post = await post_service.delete_post(user=user, slug=post_slug)
     # slugless now that it's deleted
     return see_other(request, post.url_path)
 
@@ -253,35 +259,35 @@ async def delete_post(
 async def delete_comment(
     request: Request,
     user: CurrentUser,
-    posting: Posting,
-    commenting: Commenting,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
     post_slug: str,
     comment_slug: str,
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
-    post = await posting.post(post_slug)
+    post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    comment = await commenting.delete_comment(user=user, post=post, slug=comment_slug)
+    comment = await comment_service.delete_comment(user=user, post=post, slug=comment_slug)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
 @router.get("/submit")
 async def submit_form(
-    request: Request, user: CurrentUser, posting: Posting, group: str = ""
+    request: Request, user: CurrentUser, post_service: PostServiceDep, group: str = ""
 ) -> Response:
     if user is None:
         return _to_login()
-    return await _submit_page(request, posting, values={"group": group.lower()})
+    return await _submit_page(request, post_service, values={"group": group.lower()})
 
 
 @router.post("/submit")
 async def submit(
     request: Request,
     user: CurrentUser,
-    posting: Posting,
+    post_service: PostServiceDep,
     group: FormStr = "",
     title: FormStr = "",
     link: FormStr = "",
@@ -291,13 +297,13 @@ async def submit(
     if user is None:
         return see_other(request, "/login")
     try:
-        post = await posting.submit(
+        post = await post_service.submit(
             user=user, group_path=group, title=title, link=link, text=text, tags=tags
         )
     except SubmissionInvalid as error:
         return await _submit_page(
             request,
-            posting,
+            post_service,
             values=error.values,
             errors=error.errors,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -305,7 +311,7 @@ async def submit(
     except RateLimited as error:
         page = await _submit_page(
             request,
-            posting,
+            post_service,
             values={"group": group, "title": title, "link": link, "text": text, "tags": tags},
             form_error=too_many_attempts(error),
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
