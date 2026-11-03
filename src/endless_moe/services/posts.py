@@ -1,13 +1,15 @@
 """
-Submitting posts and reading listings: the operations the post routes perform.
+Submitting, deleting and editing posts, and reading listings: the operations the post routes
+perform.
 
-`submit` commits its own work; the group and post primitives it calls don't. The reads pass
+`submit`, `delete_post` and `edit_post` commit their own work; the group and post primitives
+they call don't. The reads pass
 through to the primitives so routes never take a session.
 
 Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +19,7 @@ from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, 
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
+    add_post_edit,
     create_post,
     get_post,
     list_posts,
@@ -49,6 +52,13 @@ POSTS_PER_PAGE = 25
 NO_GROUP = "Choose a group to post in."
 
 
+def title_locked(grace: timedelta) -> str:
+    """Return the error for a title changed after `grace`, in whole minutes when it has them."""
+    seconds = int(grace.total_seconds())
+    amount, unit = (seconds // 60, "minute") if seconds % 60 == 0 else (seconds, "second")
+    return f"Titles can only be changed in the first {amount} {unit}{'' if amount == 1 else 's'}."
+
+
 class SubmissionInvalid(Exception):
     """
     Submission refused; `errors` maps form field names to messages.
@@ -58,6 +68,21 @@ class SubmissionInvalid(Exception):
 
     def __init__(self, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"submission invalid: {', '.join(errors)}")
+        self.values = values
+        self.errors = errors
+
+
+class PostEditInvalid(Exception):
+    """
+    Post edit refused; `errors` maps form field names to messages.
+
+    `values` holds every field as normalized, for re-rendering the form. `post` is the post being
+    edited, unchanged and with its group loaded.
+    """
+
+    def __init__(self, post: Post, values: dict[str, str], errors: dict[str, str]) -> None:
+        super().__init__(f"post edit invalid: {', '.join(errors)}")
+        self.post = post
         self.values = values
         self.errors = errors
 
@@ -153,17 +178,80 @@ class PostService:
         """
         Mark the post with `slug` deleted by its author, commit, and return it with its group.
 
-        Deleting a deleted post changes nothing. Raises `PostNotFound` for an unknown `slug`,
-        `NotPostAuthor` when `user` didn't write it.
+        Deleting a deleted post changes nothing for its author. Raises `PostNotFound` for an
+        unknown `slug`, or a deleted post `user` didn't write; `NotPostAuthor` when `user` didn't
+        write a live one.
         """
         post = await get_post(self.session, slug)
-        if post is None:
+        # to anyone but its author, a deleted post is the same as one that never existed
+        if post is None or (post.deleted_at is not None and post.user_id != user.id):
             raise PostNotFound(slug)
         if post.user_id != user.id:
             raise NotPostAuthor(post.slug)
         if post.deleted_at is None:
             post.deleted_at = datetime.now(UTC)
             await self.session.commit()
+        return post
+
+    async def edit_post(
+        self, *, user: User, slug: str, title: str | None, text: str, tags: str
+    ) -> Post:
+        """
+        Change the title, text and tags of the post with `slug` by its author, commit, and return
+        it with its group. `title` `None` keeps the title.
+
+        Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `user` didn't
+        write it, and `PostEditInvalid` with every field error, including a changed title
+        after the edit grace period. Changing nothing commits nothing. After the grace period, an
+        edit first saves the earlier text and tags, and a text change sets `edited_at`. The row
+        stays locked until the commit, so a concurrent delete waits for it.
+        """
+        post = await get_post(self.session, slug, lock=True)
+        # a deleted post can't be edited, the same as one that never existed
+        if post is None or post.deleted_at is not None:
+            raise PostNotFound(slug)
+        if post.user_id != user.id:
+            raise NotPostAuthor(post.slug)
+        # only a purge empties the title, and purged posts are deleted
+        assert post.title is not None
+        now = datetime.now(UTC)
+        grace = post.in_edit_grace(now, self.settings.edit_grace)
+
+        new_title = post.title if title is None else title.strip()
+        normalized_text = normalize_text(text)
+        tag_list = normalize_tags(tags)
+        _, errors = _validate(new_title, None, normalized_text, tag_list)
+        if new_title != post.title and not grace:
+            errors["title"] = title_locked(self.settings.edit_grace)
+        if errors:
+            values = {
+                "title": new_title,
+                "text": normalized_text or "",
+                "tags": "\n".join(tag_list),
+            }
+            raise PostEditInvalid(post, values, errors)
+
+        text_changed = normalized_text != post.text
+        if new_title == post.title and not text_changed and tag_list == post.tags:
+            return post
+        if not grace:
+            add_post_edit(self.session, post, at=now)
+            if text_changed:
+                post.edited_at = now
+        post.title = new_title
+        post.tags = tag_list
+        if text_changed:
+            post.text = normalized_text
+            post.text_html = (
+                None
+                if normalized_text is None
+                else render_markdown(
+                    normalized_text,
+                    post.markdown_id_prefix,
+                    await list_group_paths(self.session),
+                )
+            )
+        await self.session.commit()
         return post
 
     async def front_page(self, after: str | None) -> PostPage:

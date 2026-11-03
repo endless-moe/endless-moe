@@ -9,7 +9,14 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from endless_moe.lib.url_slug import title_url_slug
-from endless_moe.models.base import Base, IdMixin, SlugMixin, SoftDeleteMixin, TimestampMixin
+from endless_moe.models.base import (
+    Base,
+    EditableMixin,
+    IdMixin,
+    SlugMixin,
+    SoftDeleteMixin,
+    TimestampMixin,
+)
 from endless_moe.models.group import Group
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
@@ -69,7 +76,7 @@ def validate_text(value: str) -> None:
         raise ValueError("Text can't contain control characters other than tabs and line breaks.")
 
 
-class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, Base):
+class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, EditableMixin, Base):
     __tablename__ = "posts"
 
     # 32^5 is about 33 million; a collision only lengthens that one slug

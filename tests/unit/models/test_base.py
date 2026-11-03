@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import MetaData, String
@@ -6,7 +6,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.schema import CreateTable
 
-from endless_moe.models import Post
+from endless_moe.models import Comment
 from endless_moe.models.base import NAMING_CONVENTION, Base, IdMixin, SlugMixin, TimestampMixin
 
 
@@ -59,11 +59,23 @@ def test_timestamps_timezone_aware() -> None:
     assert "updated_at TIMESTAMP WITH TIME ZONE" in ddl
 
 
-def test_purge_at() -> None:
-    post = Post(deleted_at=datetime(2026, 10, 1, 12, 0, tzinfo=UTC))
-
-    assert post.purge_at == datetime(2026, 10, 31, 12, 0, tzinfo=UTC)
+FIVE_MINUTES = timedelta(minutes=5)
 
 
-def test_purge_at_not_deleted() -> None:
-    assert Post().purge_at is None
+def test_in_edit_grace() -> None:
+    comment = Comment(created_at=datetime(2026, 10, 1, 12, 0, tzinfo=UTC))
+
+    assert comment.in_edit_grace(datetime(2026, 10, 1, 12, 4, 59, tzinfo=UTC), FIVE_MINUTES) is True
+
+
+def test_in_edit_grace_boundary() -> None:
+    comment = Comment(created_at=datetime(2026, 10, 1, 12, 0, tzinfo=UTC))
+
+    assert comment.in_edit_grace(datetime(2026, 10, 1, 12, 5, tzinfo=UTC), FIVE_MINUTES) is False
+
+
+def test_edited_at_nullable_timezone_aware() -> None:
+    for table in ("posts", "comments"):
+        edited_at = Base.metadata.tables[table].c.edited_at
+        assert edited_at.nullable is True
+        assert edited_at.type.timezone is True  # type: ignore[attr-defined]

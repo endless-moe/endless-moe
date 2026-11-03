@@ -1,10 +1,12 @@
 {#
   The post page's comment tree loop calls these per token; the htmx partials
-  _comment_created.html and _comment_form.html reuse them.
-  Import with context: they read request, comments_url, comments_open, submitted_comment and
-  the field limits.
+  _comment_created.html, _comment_form.html, _comment_edited.html and _comment_edit_form.html
+  reuse them.
+  Import with context: they read request, comments_url, comments_open, purge_retention,
+  submitted_comment, submitted_edit and the field limits.
 #}
 {% from "_htmx_macros.html" import form_attrs %}
+{% from "_post_macros.html" import edited_marker, edit_versions %}
 
 {#
   ids end in -post (the top-level form, replying to the post) or -<parent slug>: a page has
@@ -42,19 +44,58 @@
 {% endmacro %}
 
 {#
+  The author's edit form, inside the comment's Edit control. ids end in -<slug>. A 422 swaps
+  the form; with htmx, a saved edit swaps the comment's .comment-itself (see the edit route).
+#}
+{% macro comment_edit_form(action, slug, values, errors) -%}
+<form id="edit-form-{{ slug }}" method="post" action="{{ action }}#edit-form-{{ slug }}" class="edit-form"
+  {{ form_attrs(action) }} novalidate>
+  <div class="form-group">
+    <label class="form-label" for="edit-text-{{ slug }}">Comment</label>
+    <textarea class="form-input" id="edit-text-{{ slug }}" name="text" rows="5" required
+      maxlength="{{ text_max_length }}"
+      {% if errors.text %}aria-invalid="true" aria-describedby="edit-text-error-{{ slug }}"{% endif %}>{{ values.text }}</textarea>
+    {% if errors.text %}<p class="form-error" id="edit-text-error-{{ slug }}">{{ errors.text }}</p>{% endif %}
+  </div>
+  <div class="form-group">
+    <label class="form-label" for="edit-tags-{{ slug }}">Tags <span class="form-optional">(optional)</span></label>
+    {# own aria attributes: the hint and the error both describe this field #}
+    <textarea class="form-input" id="edit-tags-{{ slug }}" name="tags" rows="2"
+      aria-describedby="edit-tags-hint-{{ slug }}{% if errors.tags %} edit-tags-error-{{ slug }}{% endif %}"
+      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
+    <p class="form-hint" id="edit-tags-hint-{{ slug }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.spice and wolf</i>.</p>
+    {% if errors.tags %}<p class="form-error" id="edit-tags-error-{{ slug }}">{{ errors.tags }}</p>{% endif %}
+  </div>
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Save</button>
+  </div>
+</form>
+{% endmacro %}
+
+{#
   opens the comment's list item and article; its replies list, if any, goes before comment_end.
   A node with text_html none is hidden from the viewer: "[deleted]" stands in for author, tags
   and text.
 #}
 {% macro comment_start(token) %}
 {% set comment = token.node.comment %}
-{% set viewer = request.state.user %}
 {% set hidden = token.node.text_html is none %}
 <li class="comment-tree-item">
 <article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and not hidden %} deleted-visible{% endif %}" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}">
+{{ comment_body(token) }}
+{% endmacro %}
+
+{#
+  the comment itself, without its replies: header, text, versions and controls. With htmx, a
+  saved edit swaps this in alone (_comment_edited.html).
+#}
+{% macro comment_body(token) %}
+{% set comment = token.node.comment %}
+{% set viewer = request.state.user %}
+{% set hidden = token.node.text_html is none %}
 <div class="comment-itself">
   {% if comment.deleted_at and not hidden %}
-  <p class="deleted-label">Deleted by author · purges {{ comment.purge_at.strftime('%b %-d') }}</p>
+  <p class="deleted-label">Deleted by author · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
   {% endif %}
   <div class="comment-header">
     {% if hidden %}
@@ -69,6 +110,7 @@
     {% endif %}
     <time datetime="{{ comment.created_at.isoformat() }}"
       title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
+    {% if not hidden %}{{ edited_marker(comment) }}{% endif %}
     {% if token.reply_to %}
     {% set parent = token.reply_to %}
     <a class="comment-reply-to" href="#comment-{{ parent.comment.slug }}">Reply to {% if parent.text_html is none %}[deleted]{% elif parent.comment.user.deleted_at %}{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}{% else %}{{ parent.comment.user.username }}{% endif %}</a>
@@ -83,9 +125,21 @@
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   <div class="comment-text" hx-ignore>{{ token.node.text_html | safe }}</div>
   {% endif %}
-  {% if viewer and not comment.deleted_at and (viewer.id == comment.user_id or comments_open) %}
+  {% set own = viewer and viewer.id == comment.user_id and not comment.deleted_at %}
+  {% set can_reply = viewer and comments_open and not comment.deleted_at %}
+  {# only admins get versions; a hidden comment is purged, and its versions were purged first #}
+  {% set edits = [] if hidden else token.node.edits %}
+  {% if own or can_reply or edits %}
   <div class="actions">
-  {% if viewer.id == comment.user_id %}
+  {% if own %}
+  {# subscripts: edit_refused.values would be the dict method #}
+  {% set edit_refused = submitted_edit if submitted_edit and submitted_edit["target"] == comment.slug else none %}
+  <details class="edit-control" name="actions-{{ comment.slug }}"{% if edit_refused %} open{% endif %}>
+    <summary>Edit</summary>
+    {{ comment_edit_form(comments_url ~ "/" ~ comment.slug ~ "/edit", comment.slug,
+      edit_refused["values"] if edit_refused else {"text": comment.text, "tags": comment.tags | join("\n")},
+      edit_refused["errors"] if edit_refused else {}) }}
+  </details>
   <details class="delete-control" name="actions-{{ comment.slug }}">
     <summary>Delete</summary>
     <p>This can't be undone.</p>
@@ -94,7 +148,7 @@
     </form>
   </details>
   {% endif %}
-  {% if comments_open %}
+  {% if can_reply %}
   {# subscripts: refused.values would be the dict method #}
   {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}
   <details class="comment-reply" name="actions-{{ comment.slug }}"{% if refused %} open{% endif %}>
@@ -102,6 +156,7 @@
     {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {}) }}
   </details>
   {% endif %}
+  {{ edit_versions(edits, "actions-" ~ comment.slug, purge_retention) }}
   </div>
   {% endif %}
 </div>

@@ -44,8 +44,8 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # erases deleted posts and comments past the retention window, daily at 08:00 UTC
-  # (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
+  # erases deleted posts and comments, and versions edits replaced, past the retention window,
+  # daily at 08:00 UTC (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
   purge:
     image: ${IMAGE:?}:${IMAGE_TAG:?}
     command: ["supercronic", "/app/crontab"]

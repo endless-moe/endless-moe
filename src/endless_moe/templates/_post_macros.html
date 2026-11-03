@@ -1,3 +1,76 @@
+{% from "_htmx_macros.html" import form_attrs %}
+
+{# "(edited <age>)" for a post or comment whose text changed after the grace period #}
+{% macro edited_marker(item) -%}
+{% if item.edited_at %}<span class="edited">(edited <time datetime="{{ item.edited_at.isoformat() }}"
+  title="{{ item.edited_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ item.edited_at | age }}</time>)</span>{% endif %}
+{%- endmacro %}
+
+{#
+  saved earlier versions of a post or comment, newest first, as Markdown source: a control in
+  the item's .actions row, in its `name` group. Only admins get a non-empty list. Each version
+  is purged `purge_retention` after it was replaced.
+#}
+{% macro edit_versions(edits, name, purge_retention) -%}
+{% if edits %}
+<details class="edit-versions" name="{{ name }}">
+  <summary>{{ edits | length }} earlier version{% if edits | length != 1 %}s{% endif %}</summary>
+  <ol class="edit-version-list">
+    {% for edit in edits %}
+    <li>
+      <p class="edit-version-meta">Replaced <time datetime="{{ edit.created_at.isoformat() }}"
+        title="{{ edit.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ edit.created_at | age }}</time> · purges {{ (edit.created_at + purge_retention).strftime('%b %-d') }}</p>
+      {% if edit.tags %}<ul class="post-tags">{% for tag in edit.tags %}<li>{{ tag }}</li>{% endfor %}</ul>{% endif %}
+      <pre class="edit-version-text">{{ edit.text or "" }}</pre>
+    </li>
+    {% endfor %}
+  </ol>
+</details>
+{% endif %}
+{%- endmacro %}
+
+{#
+  The author's edit form, inside the post's Edit control. A 422 swaps the form; with htmx, a
+  saved edit swaps the whole post article (see the edit route). The title field shows only
+  while the title can still change. Links can't be edited.
+  The action has no fragment, unlike the comment forms': the form sits right under the post, so
+  a 422 page shows it without scrolling, and a fragment would carry over to the success
+  redirect.
+#}
+{% macro post_edit_form(action, values, errors, title_editable) -%}
+<form id="edit-form-post" method="post" action="{{ action }}" class="edit-form"
+  {{ form_attrs(action) }} novalidate>
+  {% if title_editable %}
+  <div class="form-group">
+    <label class="form-label" for="edit-title-post">Title</label>
+    <input class="form-input" id="edit-title-post" name="title" type="text" value="{{ values.title }}"
+      required maxlength="{{ title_max_length }}"
+      {% if errors.title %}aria-invalid="true" aria-describedby="edit-title-error-post"{% endif %}>
+    {% if errors.title %}<p class="form-error" id="edit-title-error-post">{{ errors.title }}</p>{% endif %}
+  </div>
+  {% endif %}
+  <div class="form-group">
+    <label class="form-label" for="edit-text-post">Text <span class="form-optional">(optional)</span></label>
+    <textarea class="form-input" id="edit-text-post" name="text" rows="8"
+      maxlength="{{ text_max_length }}"
+      {% if errors.text %}aria-invalid="true" aria-describedby="edit-text-error-post"{% endif %}>{{ values.text }}</textarea>
+    {% if errors.text %}<p class="form-error" id="edit-text-error-post">{{ errors.text }}</p>{% endif %}
+  </div>
+  <div class="form-group">
+    <label class="form-label" for="edit-tags-post">Tags <span class="form-optional">(optional)</span></label>
+    {# own aria attributes: the hint and the error both describe this field #}
+    <textarea class="form-input" id="edit-tags-post" name="tags" rows="4"
+      aria-describedby="edit-tags-hint-post{% if errors.tags %} edit-tags-error-post{% endif %}"
+      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
+    <p class="form-hint" id="edit-tags-hint-post">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.frieren</i>.</p>
+    {% if errors.tags %}<p class="form-error" id="edit-tags-error-post">{{ errors.tags }}</p>{% endif %}
+  </div>
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Save</button>
+  </div>
+</form>
+{%- endmacro %}
+
 {# hidden: the post is deleted and the viewer may not see it; only group and time show #}
 {% macro post_meta(post, hidden=false) %}
 <div class="post-meta">
@@ -13,6 +86,7 @@
   {% endif %}
   <time datetime="{{ post.created_at.isoformat() }}"
     title="{{ post.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ post.created_at | age }}</time>
+  {% if not hidden %}{{ edited_marker(post) }}{% endif %}
 </div>
 {% if post.tags and not hidden %}
 <ul class="post-tags">

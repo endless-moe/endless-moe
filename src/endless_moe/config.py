@@ -1,3 +1,4 @@
+from datetime import timedelta
 from functools import lru_cache
 from typing import Literal
 
@@ -24,8 +25,23 @@ class Settings(BaseSettings):
     post_user_limit: int = 10
     # days an unused invite code stays valid
     invite_expiry_days: int = 10
+    # seconds after creation in which an edit overwrites in place: the post or comment isn't
+    # marked edited and the earlier version isn't saved. Also how long a post's title stays
+    # editable
+    edit_grace_seconds: int = 300
+    # seconds a deleted post or comment, and a version an edit replaced, are kept before the
+    # purge erases them: 30 days
+    purge_retention_seconds: int = 30 * 24 * 60 * 60
     # commit the image was built from, set at build time in docker/api.Dockerfile, not in .env
     git_commit: str | None = None
+
+    @property
+    def edit_grace(self) -> timedelta:
+        return timedelta(seconds=self.edit_grace_seconds)
+
+    @property
+    def purge_retention(self) -> timedelta:
+        return timedelta(seconds=self.purge_retention_seconds)
 
     @property
     def is_local(self) -> bool:

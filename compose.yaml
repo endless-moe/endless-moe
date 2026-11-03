@@ -13,6 +13,11 @@ services:
       REGISTER_IP_LIMIT: "10000"
       # integration test runs post from a handful of users
       POST_USER_LIMIT: "10000"
+      # integration tests wait out the edit grace period and the purge retention;
+      # tests/integration/test_editing.py reads the same variables
+      EDIT_GRACE_SECONDS: "3"
+      # also set on purge, so the "purges <date>" labels match what it erases
+      PURGE_RETENTION_SECONDS: "3"
     env_file: .env
     ports:
       - "8000:8000"
@@ -25,7 +30,7 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    # the image has no curl; `up --wait` waits for this before returning
+    # the image doesn't have curl; `up --wait` waits for this before returning
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/utility/ping', timeout=2)"]
       interval: 5s
@@ -50,14 +55,17 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # erases deleted posts and comments past the retention window, daily at 08:00 UTC
-  # (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
+  # erases deleted posts and comments, and versions edits replaced, past the retention window,
+  # daily at 08:00 UTC (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
   purge:
     build:
       context: .
       dockerfile: docker/api.Dockerfile
     command: ["supercronic", "/app/crontab"]
     env_file: .env
+    environment:
+      # as on api
+      PURGE_RETENTION_SECONDS: "3"
     volumes:
       - ./src:/app/src
       - ./docker/crontab:/app/crontab

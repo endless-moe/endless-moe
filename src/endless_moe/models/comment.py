@@ -12,13 +12,20 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from endless_moe.models.base import Base, IdMixin, SlugMixin, SoftDeleteMixin, TimestampMixin
+from endless_moe.models.base import (
+    Base,
+    EditableMixin,
+    IdMixin,
+    SlugMixin,
+    SoftDeleteMixin,
+    TimestampMixin,
+)
 from endless_moe.models.post import TEXT_MAX_LENGTH, Post
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
 
 
-class Comment(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, Base):
+class Comment(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, EditableMixin, Base):
     __tablename__ = "comments"
 
     # 32^6 is about 1 billion; a collision only lengthens that one slug

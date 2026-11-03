@@ -6,13 +6,21 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
+from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.models import Group, Post, User
+from endless_moe.main import app
+from endless_moe.models import Group, Post, PostEdit, User
 from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.services.comments import Thread
-from endless_moe.services.posts import NotPostAuthor, SubmissionInvalid
+from endless_moe.services.posts import (
+    NotPostAuthor,
+    PostEditInvalid,
+    SubmissionInvalid,
+)
+
+TITLE_LOCKED = "Titles can only be changed in the first 5 minutes."
 
 
 def test_front_page_empty(client: TestClient, post_service: MagicMock) -> None:
@@ -563,11 +571,35 @@ def test_deleted_post_admin_sees_content(
     text = client.get("/~anime/abc123").text
 
     assert '<h1 class="heading-main">Secret title</h1>' in text
-    assert '<article class="post deleted-visible">' in text
+    assert '<article id="post" class="post deleted-visible">' in text
     assert "Deleted by author · purges Nov 19" in text
     assert "<p>secret text</p>" in text
     # admins can't delete other users' posts, and this post is deleted already
     assert "/delete" not in text
+
+
+def test_post_page_uses_settings_dependency(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        database_url="", redis_url="", edit_grace_seconds=10**9, purge_retention_seconds=86400
+    )
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=7, username="MyUser", is_admin=True)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+    deleted = make_post(slug="def456")
+    deleted.deleted_at = DELETED_AT
+
+    # the 2026-10-18 post is still in the overridden grace period
+    assert 'name="title"' in client.get(post.url_path).text
+    post_service.post.return_value = deleted
+    assert "Deleted by author · purges Oct 21" in client.get(deleted.url_path).text
 
 
 def test_deleted_post_no_comment_form(
@@ -622,3 +654,337 @@ def test_post_by_deleted_user(
     text = client.get("/").text
     assert '<span class="post-author">[deleted user]</span>' in text
     assert 'class="post-author" href=' not in text
+
+
+EDIT_URL = "/~anime/abc123/edit"
+
+
+def _edit_section(text: str) -> str:
+    start = text.index('<details class="edit-control"')
+    return text[start : text.index("</details>", start)]
+
+
+def test_edit_post_logged_out(client: TestClient, post_service: MagicMock) -> None:
+    response = client.post(EDIT_URL, data={"text": "x"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    post_service.edit_post.assert_not_awaited()
+
+
+def test_edit_post(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post_service.edit_post.return_value = make_post(title="New")
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(
+        "/~manga/ABC123/edit", data={"title": "New", "text": "words", "tags": "a\nb"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime/abc123/new"
+    post_service.edit_post.assert_awaited_once_with(
+        user=logged_in, slug="ABC123", title="New", text="words", tags="a\nb"
+    )
+
+
+def test_edit_post_without_title_field(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post_service.edit_post.return_value = make_post()
+
+    client.post(EDIT_URL, data={"text": "words"})
+
+    assert post_service.edit_post.await_args is not None
+    assert post_service.edit_post.await_args.kwargs["title"] is None
+
+
+def test_edit_post_ignores_link(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post_service.edit_post.return_value = make_post()
+
+    response = client.post(EDIT_URL, data={"text": "words", "link": "https://example.com/"})
+
+    assert response.status_code == 303
+    assert post_service.edit_post.await_args is not None
+    assert "link" not in post_service.edit_post.await_args.kwargs
+
+
+def test_edit_post_htmx_swaps_article(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post = make_post(text="new words")
+    post.text_html = "<p>new words</p>"
+    post.edited_at = datetime.now(UTC)
+    post_service.edit_post.return_value = post
+
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#post"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    assert response.text.lstrip().startswith('<article id="post" class="post">')
+    assert "<p>new words</p>" in response.text
+    assert "(edited <time" in response.text
+    assert "<html" not in response.text
+
+
+def test_edit_post_htmx_with_title_redirects(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post_service.edit_post.return_value = make_post(title="New")
+
+    response = client.post(EDIT_URL, data={"title": "New", "text": ""}, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/~anime/abc123/new"
+
+
+def test_edit_post_invalid_htmx_keeps_values(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post_service.edit_post.side_effect = PostEditInvalid(
+        make_post(), {"title": "X", "text": "typed", "tags": ""}, {"title": TITLE_LOCKED}
+    )
+
+    response = client.post(EDIT_URL, data={"title": "X", "text": "typed"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="edit-form-post"')
+    assert ">typed</textarea>" in response.text
+    assert 'value="X"' in response.text
+    assert TITLE_LOCKED in response.text
+    assert 'aria-describedby="edit-title-error-post"' in response.text
+    assert "<html" not in response.text
+
+
+def test_edit_post_invalid_htmx_without_title_field(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post_service.edit_post.side_effect = PostEditInvalid(
+        make_post(), {"title": "NGNL", "text": "", "tags": "x"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(EDIT_URL, data={"text": "", "tags": "x"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert 'name="title"' not in response.text
+    assert "Bad tags." in response.text
+
+
+def test_edit_post_invalid_no_js(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post()
+    post.user_id = 7
+    post_service.edit_post.side_effect = PostEditInvalid(
+        post, {"title": "NGNL", "text": "typed", "tags": "x"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(EDIT_URL, data={"text": "typed", "tags": "x"})
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    section = _edit_section(response.text)
+    assert section.startswith('<details class="edit-control" name="actions-post" open>')
+    assert ">typed</textarea>" in section
+    assert "Bad tags." in section
+    assert 'action="/~anime/abc123/edit"' in section
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(PostNotFound("abc123"), 404), (NotPostAuthor("abc123"), 403)]
+)
+def test_edit_post_refused(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: User,
+    error: Exception,
+    status_code: int,
+) -> None:
+    post_service.edit_post.side_effect = error
+
+    assert client.post(EDIT_URL, data={"text": "x"}).status_code == status_code
+
+
+@pytest.mark.parametrize(("user_id", "shown"), [(7, True), (8, False), (None, False)])
+def test_post_edit_control_author_only(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    user_id: int | None,
+    shown: bool,
+) -> None:
+    if user_id is not None:
+        client.cookies.set("session", "token")
+        auth.current_user.return_value = User(id=user_id, username="Someone")
+    post = make_post(text="body", tags=["a", "b"])
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert ('action="/~anime/abc123/edit"' in text) is shown
+    if shown:
+        section = _edit_section(text)
+        assert ">body</textarea>" in section
+        assert ">a\nb</textarea>" in section
+        assert 'name="link"' not in section
+        assert '<details class="delete-control" name="actions-post">' in text
+
+
+def test_post_edit_control_hidden_when_deleted(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+) -> None:
+    post = make_post()
+    post.user_id = 7
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+
+    assert "edit-control" not in client.get(post.url_path).text
+
+
+@pytest.mark.parametrize(
+    ("age", "shown"), [(timedelta(minutes=1), True), (timedelta(hours=1), False)]
+)
+def test_post_edit_title_field(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+    age: timedelta,
+    shown: bool,
+) -> None:
+    post = make_post()
+    post.user_id = 7
+    post.created_at = datetime.now(UTC) - age
+    post_service.post.return_value = post
+
+    section = _edit_section(client.get(post.url_path).text)
+
+    assert ('name="title"' in section) is shown
+
+
+def test_post_edited_marker(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post.edited_at = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert '<span class="edited">(edited <time datetime="2026-10-18T13:00:00+00:00"' in text
+    assert 'title="2026-10-18 13:00 UTC"' in text
+
+
+def test_post_edited_marker_hidden_post(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = make_post()
+    post.edited_at = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    assert "(edited" not in client.get("/~anime/abc123").text
+
+
+def test_post_edited_marker_in_listing(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post.edited_at = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    post_service.front_page.return_value = PostPage([post], None)
+
+    assert "(edited <time" in client.get("/").text
+
+
+def test_post_versions_admin(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    post_service.post.return_value = make_post()
+    edits = [
+        PostEdit(
+            created_at=datetime(2026, 10, 19, tzinfo=UTC), text="<b>old</b> words", tags=["x"]
+        ),
+        PostEdit(created_at=datetime(2026, 10, 18, tzinfo=UTC), text=None, tags=[]),
+    ]
+    comment_service.thread.return_value = Thread(None, [], 0, post_edits=edits)
+
+    text = client.get("/~anime/abc123/ngnl_season_2_announced").text
+
+    # in the action row, in its group; the admin isn't the author, so it's the only control
+    actions = text[text.index('<div class="actions">') :]
+    assert '<details class="edit-versions" name="actions-post">' in actions
+    assert "edit-control" not in text
+    assert "delete-control" not in text
+    assert "<summary>2 earlier versions</summary>" in text
+    assert '<pre class="edit-version-text">&lt;b&gt;old&lt;/b&gt; words</pre>' in text
+    assert '<pre class="edit-version-text"></pre>' in text
+    assert "purges Nov 18" in text
+    assert text.index("purges Nov 18") < text.index("purges Nov 17")
+
+
+def test_post_versions_one(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post_service.post.return_value = make_post()
+    edits = [PostEdit(created_at=datetime(2026, 10, 19, tzinfo=UTC), text="old", tags=[])]
+    comment_service.thread.return_value = Thread(None, [], 0, post_edits=edits)
+
+    assert (
+        "<summary>1 earlier version</summary>"
+        in client.get("/~anime/abc123/ngnl_season_2_announced").text
+    )
+
+
+def test_post_versions_absent_without_edits(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.post.return_value = make_post()
+
+    assert "edit-versions" not in client.get("/~anime/abc123/ngnl_season_2_announced").text
+
+
+def test_deleted_post_versions_admin(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=7, username="MyUser", is_admin=True)
+    post = make_post()
+    post.user_id = 7
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    edits = [PostEdit(created_at=datetime(2026, 10, 19, tzinfo=UTC), text="old", tags=[])]
+    comment_service.thread.return_value = Thread(None, [], 0, post_edits=edits)
+
+    text = client.get(post.url_path).text
+
+    # the author is an admin, but a deleted post has no edit or delete control
+    assert '<details class="edit-versions" name="actions-post">' in text
+    assert "edit-control" not in text
+    assert "delete-control" not in text

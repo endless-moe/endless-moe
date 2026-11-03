@@ -1,9 +1,13 @@
-"""Comment creation, deletion, purging, and post page queries."""
+"""
+Comment creation, deletion, purging, and post page queries.
+
+Also the versions edits save: adding, listing and purging them.
+"""
 
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -12,6 +16,7 @@ from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.comment import Comment
+from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.post import Post
 from endless_moe.models.user import User
 
@@ -70,16 +75,61 @@ async def purge_deleted_comments(session: AsyncSession, *, before: datetime) -> 
     return cast(CursorResult[Any], result).rowcount
 
 
-async def get_comment(session: AsyncSession, post: Post, slug: str) -> Comment | None:
-    """Return the comment on `post` with `slug`, case-insensitively; relations not loaded."""
+async def get_comment(
+    session: AsyncSession, post: Post, slug: str, *, lock: bool = False
+) -> Comment | None:
+    """
+    Return the comment on `post` with `slug`, case-insensitively; relations not loaded.
+
+    With `lock`, the comment's row is locked until the transaction ends, and the returned
+    comment has the row's current values even if the session already held it.
+    """
     slug = slug.lower()
     # skips the query when the input can't be a slug, including input with NUL, which
     # Postgres rejects in text parameters
     if not is_slug(slug):
         return None
-    return await session.scalar(
-        select(Comment).where(Comment.post_id == post.id, Comment.slug == slug)
+    query = select(Comment).where(Comment.post_id == post.id, Comment.slug == slug)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return await session.scalar(query)
+
+
+def add_comment_edit(session: AsyncSession, comment: Comment, *, at: datetime) -> None:
+    """
+    Save `comment`'s current text and tags as a version replaced at `at`; call before changing.
+
+    `comment` must not be purged: its text is NULL then.
+    """
+    session.add(
+        CommentEdit(
+            comment_id=comment.id, created_at=at, text=comment.text, tags=list(comment.tags)
+        )
     )
+
+
+async def list_comment_edits(session: AsyncSession, post: Post) -> dict[int, list[CommentEdit]]:
+    """Return the saved versions of the comments on `post` by comment id, each newest first."""
+    query = (
+        select(CommentEdit)
+        .join(Comment, Comment.id == CommentEdit.comment_id)
+        .where(Comment.post_id == post.id)
+        .order_by(CommentEdit.created_at.desc(), CommentEdit.id.desc())
+    )
+    edits: dict[int, list[CommentEdit]] = {}
+    for edit in await session.scalars(query):
+        edits.setdefault(edit.comment_id, []).append(edit)
+    return edits
+
+
+async def purge_comment_edits(session: AsyncSession, *, before: datetime) -> int:
+    """Delete comment versions replaced before `before`; return how many."""
+    result = await session.execute(
+        delete(CommentEdit)
+        .where(CommentEdit.created_at < before)
+        .execution_options(synchronize_session=False)
+    )
+    return cast(CursorResult[Any], result).rowcount
 
 
 async def list_comments(session: AsyncSession, post: Post) -> list[Comment]:

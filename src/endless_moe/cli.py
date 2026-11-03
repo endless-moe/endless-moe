@@ -52,7 +52,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     reserve.add_argument("username")
     commands.add_parser(
-        "purge-deleted", help="erase posts and comments deleted past the retention window"
+        "purge-deleted",
+        help="erase deleted posts and comments, and earlier versions, past the retention window",
     )
     return parser
 
@@ -108,8 +109,13 @@ async def _reserve_username(session: AsyncSession, *, username: str) -> str:
 
 
 async def _purge_deleted(session: AsyncSession) -> str:
-    counts = await purge_deleted_content(session, now=datetime.now(UTC))
-    return f"Purged posts: {counts.posts}, comments: {counts.comments}."
+    counts = await purge_deleted_content(
+        session, now=datetime.now(UTC), retention=get_settings().purge_retention
+    )
+    return (
+        f"Purged posts: {counts.posts}, comments: {counts.comments}, "
+        f"post versions: {counts.post_edits}, comment versions: {counts.comment_edits}."
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

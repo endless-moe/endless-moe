@@ -53,8 +53,8 @@ def get_post_service(session: DbSession, redis: RedisClient, settings: AppSettin
 PostServiceDep = Annotated[PostService, Depends(get_post_service)]
 
 
-def get_comment_service(session: DbSession) -> CommentService:
-    return CommentService(session)
+def get_comment_service(session: DbSession, settings: AppSettings) -> CommentService:
+    return CommentService(session, settings)
 
 
 CommentServiceDep = Annotated[CommentService, Depends(get_comment_service)]

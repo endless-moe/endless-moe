@@ -416,6 +416,34 @@ main {
   font-size: 0.8rem;
 }
 
+/*
+ * a post's or comment's earlier versions, which only admins see: a control in the .actions row,
+ * its list outlined like deleted content. The details element itself lays out as contents.
+ */
+.actions > .edit-versions > summary {
+  color: var(--error);
+}
+
+.edit-version-list {
+  margin: 0.6rem 0 0.2rem;
+  padding-left: 1.2rem;
+  outline: 2px solid var(--error);
+  outline-offset: 0.2rem;
+  font-size: 0.8rem;
+}
+
+.edit-version-meta {
+  margin: 0.4rem 0 0.2rem;
+  color: var(--foreground-secondary);
+}
+
+.edit-version-text {
+  margin: 0.2rem 0 0;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* rendered Markdown, in posts and comments */
 
 :is(.post-text, .comment-text) > :first-child {
@@ -674,7 +702,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   color: var(--foreground);
 }
 
-.comment-reply[open]::details-content {
+.comment-reply[open]::details-content,
+.edit-control[open]::details-content {
   margin-top: 0.4rem;
 }
 

@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from sqlalchemy import BigInteger, DateTime, Identity, MetaData, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -12,10 +12,6 @@ NAMING_CONVENTION = {
     "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
     "pk": "pk_%(table_name)s",
 }
-
-
-# how long deleted posts and comments stay visible to admins before the purge erases them
-DELETED_RETENTION = timedelta(days=30)
 
 
 class Base(DeclarativeBase):
@@ -59,14 +55,25 @@ class SoftDeleteMixin:
     """
     Author deletion. `deleted_at` is set once and never cleared.
 
-    The row stays; the purge nulls its content columns once `purge_at` has passed.
+    The row stays; the purge nulls its content columns once the purge retention has passed.
     """
 
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    @property
-    def purge_at(self) -> datetime | None:
-        """When the purge erases the content; `None` when not deleted."""
-        if self.deleted_at is None:
-            return None
-        return self.deleted_at + DELETED_RETENTION
+
+class EditableMixin:
+    """
+    Author editing. `edited_at` is when the text last changed after the edit grace period.
+
+    Needs `TimestampMixin`'s `created_at`.
+    """
+
+    if TYPE_CHECKING:
+        # declared by TimestampMixin; an annotation here at runtime would map a second column
+        created_at: datetime
+
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def in_edit_grace(self, now: datetime, grace: timedelta) -> bool:
+        """Return whether `now` is less than `grace` after creation."""
+        return now - self.created_at < grace

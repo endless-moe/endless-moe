@@ -11,13 +11,16 @@ from endless_moe import db
 from endless_moe.data import comments
 from endless_moe.data.comments import (
     CommentNotFound,
+    add_comment_edit,
     create_comment,
     delete_user_comments,
     get_comment,
+    list_comment_edits,
     list_comments,
+    purge_comment_edits,
     purge_deleted_comments,
 )
-from endless_moe.models import Comment, Post, User
+from endless_moe.models import Comment, CommentEdit, Post, User
 
 
 def _sql(statement: Any) -> str:
@@ -131,3 +134,75 @@ async def test_purge_deleted_comments(session: MagicMock) -> None:
     assert params["text"] is None
     assert params["text_html"] is None
     assert params["tags"] == []
+
+
+async def test_get_comment_lock(session: MagicMock) -> None:
+    await get_comment(cast(AsyncSession, session), Post(id=3), "k3x9qa", lock=True)
+
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    assert _sql(statement).endswith("FOR UPDATE")
+    assert statement.get_execution_options()["populate_existing"] is True
+
+
+async def test_get_comment_no_lock(session: MagicMock) -> None:
+    await get_comment(cast(AsyncSession, session), Post(id=3), "k3x9qa")
+
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    assert "FOR UPDATE" not in _sql(statement)
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+def test_add_comment_edit(session: MagicMock) -> None:
+    at = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+    tags = ["spoilers"]
+    comment = Comment(id=11, text="old words", tags=tags)
+
+    add_comment_edit(cast(AsyncSession, session), comment, at=at)
+
+    (edit,) = session.add.call_args.args
+    assert isinstance(edit, CommentEdit)
+    assert (edit.comment_id, edit.created_at, edit.text, edit.tags) == (11, at, "old words", tags)
+    # a copy: changing the comment's list afterward doesn't change the version
+    assert edit.tags is not tags
+
+
+async def test_list_comment_edits_query(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    assert await list_comment_edits(cast(AsyncSession, session), Post(id=3)) == {}
+    assert session.scalars.await_args is not None
+    statement = session.scalars.await_args.args[0]
+    sql = _sql(statement)
+    assert "FROM comment_edits JOIN comments ON comments.id = comment_edits.comment_id" in sql
+    assert "WHERE comments.post_id = " in sql
+    assert sql.endswith("ORDER BY comment_edits.created_at DESC, comment_edits.id DESC")
+    assert 3 in _params(statement).values()
+
+
+async def test_list_comment_edits_groups_by_comment(session: MagicMock) -> None:
+    a = CommentEdit(id=3, comment_id=1)
+    b = CommentEdit(id=2, comment_id=2)
+    c = CommentEdit(id=1, comment_id=1)
+    session.scalars.return_value = [a, b, c]
+
+    edits = await list_comment_edits(cast(AsyncSession, session), Post(id=3))
+
+    assert edits == {1: [a, c], 2: [b]}
+
+
+async def test_purge_comment_edits(session: MagicMock) -> None:
+    result = create_autospec(CursorResult, instance=True)
+    result.rowcount = 4
+    session.execute.return_value = result
+    before = datetime(2026, 10, 31, tzinfo=UTC)
+
+    assert await purge_comment_edits(cast(AsyncSession, session), before=before) == 4
+
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    assert _sql(statement).startswith(
+        "DELETE FROM comment_edits WHERE comment_edits.created_at < %(created_at_1)s"
+    )
+    assert _params(statement) == {"created_at_1": before}

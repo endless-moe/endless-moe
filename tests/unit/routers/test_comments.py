@@ -8,9 +8,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.comments import CommentNotFound
-from endless_moe.models import Comment, Post, User
+from endless_moe.models import Comment, CommentEdit, Post, User
 from endless_moe.services.comment_tree import build_tree, flatten_tree
-from endless_moe.services.comments import CommentInvalid, NotCommentAuthor, Thread
+from endless_moe.services.comments import (
+    CommentEditInvalid,
+    CommentInvalid,
+    NotCommentAuthor,
+    Thread,
+)
 
 AUTHOR = User(id=8, username="Commenter")
 COMMENTS_URL = "/~anime/abc123/comments"
@@ -659,3 +664,235 @@ def test_delete_comment_on_deleted_post(
     comment_service.delete_comment.assert_awaited_once_with(
         user=logged_in, post=post, slug="k3x9qa"
     )
+
+
+EDIT_URL = f"{COMMENTS_URL}/k3x9qa/edit"
+
+
+def _own(comment: Comment, user: User) -> Comment:
+    comment.user_id = user.id
+    comment.user = user
+    return comment
+
+
+def test_edit_comment_logged_out(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    response = client.post(EDIT_URL, data={"text": "x"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    comment_service.edit_comment.assert_not_awaited()
+
+
+def test_edit_comment(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    logged_in: User,
+) -> None:
+    comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(
+        "/~manga/abc123/comments/K3X9QA/edit", data={"text": "words", "tags": "a"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
+    post_service.post.assert_awaited_once_with("abc123")
+    comment_service.edit_comment.assert_awaited_once_with(
+        user=logged_in, post=post, slug="K3X9QA", text="words", tags="a"
+    )
+
+
+def test_edit_comment_htmx_swaps_comment(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment = _own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in)
+    comment.edited_at = datetime(2026, 10, 18, 14, 0, tzinfo=UTC)
+    comment_service.edit_comment.return_value = comment
+
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    assert response.text.lstrip().startswith('<div class="comment-itself">')
+    assert "<p>new words</p>" in response.text
+    assert "(edited <time" in response.text
+    # the comment's own controls come back with it, filled with the saved values
+    assert 'id="edit-form-k3x9qa"' in response.text
+    assert 'id="comment-form-k3x9qa"' in response.text
+    assert "<article" not in response.text
+    assert "comment-tree-item" not in response.text
+    comment_service.thread.assert_not_awaited()
+
+
+def test_edit_comment_unknown_post(
+    client: TestClient, comment_service: MagicMock, logged_in: User
+) -> None:
+    assert client.post(EDIT_URL, data={"text": "x"}).status_code == 404
+    comment_service.edit_comment.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(NotCommentAuthor("k3x9qa"), 403), (CommentNotFound("k3x9qa"), 404)]
+)
+def test_edit_comment_refused(
+    client: TestClient,
+    comment_service: MagicMock,
+    post: Post,
+    logged_in: User,
+    error: Exception,
+    status_code: int,
+) -> None:
+    comment_service.edit_comment.side_effect = error
+
+    assert client.post(EDIT_URL, data={"text": "x"}).status_code == status_code
+
+
+def test_edit_comment_invalid_htmx(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.edit_comment.side_effect = CommentEditInvalid(
+        "k3x9qa", {"text": "", "tags": "a"}, {"text": "Comments can't be blank."}
+    )
+
+    response = client.post(EDIT_URL, data={"text": " ", "tags": "a"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.startswith('<form id="edit-form-k3x9qa"')
+    assert 'action="/~anime/abc123/comments/k3x9qa/edit#edit-form-k3x9qa"' in response.text
+    assert '<p class="form-error" id="edit-text-error-k3x9qa">' in response.text
+    assert ">a</textarea>" in response.text
+    comment_service.thread.assert_not_awaited()
+
+
+def test_edit_comment_invalid_no_js(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.thread.return_value = _thread(
+        [_own(_comment(1, "k3x9qa"), logged_in), _own(_comment(2, "m4y8rb"), logged_in)]
+    )
+    comment_service.edit_comment.side_effect = CommentEditInvalid(
+        "k3x9qa", {"text": "typed", "tags": ""}, {"text": "Too long."}
+    )
+
+    response = client.post(EDIT_URL, data={"text": "typed"})
+
+    assert response.status_code == 422
+    section = _section(response.text)
+    assert '<details class="edit-control" name="actions-k3x9qa" open>' in section
+    assert '<details class="edit-control" name="actions-m4y8rb">' in section
+    assert ">typed</textarea>" in section
+    assert "Too long." in section
+
+
+@pytest.mark.parametrize(("user_id", "shown"), [(8, True), (7, False)])
+def test_comment_edit_control_author_only(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    user_id: int,
+    shown: bool,
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=user_id, username="Someone")
+    comment = _comment(1, "a")
+    comment.user_id = 8
+    comment.tags = ["x", "y"]
+    comment_service.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert ('action="/~anime/abc123/comments/a/edit#edit-form-a"' in section) is shown
+    assert ('<details class="edit-control" name="actions-a">' in section) is shown
+    if shown:
+        assert ">x\ny</textarea>" in section
+
+
+def test_comment_edit_control_hidden_when_deleted(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment = _own(_comment(1, "a"), logged_in)
+    comment.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    comment_service.thread.return_value = _thread([comment])
+
+    assert "edit-control" not in _section(client.get(post.url_path).text)
+
+
+def test_comment_edited_marker(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment = _comment(1, "a")
+    comment.edited_at = datetime(2026, 10, 18, 14, 0, tzinfo=UTC)
+    comment_service.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<span class="edited">(edited <time datetime="2026-10-18T14:00:00+00:00"' in section
+
+
+def test_comment_edited_marker_hidden_on_placeholder(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    gone = _comment(1, "a", text_html="<p>secret</p>")
+    gone.edited_at = datetime(2026, 10, 18, 14, 0, tzinfo=UTC)
+    gone.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    reply = _comment(2, "b", 1)
+    roots = build_tree([gone, reply], {1: None, 2: "<p>x</p>"})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 1)
+
+    assert "(edited" not in _section(client.get(post.url_path).text)
+
+
+def test_comment_versions(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comments = [_comment(1, "a"), _comment(2, "b")]
+    edit = CommentEdit(
+        comment_id=1, created_at=datetime(2026, 10, 19, tzinfo=UTC), text="old words", tags=[]
+    )
+    roots = build_tree(comments, {1: "<p>x</p>", 2: "<p>x</p>"}, {1: [edit]})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 2)
+
+    page = client.get(post.url_path).text
+    first = page[page.index('id="comment-a"') : page.index('id="comment-b"')]
+    second = page[page.index('id="comment-b"') :]
+
+    assert '<details class="edit-versions" name="actions-a">' in first
+    assert '<pre class="edit-version-text">old words</pre>' in first
+    assert "edit-versions" not in second
+
+
+def test_comment_edited_partial_has_no_versions(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    # versions show to admins on page loads; the swapped-in comment has none
+    comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
+
+    response = client.post(EDIT_URL, data={"text": "x"}, headers=HTMX)
+
+    assert "edit-versions" not in response.text
+
+
+def test_deleted_comment_versions_admin(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    gone = _comment(1, "a")
+    gone.user_id = 1
+    gone.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    edit = CommentEdit(
+        comment_id=1, created_at=datetime(2026, 10, 19, tzinfo=UTC), text="old words", tags=[]
+    )
+    roots = build_tree([gone], {1: "<p>x</p>"}, {1: [edit]})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 0)
+
+    section = _section(client.get(post.url_path).text)
+
+    # an action row with the versions alone: no edit, delete or reply on a deleted comment
+    assert '<div class="actions">' in section
+    assert '<details class="edit-versions" name="actions-a">' in section
+    assert "edit-control" not in section
+    assert "delete-control" not in section
+    assert 'class="comment-reply"' not in section

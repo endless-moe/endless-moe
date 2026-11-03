@@ -87,10 +87,14 @@ def test_get_post_service_wraps_session_redis_and_settings() -> None:
     assert post_service.settings is settings
 
 
-def test_get_comment_service_wraps_session() -> None:
+def test_get_comment_service_wraps_session_and_settings() -> None:
     session = cast(AsyncSession, object())
+    settings = Settings(database_url="", redis_url="")
 
-    assert get_comment_service(session).session is session
+    comment_service = get_comment_service(session, settings)
+
+    assert comment_service.session is session
+    assert comment_service.settings is settings
 
 
 def test_get_invite_service_wraps_session_and_expiry() -> None:

@@ -13,29 +13,7 @@
   {{ post_meta(post, hidden=true) }}
 </article>
 {% else %}
-{# deleted but visible: an admin inside the retention window #}
-<article class="post{% if post.deleted_at %} deleted-visible{% endif %}">
-  {% if post.deleted_at %}
-  <p class="deleted-label">Deleted by author · purges {{ post.purge_at.strftime('%b %-d') }}</p>
-  {% endif %}
-  {% if post.link %}
-  <p class="post-link"><a href="{{ post.link }}" rel="nofollow ugc">{{ post.link }}</a></p>
-  {% endif %}
-  {{ post_meta(post) }}
-  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
-  {% if text_html %}<div class="post-text" hx-ignore>{{ text_html | safe }}</div>{% endif %}
-  {% if request.state.user and request.state.user.id == post.user_id and not post.deleted_at %}
-  <div class="actions">
-  <details class="delete-control">
-    <summary>Delete</summary>
-    <p>This can't be undone.</p>
-    <form method="post" action="/~{{ post.group.path }}/{{ post.slug }}/delete">
-      <button class="btn btn-danger" type="submit">Delete this post</button>
-    </form>
-  </details>
-  </div>
-  {% endif %}
-</article>
+{% include "_post_article.html" %}
 {% endif %}
 
 <section class="comments">

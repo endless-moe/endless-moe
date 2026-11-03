@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from endless_moe.models.comment import Comment
+from endless_moe.models.comment_edit import CommentEdit
 
 # deepest rendered nesting; deeper comments render flat at this depth with a "Reply to" link
 MAX_NESTING_DEPTH = 100
@@ -26,16 +27,24 @@ class CommentNode:
     # repr=False: parent and replies refer to each other
     parent: CommentNode | None = field(default=None, repr=False)
     replies: list[CommentNode] = field(default_factory=list, repr=False)
+    # saved earlier versions, newest first; only filled in for admins
+    edits: list[CommentEdit] = field(default_factory=list, repr=False)
 
 
-def build_tree(comments: list[Comment], text_html: Mapping[int, str | None]) -> list[CommentNode]:
+def build_tree(
+    comments: list[Comment],
+    text_html: Mapping[int, str | None],
+    edits: Mapping[int, list[CommentEdit]] | None = None,
+) -> list[CommentNode]:
     """
     Return the top-level nodes of `comments`, each level in input order.
 
-    `text_html` is keyed by comment id. Every `parent_id` must be the id of a comment in
-    `comments`. A reply listed before its parent still nests under it.
+    `text_html` and `edits` are keyed by comment id; a comment missing from `edits` gets none.
+    Every `parent_id` must be the id of a comment in `comments`. A reply listed before its
+    parent still nests under it.
     """
-    nodes = {c.id: CommentNode(c, text_html[c.id]) for c in comments}
+    edits = edits or {}
+    nodes = {c.id: CommentNode(c, text_html[c.id], edits=edits.get(c.id, [])) for c in comments}
     roots: list[CommentNode] = []
     for comment in comments:
         node = nodes[comment.id]

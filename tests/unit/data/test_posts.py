@@ -13,15 +13,18 @@ from endless_moe.data import posts
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
+    add_post_edit,
     create_post,
     delete_user_posts,
     get_post,
+    list_post_edits,
     list_posts,
     normalize_link,
     normalize_text,
     purge_deleted_posts,
+    purge_post_edits,
 )
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Group, Post, PostEdit, User
 
 CREATED = datetime(2008, 1, 25, 5, 10, tzinfo=UTC)
 
@@ -277,3 +280,64 @@ async def test_purge_deleted_posts(session: MagicMock) -> None:
     assert params["text"] is None
     assert params["text_html"] is None
     assert params["tags"] == []
+
+
+async def test_get_post_lock(session: MagicMock) -> None:
+    await get_post(cast(AsyncSession, session), "abc123", lock=True)
+
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    assert _sql(statement).endswith("FOR UPDATE OF posts")
+    assert statement.get_execution_options()["populate_existing"] is True
+
+
+async def test_get_post_no_lock(session: MagicMock) -> None:
+    await get_post(cast(AsyncSession, session), "abc123")
+
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    assert "FOR UPDATE" not in _sql(statement)
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+def test_add_post_edit(session: MagicMock) -> None:
+    at = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+    tags = ["spoilers"]
+    post = Post(id=3, text="old words", tags=tags)
+
+    add_post_edit(cast(AsyncSession, session), post, at=at)
+
+    (edit,) = session.add.call_args.args
+    assert isinstance(edit, PostEdit)
+    assert (edit.post_id, edit.created_at, edit.text, edit.tags) == (3, at, "old words", tags)
+    # a copy: changing the post's list afterward doesn't change the version
+    assert edit.tags is not tags
+
+
+async def test_list_post_edits_order(session: MagicMock) -> None:
+    rows = [PostEdit(id=2), PostEdit(id=1)]
+    session.scalars.return_value = rows
+
+    assert await list_post_edits(cast(AsyncSession, session), Post(id=3)) == rows
+    assert session.scalars.await_args is not None
+    statement = session.scalars.await_args.args[0]
+    sql = _sql(statement)
+    assert "WHERE post_edits.post_id = " in sql
+    assert sql.endswith("ORDER BY post_edits.created_at DESC, post_edits.id DESC")
+    assert 3 in _params(statement).values()
+
+
+async def test_purge_post_edits(session: MagicMock) -> None:
+    result = create_autospec(CursorResult, instance=True)
+    result.rowcount = 4
+    session.execute.return_value = result
+    before = datetime(2026, 10, 31, tzinfo=UTC)
+
+    assert await purge_post_edits(cast(AsyncSession, session), before=before) == 4
+
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    assert _sql(statement).startswith(
+        "DELETE FROM post_edits WHERE post_edits.created_at < %(created_at_1)s"
+    )
+    assert _params(statement) == {"created_at_1": before}

@@ -17,14 +17,17 @@ from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
     NotPostAuthor,
+    PostEditInvalid,
     PostService,
     SubmissionInvalid,
+    title_locked,
 )
 
 USER = User(id=7, username="MyUser")
 LIMIT_KEY = rate_limit_key("post", "7")
 
 _PATCHED = (
+    "add_post_edit",
     "get_group",
     "list_groups",
     "list_group_paths",
@@ -43,6 +46,7 @@ _PATCHED = (
 class Calls:
     """The functions `PostService` calls, each replaced by an autospecced mock."""
 
+    add_post_edit: MagicMock
     get_group: MagicMock
     list_groups: MagicMock
     list_group_paths: MagicMock
@@ -340,4 +344,302 @@ async def test_delete_post_already_deleted_is_noop(
     assert await service.delete_post(user=USER, slug="abc12") is post
 
     assert post.deleted_at == DELETED_AT
+    session.commit.assert_not_awaited()
+
+
+AFTER_GRACE = timedelta(hours=1)
+IN_GRACE = timedelta(minutes=1)
+TITLE_LOCKED = "Titles can only be changed in the first 5 minutes."
+
+
+@pytest.mark.parametrize(
+    ("grace", "message"),
+    [
+        (timedelta(minutes=5), TITLE_LOCKED),
+        (timedelta(minutes=1), "Titles can only be changed in the first 1 minute."),
+        (timedelta(seconds=90), "Titles can only be changed in the first 90 seconds."),
+        (timedelta(seconds=1), "Titles can only be changed in the first 1 second."),
+    ],
+)
+def test_title_locked(grace: timedelta, message: str) -> None:
+    assert title_locked(grace) == message
+
+
+def _own_post(
+    group: Group, *, age: timedelta, link: str | None = None, text: str | None = "old words"
+) -> Post:
+    return Post(
+        id=3,
+        slug="abc12",
+        user_id=USER.id,
+        group=group,
+        title="Old title",
+        link=link,
+        text=text,
+        text_html="<p>stored</p>",
+        tags=["spoilers"],
+        created_at=datetime.now(UTC) - age,
+    )
+
+
+async def _edit_post(
+    service: PostService,
+    *,
+    title: str | None = "Old title",
+    text: str = "new words",
+    tags: str = "spoilers",
+) -> Post:
+    return await service.edit_post(user=USER, slug="ABC12", title=title, text=text, tags=tags)
+
+
+async def test_edit_post_text_after_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+    # the text the post held when the version was saved
+    saved: list[str | None] = []
+    calls.add_post_edit.side_effect = lambda *_, **__: saved.append(post.text)
+    order = MagicMock()
+    order.attach_mock(calls.add_post_edit, "add_post_edit")
+    order.attach_mock(session.commit, "commit")
+
+    assert await _edit_post(service) is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert saved == ["old words"]
+    assert post.edited_at is not None
+    assert abs(datetime.now(UTC) - post.edited_at) < timedelta(minutes=1)
+    assert order.mock_calls == [
+        call.add_post_edit(session, post, at=post.edited_at),
+        call.commit(),
+    ]
+    assert post.text == "new words"
+    calls.render_markdown.assert_called_once_with("new words", "post-abc12", {"anime"})
+    assert post.text_html == "<p>html</p>"
+
+
+async def test_edit_post_text_in_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    calls.get_post.return_value = post
+
+    await _edit_post(service)
+
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
+    assert post.text == "new words"
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_tags_only_after_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+
+    await _edit_post(service, text="old words", tags="Frieren")
+
+    calls.add_post_edit.assert_called_once()
+    assert post.edited_at is None
+    assert post.tags == ["frieren"]
+    assert post.text_html == "<p>stored</p>"
+    calls.render_markdown.assert_not_called()
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_title_in_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    calls.get_post.return_value = post
+
+    await _edit_post(service, title="  New title ", text="old words")
+
+    assert post.title == "New title"
+    assert post.url_path == "/~anime/abc12/new_title"
+    assert post.edited_at is None
+    calls.add_post_edit.assert_not_called()
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_title_after_window(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, title="New title", text="typed\r\n", tags="Frieren")
+
+    assert caught.value.post is post
+    assert caught.value.errors == {"title": TITLE_LOCKED}
+    assert caught.value.values == {"title": "New title", "text": "typed", "tags": "frieren"}
+    assert post.title == "Old title"
+    calls.add_post_edit.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_uses_configured_grace(
+    session: MagicMock, redis: MagicMock, calls: Calls, group: Group
+) -> None:
+    service = PostService(
+        cast(AsyncSession, session),
+        cast(Redis, redis),
+        Settings(database_url="", redis_url="", edit_grace_seconds=30),
+    )
+    calls.get_post.return_value = _own_post(group, age=IN_GRACE)
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, title="New title")
+
+    assert caught.value.errors == {"title": "Titles can only be changed in the first 30 seconds."}
+
+
+async def test_edit_post_title_after_window_replaces_blank_error(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, title=" ")
+
+    assert caught.value.errors == {"title": TITLE_LOCKED}
+
+
+async def test_edit_post_blank_title_in_grace(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _own_post(group, age=IN_GRACE)
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, title=" ")
+
+    assert set(caught.value.errors) == {"title"}
+    assert caught.value.errors["title"] != TITLE_LOCKED
+
+
+async def test_edit_post_title_none_keeps_title(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+
+    await _edit_post(service, title=None)
+
+    assert post.title == "Old title"
+    assert post.text == "new words"
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_clear_text(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE, link="https://example.com/")
+    calls.get_post.return_value = post
+    saved: list[str | None] = []
+    calls.add_post_edit.side_effect = lambda *_, **__: saved.append(post.text)
+
+    await _edit_post(service, text=" \n")
+
+    assert saved == ["old words"]
+    assert post.text is None
+    assert post.text_html is None
+    assert post.edited_at is not None
+    calls.render_markdown.assert_not_called()
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_noop(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+
+    assert (
+        await _edit_post(service, title=" Old title", text="old words\r\n", tags="Spoilers") is post
+    )
+
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_invalid_tags(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, tags="\n".join(f"tag {n}" for n in range(11)))
+
+    assert set(caught.value.errors) == {"tags"}
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
+    with pytest.raises(PostNotFound):
+        await _edit_post(service)
+
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_not_author(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.user_id = 8
+    calls.get_post.return_value = post
+
+    with pytest.raises(NotPostAuthor):
+        await _edit_post(service)
+
+    assert post.text == "old words"
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_deleted(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostNotFound) as caught:
+        await _edit_post(service)
+
+    assert caught.value.slug == "ABC12"
+    assert post.text == "old words"
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_deleted_not_author(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.user_id = 8
+    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    calls.get_post.return_value = post
+
+    # not found for everyone, not a refusal that confirms it exists
+    with pytest.raises(PostNotFound):
+        await _edit_post(service)
+
+    session.commit.assert_not_awaited()
+
+
+async def test_delete_post_deleted_not_author(
+    service: PostService, session: MagicMock, calls: Calls
+) -> None:
+    deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    post = Post(id=3, slug="abc12", user_id=8, deleted_at=deleted_at)
+    calls.get_post.return_value = post
+
+    # not found, not a refusal that confirms it exists
+    with pytest.raises(PostNotFound) as caught:
+        await service.delete_post(user=USER, slug="ABC12")
+
+    assert caught.value.slug == "ABC12"
+    assert post.deleted_at == deleted_at
     session.commit.assert_not_awaited()

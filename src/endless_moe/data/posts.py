@@ -1,11 +1,15 @@
-"""Post input normalization, creation, deletion, purging, and listing and post page queries."""
+"""
+Post input normalization, creation, deletion, purging, and listing and post page queries.
+
+Also the versions edits save: adding, listing and purging them.
+"""
 
 import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, or_, select, tuple_, update
+from sqlalchemy import CursorResult, delete, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -15,6 +19,7 @@ from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.group import Group
 from endless_moe.models.post import Post
+from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
 
 # Post's relationships are lazy="raise"; every query that returns posts loads both. Inner
@@ -107,14 +112,48 @@ async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int
     return cast(CursorResult[Any], result).rowcount
 
 
-async def get_post(session: AsyncSession, slug: str) -> Post | None:
-    """Return the post with `slug`, case-insensitively, with its group and author loaded."""
+async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> Post | None:
+    """
+    Return the post with `slug`, case-insensitively, with its group and author loaded.
+
+    With `lock`, the post's row is locked until the transaction ends, and the returned post has
+    the row's current values even if the session already held it.
+    """
     slug = slug.lower()
     # skips the query when the input can't be a slug, including input with NUL, which
     # Postgres rejects in text parameters
     if not is_slug(slug):
         return None
-    return await session.scalar(select(Post).where(Post.slug == slug).options(*_RELATIONS))
+    query = select(Post).where(Post.slug == slug).options(*_RELATIONS)
+    if lock:
+        # OF posts: the joined group and user rows stay unlocked
+        query = query.with_for_update(of=Post).execution_options(populate_existing=True)
+    return await session.scalar(query)
+
+
+def add_post_edit(session: AsyncSession, post: Post, *, at: datetime) -> None:
+    """Save `post`'s current text and tags as a version replaced at `at`; call before changing."""
+    session.add(PostEdit(post_id=post.id, created_at=at, text=post.text, tags=list(post.tags)))
+
+
+async def list_post_edits(session: AsyncSession, post: Post) -> list[PostEdit]:
+    """Return the saved versions of `post`, newest first."""
+    query = (
+        select(PostEdit)
+        .where(PostEdit.post_id == post.id)
+        .order_by(PostEdit.created_at.desc(), PostEdit.id.desc())
+    )
+    return list(await session.scalars(query))
+
+
+async def purge_post_edits(session: AsyncSession, *, before: datetime) -> int:
+    """Delete post versions replaced before `before`; return how many."""
+    result = await session.execute(
+        delete(PostEdit)
+        .where(PostEdit.created_at < before)
+        .execution_options(synchronize_session=False)
+    )
+    return cast(CursorResult[Any], result).rowcount
 
 
 async def list_posts(

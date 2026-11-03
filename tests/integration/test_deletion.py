@@ -1,46 +1,10 @@
-import os
 import secrets
-from collections.abc import Callable, Iterator
-from typing import NamedTuple
+from collections.abc import Callable
 
 import httpx2
 import pytest
 
-# as in conftest
-BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
-
-
-class Member(NamedTuple):
-    client: httpx2.Client
-    username: str
-    password: str
-
-
-@pytest.fixture
-def register(new_invite_code: Callable[[], str]) -> Iterator[Callable[[], Member]]:
-    """Yield a function that registers a new user and returns a client logged in as them."""
-    clients: list[httpx2.Client] = []
-
-    def build() -> Member:
-        username = f"it-{secrets.token_hex(4)}"
-        # random per user: the account outlives the run, and may be on a deployed stack
-        password = secrets.token_urlsafe(18)
-        data = {
-            "invite_code": new_invite_code(),
-            "username": username,
-            "password": password,
-            "password_confirm": password,
-        }
-        client = httpx2.Client(base_url=BASE_URL)
-        clients.append(client)
-        assert client.post("/register", data=data).status_code == 303
-        login = client.post("/login", data={"username": username, "password": password})
-        assert login.status_code == 303
-        return Member(client, username, password)
-
-    yield build
-    for client in clients:
-        client.close()
+from tests.integration.conftest import BASE_URL, Member
 
 
 def _new_post(client: httpx2.Client, title: str) -> str:

@@ -1,26 +1,34 @@
 """
-Submitting comments and reading a post's thread: the operations the comment routes perform.
+Submitting, deleting and editing comments, and reading a post's thread: the operations the
+comment routes perform.
 
-`submit` commits its own work; the comment primitives it calls don't.
+`submit`, `delete_comment` and `edit_comment` commit their own work; the comment primitives
+they call don't.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
+from endless_moe.config import Settings
 from endless_moe.data.comments import (
     CommentNotFound,
+    add_comment_edit,
     create_comment,
     get_comment,
+    list_comment_edits,
     list_comments,
 )
 from endless_moe.data.groups import list_group_paths
-from endless_moe.data.posts import normalize_text
+from endless_moe.data.posts import list_post_edits, normalize_text
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.comment import Comment
+from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.post import Post, validate_text
+from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.services.comment_tree import TreeToken, build_tree, flatten_tree, prune_hidden
@@ -46,6 +54,21 @@ class CommentInvalid(Exception):
         self.errors = errors
 
 
+class CommentEditInvalid(Exception):
+    """
+    Edit refused; `errors` maps form field names to messages.
+
+    `values` holds every field as normalized, for re-rendering the form. `slug` is the stored
+    slug of the comment being edited.
+    """
+
+    def __init__(self, slug: str, values: dict[str, str], errors: dict[str, str]) -> None:
+        super().__init__(f"comment edit invalid: {', '.join(errors)}")
+        self.slug = slug
+        self.values = values
+        self.errors = errors
+
+
 class NotCommentAuthor(NotAllowed):
     def __init__(self, slug: str) -> None:
         super().__init__(f"not the author of comment {slug}")
@@ -53,7 +76,7 @@ class NotCommentAuthor(NotAllowed):
 
 
 class CommentsClosed(NotAllowed):
-    """The post, or the comment being replied to, is deleted."""
+    """The post is deleted."""
 
     def __init__(self, slug: str) -> None:
         super().__init__(f"comments closed on {slug}")
@@ -69,11 +92,14 @@ class Thread:
     count: int
     # the post is deleted and the viewer may not see its content
     post_hidden: bool = False
+    # the post's saved earlier versions, newest first; only filled in for admins
+    post_edits: list[PostEdit] = field(default_factory=list)
 
 
 class CommentService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, settings: Settings) -> None:
         self.session = session
+        self.settings = settings
 
     async def submit(
         self, *, user: User, post: Post, parent_slug: str | None, text: str, tags: str
@@ -82,17 +108,16 @@ class CommentService:
         Create and commit a comment, raising `CommentInvalid` with every field error.
 
         Raises `CommentNotFound` without checking the fields when `parent_slug` isn't the slug
-        of a comment on `post`, then `CommentsClosed` when `post` or the parent is deleted.
+        of a live comment on `post`, then `CommentsClosed` when `post` is deleted.
         """
         parent = None
         if parent_slug is not None:
             parent = await get_comment(self.session, post, parent_slug)
-            if parent is None:
+            # a deleted parent can't be replied to, the same as one that never existed
+            if parent is None or parent.deleted_at is not None:
                 raise CommentNotFound(parent_slug)
         if post.deleted_at is not None:
             raise CommentsClosed(post.slug)
-        if parent is not None and parent.deleted_at is not None:
-            raise CommentsClosed(parent.slug)
 
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
@@ -126,17 +151,76 @@ class CommentService:
         """
         Mark the comment on `post` with `slug` deleted by its author, commit, and return it.
 
-        Deleting a deleted comment changes nothing. Raises `CommentNotFound` for an unknown
-        `slug`, `NotCommentAuthor` when `user` didn't write it.
+        Deleting a deleted comment changes nothing for its author. Raises `CommentNotFound` for
+        an unknown `slug`, or a deleted comment `user` didn't write; `NotCommentAuthor` when
+        `user` didn't write a live one.
         """
         comment = await get_comment(self.session, post, slug)
-        if comment is None:
+        # to anyone but its author, a deleted comment is the same as one that never existed
+        if comment is None or (comment.deleted_at is not None and comment.user_id != user.id):
             raise CommentNotFound(slug)
         if comment.user_id != user.id:
             raise NotCommentAuthor(comment.slug)
         if comment.deleted_at is None:
             comment.deleted_at = datetime.now(UTC)
             await self.session.commit()
+        return comment
+
+    async def edit_comment(
+        self, *, user: User, post: Post, slug: str, text: str, tags: str
+    ) -> Comment:
+        """
+        Change the text and tags of the comment on `post` with `slug` by its author, commit, and
+        return it with its author set.
+
+        Raises `CommentNotFound` for an unknown or deleted comment, `NotCommentAuthor` when
+        `user` didn't write it, and `CommentEditInvalid` with every field error. A deleted post
+        or parent doesn't block it. Changing nothing commits nothing. After the edit grace
+        period, an edit first saves the earlier text and tags, and a text change sets
+        `edited_at`. The row stays locked until the commit, so a concurrent delete waits
+        for it.
+        """
+        comment = await get_comment(self.session, post, slug, lock=True)
+        # a deleted comment can't be edited, the same as one that never existed
+        if comment is None or comment.deleted_at is not None:
+            raise CommentNotFound(slug)
+        if comment.user_id != user.id:
+            raise NotCommentAuthor(comment.slug)
+        set_committed_value(comment, "user", user)
+        now = datetime.now(UTC)
+
+        normalized_text = normalize_text(text)
+        tag_list = normalize_tags(tags)
+        errors = {}
+        if normalized_text is None:
+            errors["text"] = BLANK_TEXT
+        else:
+            try:
+                validate_text(normalized_text)
+            except ValueError as error:
+                errors["text"] = str(error)
+        try:
+            validate_tags(tag_list)
+        except ValueError as error:
+            errors["tags"] = str(error)
+        if normalized_text is None or errors:
+            values = {"text": normalized_text or "", "tags": "\n".join(tag_list)}
+            raise CommentEditInvalid(comment.slug, values, errors)
+
+        text_changed = normalized_text != comment.text
+        if not text_changed and tag_list == comment.tags:
+            return comment
+        if not comment.in_edit_grace(now, self.settings.edit_grace):
+            add_comment_edit(self.session, comment, at=now)
+            if text_changed:
+                comment.edited_at = now
+        comment.tags = tag_list
+        if text_changed:
+            comment.text = normalized_text
+            comment.text_html = render_markdown(
+                normalized_text, comment.markdown_id_prefix, await list_group_paths(self.session)
+            )
+        await self.session.commit()
         return comment
 
     async def thread(self, post: Post, *, viewer_is_admin: bool) -> Thread:
@@ -147,6 +231,7 @@ class CommentService:
         content has `None` for its HTML; a hidden comment with no visible reply below it is
         pruned from the tree. Stored HTML is used where present; the rest is rendered now and
         not saved. Group paths load once, and only when something visible renders now.
+        Saved earlier versions of the post and its comments load for admins only.
         """
         comments = await list_comments(self.session, post)
         # purged content is NULL, so admins see only what the purge hasn't erased
@@ -175,6 +260,11 @@ class CommentService:
             else None
             for c in comments
         }
-        tokens = flatten_tree(prune_hidden(build_tree(comments, comments_html)))
+        post_edits: list[PostEdit] = []
+        comment_edits: dict[int, list[CommentEdit]] = {}
+        if viewer_is_admin:
+            post_edits = await list_post_edits(self.session, post)
+            comment_edits = await list_comment_edits(self.session, post)
+        tokens = flatten_tree(prune_hidden(build_tree(comments, comments_html, comment_edits)))
         count = sum(c.deleted_at is None for c in comments)
-        return Thread(text_html, tokens, count, post_hidden=not post_visible)
+        return Thread(text_html, tokens, count, post_hidden=not post_visible, post_edits=post_edits)

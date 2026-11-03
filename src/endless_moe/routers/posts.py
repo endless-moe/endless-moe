@@ -1,9 +1,13 @@
-from fastapi import Depends, HTTPException, Request, status
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.config import Settings
 from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import CommentServiceDep, CurrentUser, PostServiceDep, load_user
+from endless_moe.deps import AppSettings, CommentServiceDep, CurrentUser, PostServiceDep, load_user
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
@@ -21,8 +25,8 @@ from endless_moe.routers import (
     too_many_attempts,
 )
 from endless_moe.services.comment_tree import CommentNode, TreeToken
-from endless_moe.services.comments import CommentInvalid, CommentService
-from endless_moe.services.posts import PostService, SubmissionInvalid
+from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, CommentService
+from endless_moe.services.posts import PostEditInvalid, PostService, SubmissionInvalid
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -104,6 +108,7 @@ async def _post_page(
     request: Request,
     post_service: PostService,
     comment_service: CommentService,
+    settings: Settings,
     slug: str,
     requested_path: str,
 ) -> Response:
@@ -113,12 +118,13 @@ async def _post_page(
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
-    return await _render_post(request, comment_service, post)
+    return await _render_post(request, comment_service, settings, post)
 
 
-def _comments_context(post: Post) -> dict[str, object]:
+def _comments_context(post: Post, settings: Settings) -> dict[str, object]:
     """Return what the comment macros in _comment_macros.html read, other than the request."""
     return {
+        "purge_retention": settings.purge_retention,
         # by slug only: url_path can end in a title slug
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
         # a deleted post can't have new comments or replies added
@@ -126,27 +132,48 @@ def _comments_context(post: Post) -> dict[str, object]:
         "text_max_length": TEXT_MAX_LENGTH,
         "tag_max_length": TAG_MAX_LENGTH,
         "tags_max_count": TAGS_MAX_COUNT,
+        # the refused edit form's target ("post" or a comment slug), values and errors; None
+        # on a normal view
+        "submitted_edit": None,
+    }
+
+
+def _post_article_context(post: Post, settings: Settings) -> dict[str, object]:
+    """Return what _post_article.html reads, other than the request and the post's content."""
+    return {
+        "post": post,
+        "title_editable": post.in_edit_grace(datetime.now(UTC), settings.edit_grace),
+        "purge_retention": settings.purge_retention,
+        "title_max_length": TITLE_MAX_LENGTH,
+        "text_max_length": TEXT_MAX_LENGTH,
+        "tag_max_length": TAG_MAX_LENGTH,
+        "tags_max_count": TAGS_MAX_COUNT,
+        "submitted_edit": None,
     }
 
 
 async def _render_post(
     request: Request,
     comment_service: CommentService,
+    settings: Settings,
     post: Post,
     *,
     submitted_comment: dict[str, object] | None = None,
+    submitted_edit: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     user = request.state.user
     thread = await comment_service.thread(post, viewer_is_admin=bool(user and user.is_admin))
     context = {
-        "post": post,
+        **_post_article_context(post, settings),
         "text_html": thread.text_html,
+        "post_edits": thread.post_edits,
         "thread": thread,
         "submit_url": _submit_url(post.group),
-        **_comments_context(post),
+        **_comments_context(post, settings),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
+        "submitted_edit": submitted_edit,
     }
     return templates.TemplateResponse(request, "post.html", context, status_code=status_code)
 
@@ -156,10 +183,13 @@ async def post_page(
     request: Request,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
+    settings: AppSettings,
     group_path: str,
     slug: str,
 ) -> Response:
-    return await _post_page(request, post_service, comment_service, slug, f"/~{group_path}/{slug}")
+    return await _post_page(
+        request, post_service, comment_service, settings, slug, f"/~{group_path}/{slug}"
+    )
 
 
 @router.get("/~{group_path}/{slug}/{title_slug}")
@@ -167,12 +197,18 @@ async def post_page_titled(
     request: Request,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
+    settings: AppSettings,
     group_path: str,
     slug: str,
     title_slug: str,
 ) -> Response:
     return await _post_page(
-        request, post_service, comment_service, slug, f"/~{group_path}/{slug}/{title_slug}"
+        request,
+        post_service,
+        comment_service,
+        settings,
+        slug,
+        f"/~{group_path}/{slug}/{title_slug}",
     )
 
 
@@ -182,6 +218,7 @@ async def comment(
     user: CurrentUser,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
+    settings: AppSettings,
     post_slug: str,
     text: FormStr = "",
     tags: FormStr = "",
@@ -204,7 +241,7 @@ async def comment(
                 request,
                 "_comment_form.html",
                 {
-                    **_comments_context(post),
+                    **_comments_context(post, settings),
                     "parent_slug": error.parent_slug,
                     "values": error.values,
                     "errors": error.errors,
@@ -214,6 +251,7 @@ async def comment(
         return await _render_post(
             request,
             comment_service,
+            settings,
             post,
             submitted_comment={
                 "parent": error.parent_slug,
@@ -230,7 +268,7 @@ async def comment(
             request,
             "_comment_created.html",
             {
-                **_comments_context(post),
+                **_comments_context(post, settings),
                 "submitted_comment": None,
                 "token": token,
                 # slugs are lowercase; submit found the parent case-insensitively
@@ -238,9 +276,7 @@ async def comment(
             },
             status_code=status.HTTP_201_CREATED,
         )
-    return RedirectResponse(
-        f"{post.url_path}#comment-{comment.slug}", status_code=status.HTTP_303_SEE_OTHER
-    )
+    return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
 @router.post("/~{group_path}/{post_slug}/delete")
@@ -271,6 +307,139 @@ async def delete_comment(
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     comment = await comment_service.delete_comment(user=user, post=post, slug=comment_slug)
+    return see_other(request, f"{post.url_path}#comment-{comment.slug}")
+
+
+@router.post("/~{group_path}/{post_slug}/edit")
+async def edit_post(
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    # None: the form had no title field, so the title stays
+    title: Annotated[str | None, Form()] = None,
+    text: FormStr = "",
+    tags: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        # found by slug only; the group in the URL is ignored
+        post = await post_service.edit_post(
+            user=user, slug=post_slug, title=title, text=text, tags=tags
+        )
+    except PostEditInvalid as error:
+        refused = error.post
+        # the re-rendered form keeps the title field exactly when the submitted one had it
+        title_editable = title is not None
+        if is_htmx(request):
+            # the refused form alone, to swap in place
+            return templates.TemplateResponse(
+                request,
+                "_post_edit_form.html",
+                {
+                    **_post_article_context(refused, settings),
+                    "action": f"/~{refused.group.path}/{refused.slug}/edit",
+                    "values": error.values,
+                    "errors": error.errors,
+                    "title_editable": title_editable,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return await _render_post(
+            request,
+            comment_service,
+            settings,
+            refused,
+            submitted_edit={
+                "target": "post",
+                "values": error.values,
+                "errors": error.errors,
+                "title_editable": title_editable,
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    # a form with a title field may have changed the title, and with it the page's URL, heading
+    # and <title>: those reload. Otherwise only the article changed.
+    if is_htmx(request) and title is None:
+        # the post article alone, replacing the one on the page
+        return templates.TemplateResponse(
+            request,
+            "_post_article.html",
+            {
+                **_post_article_context(post, settings),
+                "text_html": post.text_html,
+                "post_edits": [],
+            },
+            headers={"hx-retarget": "#post", "hx-reswap": "outerHTML"},
+        )
+    # no fragment: htmx sets location.href, and a URL that differs from the page's only in its
+    # fragment would scroll without loading
+    return see_other(request, post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/edit")
+async def edit_comment(
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    comment_slug: str,
+    text: FormStr = "",
+    tags: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await post_service.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    try:
+        comment = await comment_service.edit_comment(
+            user=user, post=post, slug=comment_slug, text=text, tags=tags
+        )
+    except CommentEditInvalid as error:
+        if is_htmx(request):
+            comments_context = _comments_context(post, settings)
+            # the refused form alone, to swap in place
+            return templates.TemplateResponse(
+                request,
+                "_comment_edit_form.html",
+                {
+                    **comments_context,
+                    "action": f"{comments_context['comments_url']}/{error.slug}/edit",
+                    "slug": error.slug,
+                    "values": error.values,
+                    "errors": error.errors,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return await _render_post(
+            request,
+            comment_service,
+            settings,
+            post,
+            submitted_edit={"target": error.slug, "values": error.values, "errors": error.errors},
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    if is_htmx(request):
+        # the comment without its replies, replacing the one on the page. Rendered as in a tree
+        # at depth 0: a comment flattened past the nesting cap loses its "Reply to" link until
+        # the next page load.
+        token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
+        return templates.TemplateResponse(
+            request,
+            "_comment_edited.html",
+            {**_comments_context(post, settings), "submitted_comment": None, "token": token},
+            headers={
+                "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
+                "hx-reswap": "outerHTML",
+            },
+        )
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 

@@ -1,0 +1,3 @@
+{# htmx response to a refused comment edit: the one submitted form, with its values and errors -#}
+{% from "_comment_macros.html" import comment_edit_form with context -%}
+{{ comment_edit_form(action, slug, values, errors) }}

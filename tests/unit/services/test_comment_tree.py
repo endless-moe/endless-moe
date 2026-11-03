@@ -1,4 +1,4 @@
-from endless_moe.models import Comment
+from endless_moe.models import Comment, CommentEdit
 from endless_moe.services.comment_tree import (
     MAX_NESTING_DEPTH,
     CommentNode,
@@ -261,3 +261,21 @@ def test_prune_hidden_deep_chain() -> None:
     assert prune_hidden(roots) == roots
     text_html[length - 1] = None
     assert prune_hidden(_tree(text_html, {n: n - 1 if n else None for n in range(length)})) == []
+
+
+def test_build_tree_edits() -> None:
+    a = Comment(id=1, parent_id=None, slug="a")
+    a1 = Comment(id=2, parent_id=1, slug="a1")
+    edits = [CommentEdit(id=5, comment_id=1), CommentEdit(id=4, comment_id=1)]
+
+    roots = build_tree([a, a1], {1: "", 2: ""}, {1: edits})
+
+    assert roots[0].edits == edits
+    assert roots[0].replies[0].edits == []
+
+
+def test_build_tree_no_edits() -> None:
+    roots = _chain(2)
+
+    assert roots[0].edits == []
+    assert roots[0].replies[0].edits == []
