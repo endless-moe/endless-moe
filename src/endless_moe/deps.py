@@ -12,6 +12,7 @@ from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.posts import PostService
+from endless_moe.services.previews import PreviewService
 from endless_moe.services.users import UserService
 
 
@@ -58,6 +59,15 @@ def get_comment_service(session: DbSession, settings: AppSettings) -> CommentSer
 
 
 CommentServiceDep = Annotated[CommentService, Depends(get_comment_service)]
+
+
+def get_preview_service(
+    session: DbSession, redis: RedisClient, settings: AppSettings
+) -> PreviewService:
+    return PreviewService(session, redis, settings)
+
+
+PreviewServiceDep = Annotated[PreviewService, Depends(get_preview_service)]
 
 
 def get_invite_service(session: DbSession, settings: AppSettings) -> InviteService:

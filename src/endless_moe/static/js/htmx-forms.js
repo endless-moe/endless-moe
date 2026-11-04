@@ -1,8 +1,9 @@
 // Client side of the htmx forms: an inline message for responses that don't swap, focus
 // after an error swap, typed passwords kept across an error swap on forms with
 // `data-keep-passwords` (the server never sends them back), a form's status message removed
-// once its fields change, and new comments inserted into the tree. Delegated from
-// `document`, so forms added later don't need setup.
+// once its fields change, new comments inserted into the tree, and the status line of a
+// Markdown field's live preview. Delegated from `document`, so forms added later don't need
+// setup.
 "use strict";
 
 // statuses that swap the form's error partial (see form_attrs in _htmx_macros.html)
@@ -35,8 +36,12 @@ document.addEventListener("htmx:before:request", (event) => {
   event.target.querySelector(":scope > .htmx-error")?.remove();
 });
 
+// form submits only: a Markdown field's preview requests report in its status line instead
 document.addEventListener("htmx:response:error", (event) => {
-  if (!SWAPPED_ERRORS.includes(event.detail.ctx.response.status)) {
+  if (
+    event.target.matches("form") &&
+    !SWAPPED_ERRORS.includes(event.detail.ctx.response.status)
+  ) {
     showUnexpectedError(event.target);
   }
 });
@@ -49,7 +54,35 @@ document.addEventListener("input", (event) => {
 
 // network failure or timeout
 document.addEventListener("htmx:error", (event) => {
-  showUnexpectedError(event.target);
+  if (event.target.matches("form")) {
+    showUnexpectedError(event.target);
+  } else if (event.target.matches("textarea[data-preview-status]")) {
+    showPreviewStatus(event.target, "Preview unavailable.");
+  }
+});
+
+// A Markdown field's preview request (see markdown_field in _markdown_macros.html). A success
+// has swapped the preview body and clears the status line. Errors don't swap: the body keeps
+// its last render, and the line says why. 422 and 429 bodies are plain text written for it.
+function showPreviewStatus(textarea, message) {
+  const status = document.getElementById(textarea.dataset.previewStatus);
+  status.textContent = message;
+  status.hidden = message === "";
+}
+
+document.addEventListener("htmx:after:request", (event) => {
+  const textarea = event.target;
+  if (!textarea.matches("textarea[data-preview-status]")) {
+    return;
+  }
+  const { status } = event.detail.ctx.response;
+  if (status < 300) {
+    showPreviewStatus(textarea, "");
+  } else if (status === 422 || status === 429) {
+    showPreviewStatus(textarea, event.detail.ctx.text);
+  } else {
+    showPreviewStatus(textarea, "Preview unavailable.");
+  }
 });
 
 document.addEventListener("htmx:before:swap", (event) => {

@@ -1,5 +1,6 @@
 {# the submit page includes this; htmx requests get it alone -#}
 {% from "_htmx_macros.html" import form_attrs -%}
+{% from "_markdown_macros.html" import markdown_field -%}
 {% macro field_error(name) -%}
   {% if errors[name] %}<p class="form-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
 {%- endmacro -%}
@@ -33,12 +34,8 @@
     {{ field_error("link") }}
   </div>
 
-  <div class="form-group">
-    <label class="form-label" for="text">Text <span class="form-optional">(optional)</span></label>
-    <textarea class="form-input" id="text" name="text" rows="8"
-      maxlength="{{ text_max_length }}" {{ invalid("text") }}>{{ values.text }}</textarea>
-    {{ field_error("text") }}
-  </div>
+  {{ markdown_field("text", "text-error", "Text", values.text, errors.text, text_max_length, 8, false,
+    preview_html or "", optional=true) }}
 
   <div class="form-group">
     <label class="form-label" for="tags">Tags <span class="form-optional">(optional)</span></label>

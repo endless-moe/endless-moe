@@ -223,6 +223,25 @@ class CommentService:
         await self.session.commit()
         return comment
 
+    async def comment_source(self, post: Post, slug: str, *, viewer_is_admin: bool) -> str:
+        """
+        Return the Markdown source of the comment on `post` with `slug`, as `viewer_is_admin` may
+        see it.
+
+        Raises `CommentNotFound` for an unknown comment or one the viewer can't see in the tree:
+        deleted, unless an admin views it before the purge. A deleted post doesn't hide its
+        comments.
+        """
+        comment = await get_comment(self.session, post, slug)
+        # purged content is NULL, so admins see only what the purge hasn't erased
+        if (
+            comment is None
+            or comment.text is None
+            or (comment.deleted_at is not None and not viewer_is_admin)
+        ):
+            raise CommentNotFound(slug)
+        return comment.text
+
     async def thread(self, post: Post, *, viewer_is_admin: bool) -> Thread:
         """
         Return `post`'s rendered text and its comment tree, as `viewer_is_admin` may see them.

@@ -33,7 +33,8 @@
   {% endif %}
   {% if request.state.user and comments_open %}
   {% set refused = submitted_comment if submitted_comment and not submitted_comment["parent"] else none %}
-  {{ comment_form(comments_url, none, refused["values"] if refused else {}, refused["errors"] if refused else {}) }}
+  {{ comment_form(comments_url, none, refused["values"] if refused else {}, refused["errors"] if refused else {},
+    refused["preview_html"] if refused else "") }}
   {% endif %}
 </section>
 {% endblock %}

@@ -37,6 +37,12 @@ async def test_count_attempt_counts_and_starts_window(redis: Redis) -> None:
     assert await redis.ttl(KEY) == RATE_LIMIT_WINDOW.total_seconds()
 
 
+async def test_count_attempt_window(redis: Redis) -> None:
+    assert await count_attempt(redis, KEY, window=timedelta(minutes=1)) == 1
+
+    assert await redis.ttl(KEY) == 60
+
+
 async def test_count_attempt_keeps_window(redis: Redis) -> None:
     await redis.set(KEY, 3, ex=timedelta(minutes=5))
 

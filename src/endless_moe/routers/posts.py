@@ -7,7 +7,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from endless_moe.config import Settings
 from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import AppSettings, CommentServiceDep, CurrentUser, PostServiceDep, load_user
+from endless_moe.deps import (
+    AppSettings,
+    CommentServiceDep,
+    CurrentUser,
+    PostServiceDep,
+    PreviewServiceDep,
+    load_user,
+)
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
@@ -65,6 +72,7 @@ async def _submit_page(
     values: dict[str, str],
     errors: dict[str, str] | None = None,
     form_error: str | None = None,
+    preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     # htmx requests get the form alone, to swap in place
@@ -76,6 +84,7 @@ async def _submit_page(
             "values": values,
             "errors": errors or {},
             "form_error": form_error,
+            "preview_html": preview_html,
             "title_max_length": TITLE_MAX_LENGTH,
             "link_max_length": LINK_MAX_LENGTH,
             "text_max_length": TEXT_MAX_LENGTH,
@@ -127,6 +136,8 @@ def _comments_context(post: Post, settings: Settings) -> dict[str, object]:
         "purge_retention": settings.purge_retention,
         # by slug only: url_path can end in a title slug
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
+        # canonical, for comment permalinks; a title edit redirects the old path here
+        "post_path": post.url_path,
         # a deleted post can't have new comments or replies added
         "comments_open": post.deleted_at is None,
         "text_max_length": TEXT_MAX_LENGTH,
@@ -192,6 +203,50 @@ async def post_page(
     )
 
 
+def _source_response(request: Request, text: str, back_url: str) -> HTMLResponse:
+    # a GET whose response depends on HX-Request, unlike is_htmx's POSTs: the fragment for
+    # htmx, a page otherwise. Vary keeps caches from serving one for the other.
+    fragment = request.headers.get("hx-request") == "true"
+    response = templates.TemplateResponse(
+        request,
+        "_source.html" if fragment else "source.html",
+        {"text": text, "back_url": back_url},
+    )
+    response.headers["vary"] = "HX-Request"
+    return response
+
+
+# registered before the titled post page, which would take "_source" as a title slug otherwise;
+# title_url_slug never starts with "_", so no title's slug is "_source"
+@router.get("/~{group_path}/{post_slug}/_source")
+async def post_source(request: Request, post_service: PostServiceDep, post_slug: str) -> Response:
+    user = request.state.user
+    # found by slug only; the group in the URL is ignored
+    post, text = await post_service.post_source(
+        post_slug, viewer_is_admin=bool(user and user.is_admin)
+    )
+    return _source_response(request, text, post.url_path)
+
+
+@router.get("/~{group_path}/{post_slug}/comments/{comment_slug}/source")
+async def comment_source(
+    request: Request,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    post_slug: str,
+    comment_slug: str,
+) -> Response:
+    user = request.state.user
+    # found by slug only; the group in the URL is ignored
+    post = await post_service.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    text = await comment_service.comment_source(
+        post, comment_slug, viewer_is_admin=bool(user and user.is_admin)
+    )
+    return _source_response(request, text, f"{post.url_path}#comment-{comment_slug.lower()}")
+
+
 @router.get("/~{group_path}/{slug}/{title_slug}")
 async def post_page_titled(
     request: Request,
@@ -217,6 +272,7 @@ async def comment(
     request: Request,
     user: CurrentUser,
     post_service: PostServiceDep,
+    preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -235,6 +291,7 @@ async def comment(
             user=user, post=post, parent_slug=parent or None, text=text, tags=tags
         )
     except CommentInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
@@ -245,6 +302,7 @@ async def comment(
                     "parent_slug": error.parent_slug,
                     "values": error.values,
                     "errors": error.errors,
+                    "preview_html": preview_html,
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
@@ -257,6 +315,7 @@ async def comment(
                 "parent": error.parent_slug,
                 "values": error.values,
                 "errors": error.errors,
+                "preview_html": preview_html,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
@@ -315,6 +374,7 @@ async def edit_post(
     request: Request,
     user: CurrentUser,
     post_service: PostServiceDep,
+    preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -331,6 +391,7 @@ async def edit_post(
             user=user, slug=post_slug, title=title, text=text, tags=tags
         )
     except PostEditInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
         refused = error.post
         # the re-rendered form keeps the title field exactly when the submitted one had it
         title_editable = title is not None
@@ -344,6 +405,7 @@ async def edit_post(
                     "action": f"/~{refused.group.path}/{refused.slug}/edit",
                     "values": error.values,
                     "errors": error.errors,
+                    "preview_html": preview_html,
                     "title_editable": title_editable,
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -357,6 +419,7 @@ async def edit_post(
                 "target": "post",
                 "values": error.values,
                 "errors": error.errors,
+                "preview_html": preview_html,
                 "title_editable": title_editable,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -385,6 +448,7 @@ async def edit_comment(
     request: Request,
     user: CurrentUser,
     post_service: PostServiceDep,
+    preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -403,6 +467,7 @@ async def edit_comment(
             user=user, post=post, slug=comment_slug, text=text, tags=tags
         )
     except CommentEditInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
             comments_context = _comments_context(post, settings)
             # the refused form alone, to swap in place
@@ -415,6 +480,7 @@ async def edit_comment(
                     "slug": error.slug,
                     "values": error.values,
                     "errors": error.errors,
+                    "preview_html": preview_html,
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
@@ -423,7 +489,12 @@ async def edit_comment(
             comment_service,
             settings,
             post,
-            submitted_edit={"target": error.slug, "values": error.values, "errors": error.errors},
+            submitted_edit={
+                "target": error.slug,
+                "values": error.values,
+                "errors": error.errors,
+                "preview_html": preview_html,
+            },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     if is_htmx(request):
@@ -457,6 +528,7 @@ async def submit(
     request: Request,
     user: CurrentUser,
     post_service: PostServiceDep,
+    preview_service: PreviewServiceDep,
     group: FormStr = "",
     title: FormStr = "",
     link: FormStr = "",
@@ -470,11 +542,13 @@ async def submit(
             user=user, group_path=group, title=title, link=link, text=text, tags=tags
         )
     except SubmissionInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
         return await _submit_page(
             request,
             post_service,
             values=error.values,
             errors=error.errors,
+            preview_html=preview_html,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     except RateLimited as error:

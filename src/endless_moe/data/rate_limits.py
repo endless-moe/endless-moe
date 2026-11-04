@@ -1,5 +1,6 @@
 """
-Attempt counters in Valkey, in fixed windows of `RATE_LIMIT_WINDOW`.
+Attempt counters in Valkey, in fixed windows of `RATE_LIMIT_WINDOW` unless a caller passes
+another.
 
 A key's window starts at its first counted attempt; Valkey expires the key when it ends.
 """
@@ -28,12 +29,12 @@ def rate_limit_key(action: str, subject: str) -> str:
     return f"{_KEY_PREFIX}{action}:{hashlib.sha256(subject.encode('utf-8')).hexdigest()}"
 
 
-async def count_attempt(redis: Redis, key: str) -> int:
-    """Count an attempt and return the window's count, this one included."""
+async def count_attempt(redis: Redis, key: str, *, window: timedelta = RATE_LIMIT_WINDOW) -> int:
+    """Count an attempt and return the window's count, this one included; `window` long."""
     count: int = await redis.incr(key)
     # NX: only the first attempt starts the window; also sets one if a crash between these
     # calls left the key without
-    await redis.expire(key, RATE_LIMIT_WINDOW, nx=True)
+    await redis.expire(key, window, nx=True)
     return count
 
 

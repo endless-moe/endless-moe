@@ -1,4 +1,5 @@
 {% from "_htmx_macros.html" import form_attrs %}
+{% from "_markdown_macros.html" import markdown_field %}
 
 {# "(edited <age>)" for a post or comment whose text changed after the grace period #}
 {% macro edited_marker(item) -%}
@@ -21,12 +22,25 @@
       <p class="edit-version-meta">Replaced <time datetime="{{ edit.created_at.isoformat() }}"
         title="{{ edit.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ edit.created_at | age }}</time> · purges {{ (edit.created_at + purge_retention).strftime('%b %-d') }}</p>
       {% if edit.tags %}<ul class="post-tags">{% for tag in edit.tags %}<li>{{ tag }}</li>{% endfor %}</ul>{% endif %}
-      <pre class="edit-version-text">{{ edit.text or "" }}</pre>
+      <pre class="markdown-source">{{ edit.text or "" }}</pre>
     </li>
     {% endfor %}
   </ol>
 </details>
 {% endif %}
+{%- endmacro %}
+
+{#
+  a post's or comment's Markdown source: a control in the item's .actions row, in its `name`
+  group. htmx fetches the source the first time it opens; without JS, or if that fails, the link
+  opens it as a page.
+#}
+{% macro source_control(url, name) -%}
+<details class="source-control" name="{{ name }}" hx-get="{{ url }}" hx-trigger="toggle once"
+  hx-target="find .source-body" hx-swap="innerHTML" hx-status:4xx="swap:none" hx-status:5xx="swap:none">
+  <summary>Source</summary>
+  <div class="source-body"><a href="{{ url }}">View source</a></div>
+</details>
 {%- endmacro %}
 
 {#
@@ -37,7 +51,7 @@
   a 422 page shows it without scrolling, and a fragment would carry over to the success
   redirect.
 #}
-{% macro post_edit_form(action, values, errors, title_editable) -%}
+{% macro post_edit_form(action, values, errors, title_editable, preview_html) -%}
 <form id="edit-form-post" method="post" action="{{ action }}" class="edit-form"
   {{ form_attrs(action) }} novalidate>
   {% if title_editable %}
@@ -49,13 +63,8 @@
     {% if errors.title %}<p class="form-error" id="edit-title-error-post">{{ errors.title }}</p>{% endif %}
   </div>
   {% endif %}
-  <div class="form-group">
-    <label class="form-label" for="edit-text-post">Text <span class="form-optional">(optional)</span></label>
-    <textarea class="form-input" id="edit-text-post" name="text" rows="8"
-      maxlength="{{ text_max_length }}"
-      {% if errors.text %}aria-invalid="true" aria-describedby="edit-text-error-post"{% endif %}>{{ values.text }}</textarea>
-    {% if errors.text %}<p class="form-error" id="edit-text-error-post">{{ errors.text }}</p>{% endif %}
-  </div>
+  {{ markdown_field("edit-text-post", "edit-text-error-post", "Text", values.text, errors.text,
+    text_max_length, 8, false, preview_html, optional=true, preview_on_open=true) }}
   <div class="form-group">
     <label class="form-label" for="edit-tags-post">Tags <span class="form-optional">(optional)</span></label>
     {# own aria attributes: the hint and the error both describe this field #}

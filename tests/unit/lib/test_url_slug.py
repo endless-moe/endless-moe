@@ -40,3 +40,9 @@ def test_cut_at_separator_on_limit() -> None:
 
 def test_hard_cut_without_separator() -> None:
     assert title_url_slug("a" * 150) == "a" * TITLE_URL_SLUG_MAX_LENGTH
+
+
+@pytest.mark.parametrize("title", ["_source", "__source__", " _x", "_", "Source"])
+def test_title_url_slug_never_leading_underscore(title: str) -> None:
+    # the post Source route is /~group/slug/_source, so no title slug may be "_source"
+    assert not title_url_slug(title).startswith("_")

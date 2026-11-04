@@ -6,7 +6,8 @@
   submitted_comment, submitted_edit and the field limits.
 #}
 {% from "_htmx_macros.html" import form_attrs %}
-{% from "_post_macros.html" import edited_marker, edit_versions %}
+{% from "_markdown_macros.html" import markdown_field %}
+{% from "_post_macros.html" import edited_marker, edit_versions, source_control %}
 
 {#
   ids end in -post (the top-level form, replying to the post) or -<parent slug>: a page has
@@ -16,18 +17,13 @@
   Location carries its own fragment instead.
   With htmx, a 201 doesn't swap: htmx-forms.js inserts the new comment and replaces the form.
 #}
-{% macro comment_form(action, parent_slug, values, errors) -%}
+{% macro comment_form(action, parent_slug, values, errors, preview_html="") -%}
 {% set suffix = parent_slug or "post" -%}
 <form id="comment-form-{{ suffix }}" method="post" action="{{ action }}#{{ 'comment-' ~ parent_slug if parent_slug else 'text-post' }}" class="comment-form"
   {{ form_attrs(action) }} hx-status:201="swap:none" novalidate>
   {% if parent_slug %}<input type="hidden" name="parent" value="{{ parent_slug }}">{% endif %}
-  <div class="form-group">
-    <label class="form-label" for="text-{{ suffix }}">Comment</label>
-    <textarea class="form-input" id="text-{{ suffix }}" name="text" rows="5" required
-      maxlength="{{ text_max_length }}"
-      {% if errors.text %}aria-invalid="true" aria-describedby="text-error-{{ suffix }}"{% endif %}>{{ values.text }}</textarea>
-    {% if errors.text %}<p class="form-error" id="text-error-{{ suffix }}">{{ errors.text }}</p>{% endif %}
-  </div>
+  {{ markdown_field("text-" ~ suffix, "text-error-" ~ suffix, "Comment", values.text, errors.text,
+    text_max_length, 5, true, preview_html) }}
   <div class="form-group">
     <label class="form-label" for="tags-{{ suffix }}">Tags <span class="form-optional">(optional)</span></label>
     {# own aria attributes: the hint and the error both describe this field #}
@@ -47,16 +43,11 @@
   The author's edit form, inside the comment's Edit control. ids end in -<slug>. A 422 swaps
   the form; with htmx, a saved edit swaps the comment's .comment-itself (see the edit route).
 #}
-{% macro comment_edit_form(action, slug, values, errors) -%}
+{% macro comment_edit_form(action, slug, values, errors, preview_html) -%}
 <form id="edit-form-{{ slug }}" method="post" action="{{ action }}#edit-form-{{ slug }}" class="edit-form"
   {{ form_attrs(action) }} novalidate>
-  <div class="form-group">
-    <label class="form-label" for="edit-text-{{ slug }}">Comment</label>
-    <textarea class="form-input" id="edit-text-{{ slug }}" name="text" rows="5" required
-      maxlength="{{ text_max_length }}"
-      {% if errors.text %}aria-invalid="true" aria-describedby="edit-text-error-{{ slug }}"{% endif %}>{{ values.text }}</textarea>
-    {% if errors.text %}<p class="form-error" id="edit-text-error-{{ slug }}">{{ errors.text }}</p>{% endif %}
-  </div>
+  {{ markdown_field("edit-text-" ~ slug, "edit-text-error-" ~ slug, "Comment", values.text,
+    errors.text, text_max_length, 5, true, preview_html, preview_on_open=true) }}
   <div class="form-group">
     <label class="form-label" for="edit-tags-{{ slug }}">Tags <span class="form-optional">(optional)</span></label>
     {# own aria attributes: the hint and the error both describe this field #}
@@ -129,8 +120,11 @@
   {% set can_reply = viewer and comments_open and not comment.deleted_at %}
   {# only admins get versions; a hidden comment is purged, and its versions were purged first #}
   {% set edits = [] if hidden else token.node.edits %}
-  {% if own or can_reply or edits %}
+  {% if own or can_reply or not hidden or edits %}
   <div class="actions">
+  {% if not hidden %}
+  <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
+  {% endif %}
   {% if own %}
   {# subscripts: edit_refused.values would be the dict method #}
   {% set edit_refused = submitted_edit if submitted_edit and submitted_edit["target"] == comment.slug else none %}
@@ -138,7 +132,8 @@
     <summary>Edit</summary>
     {{ comment_edit_form(comments_url ~ "/" ~ comment.slug ~ "/edit", comment.slug,
       edit_refused["values"] if edit_refused else {"text": comment.text, "tags": comment.tags | join("\n")},
-      edit_refused["errors"] if edit_refused else {}) }}
+      edit_refused["errors"] if edit_refused else {},
+      edit_refused["preview_html"] if edit_refused else "") }}
   </details>
   <details class="delete-control" name="actions-{{ comment.slug }}">
     <summary>Delete</summary>
@@ -153,8 +148,12 @@
   {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}
   <details class="comment-reply" name="actions-{{ comment.slug }}"{% if refused %} open{% endif %}>
     <summary>Reply</summary>
-    {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {}) }}
+    {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {},
+      refused["preview_html"] if refused else "") }}
   </details>
+  {% endif %}
+  {% if not hidden %}
+  {{ source_control(comments_url ~ "/" ~ comment.slug ~ "/source", "actions-" ~ comment.slug) }}
   {% endif %}
   {{ edit_versions(edits, "actions-" ~ comment.slug, purge_retention) }}
   </div>

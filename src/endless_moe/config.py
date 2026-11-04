@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     delete_account_failure_limit: int = 6
     # posts created per user; refused submissions don't count
     post_user_limit: int = 10
+    # Markdown previews per user per minute, not per hour; see services/previews.py
+    preview_user_limit: int = 60
     # days an unused invite code stays valid
     invite_expiry_days: int = 10
     # seconds after creation in which an edit overwrites in place: the post or comment isn't

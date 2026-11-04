@@ -254,6 +254,23 @@ class PostService:
         await self.session.commit()
         return post
 
+    async def post_source(self, slug: str, *, viewer_is_admin: bool) -> tuple[Post, str]:
+        """
+        Return the post with `slug` and its Markdown source, as `viewer_is_admin` may see them.
+
+        Raises `PostNotFound` for an unknown post, one without text, or one whose content the
+        viewer can't see on its page: deleted, unless an admin views it before the purge.
+        """
+        post = await get_post(self.session, slug)
+        # purged content is NULL, so admins see only what the purge hasn't erased
+        if (
+            post is None
+            or post.text is None
+            or (post.deleted_at is not None and not viewer_is_admin)
+        ):
+            raise PostNotFound(slug)
+        return post, post.text
+
     async def front_page(self, after: str | None) -> PostPage:
         """Return a page of every group's posts; raises `PostNotFound` for an unknown `after`."""
         return await list_posts(self.session, limit=POSTS_PER_PAGE, after=after)

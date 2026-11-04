@@ -860,7 +860,7 @@ def test_comment_versions(client: TestClient, comment_service: MagicMock, post: 
     second = page[page.index('id="comment-b"') :]
 
     assert '<details class="edit-versions" name="actions-a">' in first
-    assert '<pre class="edit-version-text">old words</pre>' in first
+    assert '<pre class="markdown-source">old words</pre>' in first
     assert "edit-versions" not in second
 
 
@@ -896,3 +896,200 @@ def test_deleted_comment_versions_admin(
     assert "edit-control" not in section
     assert "delete-control" not in section
     assert 'class="comment-reply"' not in section
+
+
+SOURCE_URL = f"{COMMENTS_URL}/K3X9QA/source"
+
+
+def test_comment_source_htmx(
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.comment_source.return_value = "**hi**"
+
+    response = client.get("/~manga/abc123/comments/K3X9QA/source", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.strip() == '<pre class="markdown-source">**hi**</pre>'
+    assert response.headers["vary"] == "HX-Request"
+    post_service.post.assert_awaited_once_with("abc123")
+    comment_service.comment_source.assert_awaited_once_with(post, "K3X9QA", viewer_is_admin=False)
+
+
+def test_comment_source_page(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.comment_source.return_value = "**hi**"
+
+    response = client.get(SOURCE_URL)
+
+    assert "<title>Source - endless.moe</title>" in response.text
+    assert f'<a href="{post.url_path}#comment-k3x9qa">Back</a>' in response.text
+
+
+def test_comment_source_unknown_post(client: TestClient, comment_service: MagicMock) -> None:
+    assert client.get(SOURCE_URL).status_code == 404
+    comment_service.comment_source.assert_not_awaited()
+
+
+def test_comment_source_not_found(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.comment_source.side_effect = CommentNotFound("K3X9QA")
+
+    assert client.get(SOURCE_URL).status_code == 404
+
+
+def test_comment_source_admin(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    comment_service.comment_source.return_value = "x"
+
+    client.get(SOURCE_URL, headers=HTMX)
+
+    comment_service.comment_source.assert_awaited_once_with(post, "K3X9QA", viewer_is_admin=True)
+
+
+def test_comment_source_escapes(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.comment_source.return_value = "<script>x</script>"
+
+    response = client.get(SOURCE_URL, headers=HTMX)
+
+    assert "&lt;script&gt;x&lt;/script&gt;" in response.text
+    assert "<script>x" not in response.text
+
+
+def test_comment_source_control_logged_out(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert (
+        '<details class="source-control" name="actions-a" hx-get="/~anime/abc123/comments/a/source"'
+        in section
+    )
+
+
+def _placeholder_section(client: TestClient, comment_service: MagicMock, post: Post) -> str:
+    gone = _comment(1, "a", text_html="<p>secret</p>")
+    gone.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    reply = _comment(2, "b", 1)
+    roots = build_tree([gone, reply], {1: None, 2: "<p>x</p>"})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 1)
+    page = client.get(post.url_path).text
+    return page[page.index('id="comment-a"') : page.index('id="comment-b"')]
+
+
+def test_comment_source_control_absent_on_placeholder(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    assert "source-control" not in _placeholder_section(client, comment_service, post)
+
+
+def test_comment_permalink(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+    actions = section[section.index('<div class="actions">') :]
+
+    link = '<a class="permalink" href="/~anime/abc123/ngnl_season_2_announced#comment-a">Link</a>'
+    # first in the row
+    lines = [line.strip() for line in actions.splitlines()[1:] if line.strip()]
+    assert lines[0] == link
+
+
+def test_comment_permalink_absent_on_placeholder(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    section = _placeholder_section(client, comment_service, post)
+
+    assert "permalink" not in section
+    assert '<div class="actions">' not in section
+
+
+def test_comment_edited_partial_has_permalink_and_source(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
+
+    response = client.post(EDIT_URL, data={"text": "x"}, headers=HTMX)
+
+    assert 'class="permalink" href="/~anime/abc123/ngnl_season_2_announced#comment-k3x9qa"' in (
+        response.text
+    )
+    assert 'hx-get="/~anime/abc123/comments/k3x9qa/source"' in response.text
+
+
+def _preview_body(html: str, field_id: str) -> str:
+    marker = f'id="{field_id}-preview-body" hx-ignore>'
+    start = html.index(marker) + len(marker)
+    return html[start : html.index("</div>", start)]
+
+
+def test_comment_forms_have_preview(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert _preview_body(section, "text-post") == ""
+    assert _preview_body(section, "text-a") == ""
+
+
+def test_comment_edit_preview_fetched_on_open(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    # the stored HTML has the comment's element ids; a copy in the preview would repeat them
+    comment_service.thread.return_value = _thread(
+        [_own(_comment(1, "a", text_html="<p>stored</p>"), logged_in)]
+    )
+
+    section = _section(client.get(post.url_path).text)
+
+    assert _preview_body(section, "edit-text-a") == ""
+    assert "from:'closest details'" in section
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}])
+def test_comment_invalid_preview(
+    client: TestClient,
+    comment_service: MagicMock,
+    preview_service: MagicMock,
+    post: Post,
+    logged_in: User,
+    headers: dict[str, str],
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "c1")])
+    comment_service.submit.side_effect = CommentInvalid(
+        "c1", {"text": "typed", "tags": ""}, {"tags": "Bad."}
+    )
+    preview_service.form_preview.return_value = "<p>typed</p>"
+
+    response = client.post(COMMENTS_URL, data={"text": "typed", "parent": "c1"}, headers=headers)
+
+    assert response.status_code == 422
+    assert _preview_body(response.text, "text-c1") == "<p>typed</p>"
+    preview_service.form_preview.assert_awaited_once_with("typed")
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}])
+def test_comment_edit_invalid_preview(
+    client: TestClient,
+    comment_service: MagicMock,
+    preview_service: MagicMock,
+    post: Post,
+    logged_in: User,
+    headers: dict[str, str],
+) -> None:
+    comment_service.thread.return_value = _thread([_own(_comment(1, "k3x9qa"), logged_in)])
+    comment_service.edit_comment.side_effect = CommentEditInvalid(
+        "k3x9qa", {"text": "typed", "tags": ""}, {"tags": "Bad."}
+    )
+    preview_service.form_preview.return_value = "<p>typed</p>"
+
+    response = client.post(EDIT_URL, data={"text": "typed"}, headers=headers)
+
+    assert response.status_code == 422
+    assert _preview_body(response.text, "edit-text-k3x9qa") == "<p>typed</p>"
+    preview_service.form_preview.assert_awaited_once_with("typed")

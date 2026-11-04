@@ -710,3 +710,61 @@ async def test_delete_comment_deleted_not_author(
     assert caught.value.slug == "K3X9QA"
     assert comment.deleted_at == DELETED_AT
     session.commit.assert_not_awaited()
+
+
+async def test_comment_source(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", text="**hi**")
+
+    assert await service.comment_source(post, "K3X9QA", viewer_is_admin=False) == "**hi**"
+    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA")
+
+
+@pytest.mark.parametrize(
+    ("viewer_is_admin", "deleted", "text", "visible"),
+    [
+        (False, True, "body", False),
+        (True, True, "body", True),
+        # purged
+        (True, True, None, False),
+        (False, False, "body", True),
+    ],
+)
+async def test_comment_source_hidden(
+    service: CommentService,
+    calls: Calls,
+    post: Post,
+    viewer_is_admin: bool,
+    deleted: bool,
+    text: str | None,
+    visible: bool,
+) -> None:
+    calls.get_comment.return_value = Comment(
+        id=11, slug="k3x9qa", text=text, deleted_at=DELETED_AT if deleted else None
+    )
+
+    if visible:
+        assert await service.comment_source(post, "k3x9qa", viewer_is_admin=viewer_is_admin) == (
+            "body"
+        )
+    else:
+        with pytest.raises(CommentNotFound) as caught:
+            await service.comment_source(post, "k3x9qa", viewer_is_admin=viewer_is_admin)
+        assert caught.value.slug == "k3x9qa"
+
+
+async def test_comment_source_unknown(service: CommentService, calls: Calls, post: Post) -> None:
+    calls.get_comment.return_value = None
+
+    with pytest.raises(CommentNotFound):
+        await service.comment_source(post, "gone12", viewer_is_admin=True)
+
+
+async def test_comment_source_on_deleted_post(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    post.deleted_at = DELETED_AT
+    calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", text="body")
+
+    assert await service.comment_source(post, "k3x9qa", viewer_is_admin=False) == "body"

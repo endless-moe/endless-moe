@@ -6,12 +6,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.posts import PostPage
-from endless_moe.deps import get_auth, get_comment_service, get_post_service
+from endless_moe.deps import get_auth, get_comment_service, get_post_service, get_preview_service
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService, Thread
 from endless_moe.services.posts import PostService
+from endless_moe.services.previews import PreviewService
 
 
 @pytest.fixture
@@ -69,12 +70,21 @@ def comment_service() -> MagicMock:
 
 
 @pytest.fixture
+def preview_service() -> MagicMock:
+    mock: MagicMock = create_autospec(PreviewService, instance=True)
+    mock.preview_markdown.return_value = "<p><strong>b</strong></p>\n"
+    mock.form_preview.return_value = ""
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, post_service: MagicMock, comment_service: MagicMock
+    auth: MagicMock, post_service: MagicMock, comment_service: MagicMock, preview_service: MagicMock
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_comment_service] = lambda: comment_service
+    app.dependency_overrides[get_preview_service] = lambda: preview_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

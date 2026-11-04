@@ -365,7 +365,10 @@ def test_submit_non_ascii_title_redirect(
 def test_submit_missing_fields_reach_service(
     client: TestClient, post_service: MagicMock, logged_in: User
 ) -> None:
-    post_service.submit.side_effect = SubmissionInvalid({}, {"group": "Choose a group to post in."})
+    post_service.submit.side_effect = SubmissionInvalid(
+        {"group": "", "title": "Only a title", "link": "", "text": "", "tags": ""},
+        {"group": "Choose a group to post in."},
+    )
 
     response = client.post("/submit", data={"title": "Only a title"})
 
@@ -936,8 +939,8 @@ def test_post_versions_admin(
     assert "edit-control" not in text
     assert "delete-control" not in text
     assert "<summary>2 earlier versions</summary>" in text
-    assert '<pre class="edit-version-text">&lt;b&gt;old&lt;/b&gt; words</pre>' in text
-    assert '<pre class="edit-version-text"></pre>' in text
+    assert '<pre class="markdown-source">&lt;b&gt;old&lt;/b&gt; words</pre>' in text
+    assert '<pre class="markdown-source"></pre>' in text
     assert "purges Nov 18" in text
     assert text.index("purges Nov 18") < text.index("purges Nov 17")
 
@@ -988,3 +991,178 @@ def test_deleted_post_versions_admin(
     assert '<details class="edit-versions" name="actions-post">' in text
     assert "edit-control" not in text
     assert "delete-control" not in text
+
+
+SOURCE_URL = "/~anime/abc123/_source"
+
+
+def test_post_source_htmx(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="**hi** <b>x</b>")
+    post_service.post_source.return_value = (post, "**hi** <b>x</b>")
+
+    response = client.get(SOURCE_URL, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.strip() == '<pre class="markdown-source">**hi** &lt;b&gt;x&lt;/b&gt;</pre>'
+    assert response.headers["vary"] == "HX-Request"
+    post_service.post_source.assert_awaited_once_with("abc123", viewer_is_admin=False)
+
+
+def test_post_source_page(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="**hi**")
+    post_service.post_source.return_value = (post, "**hi**")
+
+    response = client.get(SOURCE_URL)
+
+    assert response.status_code == 200
+    assert "<title>Source - endless.moe</title>" in response.text
+    assert '<a href="/~anime/abc123/ngnl_season_2_announced">Back</a>' in response.text
+    assert '<pre class="markdown-source">**hi**</pre>' in response.text
+    assert response.headers["vary"] == "HX-Request"
+
+
+def test_post_source_not_found(client: TestClient, post_service: MagicMock) -> None:
+    post_service.post_source.side_effect = PostNotFound("abc123")
+
+    assert client.get(SOURCE_URL).status_code == 404
+
+
+def test_post_source_passes_viewer_is_admin(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    post_service.post_source.return_value = (make_post(text="x"), "x")
+
+    client.get(SOURCE_URL)
+
+    post_service.post_source.assert_awaited_once_with("abc123", viewer_is_admin=True)
+
+
+def test_post_source_route_not_title(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.post_source.return_value = (make_post(text="x"), "x")
+
+    client.get(SOURCE_URL)
+
+    # the titled post page would have looked the post up instead
+    post_service.post.assert_not_awaited()
+
+
+def test_post_source_control(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="body")
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert (
+        '<details class="source-control" name="actions-post" hx-get="/~anime/abc123/_source"'
+        in text
+    )
+    assert 'hx-trigger="toggle once"' in text
+    assert '<a href="/~anime/abc123/_source">View source</a>' in text
+
+
+def test_post_source_control_absent_without_text(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(link="https://example.com/")
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "source-control" not in text
+    # logged out with no versions: no action row at all
+    assert (
+        '<div class="actions">'
+        not in text[text.index('<article id="post"') : text.index("</article>")]
+    )
+
+
+def _preview_body(html: str, field_id: str) -> str:
+    start = html.index(f'id="{field_id}-preview-body" hx-ignore>') + len(
+        f'id="{field_id}-preview-body" hx-ignore>'
+    )
+    return html[start : html.index("</div>", start)]
+
+
+def test_submit_form_has_preview(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    text = client.get("/submit").text
+
+    assert _preview_body(text, "text") == ""
+    assert 'hx-post="/preview/markdown"' in text
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}])
+def test_submit_invalid_preview(
+    client: TestClient,
+    post_service: MagicMock,
+    preview_service: MagicMock,
+    logged_in: User,
+    headers: dict[str, str],
+) -> None:
+    post_service.submit.side_effect = SubmissionInvalid(
+        {"group": "anime", "title": "T", "link": "", "text": "**typed**", "tags": ""},
+        {"tags": "Bad tags."},
+    )
+    preview_service.form_preview.return_value = "<p><strong>typed</strong></p>"
+
+    response = client.post("/submit", data=FIELDS, headers=headers)
+
+    assert response.status_code == 422
+    assert _preview_body(response.text, "text") == "<p><strong>typed</strong></p>"
+    preview_service.form_preview.assert_awaited_once_with("**typed**")
+
+
+def test_post_edit_preview_fetched_on_open(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post(text="**body**")
+    post.user_id = 7
+    post_service.post.return_value = post
+    # the stored HTML has the post's element ids; a copy in the preview would repeat them
+    comment_service.thread.return_value = Thread("<p><strong>body</strong></p>", [], 0)
+
+    text = client.get(post.url_path).text
+
+    assert _preview_body(text, "edit-text-post") == ""
+    assert "from:'closest details'" in text
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}])
+def test_post_edit_invalid_preview(
+    client: TestClient,
+    post_service: MagicMock,
+    preview_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+    headers: dict[str, str],
+) -> None:
+    post = make_post()
+    post.user_id = 7
+    post_service.edit_post.side_effect = PostEditInvalid(
+        post, {"title": "X", "text": "typed", "tags": ""}, {"tags": "Bad."}
+    )
+    preview_service.form_preview.return_value = "<p>typed</p>"
+
+    response = client.post(EDIT_URL, data={"text": "typed"}, headers=headers)
+
+    assert response.status_code == 422
+    assert _preview_body(response.text, "edit-text-post") == "<p>typed</p>"
+    preview_service.form_preview.assert_awaited_once_with("typed")

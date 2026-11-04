@@ -12,6 +12,7 @@ from endless_moe.deps import (
     get_comment_service,
     get_invite_service,
     get_post_service,
+    get_preview_service,
     get_redis,
     get_session,
     get_user_service,
@@ -85,6 +86,18 @@ def test_get_post_service_wraps_session_redis_and_settings() -> None:
     assert post_service.session is session
     assert post_service.redis is redis
     assert post_service.settings is settings
+
+
+def test_get_preview_service_wraps_session_redis_and_settings() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
+
+    preview_service = get_preview_service(session, redis, settings)
+
+    assert preview_service.session is session
+    assert preview_service.redis is redis
+    assert preview_service.settings is settings
 
 
 def test_get_comment_service_wraps_session_and_settings() -> None:

@@ -1,0 +1,29 @@
+{#
+  A form's Markdown text field with its live preview below it.
+
+  While the writer types, htmx posts the form to /preview/markdown half a second after the last change
+  and puts the response in the preview body; a newer request replaces an older one. Error
+  responses don't swap: htmx-forms.js shows their text in the status line, and the body keeps
+  its last render. The body starts with `preview_html`, rendered by the server, so a form that
+  already has text shows it at once. With `preview_on_open`, opening the enclosing <details>
+  also posts the form, for an edit form whose text is in the page but whose preview isn't. The
+  container hides while the body is empty.
+  User-written HTML lands in the body: hx-ignore keeps htmx from acting on it.
+#}
+{% macro markdown_field(id, error_id, label, value, error, maxlength, rows, required, preview_html, optional=false, preview_on_open=false) -%}
+<div class="form-group">
+  <label class="form-label" for="{{ id }}">{{ label }}{% if optional %} <span class="form-optional">(optional)</span>{% endif %}</label>
+  <textarea class="form-input" id="{{ id }}" name="text" rows="{{ rows }}"{% if required %} required{% endif %}
+    maxlength="{{ maxlength }}"
+    {% if error %}aria-invalid="true" aria-describedby="{{ error_id }}"{% endif %}
+    hx-post="/preview/markdown" hx-trigger="input changed delay:500ms{% if preview_on_open %}, toggle[newState=='open'] from:'closest details'{% endif %}" hx-sync="this:replace"
+    hx-target="#{{ id }}-preview-body" hx-swap="innerHTML" hx-status:4xx="swap:none" hx-status:5xx="swap:none"
+    data-preview-status="{{ id }}-preview-status">{{ value }}</textarea>
+  {% if error %}<p class="form-error" id="{{ error_id }}">{{ error }}</p>{% endif %}
+  <div class="markdown-preview">
+    <p class="markdown-preview-label">Preview</p>
+    <div class="markdown-preview-body" id="{{ id }}-preview-body" hx-ignore>{{ preview_html | safe }}</div>
+    <p class="markdown-preview-status" id="{{ id }}-preview-status" aria-live="polite" hidden></p>
+  </div>
+</div>
+{%- endmacro %}

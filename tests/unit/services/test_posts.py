@@ -643,3 +643,57 @@ async def test_delete_post_deleted_not_author(
     assert caught.value.slug == "ABC12"
     assert post.deleted_at == deleted_at
     session.commit.assert_not_awaited()
+
+
+DELETED_AT_SOURCE = datetime(2026, 10, 20, tzinfo=UTC)
+
+
+async def test_post_source(service: PostService, session: MagicMock, calls: Calls) -> None:
+    post = Post(id=3, slug="abc12", title="Title", text="**hi**")
+    calls.get_post.return_value = post
+
+    assert await service.post_source("ABC12", viewer_is_admin=False) == (post, "**hi**")
+    calls.get_post.assert_awaited_once_with(session, "ABC12")
+
+
+@pytest.mark.parametrize(
+    ("viewer_is_admin", "deleted", "title", "text", "visible"),
+    [
+        (False, True, "Title", "body", False),
+        (True, True, "Title", "body", True),
+        # purged
+        (True, True, None, None, False),
+        # a link post without text
+        (False, False, "Title", None, False),
+        (True, False, "Title", None, False),
+        (True, False, "Title", "body", True),
+    ],
+)
+async def test_post_source_hidden(
+    service: PostService,
+    calls: Calls,
+    viewer_is_admin: bool,
+    deleted: bool,
+    title: str | None,
+    text: str | None,
+    visible: bool,
+) -> None:
+    calls.get_post.return_value = Post(
+        id=3,
+        slug="abc12",
+        title=title,
+        text=text,
+        deleted_at=DELETED_AT_SOURCE if deleted else None,
+    )
+
+    if visible:
+        assert (await service.post_source("abc12", viewer_is_admin=viewer_is_admin))[1] == "body"
+    else:
+        with pytest.raises(PostNotFound) as caught:
+            await service.post_source("abc12", viewer_is_admin=viewer_is_admin)
+        assert caught.value.slug == "abc12"
+
+
+async def test_post_source_unknown(service: PostService, calls: Calls) -> None:
+    with pytest.raises(PostNotFound):
+        await service.post_source("gone1", viewer_is_admin=True)

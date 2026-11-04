@@ -3,7 +3,7 @@
   saved edit gets it alone, to swap in place. Reads post, text_html, post_edits, title_editable,
   purge_retention, submitted_edit and the field limits.
 -#}
-{% from "_post_macros.html" import post_meta, post_edit_form, edit_versions with context -%}
+{% from "_post_macros.html" import post_meta, post_edit_form, edit_versions, source_control with context -%}
 {# deleted but visible: an admin inside the retention window #}
 <article id="post" class="post{% if post.deleted_at %} deleted-visible{% endif %}">
   {% if post.deleted_at %}
@@ -16,7 +16,7 @@
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   {% if text_html %}<div class="post-text" hx-ignore>{{ text_html | safe }}</div>{% endif %}
   {% set own = request.state.user and request.state.user.id == post.user_id and not post.deleted_at %}
-  {% if own or post_edits %}
+  {% if own or post.text or post_edits %}
   <div class="actions">
   {% if own %}
   {% set path = "/~" ~ post.group.path ~ "/" ~ post.slug %}
@@ -27,7 +27,8 @@
     {{ post_edit_form(path ~ "/edit",
       edit_refused["values"] if edit_refused else {"title": post.title, "text": post.text or "", "tags": post.tags | join("\n")},
       edit_refused["errors"] if edit_refused else {},
-      edit_refused["title_editable"] if edit_refused else title_editable) }}
+      edit_refused["title_editable"] if edit_refused else title_editable,
+      edit_refused["preview_html"] if edit_refused else "") }}
   </details>
   <details class="delete-control" name="actions-post">
     <summary>Delete</summary>
@@ -36,6 +37,9 @@
       <button class="btn btn-danger" type="submit">Delete this post</button>
     </form>
   </details>
+  {% endif %}
+  {% if post.text %}
+  {{ source_control("/~" ~ post.group.path ~ "/" ~ post.slug ~ "/_source", "actions-post") }}
   {% endif %}
   {# only admins get versions #}
   {{ edit_versions(post_edits, "actions-post", purge_retention) }}

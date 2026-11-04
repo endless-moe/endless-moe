@@ -386,8 +386,36 @@ main {
 
 .post-link,
 .post-text,
-.comment-text {
+.comment-text,
+.markdown-preview-body {
   overflow-wrap: anywhere;
+}
+
+/*
+ * a Markdown field's live preview, under the field: rendered like posts and comments, marked
+ * by its label and a left border, hidden while there's nothing to show
+ */
+.markdown-preview {
+  margin-top: 0.6rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--foreground-secondary);
+}
+
+/* the status line still shows when the first preview request fails */
+.markdown-preview:has(> .markdown-preview-body:empty):not(:has(> .markdown-preview-status:not([hidden]))) {
+  display: none;
+}
+
+.markdown-preview-label {
+  margin: 0 0 0.2rem;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+.markdown-preview-status {
+  margin: 0.2rem 0 0;
+  color: var(--error);
+  font-size: 0.8rem;
 }
 
 .post-link {
@@ -437,7 +465,7 @@ main {
   color: var(--foreground-secondary);
 }
 
-.edit-version-text {
+.markdown-source {
   margin: 0.2rem 0 0;
   font-family: inherit;
   white-space: pre-wrap;
@@ -446,56 +474,56 @@ main {
 
 /* rendered Markdown, in posts and comments */
 
-:is(.post-text, .comment-text) > :first-child {
+:is(.post-text, .comment-text, .markdown-preview-body) > :first-child {
   margin-top: 0;
 }
 
-:is(.post-text, .comment-text) > :last-child {
+:is(.post-text, .comment-text, .markdown-preview-body) > :last-child {
   margin-bottom: 0;
 }
 
-:is(.post-text, .comment-text) p,
-:is(.post-text, .comment-text) ul,
-:is(.post-text, .comment-text) ol,
-:is(.post-text, .comment-text) pre,
-:is(.post-text, .comment-text) blockquote,
-:is(.post-text, .comment-text) table {
+:is(.post-text, .comment-text, .markdown-preview-body) p,
+:is(.post-text, .comment-text, .markdown-preview-body) ul,
+:is(.post-text, .comment-text, .markdown-preview-body) ol,
+:is(.post-text, .comment-text, .markdown-preview-body) pre,
+:is(.post-text, .comment-text, .markdown-preview-body) blockquote,
+:is(.post-text, .comment-text, .markdown-preview-body) table {
   margin: 0 0 0.6rem;
 }
 
-:is(.post-text, .comment-text) h2,
-:is(.post-text, .comment-text) h3,
-:is(.post-text, .comment-text) h4,
-:is(.post-text, .comment-text) h5,
-:is(.post-text, .comment-text) h6 {
+:is(.post-text, .comment-text, .markdown-preview-body) h2,
+:is(.post-text, .comment-text, .markdown-preview-body) h3,
+:is(.post-text, .comment-text, .markdown-preview-body) h4,
+:is(.post-text, .comment-text, .markdown-preview-body) h5,
+:is(.post-text, .comment-text, .markdown-preview-body) h6 {
   margin: 0.8rem 0 0.4rem;
   line-height: 1.2;
 }
 
-:is(.post-text, .comment-text) h2 {
+:is(.post-text, .comment-text, .markdown-preview-body) h2 {
   margin: 1.2rem 0 0.6rem;
   font-size: 1.25rem;
 }
 
-:is(.post-text, .comment-text) h3 {
+:is(.post-text, .comment-text, .markdown-preview-body) h3 {
   font-size: 1.1rem;
 }
 
-:is(.post-text, .comment-text) h4 {
+:is(.post-text, .comment-text, .markdown-preview-body) h4 {
   font-size: 1rem;
 }
 
-:is(.post-text, .comment-text) h5,
-:is(.post-text, .comment-text) h6 {
+:is(.post-text, .comment-text, .markdown-preview-body) h5,
+:is(.post-text, .comment-text, .markdown-preview-body) h6 {
   font-size: 0.875rem;
 }
 
-:is(.post-text, .comment-text) h6 {
+:is(.post-text, .comment-text, .markdown-preview-body) h6 {
   color: var(--foreground-secondary);
 }
 
-:is(.post-text, .comment-text) ul,
-:is(.post-text, .comment-text) ol {
+:is(.post-text, .comment-text, .markdown-preview-body) ul,
+:is(.post-text, .comment-text, .markdown-preview-body) ol {
   padding-left: 1.6rem;
 }
 
@@ -503,80 +531,80 @@ main {
  * bullets by nesting within the text; browser defaults count the lists around it, which in
  * comments include the comment tree
  */
-:is(.post-text, .comment-text) ul {
+:is(.post-text, .comment-text, .markdown-preview-body) ul {
   list-style-type: disc;
 }
 
-:is(.post-text, .comment-text) :is(ul, ol) ul {
+:is(.post-text, .comment-text, .markdown-preview-body) :is(ul, ol) ul {
   list-style-type: circle;
 }
 
-:is(.post-text, .comment-text) :is(ul, ol) :is(ul, ol) ul {
+:is(.post-text, .comment-text, .markdown-preview-body) :is(ul, ol) :is(ul, ol) ul {
   list-style-type: square;
 }
 
-:is(.post-text, .comment-text) li > p,
-:is(.post-text, .comment-text) li > ul,
-:is(.post-text, .comment-text) li > ol {
+:is(.post-text, .comment-text, .markdown-preview-body) li > p,
+:is(.post-text, .comment-text, .markdown-preview-body) li > ul,
+:is(.post-text, .comment-text, .markdown-preview-body) li > ol {
   margin-bottom: 0.3rem;
 }
 
-:is(.post-text, .comment-text) li > :last-child {
+:is(.post-text, .comment-text, .markdown-preview-body) li > :last-child {
   margin-bottom: 0;
 }
 
 /* items of a loose list (blank lines between items) wrap their text in <p> */
-:is(.post-text, .comment-text) li:has(> p) + li {
+:is(.post-text, .comment-text, .markdown-preview-body) li:has(> p) + li {
   margin-top: 0.3rem;
 }
 
-:is(.post-text, .comment-text) blockquote {
+:is(.post-text, .comment-text, .markdown-preview-body) blockquote {
   padding-left: 0.6rem;
   border-left: 3px solid var(--border);
   color: var(--foreground-secondary);
 }
 
-:is(.post-text, .comment-text) code {
+:is(.post-text, .comment-text, .markdown-preview-body) code {
   padding: 0 0.2rem;
   background: var(--background-secondary);
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.8rem;
 }
 
-:is(.post-text, .comment-text) pre {
+:is(.post-text, .comment-text, .markdown-preview-body) pre {
   padding: 0.4rem 0.6rem;
   background: var(--background-secondary);
   overflow-x: auto;
-  /* code lines keep their breaks and spacing; :is(.post-text, .comment-text) breaks words anywhere */
+  /* code lines keep their breaks and spacing; :is(.post-text, .comment-text, .markdown-preview-body) breaks words anywhere */
   overflow-wrap: normal;
 }
 
-:is(.post-text, .comment-text) pre code {
+:is(.post-text, .comment-text, .markdown-preview-body) pre code {
   padding: 0;
 }
 
-:is(.post-text, .comment-text) hr {
+:is(.post-text, .comment-text, .markdown-preview-body) hr {
   border: 0;
   border-top: 1px solid var(--border);
 }
 
 /* wide tables scroll instead of widening the page */
-:is(.post-text, .comment-text) table {
+:is(.post-text, .comment-text, .markdown-preview-body) table {
   display: block;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
 }
 
-:is(.post-text, .comment-text) th,
-:is(.post-text, .comment-text) td {
+:is(.post-text, .comment-text, .markdown-preview-body) th,
+:is(.post-text, .comment-text, .markdown-preview-body) td {
   padding: 0.2rem 0.6rem;
   border: 1px solid var(--border);
   /* words in cells stay whole, so a table too wide for the page scrolls */
   overflow-wrap: normal;
 }
 
-:is(.post-text, .comment-text) th {
+:is(.post-text, .comment-text, .markdown-preview-body) th {
   background: var(--background-secondary);
 }
 
@@ -686,7 +714,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   order: 1;
 }
 
-.actions > details > summary {
+.actions > details > summary,
+.actions > .permalink {
   width: fit-content;
   color: var(--foreground-secondary);
   font-size: 0.8rem;
@@ -703,7 +732,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 }
 
 .comment-reply[open]::details-content,
-.edit-control[open]::details-content {
+.edit-control[open]::details-content,
+.source-control[open]::details-content {
   margin-top: 0.4rem;
 }
 
