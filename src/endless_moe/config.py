@@ -1,13 +1,19 @@
 from datetime import timedelta
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, cast
+from urllib.parse import urlsplit
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
     database_url: str
     redis_url: str
+    # canonical origin of this deployment, e.g. https://endless.moe, stored without a trailing
+    # "/". Every absolute URL is built from it, never from the request's Host; its hostname is
+    # the only one TrustedHostMiddleware allows
+    site_url: str
     # defaults to production so a missing variable keeps every protection on
     environment: Literal["local", "production"] = "production"
     # attempts allowed per rate-limit window (an hour); see data/rate_limits.py
@@ -41,6 +47,30 @@ class Settings(BaseSettings):
     audit_delete_seconds: int = 365 * 24 * 60 * 60
     # commit the image was built from, set at build time in docker/api.Dockerfile, not in .env
     git_commit: str | None = None
+
+    @field_validator("site_url")
+    @classmethod
+    def _check_site_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        _ = parts.port  # raises ValueError on a non-numeric or out-of-range port
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.path not in ("", "/")
+            # a bare "?" or "#" parses as an empty query or fragment
+            or "?" in value
+            or "#" in value
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError("must be an http(s) origin: scheme, host and optional port only")
+        return value.removesuffix("/")
+
+    @property
+    def site_host(self) -> str:
+        """Lowercased hostname of `site_url`, without the port."""
+        # set: the validator rejects a URL without one
+        return cast(str, urlsplit(self.site_url).hostname)
 
     @property
     def edit_grace(self) -> timedelta:

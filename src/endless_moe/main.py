@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from redis.asyncio import Redis
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.db import create_engine, create_session_factory
@@ -43,7 +44,10 @@ def create_app(settings: Settings) -> FastAPI:
     )
     app.add_middleware(CrossOriginProtection)
     app.add_middleware(NulRejection)
-    # added last so it's outermost and also covers CrossOriginProtection's rejections
+    # requests for any host but site_url's get 400; inside SecurityHeaders, so the 400 gets
+    # the security headers
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[settings.site_host])
+    # added last so it's outermost and also covers the other middlewares' rejections
     app.add_middleware(
         SecurityHeaders,
         csp_exempt_paths=[

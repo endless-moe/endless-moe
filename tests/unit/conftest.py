@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # the app reads settings per request in middleware; unit tests never connect to these
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://unit-tests/unused")
 os.environ.setdefault("REDIS_URL", "redis://unit-tests/unused")
+os.environ.setdefault("SITE_URL", "http://testserver")  # TestClient's default Host
 
 
 class FakeRedis:

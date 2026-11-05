@@ -136,6 +136,7 @@ jobs:
             printf 'IMAGE_TAG=%s\n' "$COMMIT"
             printf 'FORWARDED_ALLOW_IPS=%s\n' "$FORWARDED_ALLOW_IPS"
             printf 'STAGING_DOMAIN=%s\n' "$STAGING_DOMAIN"
+            printf 'SITE_URL=https://%s\n' "$STAGING_DOMAIN"
             printf 'TRAEFIK_NETWORK=%s\n' "$TRAEFIK_NETWORK"
             printf 'TRAEFIK_ENTRYPOINT=%s\n' "$TRAEFIK_ENTRYPOINT"
             printf 'TRAEFIK_CERTRESOLVER=%s\n' "$TRAEFIK_CERTRESOLVER"

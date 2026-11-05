@@ -40,6 +40,31 @@ async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyP
     engine.dispose.assert_awaited_once()
 
 
+def test_allowed_host_passes() -> None:
+    app = main.create_app(Settings(site_url="https://endless.moe"))
+
+    response = TestClient(app, base_url="https://endless.moe").get("/utility/ping")
+
+    assert response.status_code == 204
+
+
+def test_allowed_host_with_port_passes() -> None:
+    app = main.create_app(Settings(site_url="https://endless.moe"))
+
+    response = TestClient(app, base_url="https://endless.moe:8443").get("/utility/ping")
+
+    assert response.status_code == 204
+
+
+def test_unknown_host_rejected() -> None:
+    app = main.create_app(Settings(site_url="https://endless.moe"))
+
+    response = TestClient(app, base_url="https://evil.example").get("/utility/ping")
+
+    assert response.status_code == 400
+    assert "content-security-policy" in response.headers
+
+
 @pytest.mark.parametrize("path", ["/api-docs", "/openapi.json"])
 def test_docs_hidden_in_production(path: str) -> None:
     response = TestClient(main.create_app(Settings(environment="production"))).get(path)

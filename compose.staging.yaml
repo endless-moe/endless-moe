@@ -27,9 +27,10 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    # the image has no curl; `up --wait` waits for this before returning
+    # the image has no curl; sends SITE_URL's host since TrustedHostMiddleware allows only
+    # that host; `up --wait` waits for this before returning
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/utility/ping', timeout=2)"]
+      test: ["CMD", "python", "-c", "import os, urllib.parse, urllib.request; urllib.request.urlopen(urllib.request.Request('http://localhost:8000/utility/ping', headers={'Host': urllib.parse.urlsplit(os.environ['SITE_URL']).hostname}), timeout=2)"]
       interval: 5s
       timeout: 5s
       retries: 10
