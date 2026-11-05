@@ -1,3 +1,4 @@
 # run by supercronic in the purge service; times are UTC, the image's time zone
 # minute hour day-of-month month day-of-week command
 0 8 * * * python -m endless_moe.cli purge-deleted
+5 8 * * * python -m endless_moe.cli purge-audit-log

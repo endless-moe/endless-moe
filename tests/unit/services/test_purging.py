@@ -5,10 +5,16 @@ from unittest.mock import MagicMock, call, create_autospec
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data import audit_events as audit_events_module
 from endless_moe.data import comments as comments_module
 from endless_moe.data import posts as posts_module
 from endless_moe.services import purging as purging_module
-from endless_moe.services.purging import PurgeCounts, purge_deleted_content
+from endless_moe.services.purging import (
+    AuditPurgeCounts,
+    PurgeCounts,
+    purge_audit_log,
+    purge_deleted_content,
+)
 
 
 async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,5 +47,30 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
         call.purge_deleted_comments(session, before=before),
         call.purge_post_edits(session, before=before),
         call.purge_comment_edits(session, before=before),
+        call.commit(),
+    ]
+
+
+async def test_purge_audit_log(session: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    delete = create_autospec(audit_events_module.delete_routine_audit_events, return_value=3)
+    scrub = create_autospec(audit_events_module.scrub_audit_events, return_value=8)
+    monkeypatch.setattr(purging_module, "delete_routine_audit_events", delete)
+    monkeypatch.setattr(purging_module, "scrub_audit_events", scrub)
+    order = MagicMock()
+    order.attach_mock(delete, "delete_routine_audit_events")
+    order.attach_mock(scrub, "scrub_audit_events")
+    order.attach_mock(session.commit, "commit")
+
+    counts = await purge_audit_log(
+        cast(AsyncSession, session),
+        now=datetime(2026, 11, 30, tzinfo=UTC),
+        scrub_after=timedelta(days=90),
+        delete_after=timedelta(days=365),
+    )
+
+    assert counts == AuditPurgeCounts(scrubbed=8, deleted=3)
+    assert order.mock_calls == [
+        call.delete_routine_audit_events(session, before=datetime(2025, 11, 30, tzinfo=UTC)),
+        call.scrub_audit_events(session, before=datetime(2026, 9, 1, tzinfo=UTC)),
         call.commit(),
     ]

@@ -1,9 +1,9 @@
 """
-Purging deleted content, and the versions edits saved, once the retention window ends: the
-operation the CLI performs.
+Purging deleted content, the versions edits saved, and old audit log details once their
+retention windows end: the operations the CLI performs.
 
-Commits its own work; the post and comment primitives it calls don't. Kept out of the CLI so
-another scheduler can call it.
+Each commits its own work; the primitives they call don't. Kept out of the CLI so another
+scheduler can call them.
 """
 
 from dataclasses import dataclass
@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.audit_events import delete_routine_audit_events, scrub_audit_events
 from endless_moe.data.comments import purge_comment_edits, purge_deleted_comments
 from endless_moe.data.posts import purge_deleted_posts, purge_post_edits
 
@@ -21,6 +22,12 @@ class PurgeCounts:
     comments: int
     post_edits: int
     comment_edits: int
+
+
+@dataclass(frozen=True)
+class AuditPurgeCounts:
+    scrubbed: int
+    deleted: int
 
 
 async def purge_deleted_content(
@@ -39,3 +46,18 @@ async def purge_deleted_content(
     return PurgeCounts(
         posts=posts, comments=comments, post_edits=post_edits, comment_edits=comment_edits
     )
+
+
+async def purge_audit_log(
+    session: AsyncSession, *, now: datetime, scrub_after: timedelta, delete_after: timedelta
+) -> AuditPurgeCounts:
+    """
+    Delete routine audit rows older than `delete_after`, blank IP, user agent and attempted
+    username on rows older than `scrub_after`, and commit.
+
+    Deletes first, so rows about to go aren't scrubbed and counted too.
+    """
+    deleted = await delete_routine_audit_events(session, before=now - delete_after)
+    scrubbed = await scrub_audit_events(session, before=now - scrub_after)
+    await session.commit()
+    return AuditPurgeCounts(scrubbed=scrubbed, deleted=deleted)

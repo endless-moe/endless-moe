@@ -11,12 +11,13 @@ from endless_moe.config import Settings
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UsernameTaken
 from endless_moe.models import InviteCode, User
+from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.services import auth as auth_service
 from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
 
 PASSWORD = "mai waifu"
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
-CLIENT_HOST = "2001:db8::7"
+ORIGIN = Origin("2001:db8::7", "UA")
 CLIENT_NETWORK = "2001:db8::/64"
 
 _PATCHED = (
@@ -29,6 +30,8 @@ _PATCHED = (
     "lock_user",
     "authenticate",
     "get_user",
+    "get_user_by_username",
+    "record_audit_event",
     "create_login_session",
     "delete_login_session",
     "login_session_user_id",
@@ -52,6 +55,8 @@ class Calls:
     lock_user: MagicMock
     authenticate: MagicMock
     get_user: MagicMock
+    get_user_by_username: MagicMock
+    record_audit_event: MagicMock
     create_login_session: MagicMock
     delete_login_session: MagicMock
     login_session_user_id: MagicMock
@@ -77,6 +82,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.lock_user.return_value = User(id=3, is_admin=False, invites_available=2)
     calls.authenticate.return_value = None
     calls.get_user.return_value = None
+    calls.get_user_by_username.return_value = None
+    calls.record_audit_event.return_value = None
     calls.create_login_session.return_value = "new-token"
     calls.delete_login_session.return_value = None
     calls.login_session_user_id.return_value = None
@@ -123,7 +130,7 @@ async def _register(
         username=username,
         password=password,
         password_confirm=password if password_confirm is None else password_confirm,
-        client_host=CLIENT_HOST,
+        origin=ORIGIN,
     )
 
 
@@ -412,6 +419,62 @@ async def test_register_code_gone_by_lock(
     session.commit.assert_not_awaited()
 
 
+async def test_register_records_event(auth: AuthService, session: MagicMock, calls: Calls) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.mark_invite_code_used, "mark_used")
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+
+    user = await _register(auth)
+
+    assert order.mock_calls == [
+        call.mark_used(calls.lock_live_invite_code.return_value, user=user),
+        call.record(
+            session,
+            action=AuditAction.REGISTER,
+            origin=ORIGIN,
+            actor_id=7,
+            target_user_id=3,
+            details={"invite_code": "ABCDEFGHJKMNPQR"},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_register_invalid_records_nothing(auth: AuthService, calls: Calls) -> None:
+    with pytest.raises(RegistrationInvalid):
+        await _register(auth, username="my user")
+
+    calls.record_audit_event.assert_not_called()
+
+
+async def test_register_rate_limited_records_nothing(auth: AuthService, calls: Calls) -> None:
+    calls.count_attempt.return_value = 6
+
+    with pytest.raises(RateLimited):
+        await _register(auth)
+
+    calls.record_audit_event.assert_not_called()
+
+
+async def test_register_username_race_records_nothing(auth: AuthService, calls: Calls) -> None:
+    calls.create_user.side_effect = UsernameTaken("MyUser")
+
+    with pytest.raises(RegistrationInvalid):
+        await _register(auth)
+
+    calls.record_audit_event.assert_not_called()
+
+
+async def test_register_code_gone_records_nothing(auth: AuthService, calls: Calls) -> None:
+    calls.lock_live_invite_code.return_value = None
+
+    with pytest.raises(RegistrationInvalid):
+        await _register(auth)
+
+    calls.record_audit_event.assert_not_called()
+
+
 @pytest.fixture
 def account(calls: Calls) -> User:
     user = User(id=7, username="MyUser", password_hash="x")
@@ -423,38 +486,33 @@ async def test_log_in_returns_new_token(
     auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls, account: User
 ) -> None:
     token = await auth.log_in(
-        username="  myuser ", password=PASSWORD, old_token=None, client_host=CLIENT_HOST
+        username="  myuser ", password=PASSWORD, old_token=None, origin=ORIGIN
     )
 
     assert token == "new-token"
     calls.authenticate.assert_awaited_once_with(session, username="myuser", password=PASSWORD)
     calls.create_login_session.assert_awaited_once_with(redis, account.id)
     calls.delete_login_session.assert_not_awaited()
-    # persists a rehash from authenticate
+    # the audit row, and any rehash from authenticate
     session.commit.assert_awaited_once()
 
 
 async def test_log_in_ends_old_session(
     auth: AuthService, redis: MagicMock, calls: Calls, account: User
 ) -> None:
-    await auth.log_in(
-        username="MyUser", password=PASSWORD, old_token="old-token", client_host=CLIENT_HOST
-    )
+    await auth.log_in(username="MyUser", password=PASSWORD, old_token="old-token", origin=ORIGIN)
 
     calls.delete_login_session.assert_awaited_once_with(redis, "old-token")
 
 
-async def test_log_in_failure_changes_nothing(
-    auth: AuthService, session: MagicMock, calls: Calls
-) -> None:
+async def test_log_in_failure_keeps_sessions(auth: AuthService, calls: Calls) -> None:
     token = await auth.log_in(
-        username="MyUser", password="wrong", old_token="old-token", client_host=CLIENT_HOST
+        username="MyUser", password="wrong", old_token="old-token", origin=ORIGIN
     )
 
     assert token is None
     calls.delete_login_session.assert_not_awaited()
     calls.create_login_session.assert_not_awaited()
-    session.commit.assert_not_awaited()
 
 
 _LOGIN_KEY = rate_limit_key("login", CLIENT_NETWORK)
@@ -463,7 +521,7 @@ _USERNAME_FAILURES = rate_limit_key("login-failure-username", "myuser")
 
 
 async def _log_in(auth: AuthService, username: str = "MyUser", password: str = PASSWORD) -> None:
-    await auth.log_in(username=username, password=password, old_token=None, client_host=CLIENT_HOST)
+    await auth.log_in(username=username, password=password, old_token=None, origin=ORIGIN)
 
 
 async def test_log_in_counts_client_attempt(
@@ -576,16 +634,119 @@ async def test_log_in_below_failure_limits_allowed(
     calls.authenticate.assert_awaited_once()
 
 
+async def test_log_in_records_event(
+    auth: AuthService, session: MagicMock, calls: Calls, account: User
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+
+    await _log_in(auth)
+
+    assert order.mock_calls == [
+        call.record(session, action=AuditAction.LOGIN, origin=ORIGIN, actor_id=7),
+        call.commit(),
+    ]
+
+
+async def test_log_in_failure_records_event(
+    auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    calls.get_user_by_username.return_value = User(id=7, username="MyUser")
+    order = MagicMock()
+    order.attach_mock(calls.count_attempt, "count_attempt")
+    order.attach_mock(calls.get_user_by_username, "lookup")
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+
+    await _log_in(auth, username="  MyUser ", password="wrong")
+
+    assert order.mock_calls == [
+        call.count_attempt(redis, _LOGIN_KEY),
+        call.count_attempt(redis, _CLIENT_FAILURES),
+        call.count_attempt(redis, _USERNAME_FAILURES),
+        call.lookup(session, "MyUser"),
+        call.record(
+            session,
+            action=AuditAction.LOGIN_FAILED,
+            origin=ORIGIN,
+            actor_id=7,
+            attempted_username="MyUser",
+        ),
+        call.commit(),
+    ]
+
+
+async def test_log_in_failure_unknown_username(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    await _log_in(auth, username="Nobody", password="wrong")
+
+    calls.record_audit_event.assert_called_once_with(
+        session,
+        action=AuditAction.LOGIN_FAILED,
+        origin=ORIGIN,
+        actor_id=None,
+        attempted_username="Nobody",
+    )
+    session.commit.assert_awaited_once()
+
+
+async def test_log_in_rate_limited_records_nothing(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    calls.count_attempt.return_value = 21
+
+    with pytest.raises(RateLimited):
+        await _log_in(auth)
+
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
 async def test_log_out_ends_session(auth: AuthService, redis: MagicMock, calls: Calls) -> None:
-    await auth.log_out("token")
+    await auth.log_out("token", ORIGIN)
 
     calls.delete_login_session.assert_awaited_once_with(redis, "token")
 
 
-async def test_log_out_without_token(auth: AuthService, calls: Calls) -> None:
-    await auth.log_out(None)
+async def test_log_out_without_token(auth: AuthService, session: MagicMock, calls: Calls) -> None:
+    await auth.log_out(None, ORIGIN)
 
+    calls.login_session_user_id.assert_not_awaited()
     calls.delete_login_session.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_log_out_records_event(
+    auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    calls.login_session_user_id.return_value = 7
+    order = MagicMock()
+    order.attach_mock(calls.login_session_user_id, "user_id")
+    order.attach_mock(calls.delete_login_session, "delete")
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+
+    await auth.log_out("token", ORIGIN)
+
+    assert order.mock_calls == [
+        call.user_id(redis, "token"),
+        call.delete(redis, "token"),
+        call.record(session, action=AuditAction.LOGOUT, origin=ORIGIN, actor_id=7),
+        call.commit(),
+    ]
+
+
+async def test_log_out_unknown_session(
+    auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    await auth.log_out("token", ORIGIN)
+
+    calls.delete_login_session.assert_awaited_once_with(redis, "token")
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
 
 
 async def test_current_user(

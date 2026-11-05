@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import delete_user_comments
 from endless_moe.data.invites import delete_unused_invite_codes
 from endless_moe.data.posts import delete_user_posts
@@ -23,6 +24,7 @@ from endless_moe.data.rate_limits import (
 )
 from endless_moe.data.users import authenticate, lock_user
 from endless_moe.lib.usernames import username_hash
+from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.reserved_username import RESERVED_REASON_DELETED, ReservedUsername
 from endless_moe.models.user import User
 
@@ -52,6 +54,7 @@ class UserService:
         password: str,
         username: str,
         delete_content: bool | None,
+        origin: Origin,
     ) -> None:
         """
         Delete `user`'s account and commit; with `delete_content`, their posts and comments too.
@@ -63,7 +66,8 @@ class UserService:
         user has failed `delete_account_failure_limit` times in the window.
 
         The username's hash moves to `reserved_usernames`; the username, password, admin role,
-        invites and unused invite codes go. The caller ends the login session.
+        invites and unused invite codes go. Records an `account_deleted` audit event only when
+        the account is deleted. The caller ends the login session.
         """
         failures = rate_limit_key("delete-account-failure", str(user.id))
         if await attempt_count(self.redis, failures) >= self.settings.delete_account_failure_limit:
@@ -101,4 +105,11 @@ class UserService:
         if delete_content:
             await delete_user_posts(self.session, user=locked, at=now)
             await delete_user_comments(self.session, user=locked, at=now)
+        record_audit_event(
+            self.session,
+            action=AuditAction.ACCOUNT_DELETED,
+            origin=origin,
+            actor_id=locked.id,
+            details={"content_deleted": delete_content},
+        )
         await self.session.commit()

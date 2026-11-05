@@ -13,9 +13,9 @@ from endless_moe.login_cookie import (
 from endless_moe.routers import (
     FormStr,
     Router,
-    client_host,
     is_htmx,
     rate_limited,
+    request_origin,
     see_other,
     too_many_attempts,
 )
@@ -95,7 +95,7 @@ async def register(
             username=username,
             password=password,
             password_confirm=password_confirm,
-            client_host=client_host(request),
+            origin=request_origin(request),
         )
     except RegistrationInvalid as error:
         return _register_page(
@@ -142,7 +142,7 @@ async def login(
             username=username,
             password=password,
             old_token=read_login_token(request, settings),
-            client_host=client_host(request),
+            origin=request_origin(request),
         )
     except RateLimited as error:
         page = _login_page(
@@ -166,7 +166,7 @@ async def login(
 
 @router.post("/logout")
 async def logout(request: Request, auth: Auth, settings: AppSettings) -> Response:
-    await auth.log_out(read_login_token(request, settings))
+    await auth.log_out(read_login_token(request, settings), request_origin(request))
     response = _home()
     clear_login_cookie(response, settings)
     # logged-in pages are already no-store; this also drops any Chrome keeps in its

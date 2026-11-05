@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import cast
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from redis.asyncio import Redis
@@ -11,6 +11,7 @@ from endless_moe.config import Settings
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import ReservedUsername, User
+from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.services import users as user_service_module
 from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
@@ -22,6 +23,7 @@ from endless_moe.services.users import (
 
 PASSWORD = "mai waifu"
 FAILURES_KEY = rate_limit_key("delete-account-failure", "7")
+ORIGIN = Origin("203.0.113.5", "UA")
 
 _PATCHED = (
     "authenticate",
@@ -32,6 +34,7 @@ _PATCHED = (
     "attempt_count",
     "count_attempt",
     "retry_after",
+    "record_audit_event",
 )
 
 
@@ -47,6 +50,7 @@ class Calls:
     attempt_count: MagicMock
     count_attempt: MagicMock
     retry_after: MagicMock
+    record_audit_event: MagicMock
 
 
 @pytest.fixture
@@ -72,6 +76,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
     calls.attempt_count.return_value = 0
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
+    calls.record_audit_event.return_value = None
     return calls
 
 
@@ -100,6 +105,7 @@ async def _delete(
         password=password,
         username=username,
         delete_content=delete_content,
+        origin=ORIGIN,
     )
 
 
@@ -121,6 +127,7 @@ async def test_delete_rate_limited(
     assert raised.value.retry_after == timedelta(minutes=20)
     calls.attempt_count.assert_awaited_once_with(redis, FAILURES_KEY)
     calls.authenticate.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
 
 
@@ -133,6 +140,7 @@ async def test_delete_wrong_username(
     assert raised.value.errors == {"username": WRONG_USERNAME}
     calls.authenticate.assert_not_awaited()
     calls.count_attempt.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
 
 
@@ -153,6 +161,7 @@ async def test_delete_no_content_choice(
 
     assert raised.value.errors == {"username": WRONG_USERNAME, "content": NO_CONTENT_CHOICE}
     calls.authenticate.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
 
 
@@ -167,6 +176,7 @@ async def test_delete_wrong_password(
     assert raised.value.errors == {"password": WRONG_PASSWORD}
     calls.count_attempt.assert_awaited_once_with(redis, FAILURES_KEY)
     calls.lock_user.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
 
 
@@ -210,4 +220,27 @@ async def test_delete_concurrently_deleted(
 
     session.add.assert_not_called()
     calls.delete_unused_invite_codes.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("delete_content", [True, False])
+async def test_delete_records_event(
+    service: UserService, session: MagicMock, calls: Calls, user: User, delete_content: bool
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+
+    await _delete(service, user, delete_content=delete_content)
+
+    assert order.mock_calls == [
+        call.record(
+            session,
+            action=AuditAction.ACCOUNT_DELETED,
+            origin=ORIGIN,
+            actor_id=7,
+            details={"content_deleted": delete_content},
+        ),
+        call.commit(),
+    ]

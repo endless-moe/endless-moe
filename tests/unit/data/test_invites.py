@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import Result
+from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import functions
 
@@ -163,8 +163,18 @@ async def test_count_live(session: MagicMock, user: User) -> None:
     assert params["now_1"] == EXPIRY
 
 
-async def test_revoke_scoped_to_owner_and_unused(session: MagicMock, user: User) -> None:
-    await revoke_invite_code(cast(AsyncSession, session), user=user, code="ABCDEFGHJKMNPQR")
+@pytest.mark.parametrize(("rowcount", "revoked"), [(1, True), (0, False)])
+async def test_revoke_scoped_to_owner_and_unused(
+    session: MagicMock, user: User, rowcount: int, revoked: bool
+) -> None:
+    result = create_autospec(CursorResult, instance=True)
+    result.rowcount = rowcount
+    session.execute.return_value = result
+
+    assert (
+        await revoke_invite_code(cast(AsyncSession, session), user=user, code="ABCDEFGHJKMNPQR")
+        is revoked
+    )
 
     statement = _statement(session.execute)
     assert _sql(statement) == (

@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     # seconds a deleted post or comment, and a version an edit replaced, are kept before the
     # purge erases them: 30 days
     purge_retention_seconds: int = 30 * 24 * 60 * 60
+    # audit log retention, the periods the privacy policy states: IP, user agent and attempted
+    # username are blanked on every row after 90 days; login, failed login and logout rows are
+    # deleted after a year
+    audit_scrub_seconds: int = 90 * 24 * 60 * 60
+    audit_delete_seconds: int = 365 * 24 * 60 * 60
     # commit the image was built from, set at build time in docker/api.Dockerfile, not in .env
     git_commit: str | None = None
 
@@ -44,6 +49,14 @@ class Settings(BaseSettings):
     @property
     def purge_retention(self) -> timedelta:
         return timedelta(seconds=self.purge_retention_seconds)
+
+    @property
+    def audit_scrub_after(self) -> timedelta:
+        return timedelta(seconds=self.audit_scrub_seconds)
+
+    @property
+    def audit_delete_after(self) -> timedelta:
+        return timedelta(seconds=self.audit_delete_seconds)
 
     @property
     def is_local(self) -> bool:

@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.invites import (
     invite_code_is_live,
     lock_live_invite_code,
@@ -37,6 +38,7 @@ from endless_moe.data.users import (
     authenticate,
     create_user,
     get_user,
+    get_user_by_username,
     lock_user,
     prepare_credentials,
     username_is_taken,
@@ -44,6 +46,7 @@ from endless_moe.data.users import (
 from endless_moe.lib.hashing import hash_secret, normalize_secret
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.lib.network import client_network
+from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.user import User
 
 INVITE_CODE_INVALID = "That invite code isn't valid."
@@ -85,7 +88,7 @@ class AuthService:
         username: str,
         password: str,
         password_confirm: str,
-        client_host: str,
+        origin: Origin,
     ) -> User:
         """
         Create a user, redeem `invite_code`, and commit both.
@@ -99,9 +102,11 @@ class AuthService:
 
         Every attempt counts toward the client's limit, refused ones included; past it, raises
         `RateLimited` without checking the code or the fields.
+
+        Records a `register` audit event only when the user is created.
         """
         await self._count_client_attempt(
-            "register", client_network(client_host), self.settings.register_ip_limit
+            "register", client_network(origin.ip or ""), self.settings.register_ip_limit
         )
         invite_code = invite_code.strip()
         code = normalize_invite_code(invite_code)
@@ -131,11 +136,19 @@ class AuthService:
         creator = await lock_user(self.session, invite.user_id)
         if not creator.is_admin:
             creator.invites_available = max(0, creator.invites_available - 1)
+        record_audit_event(
+            self.session,
+            action=AuditAction.REGISTER,
+            origin=origin,
+            actor_id=user.id,
+            target_user_id=creator.id,
+            details={"invite_code": code},
+        )
         await self.session.commit()
         return user
 
     async def log_in(
-        self, *, username: str, password: str, old_token: str | None, client_host: str
+        self, *, username: str, password: str, old_token: str | None, origin: Origin
     ) -> str | None:
         """
         Return a new login session token, or `None` if the credentials are wrong.
@@ -148,8 +161,10 @@ class AuthService:
         locks that client out of it for `login_failure_lockout_minutes`. The per-username limit is
         high, so one client can't lock an account's owner out: it reaches its own attempt
         limit first.
+
+        Records a `login` or `login_failed` audit event once the password has been checked.
         """
-        network = client_network(client_host)
+        network = client_network(origin.ip or "")
         await self._count_client_attempt("login", network, self.settings.login_ip_limit)
         # same handling as registration, so the password verifies as it was hashed
         username = username.strip()
@@ -167,17 +182,35 @@ class AuthService:
                 lockout = timedelta(minutes=self.settings.login_failure_lockout_minutes)
                 await extend_window(self.redis, client_failures, lockout)
             await count_attempt(self.redis, username_failures)
+            named = await get_user_by_username(self.session, username)
+            record_audit_event(
+                self.session,
+                action=AuditAction.LOGIN_FAILED,
+                origin=origin,
+                actor_id=named.id if named is not None else None,
+                attempted_username=username,
+            )
+            await self.session.commit()
             return None
-        # persists a rehash from authenticate
+        record_audit_event(self.session, action=AuditAction.LOGIN, origin=origin, actor_id=user.id)
+        # also persists a rehash from authenticate
         await self.session.commit()
 
         if old_token is not None:
             await delete_login_session(self.redis, old_token)
         return await create_login_session(self.redis, user.id)
 
-    async def log_out(self, token: str | None) -> None:
-        if token is not None:
-            await delete_login_session(self.redis, token)
+    async def log_out(self, token: str | None, origin: Origin) -> None:
+        """End the session `token` names, recording a `logout` event if it named a user."""
+        if token is None:
+            return
+        user_id = await login_session_user_id(self.redis, token)
+        await delete_login_session(self.redis, token)
+        if user_id is not None:
+            record_audit_event(
+                self.session, action=AuditAction.LOGOUT, origin=origin, actor_id=user_id
+            )
+            await self.session.commit()
 
     async def current_user(self, token: str | None) -> User | None:
         """

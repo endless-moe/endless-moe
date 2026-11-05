@@ -11,9 +11,13 @@ from endless_moe.deps import get_auth, get_invite_service, get_post_service
 from endless_moe.errors import NotAllowed
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User
+from endless_moe.models.audit_event import Origin
 from endless_moe.services.auth import AuthService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.posts import PostService
+
+# TestClient's request.client.host and default User-Agent
+ORIGIN = Origin("testclient", "testclient")
 
 
 def _profile_user(*, is_admin: bool = False) -> User:
@@ -187,7 +191,9 @@ def test_set_invites_redirects(client: TestClient, invite_service: MagicMock, ad
 
     assert response.status_code == 303
     assert response.headers["location"] == "/user/SomeOne"
-    invite_service.set_invites_available.assert_awaited_once_with(username="someone", value=3)
+    invite_service.set_invites_available.assert_awaited_once_with(
+        actor=admin, username="someone", value=3, origin=ORIGIN
+    )
 
 
 def test_set_invites_logged_out_not_found(client: TestClient, invite_service: MagicMock) -> None:
@@ -235,7 +241,7 @@ def test_set_invites_bounds_accepted(
 
     assert response.status_code == 303
     invite_service.set_invites_available.assert_awaited_once_with(
-        username="someone", value=int(value)
+        actor=admin, username="someone", value=int(value), origin=ORIGIN
     )
 
 
@@ -306,7 +312,9 @@ def test_set_invites_htmx_success_shows_saved(
     assert response.text.startswith('<section class="admin-tools" id="admin-tools"')
     assert 'value="5"' in response.text
     assert '<span class="invites-saved" role="status">Saved.</span>' in response.text
-    invite_service.set_invites_available.assert_awaited_once_with(username="someone", value=5)
+    invite_service.set_invites_available.assert_awaited_once_with(
+        actor=admin, username="someone", value=5, origin=ORIGIN
+    )
     post_service.user_page.assert_not_awaited()
 
 

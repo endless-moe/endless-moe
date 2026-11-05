@@ -14,14 +14,15 @@ from endless_moe.data.users import PASSWORD_MIN_LENGTH
 from endless_moe.deps import get_auth, get_post_service
 from endless_moe.main import app
 from endless_moe.models import User
+from endless_moe.models.audit_event import Origin
 from endless_moe.routers.auth import LOGIN_FAILED
 from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
 from endless_moe.services.posts import PostService
 
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 PASSWORD = "mai waifu"
-# TestClient's request.client.host
-CLIENT_HOST = "testclient"
+# TestClient's request.client.host and default User-Agent
+ORIGIN = Origin("testclient", "testclient")
 
 
 @pytest.fixture
@@ -150,7 +151,7 @@ def test_register_redirects(client: TestClient, auth: MagicMock) -> None:
         username="MyUser",
         password=PASSWORD,
         password_confirm=PASSWORD,
-        client_host=CLIENT_HOST,
+        origin=ORIGIN,
     )
 
 
@@ -169,7 +170,7 @@ def test_register_passes_fields_untouched(client: TestClient, auth: MagicMock) -
         username="  MyUser ",
         password=f" {PASSWORD} ",
         password_confirm="x",
-        client_host=CLIENT_HOST,
+        origin=ORIGIN,
     )
 
 
@@ -218,7 +219,7 @@ def test_missing_fields_rerender(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
     auth.register.assert_awaited_once_with(
-        invite_code="", username="", password="", password_confirm="", client_host=CLIENT_HOST
+        invite_code="", username="", password="", password_confirm="", origin=ORIGIN
     )
 
 
@@ -233,7 +234,7 @@ def test_json_body_rerenders_form(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
     auth.register.assert_awaited_once_with(
-        invite_code="", username="", password="", password_confirm="", client_host=CLIENT_HOST
+        invite_code="", username="", password="", password_confirm="", origin=ORIGIN
     )
 
 
@@ -270,7 +271,7 @@ def test_invalid_utf8_replaced_in_urlencoded_password(client: TestClient, auth: 
         username="MyUser",
         password="pass\ufffd\ufffdword",
         password_confirm="pass\ufffd\ufffdword",
-        client_host=CLIENT_HOST,
+        origin=ORIGIN,
     )
 
 
@@ -338,7 +339,7 @@ def test_login_sets_cookie(client: TestClient, auth: MagicMock) -> None:
     assert response.headers["location"] == "/"
     assert response.cookies["session"] == "new-token"
     auth.log_in.assert_awaited_once_with(
-        username="MyUser", password=PASSWORD, old_token=None, client_host=CLIENT_HOST
+        username="MyUser", password=PASSWORD, old_token=None, origin=ORIGIN
     )
 
 
@@ -349,7 +350,7 @@ def test_login_passes_existing_token(client: TestClient, auth: MagicMock) -> Non
     _login(client)
 
     auth.log_in.assert_awaited_once_with(
-        username="MyUser", password=PASSWORD, old_token="old-token", client_host=CLIENT_HOST
+        username="MyUser", password=PASSWORD, old_token="old-token", origin=ORIGIN
     )
 
 
@@ -430,7 +431,7 @@ def test_logout_ends_session(client: TestClient, auth: MagicMock, account: User)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/"
-    auth.log_out.assert_awaited_once_with("token")
+    auth.log_out.assert_awaited_once_with("token", ORIGIN)
     assert 'session=""' in response.headers["set-cookie"]
     assert "max-age=0" in response.headers["set-cookie"].lower()
     assert response.headers["clear-site-data"] == '"cache"'
@@ -438,7 +439,18 @@ def test_logout_ends_session(client: TestClient, auth: MagicMock, account: User)
 
 def test_logout_without_session(client: TestClient, auth: MagicMock) -> None:
     assert client.post("/logout").status_code == 303
-    auth.log_out.assert_awaited_once_with(None)
+    auth.log_out.assert_awaited_once_with(None, ORIGIN)
+
+
+def test_user_agent_reaches_service(client: TestClient, auth: MagicMock) -> None:
+    client.post(
+        "/login",
+        data={"username": "MyUser", "password": PASSWORD},
+        headers={"user-agent": "Firefox"},
+    )
+
+    assert auth.log_in.await_args is not None
+    assert auth.log_in.await_args.kwargs["origin"] == Origin("testclient", "Firefox")
 
 
 def test_logout_get_not_allowed(client: TestClient) -> None:

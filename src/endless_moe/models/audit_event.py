@@ -1,0 +1,75 @@
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address
+
+from sqlalchemy import DateTime, ForeignKey, Index, String, func, text
+from sqlalchemy.dialects.postgresql import INET, JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from endless_moe.models.base import Base, IdMixin
+
+
+class AuditAction(StrEnum):
+    REGISTER = "register"
+    LOGIN = "login"
+    LOGIN_FAILED = "login_failed"
+    LOGOUT = "logout"
+    ACCOUNT_DELETED = "account_deleted"
+    INVITE_GENERATED = "invite_generated"
+    INVITE_REVOKED = "invite_revoked"
+    INVITES_SET = "invites_set"
+    ADMIN_CREATED = "admin_created"
+    ADMIN_SET = "admin_set"
+    USERNAME_RESERVED = "username_reserved"
+
+
+# deleted by the purge once past `Settings.audit_delete_after`; other actions are kept
+ROUTINE_ACTIONS: frozenset[AuditAction] = frozenset(
+    {AuditAction.LOGIN, AuditAction.LOGIN_FAILED, AuditAction.LOGOUT}
+)
+
+USER_AGENT_MAX_LENGTH = 512
+ATTEMPTED_USERNAME_MAX_LENGTH = 64
+
+
+@dataclass(frozen=True)
+class Origin:
+    """Where a web request came from, as the request gave it; `record_audit_event` cleans it."""
+
+    ip: str | None
+    user_agent: str | None
+
+
+class AuditEvent(IdMixin, Base):
+    """
+    One account or admin event. Rows are appended, never edited, except by the purge.
+
+    The purge blanks `ip`, `user_agent` and `attempted_username` after
+    `Settings.audit_scrub_after`, and deletes `ROUTINE_ACTIONS` rows after
+    `Settings.audit_delete_after`.
+    """
+
+    __tablename__ = "audit_events"
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # an `AuditAction` value; no check constraint, so adding an action only needs enum update
+    action: Mapped[str] = mapped_column(String)
+    # the user who acted; NULL for CLI actions and for failed logins with an unknown username
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    target_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    # action-specific facts, such as an invite code or a new value
+    details: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'"))
+    # "web" or "cli", set by `record_audit_event`; no check constraint, as for `action`
+    via: Mapped[str] = mapped_column(String)
+    # asyncpg returns INET values as ipaddress objects
+    ip: Mapped[IPv4Address | IPv6Address | None] = mapped_column(INET)
+    user_agent: Mapped[str | None] = mapped_column(String)
+    # the username typed on a failed login
+    attempted_username: Mapped[str | None] = mapped_column(String)
+
+    __table_args__ = (
+        Index("ix_audit_events_actor_id_created_at", "actor_id", "created_at"),
+        Index("ix_audit_events_target_user_id_created_at", "target_user_id", "created_at"),
+        Index("ix_audit_events_created_at", "created_at"),
+    )

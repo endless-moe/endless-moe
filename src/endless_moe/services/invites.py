@@ -12,6 +12,7 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.invites import (
     count_live_invite_codes,
     create_invite_code,
@@ -26,6 +27,7 @@ from endless_moe.data.users import (
 )
 from endless_moe.errors import NotAllowed
 from endless_moe.models import InviteCode, User
+from endless_moe.models.audit_event import AuditAction, Origin
 
 INVITES_AVAILABLE_MAX = 1000
 
@@ -56,13 +58,14 @@ class InviteService:
         # an allowance lowered below the live count leaves those codes working
         return InviteOverview(codes, max(0, user.invites_available - len(codes)))
 
-    async def generate(self, user: User) -> InviteCode:
+    async def generate(self, user: User, origin: Origin) -> InviteCode:
         """
         Create and commit a code for `user`, raising `NoInvitesLeft` if they're at their allowance.
 
         Locks the user's row first, so concurrent generates are checked one at a time against
         the locked row's admin flag and allowance. A refusal ends the transaction before
-        raising, so the lock isn't held while the caller renders its error.
+        raising, so the lock isn't held while the caller renders its error. Records an
+        `invite_generated` audit event only when a code is created.
         """
         locked = await lock_user(self.session, user.id)
         if not locked.is_admin:
@@ -73,16 +76,31 @@ class InviteService:
                 await self.session.commit()
                 raise NoInvitesLeft
         invite = await create_invite_code(self.session, user=locked)
+        record_audit_event(
+            self.session,
+            action=AuditAction.INVITE_GENERATED,
+            origin=origin,
+            actor_id=locked.id,
+            details={"code": invite.code},
+        )
         await self.session.commit()
         return invite
 
-    async def revoke(self, user: User, code: str) -> None:
+    async def revoke(self, user: User, code: str, origin: Origin) -> None:
         """
         Delete `code` if `user` created it and it's unused, and commit; otherwise no-op.
 
-        `code` is in stored form, from `lib.invite_codes.normalize_invite_code`.
+        `code` is in stored form, from `lib.invite_codes.normalize_invite_code`. Records an
+        `invite_revoked` audit event only when a code was deleted.
         """
-        await revoke_invite_code(self.session, user=user, code=code)
+        if await revoke_invite_code(self.session, user=user, code=code):
+            record_audit_event(
+                self.session,
+                action=AuditAction.INVITE_REVOKED,
+                origin=origin,
+                actor_id=user.id,
+                details={"code": code},
+            )
         await self.session.commit()
 
     async def invite_target(self, username: str) -> User:
@@ -95,13 +113,16 @@ class InviteService:
             raise UserNotFound(username)
         return target
 
-    async def set_invites_available(self, *, username: str, value: int) -> User:
+    async def set_invites_available(
+        self, *, actor: User, username: str, value: int, origin: Origin
+    ) -> User:
         """
         Set and commit `invites_available` on the user named `username`, returning them.
 
         The caller checks that the actor is an admin and that `value` is from 0 to
         `INVITES_AVAILABLE_MAX`. Raises `UserNotFound` if the target doesn't exist and
-        `NotAllowed` if the target is an admin.
+        `NotAllowed` if the target is an admin. Records an `invites_set` audit event, with `actor`
+        as the actor, only when the value is set.
         """
         target = await lock_user_by_username(self.session, username)
         if target is None:
@@ -109,5 +130,13 @@ class InviteService:
         if target.is_admin:
             raise NotAllowed
         target.invites_available = value
+        record_audit_event(
+            self.session,
+            action=AuditAction.INVITES_SET,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=target.id,
+            details={"invites_available": value},
+        )
         await self.session.commit()
         return target

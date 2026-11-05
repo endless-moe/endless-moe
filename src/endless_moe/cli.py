@@ -25,7 +25,7 @@ from endless_moe.services.admins import (
     reserve_username,
     set_admin,
 )
-from endless_moe.services.purging import purge_deleted_content
+from endless_moe.services.purging import purge_audit_log, purge_deleted_content
 
 
 class _CommandFailed(Exception):
@@ -54,6 +54,13 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "purge-deleted",
         help="erase deleted posts and comments, and earlier versions, past the retention window",
+    )
+    commands.add_parser(
+        "purge-audit-log",
+        help=(
+            "blank IPs and user agents, and delete routine login events, past their retention "
+            "windows"
+        ),
     )
     return parser
 
@@ -118,6 +125,17 @@ async def _purge_deleted(session: AsyncSession) -> str:
     )
 
 
+async def _purge_audit_log(session: AsyncSession) -> str:
+    settings = get_settings()
+    counts = await purge_audit_log(
+        session,
+        now=datetime.now(UTC),
+        scrub_after=settings.audit_scrub_after,
+        delete_after=settings.audit_delete_after,
+    )
+    return f"Scrubbed audit events: {counts.scrubbed}, deleted: {counts.deleted}."
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command `argv` names; return the exit status."""
     args = _parser().parse_args(argv)
@@ -130,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
             operation = partial(_reserve_username, username=args.username)
         elif args.command == "purge-deleted":
             operation = _purge_deleted
+        elif args.command == "purge-audit-log":
+            operation = _purge_audit_log
         else:
             is_admin = args.command == "make-admin"
             operation = partial(_set_admin, username=args.username, is_admin=is_admin)

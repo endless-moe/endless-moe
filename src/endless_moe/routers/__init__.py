@@ -14,6 +14,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
+from endless_moe.models.audit_event import Origin
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
 FormStr = Annotated[str, Form()]
@@ -38,9 +39,10 @@ class Router(APIRouter):
             )
 
 
-def client_host(request: Request) -> str:
+def request_origin(request: Request) -> Origin:
     # no client over a unix socket; those requests all share one rate limit
-    return request.client.host if request.client is not None else ""
+    ip = request.client.host if request.client is not None else None
+    return Origin(ip=ip, user_agent=request.headers.get("user-agent"))
 
 
 def too_many_attempts(error: RateLimited) -> str:

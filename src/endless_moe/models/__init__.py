@@ -4,6 +4,7 @@ SQLAlchemy models.
 Every model module must be imported here, or Alembic autogenerate won't see its tables.
 """
 
+from endless_moe.models.audit_event import AuditEvent
 from endless_moe.models.base import (
     Base,
     EditableMixin,
@@ -22,6 +23,7 @@ from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import User
 
 __all__ = [
+    "AuditEvent",
     "Base",
     "Comment",
     "CommentEdit",

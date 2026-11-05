@@ -18,6 +18,7 @@ from endless_moe.routers import (
     Router,
     is_htmx,
     rate_limited,
+    request_origin,
     see_other,
     too_many_attempts,
 )
@@ -79,7 +80,7 @@ async def generate_invite(
     if user is None:
         return see_other(request, "/login")
     try:
-        await invite_service.generate(user)
+        await invite_service.generate(user, request_origin(request))
     except NoInvitesLeft:
         return await _user_settings_page(
             request,
@@ -102,7 +103,7 @@ async def revoke_invite(
     # a malformed code can't match any stored one
     normalized = normalize_invite_code(code)
     if normalized is not None:
-        await invite_service.revoke(user, normalized)
+        await invite_service.revoke(user, normalized, request_origin(request))
     if is_htmx(request):
         return await _user_settings_page(request, invite_service, user)
     return _to_user_settings("invites")
@@ -152,6 +153,7 @@ async def delete_account(
             password=password,
             username=username,
             delete_content={"delete": True, "keep": False}.get(content),
+            origin=request_origin(request),
         )
     except UserDeletionInvalid as error:
         return _delete_account_page(
@@ -169,7 +171,7 @@ async def delete_account(
         )
         return rate_limited(page, error)
     # as the logout route does
-    await auth.log_out(read_login_token(request, settings))
+    await auth.log_out(read_login_token(request, settings), request_origin(request))
     response = RedirectResponse("/account-deleted", status_code=status.HTTP_303_SEE_OTHER)
     clear_login_cookie(response, settings)
     response.headers["clear-site-data"] = '"cache"'

@@ -10,6 +10,7 @@ from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import get_auth, get_invite_service, get_user_service
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
+from endless_moe.models.audit_event import Origin
 from endless_moe.routers.user_settings import NO_INVITES_LEFT
 from endless_moe.services.auth import AuthService
 from endless_moe.services.invites import InviteOverview, InviteService, NoInvitesLeft
@@ -19,6 +20,9 @@ from endless_moe.services.users import (
     UserDeletionInvalid,
     UserService,
 )
+
+# TestClient's request.client.host and default User-Agent
+ORIGIN = Origin("testclient", "testclient")
 
 
 def _code() -> InviteCode:
@@ -137,7 +141,7 @@ def test_generate_redirects(client: TestClient, invite_service: MagicMock, logge
 
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#invites"
-    invite_service.generate.assert_awaited_once_with(logged_in)
+    invite_service.generate.assert_awaited_once_with(logged_in, ORIGIN)
 
 
 def test_generate_none_left(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
@@ -155,13 +159,13 @@ def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_
 
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#invites"
-    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
 
 
 def test_revoke_normalizes(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
     client.post("/settings/invites/revoke", data={"code": " abcde-fghjk-mnpqr "})
 
-    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
 
 
 @pytest.mark.parametrize("data", [{}, {"code": "nope"}], ids=["missing", "malformed"])
@@ -189,7 +193,7 @@ def test_generate_htmx_returns_section(
     assert "ABCDE-FGHJK-MNPQR" in response.text
     assert 'hx-post="/settings/invites" hx-target="#invites"' in response.text
     assert [name for name, _, _ in invite_service.mock_calls] == ["generate", "overview"]
-    invite_service.generate.assert_awaited_once_with(logged_in)
+    invite_service.generate.assert_awaited_once_with(logged_in, ORIGIN)
 
 
 def test_generate_htmx_no_invites_left(
@@ -213,7 +217,7 @@ def test_revoke_htmx_returns_section(
 
     assert response.status_code == 200
     assert response.text.startswith('<section class="settings-section" id="invites"')
-    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR")
+    invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
 
 
 def test_revoke_htmx_malformed_code(
@@ -286,8 +290,9 @@ def test_delete_account(
         password="mai waifu",
         username="MyUser",
         delete_content=False,
+        origin=ORIGIN,
     )
-    auth.log_out.assert_awaited_once_with("token")
+    auth.log_out.assert_awaited_once_with("token", ORIGIN)
     assert 'session=""' in response.headers["set-cookie"]
     assert "max-age=0" in response.headers["set-cookie"].lower()
     assert response.headers["clear-site-data"] == '"cache"'

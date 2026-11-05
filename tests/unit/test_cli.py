@@ -11,7 +11,7 @@ from endless_moe.config import get_settings
 from endless_moe.data.users import UserNotFound
 from endless_moe.models import User
 from endless_moe.services.admins import AdminInvalid, ReservationInvalid
-from endless_moe.services.purging import PurgeCounts
+from endless_moe.services.purging import AuditPurgeCounts, PurgeCounts
 
 PASSWORD = "mai waifu"
 
@@ -20,6 +20,7 @@ _PATCHED = (
     "set_admin",
     "reserve_username",
     "purge_deleted_content",
+    "purge_audit_log",
     "create_engine",
     "create_session_factory",
     "getpass",
@@ -34,6 +35,7 @@ class Calls:
     set_admin: MagicMock
     reserve_username: MagicMock
     purge_deleted_content: MagicMock
+    purge_audit_log: MagicMock
     create_engine: MagicMock
     create_session_factory: MagicMock
     getpass: MagicMock
@@ -59,6 +61,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> Calls:
     calls.purge_deleted_content.return_value = PurgeCounts(
         posts=2, comments=5, post_edits=3, comment_edits=4
     )
+    calls.purge_audit_log.return_value = AuditPurgeCounts(scrubbed=8, deleted=3)
     return calls
 
 
@@ -224,6 +227,20 @@ def test_purge_deleted(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None
     assert capsys.readouterr().out == (
         "Purged posts: 2, comments: 5, post versions: 3, comment versions: 4.\n"
     )
+
+
+def test_purge_audit_log(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["purge-audit-log"]) == 0
+
+    assert calls.purge_audit_log.await_args is not None
+    assert calls.purge_audit_log.await_args.args == (calls.session,)
+    kwargs = calls.purge_audit_log.await_args.kwargs
+    assert kwargs["now"].tzinfo is UTC
+    assert abs(datetime.now(UTC) - kwargs["now"]) < timedelta(minutes=1)
+    assert kwargs["scrub_after"] == timedelta(days=90)
+    assert kwargs["delete_after"] == timedelta(days=365)
+    calls.purge_deleted_content.assert_not_awaited()
+    assert capsys.readouterr().out == "Scrubbed audit events: 8, deleted: 3.\n"
 
 
 def test_engine_from_settings(calls: Calls) -> None:

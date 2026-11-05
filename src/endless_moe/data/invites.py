@@ -7,9 +7,11 @@ Invite code primitives. None of these commit.
 
 import logging
 from datetime import timedelta
+from typing import Any, cast
 
 from sqlalchemy import ColumnElement, and_, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.lib.invite_codes import generate_invite_code
@@ -60,15 +62,16 @@ async def count_live_invite_codes(session: AsyncSession, *, user: User, expiry: 
     return await session.scalar(query) or 0
 
 
-async def revoke_invite_code(session: AsyncSession, *, user: User, code: str) -> None:
-    """Delete `code` if `user` created it and it is unused; otherwise do nothing."""
-    await session.execute(
+async def revoke_invite_code(session: AsyncSession, *, user: User, code: str) -> bool:
+    """Delete `code` if `user` created it and it is unused; return whether it was deleted."""
+    result = await session.execute(
         delete(InviteCode).where(
             InviteCode.code == code,
             InviteCode.user_id == user.id,
             InviteCode.used_by_id.is_(None),
         )
     )
+    return cast(CursorResult[Any], result).rowcount == 1
 
 
 async def delete_unused_invite_codes(session: AsyncSession, *, user: User) -> None:

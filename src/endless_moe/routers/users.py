@@ -4,7 +4,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from endless_moe.data.posts import PostPage
 from endless_moe.deps import CurrentUser, InviteServiceDep, PostServiceDep, load_user
 from endless_moe.models.user import User
-from endless_moe.routers import FormStr, Router, is_htmx
+from endless_moe.routers import FormStr, Router, is_htmx, request_origin
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.posts import PostService
 from endless_moe.templating import templates
@@ -137,7 +137,9 @@ async def set_invites_available(
         return await _invites_invalid_page(
             request, post_service, invite_service, username, invites_available
         )
-    target = await invite_service.set_invites_available(username=username, value=value)
+    target = await invite_service.set_invites_available(
+        actor=user, username=username, value=value, origin=request_origin(request)
+    )
     if is_htmx(request):
         return _admin_tools(request, target, invites_saved=True)
     return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)

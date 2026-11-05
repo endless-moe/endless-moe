@@ -56,7 +56,7 @@ services:
     restart: "no"
 
   # erases deleted posts and comments, and versions edits replaced, past the retention window,
-  # daily at 08:00 UTC (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
+  # daily at 08:00 UTC, then scrubs and deletes old audit log rows at 08:05 (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
   purge:
     build:
       context: .

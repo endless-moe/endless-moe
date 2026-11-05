@@ -10,6 +10,7 @@ from endless_moe.config import Settings
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import InviteCode, User
+from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.services import invites as invite_service_module
 from endless_moe.services.invites import (
     InviteOverview,
@@ -18,6 +19,7 @@ from endless_moe.services.invites import (
 )
 
 EXPIRY = timedelta(days=10)
+ORIGIN = Origin("203.0.113.5", "UA")
 
 _PATCHED = (
     "get_user_by_username",
@@ -27,6 +29,7 @@ _PATCHED = (
     "list_live_invite_codes",
     "create_invite_code",
     "revoke_invite_code",
+    "record_audit_event",
 )
 
 
@@ -41,6 +44,7 @@ class Calls:
     list_live_invite_codes: MagicMock
     create_invite_code: MagicMock
     revoke_invite_code: MagicMock
+    record_audit_event: MagicMock
 
 
 def _member(invites_available: int) -> User:
@@ -71,6 +75,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.count_live_invite_codes.return_value = 0
     calls.list_live_invite_codes.return_value = []
     calls.create_invite_code.return_value = InviteCode(id=1, code="ABCDEFGHJKMNPQR")
+    calls.revoke_invite_code.return_value = True
+    calls.record_audit_event.return_value = None
     return calls
 
 
@@ -109,15 +115,23 @@ async def test_generate_locks_then_creates(
     order.attach_mock(calls.lock_user, "lock_user")
     order.attach_mock(calls.count_live_invite_codes, "count_live")
     order.attach_mock(calls.create_invite_code, "create")
+    order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
-    invite = await service.generate(_member(1))
+    invite = await service.generate(_member(1), ORIGIN)
 
     assert invite is calls.create_invite_code.return_value
     assert order.mock_calls == [
         call.lock_user(session, 7),
         call.count_live(session, user=locked, expiry=EXPIRY),
         call.create(session, user=locked),
+        call.record(
+            session,
+            action=AuditAction.INVITE_GENERATED,
+            origin=ORIGIN,
+            actor_id=7,
+            details={"code": "ABCDEFGHJKMNPQR"},
+        ),
         call.commit(),
     ]
 
@@ -128,7 +142,7 @@ async def test_generate_uses_locked_row(
     calls.lock_user.return_value = _member(0)
 
     with pytest.raises(NoInvitesLeft):
-        await service.generate(_member(5))
+        await service.generate(_member(5), ORIGIN)
 
     calls.create_invite_code.assert_not_awaited()
 
@@ -139,9 +153,10 @@ async def test_generate_at_allowance_refused(
     calls.count_live_invite_codes.return_value = 1
 
     with pytest.raises(NoInvitesLeft):
-        await service.generate(_member(1))
+        await service.generate(_member(1), ORIGIN)
 
     calls.create_invite_code.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     # ends the transaction, releasing the user row lock, without writing anything
     session.commit.assert_awaited_once()
     session.rollback.assert_not_awaited()
@@ -152,19 +167,45 @@ async def test_generate_admin_ignores_allowance(
 ) -> None:
     calls.lock_user.return_value = _admin()
 
-    await service.generate(_member(0))
+    await service.generate(_member(0), ORIGIN)
 
     calls.count_live_invite_codes.assert_not_awaited()
     calls.create_invite_code.assert_awaited_once_with(session, user=calls.lock_user.return_value)
     session.commit.assert_awaited_once()
 
 
-async def test_revoke(service: InviteService, session: MagicMock, calls: Calls) -> None:
+async def test_revoke_records_event(
+    service: InviteService, session: MagicMock, calls: Calls
+) -> None:
     user = _member(1)
+    order = MagicMock()
+    order.attach_mock(calls.revoke_invite_code, "revoke")
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
 
-    await service.revoke(user, "ABCDEFGHJKMNPQR")
+    await service.revoke(user, "ABCDEFGHJKMNPQR", ORIGIN)
 
-    calls.revoke_invite_code.assert_awaited_once_with(session, user=user, code="ABCDEFGHJKMNPQR")
+    assert order.mock_calls == [
+        call.revoke(session, user=user, code="ABCDEFGHJKMNPQR"),
+        call.record(
+            session,
+            action=AuditAction.INVITE_REVOKED,
+            origin=ORIGIN,
+            actor_id=7,
+            details={"code": "ABCDEFGHJKMNPQR"},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_revoke_nothing_revoked_records_nothing(
+    service: InviteService, session: MagicMock, calls: Calls
+) -> None:
+    calls.revoke_invite_code.return_value = False
+
+    await service.revoke(_member(1), "ABCDEFGHJKMNPQR", ORIGIN)
+
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_awaited_once()
 
 
@@ -187,12 +228,28 @@ async def test_invite_target_unknown(service: InviteService, calls: Calls) -> No
 async def test_set_invites_available(
     service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
-    target = await service.set_invites_available(username="someone", value=3)
+    order = MagicMock()
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+
+    target = await service.set_invites_available(
+        actor=_admin(), username="someone", value=3, origin=ORIGIN
+    )
 
     assert target is calls.lock_user_by_username.return_value
     assert target.invites_available == 3
     calls.lock_user_by_username.assert_awaited_once_with(session, "someone")
-    session.commit.assert_awaited_once()
+    assert order.mock_calls == [
+        call.record(
+            session,
+            action=AuditAction.INVITES_SET,
+            origin=ORIGIN,
+            actor_id=7,
+            target_user_id=3,
+            details={"invites_available": 3},
+        ),
+        call.commit(),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -212,6 +269,9 @@ async def test_set_invites_unknown_or_admin_target(
     calls.lock_user_by_username.return_value = target
 
     with pytest.raises(error):
-        await service.set_invites_available(username="SomeOne", value=3)
+        await service.set_invites_available(
+            actor=_admin(), username="SomeOne", value=3, origin=ORIGIN
+        )
 
+    calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
