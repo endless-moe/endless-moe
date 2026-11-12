@@ -73,7 +73,7 @@ async def _user_settings_page(
         data["email_note_max_length"] = EMAIL_NOTE_MAX_LENGTH
     return templates.TemplateResponse(
         request,
-        f"_{section}_section.html" if htmx else "user_settings.html",
+        f"settings/_{section}_section.html" if htmx else "settings/user_settings.html",
         data | (context or {}),
         status_code=status_code,
     )
@@ -247,7 +247,7 @@ async def email_confirm_form(
     # GET changes nothing: mail scanners prefetch links
     if not await recovery_service.email_confirmation_live(token):
         return _link_expired_page(request)
-    return templates.TemplateResponse(request, "email_confirm.html")
+    return templates.TemplateResponse(request, "settings/email_confirm.html")
 
 
 @router.post("/settings/email/confirm/{token}")
@@ -269,7 +269,7 @@ def _delete_account_page(
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
-        "delete_account.html",
+        "settings/delete_account.html",
         {"values": values or {}, "errors": errors or {}, "form_error": form_error},
         status_code=status_code,
     )
@@ -330,4 +330,4 @@ async def delete_account(
 
 @router.get("/account-deleted")
 async def account_deleted(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request, "account_deleted.html")
+    return templates.TemplateResponse(request, "settings/account_deleted.html")

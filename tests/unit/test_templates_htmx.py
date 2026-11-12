@@ -30,7 +30,7 @@ def test_base_loads_htmx(client: TestClient) -> None:
 
 def test_form_attrs() -> None:
     template = templates.env.from_string(
-        '{% from "_htmx_macros.html" import form_attrs %}<form {{ form_attrs("/x") }}>'
+        '{% from "macros/htmx.html" import form_attrs %}<form {{ form_attrs("/x") }}>'
     )
 
     html = template.render()
@@ -50,7 +50,7 @@ def test_form_attrs() -> None:
 
 def test_form_attrs_target_and_swap() -> None:
     template = templates.env.from_string(
-        '{% from "_htmx_macros.html" import form_attrs %}'
+        '{% from "macros/htmx.html" import form_attrs %}'
         '<form {{ form_attrs("/x", target="#y", swap="innerHTML") }}>'
     )
 

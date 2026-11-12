@@ -1,5 +1,5 @@
 {# the register page includes this; htmx requests get it alone -#}
-{% from "_htmx_macros.html" import form_attrs -%}
+{% from "macros/htmx.html" import form_attrs -%}
 {% macro field_error(name) -%}
   {% if errors[name] %}<p class="form-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
 {%- endmacro -%}

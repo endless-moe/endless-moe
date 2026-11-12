@@ -1,5 +1,5 @@
-{% from "_htmx_macros.html" import form_attrs %}
-{% from "_markdown_macros.html" import markdown_field %}
+{% from "macros/htmx.html" import form_attrs %}
+{% from "macros/markdown.html" import markdown_field %}
 
 {# "(edited <age>)" for a post or comment whose text changed after the grace period #}
 {% macro edited_marker(item) -%}

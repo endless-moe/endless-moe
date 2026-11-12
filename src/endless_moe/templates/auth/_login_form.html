@@ -1,5 +1,5 @@
 {# the login page includes this; htmx requests get it alone -#}
-{% from "_htmx_macros.html" import form_attrs -%}
+{% from "macros/htmx.html" import form_attrs -%}
 <form id="login-form" class="form-narrow" method="post" action="/login" {{ form_attrs("/login") }} novalidate>
   {% if error %}<p class="form-error" id="login-error" role="alert">{{ error }}</p>{% endif %}
 

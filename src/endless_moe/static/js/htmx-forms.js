@@ -7,7 +7,7 @@
 // setup.
 "use strict";
 
-// statuses that swap the form's error partial (see form_attrs in _htmx_macros.html)
+// statuses that swap the form's error partial (see form_attrs in macros/htmx.html)
 const SWAPPED_ERRORS = [422, 429];
 
 // per request (htmx's ctx): the swap target's id and the kept inputs' values by input id, from
@@ -62,7 +62,7 @@ document.addEventListener("htmx:error", (event) => {
   }
 });
 
-// A Markdown field's preview request (see markdown_field in _markdown_macros.html). A success
+// A Markdown field's preview request (see markdown_field in macros/markdown.html). A success
 // has swapped the preview body and clears the status line. Errors don't swap: the body keeps
 // its last render, and the line says why. 422 and 429 bodies are plain text written for it.
 function showPreviewStatus(textarea, message) {

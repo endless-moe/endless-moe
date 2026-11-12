@@ -1,4 +1,4 @@
-{% extends "listing.html" %}
+{% extends "posts/listing.html" %}
 
 {% block title_full %}{{ profile_user.username }} - {{ site_name }}{% endblock %}
 
@@ -11,6 +11,6 @@
 </dl>
 
 {% if request.state.user.is_admin %}
-{% include "_admin_tools.html" %}
+{% include "users/_admin_tools.html" %}
 {% endif %}
 {% endblock %}

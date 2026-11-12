@@ -1,13 +1,13 @@
 {#
   The post page's comment tree loop calls these per token; the htmx partials
   _comment_created.html, _comment_form.html, _comment_edited.html and _comment_edit_form.html
-  reuse them.
+  in this folder reuse them.
   Import with context: they read request, comments_url, comments_open, purge_retention,
   submitted_comment, submitted_edit and the field limits.
 #}
-{% from "_htmx_macros.html" import form_attrs %}
-{% from "_markdown_macros.html" import markdown_field %}
-{% from "_post_macros.html" import edited_marker, edit_versions, source_control %}
+{% from "macros/htmx.html" import form_attrs %}
+{% from "macros/markdown.html" import markdown_field %}
+{% from "posts/_post_macros.html" import edited_marker, edit_versions, source_control %}
 
 {#
   ids end in -post (the top-level form, replying to the post) or -<parent slug>: a page has
@@ -78,7 +78,7 @@
 
 {#
   the comment itself, without its replies: header, text, versions and controls. With htmx, a
-  saved edit swaps this in alone (_comment_edited.html).
+  saved edit swaps this in alone (comments/_comment_edited.html).
 #}
 {% macro comment_body(token) %}
 {% set comment = token.node.comment %}

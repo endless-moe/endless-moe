@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_post_macros.html" import post_listing_item with context %}
+{% from "posts/_post_macros.html" import post_listing_item with context %}
 
 {% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
 

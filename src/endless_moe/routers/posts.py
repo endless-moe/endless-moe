@@ -51,7 +51,7 @@ def _submit_url(group: Group | None) -> str:
 def _listing_page(request: Request, page: PostPage, group: Group | None = None) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
-        "listing.html",
+        "posts/listing.html",
         {
             "posts": page.posts,
             "next_after": page.next_after,
@@ -78,7 +78,7 @@ async def _submit_page(
     # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "_submit_form.html" if is_htmx(request) else "submit.html",
+        "posts/_submit_form.html" if is_htmx(request) else "posts/submit.html",
         {
             "groups": await post_service.groups(),
             "values": values,
@@ -131,7 +131,7 @@ async def _post_page(
 
 
 def _comments_context(post: Post, settings: Settings) -> dict[str, object]:
-    """Return what the comment macros in _comment_macros.html read, other than the request."""
+    """Return what the macros in comments/_comment_macros.html read, other than the request."""
     return {
         "purge_retention": settings.purge_retention,
         # by slug only: url_path can end in a title slug
@@ -150,7 +150,7 @@ def _comments_context(post: Post, settings: Settings) -> dict[str, object]:
 
 
 def _post_article_context(post: Post, settings: Settings) -> dict[str, object]:
-    """Return what _post_article.html reads, other than the request and the post's content."""
+    """Return what posts/_post_article.html reads, other than the request and the post's content."""
     return {
         "post": post,
         "title_editable": post.in_edit_grace(datetime.now(UTC), settings.edit_grace),
@@ -186,7 +186,7 @@ async def _render_post(
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
     }
-    return templates.TemplateResponse(request, "post.html", context, status_code=status_code)
+    return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
 
 
 @router.get("/~{group_path}/{slug}")
@@ -209,7 +209,7 @@ def _source_response(request: Request, text: str, back_url: str) -> HTMLResponse
     fragment = request.headers.get("hx-request") == "true"
     response = templates.TemplateResponse(
         request,
-        "_source.html" if fragment else "source.html",
+        "posts/_source.html" if fragment else "posts/source.html",
         {"text": text, "back_url": back_url},
     )
     response.headers["vary"] = "HX-Request"
@@ -296,7 +296,7 @@ async def comment(
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
-                "_comment_form.html",
+                "comments/_comment_form.html",
                 {
                     **_comments_context(post, settings),
                     "parent_slug": error.parent_slug,
@@ -325,7 +325,7 @@ async def comment(
         token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
         return templates.TemplateResponse(
             request,
-            "_comment_created.html",
+            "comments/_comment_created.html",
             {
                 **_comments_context(post, settings),
                 "submitted_comment": None,
@@ -399,7 +399,7 @@ async def edit_post(
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
-                "_post_edit_form.html",
+                "posts/_post_edit_form.html",
                 {
                     **_post_article_context(refused, settings),
                     "action": f"/~{refused.group.path}/{refused.slug}/edit",
@@ -430,7 +430,7 @@ async def edit_post(
         # the post article alone, replacing the one on the page
         return templates.TemplateResponse(
             request,
-            "_post_article.html",
+            "posts/_post_article.html",
             {
                 **_post_article_context(post, settings),
                 "text_html": post.text_html,
@@ -473,7 +473,7 @@ async def edit_comment(
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
-                "_comment_edit_form.html",
+                "comments/_comment_edit_form.html",
                 {
                     **comments_context,
                     "action": f"{comments_context['comments_url']}/{error.slug}/edit",
@@ -504,7 +504,7 @@ async def edit_comment(
         token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
         return templates.TemplateResponse(
             request,
-            "_comment_edited.html",
+            "comments/_comment_edited.html",
             {**_comments_context(post, settings), "submitted_comment": None, "token": token},
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",

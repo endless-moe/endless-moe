@@ -2,5 +2,5 @@
   htmx response to a saved comment edit: the comment's .comment-itself, which the edit route
   retargets to replace the one on the page. The comment's replies stay as they are.
 -#}
-{% from "_comment_macros.html" import comment_body with context -%}
+{% from "comments/_comment_macros.html" import comment_body with context -%}
 {{ comment_body(token) }}

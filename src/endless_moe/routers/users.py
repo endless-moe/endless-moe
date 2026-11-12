@@ -25,7 +25,7 @@ def _user_page(
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
-        "user.html",
+        "users/user.html",
         {
             "profile_user": profile_user,
             "posts": page.posts,
@@ -49,7 +49,7 @@ def _admin_tools(
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
-        "_admin_tools.html",
+        "users/_admin_tools.html",
         {
             "profile_user": target,
             "invites_value": invites_value,

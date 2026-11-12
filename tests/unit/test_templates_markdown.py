@@ -14,7 +14,7 @@ def _field(**overrides: object) -> str:
         "preview_html": "",
     } | overrides
     template = templates.env.from_string(
-        '{% from "_markdown_macros.html" import markdown_field %}{{ markdown_field(**args) }}'
+        '{% from "macros/markdown.html" import markdown_field %}{{ markdown_field(**args) }}'
     )
     return template.render(args=args)
 

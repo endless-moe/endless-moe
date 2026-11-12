@@ -1,5 +1,5 @@
 {# the user page includes this for admins; htmx requests get it alone -#}
-{% from "_htmx_macros.html" import form_attrs -%}
+{% from "macros/htmx.html" import form_attrs -%}
 <section class="admin-tools" id="admin-tools">
   <h2>Admin</h2>
   {% if profile_user.is_admin %}

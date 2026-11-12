@@ -1,6 +1,6 @@
 {% extends "base.html" %}
-{% from "_post_macros.html" import post_meta with context %}
-{% from "_comment_macros.html" import comment_start, comment_end, comment_form with context %}
+{% from "posts/_post_macros.html" import post_meta with context %}
+{% from "comments/_comment_macros.html" import comment_start, comment_end, comment_form with context %}
 
 {# post_hidden: deleted, and the viewer may not see its content #}
 {% block title %}{% if thread.post_hidden %}[deleted]{% else %}{{ post.title }}{% endif %}{% endblock %}
@@ -13,7 +13,7 @@
   {{ post_meta(post, hidden=true) }}
 </article>
 {% else %}
-{% include "_post_article.html" %}
+{% include "posts/_post_article.html" %}
 {% endif %}
 
 <section class="comments">

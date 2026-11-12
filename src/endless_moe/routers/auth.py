@@ -47,7 +47,7 @@ def _register_page(
     # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "_register_form.html" if is_htmx(request) else "register.html",
+        "auth/_register_form.html" if is_htmx(request) else "auth/register.html",
         {
             "invite_code": invite_code,
             "username": username,
@@ -74,7 +74,7 @@ def _login_page(
     # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "_login_form.html" if is_htmx(request) else "login.html",
+        "auth/_login_form.html" if is_htmx(request) else "auth/login.html",
         {"username": username, "error": error},
         status_code=status_code,
     )
@@ -135,7 +135,7 @@ async def register(
 
 @router.get("/register/complete")
 async def register_complete(request: Request, confirm: str = "") -> HTMLResponse:
-    return templates.TemplateResponse(request, "register_complete.html", {"confirm": confirm})
+    return templates.TemplateResponse(request, "auth/register_complete.html", {"confirm": confirm})
 
 
 @router.get("/login")
@@ -201,7 +201,11 @@ def _reset_request_page(
     # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "_password_reset_request_form.html" if is_htmx(request) else "password_reset_request.html",
+        (
+            "auth/_password_reset_request_form.html"
+            if is_htmx(request)
+            else "auth/password_reset_request.html"
+        ),
         {"username": username, "form_error": form_error, "email_max_length": EMAIL_MAX_LENGTH},
         status_code=status_code,
     )
@@ -217,7 +221,7 @@ def _reset_page(
     # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
-        "_password_reset_form.html" if is_htmx(request) else "password_reset.html",
+        "auth/_password_reset_form.html" if is_htmx(request) else "auth/password_reset.html",
         {
             "token": token,
             "errors": errors or {},
@@ -272,7 +276,7 @@ async def request_password_reset(
 # before the token route, which would otherwise take "sent" as a token
 @router.get("/password-reset/sent")
 async def password_reset_sent(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse(request, "password_reset_sent.html")
+    return templates.TemplateResponse(request, "auth/password_reset_sent.html")
 
 
 @router.get("/password-reset/{token}")

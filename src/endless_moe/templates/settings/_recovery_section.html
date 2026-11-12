@@ -1,5 +1,5 @@
 {# the settings page includes this; htmx requests get it alone -#}
-{% from "_htmx_macros.html" import form_attrs -%}
+{% from "macros/htmx.html" import form_attrs -%}
 {% set email_errors = email_errors or {} -%}
 {% set remove_errors = remove_errors or {} -%}
 <section class="settings-section" id="recovery">

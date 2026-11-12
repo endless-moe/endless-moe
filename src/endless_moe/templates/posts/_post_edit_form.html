@@ -1,3 +1,3 @@
 {# htmx response to a refused post edit: the one submitted form, with its values, errors and preview -#}
-{% from "_post_macros.html" import post_edit_form with context -%}
+{% from "posts/_post_macros.html" import post_edit_form with context -%}
 {{ post_edit_form(action, values, errors, title_editable, preview_html) }}
