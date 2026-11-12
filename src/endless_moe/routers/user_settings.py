@@ -1,18 +1,21 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.connectors.mail import MailFailed
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     AppSettings,
     Auth,
     CurrentUser,
     InviteServiceDep,
+    RecoveryServiceDep,
     UserServiceDep,
     load_user,
 )
+from endless_moe.lib.emails import EMAIL_MAX_LENGTH
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.login_cookie import clear_login_cookie, read_login_token
-from endless_moe.models.user import User
+from endless_moe.models.user import EMAIL_NOTE_MAX_LENGTH, User
 from endless_moe.routers import (
     FormStr,
     Router,
@@ -23,12 +26,16 @@ from endless_moe.routers import (
     too_many_attempts,
 )
 from endless_moe.services.invites import InviteService, NoInvitesLeft
+from endless_moe.services.recovery import EmailChangeInvalid, RecoveryService
 from endless_moe.services.users import UserDeletionInvalid
 from endless_moe.templating import templates
 
 router = Router(tags=["user settings"], include_in_schema=False, dependencies=[Depends(load_user)])
 
 NO_INVITES_LEFT = "You have no invites remaining."
+EMAIL_CONFIRM_SENT = "Check your inbox for a confirm link. It expires in 24 hours."
+EMAIL_REMOVED = "Recovery email removed."
+EMAIL_SEND_FAILED = "Couldn't send the confirm email. Try again later."
 
 
 def _to_login() -> RedirectResponse:
@@ -42,40 +49,54 @@ def _to_user_settings(section: str) -> RedirectResponse:
 async def _user_settings_page(
     request: Request,
     invite_service: InviteService,
+    recovery_service: RecoveryService,
     user: User,
     *,
-    invite_error: str | None = None,
+    section: str = "invites",
+    context: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """
-    Render the whole page, loading every section's data; each section has its own error.
+    Render the whole page, loading every section's data; each section has its own messages,
+    passed in `context`.
 
-    htmx requests get the invites section alone, to swap in place.
+    htmx requests get `section` alone, to swap in place, loading only its data.
     """
+    htmx = is_htmx(request)
+    data: dict[str, object] = {}
+    if not htmx or section == "invites":
+        data["overview"] = await invite_service.overview(user)
+        data["invite_expiry"] = invite_service.expiry
+    if not htmx or section == "recovery":
+        data["email_status"] = await recovery_service.email_status(user)
+        data["email_max_length"] = EMAIL_MAX_LENGTH
+        data["email_note_max_length"] = EMAIL_NOTE_MAX_LENGTH
     return templates.TemplateResponse(
         request,
-        "_invites_section.html" if is_htmx(request) else "user_settings.html",
-        {
-            "overview": await invite_service.overview(user),
-            "invite_expiry": invite_service.expiry,
-            "invite_error": invite_error,
-        },
+        f"_{section}_section.html" if htmx else "user_settings.html",
+        data | (context or {}),
         status_code=status_code,
     )
 
 
 @router.get("/settings")
 async def user_settings_page(
-    request: Request, user: CurrentUser, invite_service: InviteServiceDep
+    request: Request,
+    user: CurrentUser,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
 ) -> Response:
     if user is None:
         return _to_login()
-    return await _user_settings_page(request, invite_service, user)
+    return await _user_settings_page(request, invite_service, recovery_service, user)
 
 
 @router.post("/settings/invites")
 async def generate_invite(
-    request: Request, user: CurrentUser, invite_service: InviteServiceDep
+    request: Request,
+    user: CurrentUser,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -85,18 +106,23 @@ async def generate_invite(
         return await _user_settings_page(
             request,
             invite_service,
+            recovery_service,
             user,
-            invite_error=NO_INVITES_LEFT,
+            context={"invite_error": NO_INVITES_LEFT},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     if is_htmx(request):
-        return await _user_settings_page(request, invite_service, user)
+        return await _user_settings_page(request, invite_service, recovery_service, user)
     return _to_user_settings("invites")
 
 
 @router.post("/settings/invites/revoke")
 async def revoke_invite(
-    request: Request, user: CurrentUser, invite_service: InviteServiceDep, code: FormStr = ""
+    request: Request,
+    user: CurrentUser,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
+    code: FormStr = "",
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -105,8 +131,132 @@ async def revoke_invite(
     if normalized is not None:
         await invite_service.revoke(user, normalized, request_origin(request))
     if is_htmx(request):
-        return await _user_settings_page(request, invite_service, user)
+        return await _user_settings_page(request, invite_service, recovery_service, user)
     return _to_user_settings("invites")
+
+
+@router.post("/settings/email")
+async def set_email(
+    request: Request,
+    user: CurrentUser,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
+    email: FormStr = "",
+    email_note: FormStr = "",
+    password: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # the typed email is never echoed back; htmx-forms.js restores it after an error swap
+    context: dict[str, object] = {"email_note_value": email_note.strip()}
+    status_code = status.HTTP_200_OK
+    try:
+        await recovery_service.request_email_change(
+            user=user, email=email, note=email_note, password=password
+        )
+    except EmailChangeInvalid as error:
+        context["email_errors"] = error.errors
+        status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    except RateLimited as error:
+        context["email_form_error"] = too_many_attempts(error)
+        page = await _user_settings_page(
+            request,
+            invite_service,
+            recovery_service,
+            user,
+            section="recovery",
+            context=context,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    except MailFailed:
+        context["email_form_error"] = EMAIL_SEND_FAILED
+        status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    else:
+        if not is_htmx(request):
+            return _to_user_settings("recovery")
+        context = {"recovery_message": EMAIL_CONFIRM_SENT}
+    return await _user_settings_page(
+        request,
+        invite_service,
+        recovery_service,
+        user,
+        section="recovery",
+        context=context,
+        status_code=status_code,
+    )
+
+
+@router.post("/settings/email/remove")
+async def remove_email(
+    request: Request,
+    user: CurrentUser,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
+    password: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    context: dict[str, object] = {}
+    status_code = status.HTTP_200_OK
+    try:
+        await recovery_service.remove_email(
+            user=user, password=password, origin=request_origin(request)
+        )
+    except EmailChangeInvalid as error:
+        context["remove_errors"] = error.errors
+        status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    except RateLimited as error:
+        context["remove_form_error"] = too_many_attempts(error)
+        page = await _user_settings_page(
+            request,
+            invite_service,
+            recovery_service,
+            user,
+            section="recovery",
+            context=context,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    else:
+        if not is_htmx(request):
+            return _to_user_settings("recovery")
+        context["recovery_message"] = EMAIL_REMOVED
+    return await _user_settings_page(
+        request,
+        invite_service,
+        recovery_service,
+        user,
+        section="recovery",
+        context=context,
+        status_code=status_code,
+    )
+
+
+def _link_expired_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "link_expired.html", status_code=status.HTTP_410_GONE
+    )
+
+
+# no login required: the token is enough
+@router.get("/settings/email/confirm/{token}")
+async def email_confirm_form(
+    request: Request, token: str, recovery_service: RecoveryServiceDep
+) -> HTMLResponse:
+    # GET changes nothing: mail scanners prefetch links
+    if not await recovery_service.email_confirmation_live(token):
+        return _link_expired_page(request)
+    return templates.TemplateResponse(request, "email_confirm.html")
+
+
+@router.post("/settings/email/confirm/{token}")
+async def confirm_email(
+    request: Request, token: str, recovery_service: RecoveryServiceDep
+) -> Response:
+    if not await recovery_service.confirm_email(token=token, origin=request_origin(request)):
+        return _link_expired_page(request)
+    return _to_user_settings("recovery")
 
 
 def _delete_account_page(

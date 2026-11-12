@@ -7,12 +7,15 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.connectors.mail import Mailer
 from endless_moe.deps import (
     get_auth,
     get_comment_service,
     get_invite_service,
+    get_mailer,
     get_post_service,
     get_preview_service,
+    get_recovery_service,
     get_redis,
     get_session,
     get_user_service,
@@ -52,16 +55,27 @@ def test_get_redis_returns_app_client() -> None:
     assert get_redis(request) is redis
 
 
-def test_get_auth_wraps_session_redis_and_settings() -> None:
+def test_get_mailer_returns_app_mailer() -> None:
+    mailer = object()
+    request = cast(
+        Request, SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(mailer=mailer)))
+    )
+
+    assert get_mailer(request) is mailer
+
+
+def test_get_auth_wraps_session_redis_settings_and_mailer() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
     settings = Settings(database_url="", redis_url="")
+    mailer = cast(Mailer, object())
 
-    auth = get_auth(session, redis, settings)
+    auth = get_auth(session, redis, settings, mailer)
 
     assert auth.session is session
     assert auth.redis is redis
     assert auth.settings is settings
+    assert auth.mailer is mailer
 
 
 def test_get_user_service_wraps_session_redis_and_settings() -> None:
@@ -118,3 +132,17 @@ def test_get_invite_service_wraps_session_and_expiry() -> None:
 
     assert invite_service.session is session
     assert invite_service.expiry == timedelta(days=3)
+
+
+def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
+    mailer = cast(Mailer, object())
+
+    recovery_service = get_recovery_service(session, redis, settings, mailer)
+
+    assert recovery_service.session is session
+    assert recovery_service.redis is redis
+    assert recovery_service.settings is settings
+    assert recovery_service.mailer is mailer

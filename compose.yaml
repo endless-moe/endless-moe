@@ -7,10 +7,13 @@ services:
       UVICORN_RELOAD: "true"
       # served over plain HTTP locally
       ENVIRONMENT: "local"
+      # prints mail to the container log; integration tests read confirm and reset links there
+      MAIL_BACKEND: "console"
       # every local request comes from one address; integration test runs would hit the
       # per-client limits. Per-username failures keep the default
       LOGIN_IP_LIMIT: "10000"
       REGISTER_IP_LIMIT: "10000"
+      RESET_IP_LIMIT: "10000"
       # integration test runs post from a handful of users
       POST_USER_LIMIT: "10000"
       # integration tests wait out the edit grace period and the purge retention;

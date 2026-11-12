@@ -5,6 +5,7 @@ from sqlalchemy.orm import undefer
 
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
+from endless_moe.lib.emails import normalize_email
 from endless_moe.lib.hashing import (
     MAX_SECRET_BYTES,
     hash_secret,
@@ -139,14 +140,20 @@ async def get_user_by_username(session: AsyncSession, username: str) -> User | N
     return await session.scalar(select(User).where(_by_username(username)))
 
 
-async def lock_user(session: AsyncSession, user_id: int) -> User:
-    """Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded."""
+async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: bool = False) -> User:
+    """
+    Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded.
+
+    With `with_email_hash`, `email_hash` is loaded too; it's deferred otherwise.
+    """
     query = (
         select(User)
         .where(User.id == user_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    if with_email_hash:
+        query = query.options(undefer(User.email_hash))
     return (await session.execute(query)).scalar_one()
 
 
@@ -186,4 +193,50 @@ async def authenticate(session: AsyncSession, *, username: str, password: str) -
         return None
     if needs_rehash(user.password_hash):
         user.password_hash = await hash_secret(password)
+    return user
+
+
+async def has_email(session: AsyncSession, user_id: int) -> bool:
+    """Return whether user `user_id` has a recovery email set."""
+    return bool(
+        await session.scalar(select(User.email_hash.is_not(None)).where(User.id == user_id))
+    )
+
+
+async def get_email_hash(session: AsyncSession, username: str) -> tuple[int, str | None] | None:
+    """Return the id and recovery email hash of the user named `username`, or `None`."""
+    # as in get_user_by_username
+    try:
+        validate_username(username)
+    except ValueError:
+        return None
+    # a deleted user has no username, so the query can't find one
+    row = (
+        await session.execute(select(User.id, User.email_hash).where(_by_username(username)))
+    ).one_or_none()
+    if row is None:
+        return None
+    return row.id, row.email_hash
+
+
+async def find_user_by_email(session: AsyncSession, *, username: str, email: str) -> User | None:
+    """
+    Return the user `username` names if `email` is their recovery email, or `None`.
+
+    Verifies exactly one hash on every path, against a dummy when no user or no email
+    matches, so the outcome can't be told from timing.
+    """
+    user: User | None = None
+    # as in authenticate
+    if "\x00" not in username:
+        user = await session.scalar(
+            select(User).where(_by_username(username)).options(undefer(User.email_hash))
+        )
+    email = normalize_email(email)
+    # a deleted user has no email hash (and no username, so the query can't find one)
+    if user is None or user.email_hash is None:
+        await verify_secret(secret=email, hashed=_DUMMY_HASH)
+        return None
+    if not await verify_secret(secret=email, hashed=user.email_hash):
+        return None
     return user

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}Confirm recovery email{% endblock %}
+
+{% block main_heading %}Confirm recovery email{% endblock %}
+
+{% block content %}
+<p>Use this address as your account's recovery email?</p>
+
+{# plain POST to this page's URL; opening the link changes nothing #}
+<form method="post">
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Confirm</button>
+  </div>
+</form>
+{% endblock %}

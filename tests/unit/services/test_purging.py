@@ -54,11 +54,14 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
 async def test_purge_audit_log(session: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
     delete = create_autospec(audit_events_module.delete_routine_audit_events, return_value=3)
     scrub = create_autospec(audit_events_module.scrub_audit_events, return_value=8)
+    email_hashes = create_autospec(audit_events_module.scrub_email_hashes, return_value=2)
     monkeypatch.setattr(purging_module, "delete_routine_audit_events", delete)
     monkeypatch.setattr(purging_module, "scrub_audit_events", scrub)
+    monkeypatch.setattr(purging_module, "scrub_email_hashes", email_hashes)
     order = MagicMock()
     order.attach_mock(delete, "delete_routine_audit_events")
     order.attach_mock(scrub, "scrub_audit_events")
+    order.attach_mock(email_hashes, "scrub_email_hashes")
     order.attach_mock(session.commit, "commit")
 
     counts = await purge_audit_log(
@@ -68,9 +71,10 @@ async def test_purge_audit_log(session: MagicMock, monkeypatch: pytest.MonkeyPat
         delete_after=timedelta(days=365),
     )
 
-    assert counts == AuditPurgeCounts(scrubbed=8, deleted=3)
+    assert counts == AuditPurgeCounts(scrubbed=8, deleted=3, email_hashes=2)
     assert order.mock_calls == [
         call.delete_routine_audit_events(session, before=datetime(2025, 11, 30, tzinfo=UTC)),
         call.scrub_audit_events(session, before=datetime(2026, 9, 1, tzinfo=UTC)),
+        call.scrub_email_hashes(session, before=datetime(2026, 9, 1, tzinfo=UTC)),
         call.commit(),
     ]

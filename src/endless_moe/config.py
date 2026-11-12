@@ -1,9 +1,10 @@
 from datetime import timedelta
+from email.utils import formataddr
 from functools import lru_cache
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -14,6 +15,8 @@ class Settings(BaseSettings):
     # "/". Every absolute URL is built from it, never from the request's Host; its hostname is
     # the only one TrustedHostMiddleware allows
     site_url: str
+    # the site's name in page titles, the header, and mail
+    site_name: str = "endless.moe"
     # defaults to production so a missing variable keeps every protection on
     environment: Literal["local", "production"] = "production"
     # attempts allowed per rate-limit window (an hour); see data/rate_limits.py
@@ -31,6 +34,24 @@ class Settings(BaseSettings):
     post_user_limit: int = 10
     # Markdown previews per user per minute, not per hour; see services/previews.py
     preview_user_limit: int = 60
+    # failed password checks per user on the recovery email forms, as for account deletion
+    email_change_failure_limit: int = 6
+    # recovery email confirm links sent per user
+    email_confirm_send_limit: int = 5
+    # password reset requests per client network
+    reset_ip_limit: int = 10
+    # password reset requests per username, lowercased, from every client; also caps the reset
+    # emails one account's owner can be sent
+    reset_username_limit: int = 3
+    # "none" refuses every message (see connectors/mail.py); "console" prints messages with
+    # their live links, so only a local environment may use it; "resend" sends through Resend
+    # and needs `resend_api_key`
+    mail_backend: Literal["none", "console", "resend"] = "none"
+    # Resend API key, sending access only; see docs/deploy.md
+    resend_api_key: SecretStr | None = None
+    # From header of sent mail; unset, `mail_sender` builds one from site_name and site_url's
+    # host. Its domain must be verified in Resend
+    mail_from: str | None = None
     # days an unused invite code stays valid
     invite_expiry_days: int = 10
     # seconds after creation in which an edit overwrites in place: the post or comment isn't
@@ -66,11 +87,24 @@ class Settings(BaseSettings):
             raise ValueError("must be an http(s) origin: scheme, host and optional port only")
         return value.removesuffix("/")
 
+    @model_validator(mode="after")
+    def _check_mail_backend(self) -> Settings:
+        if self.mail_backend == "console" and self.environment != "local":
+            raise ValueError('mail_backend "console" is only allowed when environment is "local"')
+        if self.mail_backend == "resend" and self.resend_api_key is None:
+            raise ValueError('mail_backend "resend" needs resend_api_key')
+        return self
+
     @property
     def site_host(self) -> str:
         """Lowercased hostname of `site_url`, without the port."""
         # set: the validator rejects a URL without one
         return cast(str, urlsplit(self.site_url).hostname)
+
+    @property
+    def mail_sender(self) -> str:
+        """`mail_from`, or `"<site_name>" <noreply@<site_host>>` when it's unset or empty."""
+        return self.mail_from or formataddr((self.site_name, f"noreply@{self.site_host}"))
 
     @property
     def edit_grace(self) -> timedelta:

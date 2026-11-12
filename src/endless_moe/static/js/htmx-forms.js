@@ -1,6 +1,7 @@
 // Client side of the htmx forms: an inline message for responses that don't swap, focus
-// after an error swap, typed passwords kept across an error swap on forms with
-// `data-keep-passwords` (the server never sends them back), a form's status message removed
+// after an error swap, typed passwords and `data-keep` inputs (such as a recovery email) kept
+// across an error swap on forms with `data-keep-passwords` (the server never sends them back),
+// a form's status message removed
 // once its fields change, new comments inserted into the tree, and the status line of a
 // Markdown field's live preview. Delegated from `document`, so forms added later don't need
 // setup.
@@ -9,7 +10,7 @@
 // statuses that swap the form's error partial (see form_attrs in _htmx_macros.html)
 const SWAPPED_ERRORS = [422, 429];
 
-// per request (htmx's ctx): the swap target's id and the typed passwords by input id, from
+// per request (htmx's ctx): the swap target's id and the kept inputs' values by input id, from
 // `htmx:before:swap` until `htmx:after:swap`
 const pendingSwaps = new WeakMap();
 
@@ -90,14 +91,15 @@ document.addEventListener("htmx:before:swap", (event) => {
   if (!SWAPPED_ERRORS.includes(ctx.response.status)) {
     return;
   }
-  const passwords = new Map();
+  const kept = new Map();
   if (event.target.matches("form[data-keep-passwords]")) {
-    for (const input of event.target.querySelectorAll('input[type="password"]')) {
-      passwords.set(input.id, input.value);
+    const inputs = event.target.querySelectorAll('input[type="password"], input[data-keep]');
+    for (const input of inputs) {
+      kept.set(input.id, input.value);
     }
   }
   // every swap target has an id; outerHTML replaces the element, so it's re-queried after
-  pendingSwaps.set(ctx, { id: ctx.target.id, passwords });
+  pendingSwaps.set(ctx, { id: ctx.target.id, kept });
 });
 
 document.addEventListener("htmx:after:swap", (event) => {
@@ -111,7 +113,7 @@ document.addEventListener("htmx:after:swap", (event) => {
   if (!swapped) {
     return;
   }
-  for (const [inputId, value] of pending.passwords) {
+  for (const [inputId, value] of pending.kept) {
     const input = swapped.querySelector(`#${CSS.escape(inputId)}`);
     if (input) {
       input.value = value;

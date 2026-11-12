@@ -6,14 +6,26 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.config import Settings, get_settings
+from endless_moe.connectors.mail import MailFailed
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import get_auth, get_invite_service, get_user_service
+from endless_moe.deps import get_auth, get_invite_service, get_recovery_service, get_user_service
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import Origin
-from endless_moe.routers.user_settings import NO_INVITES_LEFT
+from endless_moe.routers.user_settings import (
+    EMAIL_CONFIRM_SENT,
+    EMAIL_REMOVED,
+    EMAIL_SEND_FAILED,
+    NO_INVITES_LEFT,
+)
 from endless_moe.services.auth import AuthService
 from endless_moe.services.invites import InviteOverview, InviteService, NoInvitesLeft
+from endless_moe.services.recovery import (
+    INVALID_EMAIL,
+    EmailChangeInvalid,
+    EmailStatus,
+    RecoveryService,
+)
 from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
     WRONG_USERNAME,
@@ -54,12 +66,22 @@ def user_service() -> MagicMock:
 
 
 @pytest.fixture
+def recovery_service() -> MagicMock:
+    mock: MagicMock = create_autospec(RecoveryService, instance=True)
+    mock.email_status.return_value = EmailStatus(is_set=False, note=None, pending=False)
+    mock.email_confirmation_live.return_value = True
+    mock.confirm_email.return_value = True
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, invite_service: MagicMock, user_service: MagicMock
+    auth: MagicMock, invite_service: MagicMock, user_service: MagicMock, recovery_service: MagicMock
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_user_service] = lambda: user_service
+    app.dependency_overrides[get_recovery_service] = lambda: recovery_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -183,7 +205,7 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_generate_htmx_returns_section(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: User
 ) -> None:
     response = client.post("/settings/invites", headers=HTMX)
 
@@ -194,6 +216,7 @@ def test_generate_htmx_returns_section(
     assert 'hx-post="/settings/invites" hx-target="#invites"' in response.text
     assert [name for name, _, _ in invite_service.mock_calls] == ["generate", "overview"]
     invite_service.generate.assert_awaited_once_with(logged_in, ORIGIN)
+    recovery_service.email_status.assert_not_awaited()
 
 
 def test_generate_htmx_no_invites_left(
@@ -239,6 +262,229 @@ def test_invites_htmx_logged_out(client: TestClient, invite_service: MagicMock, 
     assert "location" not in response.headers
     invite_service.generate.assert_not_awaited()
     invite_service.revoke.assert_not_awaited()
+
+
+EMAIL_FORM = {"email": "Kaguya@Example.com", "email_note": " work ", "password": "mai waifu"}
+TYPED_EMAIL = "Kaguya@Example.com"
+
+
+def _assert_no_secrets(text: str) -> None:
+    assert TYPED_EMAIL not in text
+    assert TYPED_EMAIL.lower() not in text
+    assert "mai waifu" not in text
+
+
+def test_user_settings_recovery_not_set(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    text = client.get("/settings").text
+
+    assert '<section class="settings-section" id="recovery">' in text
+    assert "<h2>Account recovery</h2>" in text
+    assert "<p>Recovery email: not set</p>" in text
+    assert "pending confirmation" not in text
+    assert 'action="/settings/email"' in text
+    assert 'hx-post="/settings/email" hx-target="#recovery"' in text
+    assert 'action="/settings/email/remove"' not in text
+    assert 'type="email"' in text
+    assert "data-keep" in text
+    recovery_service.email_status.assert_awaited_once_with(logged_in)
+
+
+def test_user_settings_recovery_set(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    recovery_service.email_status.return_value = EmailStatus(
+        is_set=True, note="work <gmail>", pending=True
+    )
+
+    text = client.get("/settings").text
+
+    assert "<p>Recovery email: set (work &lt;gmail&gt;)</p>" in text
+    assert "pending confirmation" in text
+    assert 'action="/settings/email/remove"' in text
+
+
+@pytest.mark.parametrize("path", ["/settings/email", "/settings/email/remove"])
+def test_email_forms_require_login(
+    client: TestClient, recovery_service: MagicMock, path: str
+) -> None:
+    response = client.post(path, data=EMAIL_FORM)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    recovery_service.request_email_change.assert_not_awaited()
+    recovery_service.remove_email.assert_not_awaited()
+
+
+def test_set_email_redirects(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/settings/email", data=EMAIL_FORM)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings#recovery"
+    recovery_service.request_email_change.assert_awaited_once_with(
+        user=logged_in, email=TYPED_EMAIL, note=" work ", password="mai waifu"
+    )
+
+
+def test_set_email_htmx(
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/settings/email", data=EMAIL_FORM, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section class="settings-section" id="recovery"')
+    assert EMAIL_CONFIRM_SENT in response.text
+    # the form is cleared after a send
+    assert 'value="work"' not in response.text
+    _assert_no_secrets(response.text)
+    invite_service.overview.assert_not_awaited()
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["page", "htmx"])
+def test_set_email_invalid(
+    client: TestClient, recovery_service: MagicMock, logged_in: User, headers: dict[str, str]
+) -> None:
+    recovery_service.request_email_change.side_effect = EmailChangeInvalid(
+        {"email": INVALID_EMAIL, "password": "Wrong password."}
+    )
+
+    response = client.post("/settings/email", data=EMAIL_FORM, headers=headers)
+
+    assert response.status_code == 422
+    text = response.text
+    assert INVALID_EMAIL in text
+    assert 'aria-invalid="true" aria-describedby="email-error"' in text
+    assert 'id="email-password-error">Wrong password.' in text
+    assert 'name="email_note" type="text"\n        value="work"' in text
+    _assert_no_secrets(text)
+    email_input = text[text.index('id="email"') :]
+    assert "value=" not in email_input[: email_input.index(">")]
+
+
+def test_set_email_rate_limited(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    recovery_service.request_email_change.side_effect = RateLimited(timedelta(minutes=20))
+
+    response = client.post("/settings/email", data=EMAIL_FORM)
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1200"
+    assert "Too many attempts. Try again in 20 minutes." in response.text
+    _assert_no_secrets(response.text)
+
+
+def test_set_email_mail_failed(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    recovery_service.request_email_change.side_effect = MailFailed()
+
+    response = client.post("/settings/email", data=EMAIL_FORM, headers=HTMX)
+
+    assert response.status_code == 503
+    assert response.text.startswith('<section class="settings-section" id="recovery"')
+    assert EMAIL_SEND_FAILED.replace("'", "&#39;") in response.text
+    _assert_no_secrets(response.text)
+
+
+def test_remove_email_redirects(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/settings/email/remove", data={"password": "mai waifu"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings#recovery"
+    recovery_service.remove_email.assert_awaited_once_with(
+        user=logged_in, password="mai waifu", origin=ORIGIN
+    )
+
+
+def test_remove_email_htmx(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    response = client.post("/settings/email/remove", data={"password": "x"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section class="settings-section" id="recovery"')
+    assert EMAIL_REMOVED in response.text
+
+
+def test_remove_email_wrong_password(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    recovery_service.email_status.return_value = EmailStatus(is_set=True, note=None, pending=False)
+    recovery_service.remove_email.side_effect = EmailChangeInvalid({"password": "Wrong password."})
+
+    response = client.post("/settings/email/remove", data={"password": "mai waifu"})
+
+    assert response.status_code == 422
+    assert 'id="remove-password-error">Wrong password.' in response.text
+    assert 'id="email-password-error"' not in response.text
+    _assert_no_secrets(response.text)
+
+
+def test_remove_email_rate_limited(
+    client: TestClient, recovery_service: MagicMock, logged_in: User
+) -> None:
+    recovery_service.email_status.return_value = EmailStatus(is_set=True, note=None, pending=False)
+    recovery_service.remove_email.side_effect = RateLimited(timedelta(minutes=1))
+
+    response = client.post("/settings/email/remove", data={"password": "mai waifu"}, headers=HTMX)
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "60"
+    assert "Too many attempts. Try again in 1 minute." in response.text
+    _assert_no_secrets(response.text)
+
+
+@pytest.mark.parametrize("path", ["/settings/email", "/settings/email/remove"])
+def test_email_forms_htmx_logged_out(
+    client: TestClient, recovery_service: MagicMock, path: str
+) -> None:
+    response = client.post(path, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/login"
+
+
+def test_email_confirm_form(client: TestClient, recovery_service: MagicMock) -> None:
+    response = client.get("/settings/email/confirm/confirm-token")
+
+    assert response.status_code == 200
+    assert '<h1 class="heading-main">Confirm recovery email</h1>' in response.text
+    assert '<form method="post">' in response.text
+    recovery_service.email_confirmation_live.assert_awaited_once_with("confirm-token")
+    recovery_service.confirm_email.assert_not_awaited()
+
+
+def test_email_confirm_form_expired(client: TestClient, recovery_service: MagicMock) -> None:
+    recovery_service.email_confirmation_live.return_value = False
+
+    response = client.get("/settings/email/confirm/confirm-token")
+
+    assert response.status_code == 410
+    assert "This link has expired or was already used." in response.text
+    assert 'href="/settings"' in response.text
+
+
+def test_confirm_email(client: TestClient, recovery_service: MagicMock) -> None:
+    response = client.post("/settings/email/confirm/confirm-token")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings#recovery"
+    recovery_service.confirm_email.assert_awaited_once_with(token="confirm-token", origin=ORIGIN)
+
+
+def test_confirm_email_expired(client: TestClient, recovery_service: MagicMock) -> None:
+    recovery_service.confirm_email.return_value = False
+
+    response = client.post("/settings/email/confirm/confirm-token")
+
+    assert response.status_code == 410
+    assert "This link has expired or was already used." in response.text
 
 
 DELETE_FORM = {"password": "mai waifu", "username": "MyUser", "content": "keep"}

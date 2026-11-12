@@ -8,12 +8,15 @@ are also limited per client network and username, and per username from every cl
 are checked before any password hashing: each hash or verify costs an Argon2 pass.
 """
 
+import logging
 from datetime import timedelta
+from typing import NamedTuple
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.connectors.mail import Mailer, MailFailed
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.invites import (
     invite_code_is_live,
@@ -43,11 +46,15 @@ from endless_moe.data.users import (
     prepare_credentials,
     username_is_taken,
 )
+from endless_moe.lib.emails import is_valid_email, normalize_email
 from endless_moe.lib.hashing import hash_secret, normalize_secret
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.lib.network import client_network
 from endless_moe.models.audit_event import AuditAction, Origin
-from endless_moe.models.user import User
+from endless_moe.models.user import User, validate_email_note
+from endless_moe.services.recovery import INVALID_EMAIL, send_email_confirmation
+
+logger = logging.getLogger(__name__)
 
 INVITE_CODE_INVALID = "That invite code isn't valid."
 
@@ -56,21 +63,34 @@ class RegistrationInvalid(Exception):
     """
     Registration refused; `errors` maps form field names to messages.
 
-    `username` and `invite_code` are the submitted values, stripped, for re-rendering the form.
+    `username`, `invite_code`, and `email_note` are the submitted values, stripped, for
+    re-rendering the form. The email isn't carried: it's never put back into the page.
     """
 
-    def __init__(self, username: str, invite_code: str, errors: dict[str, str]) -> None:
+    def __init__(
+        self, username: str, invite_code: str, errors: dict[str, str], email_note: str = ""
+    ) -> None:
         super().__init__(f"registration invalid: {', '.join(errors)}")
         self.username = username
         self.invite_code = invite_code
+        self.email_note = email_note
         self.errors = errors
 
 
+class Registration(NamedTuple):
+    user: User
+    # None when no email was given; False when the confirm mail wasn't sent
+    confirmation_sent: bool | None
+
+
 class AuthService:
-    def __init__(self, session: AsyncSession, redis: Redis, settings: Settings) -> None:
+    def __init__(
+        self, session: AsyncSession, redis: Redis, settings: Settings, mailer: Mailer
+    ) -> None:
         self.session = session
         self.redis = redis
         self.settings = settings
+        self.mailer = mailer
 
     async def _count_client_attempt(self, action: str, network: str, limit: int) -> None:
         key = rate_limit_key(action, network)
@@ -88,14 +108,20 @@ class AuthService:
         username: str,
         password: str,
         password_confirm: str,
+        email: str,
+        email_note: str,
         origin: Origin,
-    ) -> User:
+    ) -> Registration:
         """
         Create a user, redeem `invite_code`, and commit both.
 
         Raises `RegistrationInvalid` with only the invite code error if the code isn't live,
         without checking the other fields; otherwise with every field error. Redeeming takes
         one from the creator's `invites_available`, unless the creator is an admin.
+
+        `email` is optional (blank after stripping means none). When given, its confirm link
+        is mailed after the commit; a failed send leaves the registration in place and is
+        reported as `confirmation_sent=False`.
 
         The code is locked only after the password is hashed, so the lock isn't held through
         the hash; a code redeemed or expired in between is refused as invalid.
@@ -109,29 +135,40 @@ class AuthService:
             "register", client_network(origin.ip or ""), self.settings.register_ip_limit
         )
         invite_code = invite_code.strip()
+        email_note = email_note.strip()
         code = normalize_invite_code(invite_code)
         expiry = timedelta(days=self.settings.invite_expiry_days)
         invite_error = {"invite_code": INVITE_CODE_INVALID}
         if code is None or not await invite_code_is_live(self.session, code=code, expiry=expiry):
-            raise RegistrationInvalid(username.strip(), invite_code, invite_error)
+            raise RegistrationInvalid(username.strip(), invite_code, invite_error, email_note)
 
         username, password, errors = prepare_credentials(username, password)
         if password != normalize_secret(password_confirm):
             errors["password_confirm"] = "Passwords don't match."
+        has_email = bool(email.strip())
+        if has_email and not is_valid_email(normalize_email(email)):
+            errors["email"] = INVALID_EMAIL
+        validated_note = None
+        try:
+            validated_note = validate_email_note(email_note)
+        except ValueError as error:
+            errors["email_note"] = str(error)
         # taken name will return before trying to hash password
         if not errors and await username_is_taken(self.session, username):
             errors["username"] = str(UsernameTaken(username))
         if errors:
-            raise RegistrationInvalid(username, invite_code, errors)
+            raise RegistrationInvalid(username, invite_code, errors, email_note)
 
         password_hash = await hash_secret(password)
         invite = await lock_live_invite_code(self.session, code=code, expiry=expiry)
         if invite is None:
-            raise RegistrationInvalid(username, invite_code, invite_error)
+            raise RegistrationInvalid(username, invite_code, invite_error, email_note)
         try:
             user = await create_user(self.session, username=username, password_hash=password_hash)
         except UsernameTaken as error:
-            raise RegistrationInvalid(username, invite_code, {"username": str(error)}) from error
+            raise RegistrationInvalid(
+                username, invite_code, {"username": str(error)}, email_note
+            ) from error
         mark_invite_code_used(invite, user=user)
         creator = await lock_user(self.session, invite.user_id)
         if not creator.is_admin:
@@ -145,7 +182,23 @@ class AuthService:
             details={"invite_code": code},
         )
         await self.session.commit()
-        return user
+
+        if not has_email:
+            return Registration(user, None)
+        try:
+            await send_email_confirmation(
+                self.redis,
+                self.mailer,
+                self.settings,
+                user_id=user.id,
+                username=username,
+                email=email,
+                note=validated_note,
+            )
+        except MailFailed:
+            logger.warning("registration confirm mail not sent for user %d", user.id)
+            return Registration(user, False)
+        return Registration(user, True)
 
     async def log_in(
         self, *, username: str, password: str, old_token: str | None, origin: Origin

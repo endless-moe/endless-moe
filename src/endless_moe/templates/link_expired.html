@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}Link expired{% endblock %}
+
+{% block main_heading %}Link expired{% endblock %}
+
+{% block content %}
+<p>This link has expired or was already used.</p>
+{% if password_reset %}
+<p><a href="/password-reset">Request a new reset link</a></p>
+{% else %}
+<p><a href="/settings">Go to settings</a></p>
+{% endif %}
+{% endblock %}

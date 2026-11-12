@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
@@ -22,8 +22,11 @@ from endless_moe.data.users import (
     _violated_constraint,
     authenticate,
     create_user,
+    find_user_by_email,
+    get_email_hash,
     get_user,
     get_user_by_username,
+    has_email,
     lock_user,
     lock_user_by_username,
     prepare_credentials,
@@ -34,6 +37,13 @@ from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import Base, User
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
+
+
+class _EmailHashRow(NamedTuple):
+    """Stands in for the result row `get_email_hash` reads."""
+
+    id: int
+    email_hash: str | None
 
 
 def _integrity_error(cause: Exception) -> IntegrityError:
@@ -258,6 +268,21 @@ async def test_lock_user_for_update(session: MagicMock) -> None:
     assert "users.id = 7" in sql
     assert sql.endswith("FOR UPDATE")
     assert statement.get_execution_options()["populate_existing"] is True
+    assert "users.email_hash" not in sql
+
+
+async def test_lock_user_with_email_hash(session: MagicMock) -> None:
+    user = User(id=7, username="MyUser")
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.scalar_one.return_value = user
+    session.execute.return_value = result
+
+    assert await lock_user(cast(AsyncSession, session), 7, with_email_hash=True) is user
+
+    assert session.execute.await_args is not None
+    sql = _sql(session.execute.await_args.args[0])
+    assert "users.email_hash" in sql
+    assert sql.endswith("FOR UPDATE")
 
 
 async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
@@ -408,3 +433,100 @@ async def test_authenticate_lookup_folds_case_and_loads_hash(session: MagicMock)
     sql = _sql(_statement(session))
     assert "lower(users.username) = 'myuser'" in sql
     assert "users.password_hash" in sql
+
+
+@pytest.mark.parametrize("stored", [True, False])
+async def test_has_email(session: MagicMock, stored: bool) -> None:
+    session.scalar.return_value = stored
+
+    assert await has_email(cast(AsyncSession, session), 7) is stored
+    sql = _sql(_statement(session))
+    assert sql.startswith("SELECT users.email_hash IS NOT NULL AS anon_1")
+    assert sql.endswith("WHERE users.id = 7")
+
+
+@pytest.mark.parametrize("email_hash", ["hashed-email", None])
+async def test_get_email_hash(session: MagicMock, email_hash: str | None) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.one_or_none.return_value = _EmailHashRow(id=7, email_hash=email_hash)
+    session.execute.return_value = result
+
+    assert await get_email_hash(cast(AsyncSession, session), "MYUSER") == (7, email_hash)
+    assert session.execute.await_args is not None
+    sql = _sql(session.execute.await_args.args[0])
+    assert sql.startswith("SELECT users.id, users.email_hash")
+    assert sql.endswith("WHERE lower(users.username) = 'myuser'")
+
+
+async def test_get_email_hash_unknown_user(session: MagicMock) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.one_or_none.return_value = None
+    session.execute.return_value = result
+
+    assert await get_email_hash(cast(AsyncSession, session), "MyUser") is None
+
+
+@pytest.mark.parametrize("username", ["", "my\x00user", "-myuser"])
+async def test_get_email_hash_not_a_username(session: MagicMock, username: str) -> None:
+    assert await get_email_hash(cast(AsyncSession, session), username) is None
+    session.execute.assert_not_awaited()
+
+
+async def _find_by_email(
+    session: MagicMock, *, username: str = "MyUser", email: str = "  Me@Example.COM "
+) -> User | None:
+    return await find_user_by_email(cast(AsyncSession, session), username=username, email=email)
+
+
+@pytest.fixture
+def email_account(session: MagicMock) -> User:
+    user = User(username="MyUser", password_hash="stored-hash", email_hash="stored-email-hash")
+    session.scalar.return_value = user
+    return user
+
+
+async def test_find_user_by_email_match(
+    session: MagicMock, calls: Calls, email_account: User
+) -> None:
+    calls.verify_secret.return_value = True
+
+    assert await _find_by_email(session) is email_account
+    calls.verify_secret.assert_awaited_once_with(
+        secret="me@example.com", hashed="stored-email-hash"
+    )
+    sql = _sql(_statement(session))
+    assert "lower(users.username) = 'myuser'" in sql
+    assert "users.email_hash" in sql
+
+
+async def test_find_user_by_email_wrong_email(
+    session: MagicMock, calls: Calls, email_account: User
+) -> None:
+    assert await _find_by_email(session) is None
+    calls.verify_secret.assert_awaited_once_with(
+        secret="me@example.com", hashed="stored-email-hash"
+    )
+
+
+async def test_find_user_by_email_no_hash(
+    session: MagicMock, calls: Calls, email_account: User
+) -> None:
+    # also the deleted-user case: deletion clears the hash
+    email_account.email_hash = None
+    calls.verify_secret.return_value = True
+
+    assert await _find_by_email(session) is None
+    calls.verify_secret.assert_awaited_once_with(secret="me@example.com", hashed=_DUMMY_HASH)
+
+
+async def test_find_user_by_email_unknown_user(session: MagicMock, calls: Calls) -> None:
+    calls.verify_secret.return_value = True
+
+    assert await _find_by_email(session) is None
+    calls.verify_secret.assert_awaited_once_with(secret="me@example.com", hashed=_DUMMY_HASH)
+
+
+async def test_find_user_by_email_nul_username(session: MagicMock, calls: Calls) -> None:
+    assert await _find_by_email(session, username="a\x00b") is None
+    session.scalar.assert_not_awaited()
+    calls.verify_secret.assert_awaited_once_with(secret="me@example.com", hashed=_DUMMY_HASH)

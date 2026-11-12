@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from endless_moe.config import Settings, get_settings
+from endless_moe.connectors.mail import create_mailer
 from endless_moe.db import create_engine, create_session_factory
 from endless_moe.error_pages import error_page, not_allowed_page, not_found_page
 from endless_moe.errors import NotAllowed, NotFound
@@ -23,6 +24,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.session_factory = create_session_factory(app.state.engine)
     app.state.redis = Redis.from_url(settings.redis_url)
     yield
+    await app.state.mailer.aclose()
     await app.state.redis.aclose()
     await app.state.engine.dispose()
 
@@ -42,6 +44,7 @@ def create_app(settings: Settings) -> FastAPI:
             NotAllowed: not_allowed_page,
         },
     )
+    app.state.mailer = create_mailer(settings)
     app.add_middleware(CrossOriginProtection)
     app.add_middleware(NulRejection)
     # requests for any host but site_url's get 400; inside SecurityHeaders, so the 400 gets

@@ -8,17 +8,25 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.connectors.mail import Mailer, MailFailed
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UsernameTaken
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.services import auth as auth_service
-from endless_moe.services.auth import INVITE_CODE_INVALID, AuthService, RegistrationInvalid
+from endless_moe.services.auth import (
+    INVITE_CODE_INVALID,
+    AuthService,
+    Registration,
+    RegistrationInvalid,
+)
+from endless_moe.services.recovery import INVALID_EMAIL
 
 PASSWORD = "mai waifu"
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 ORIGIN = Origin("2001:db8::7", "UA")
 CLIENT_NETWORK = "2001:db8::/64"
+EMAIL = "Me@Example.com"
 
 _PATCHED = (
     "username_is_taken",
@@ -39,6 +47,7 @@ _PATCHED = (
     "attempt_count",
     "extend_window",
     "retry_after",
+    "send_email_confirmation",
 )
 
 
@@ -64,6 +73,7 @@ class Calls:
     attempt_count: MagicMock
     extend_window: MagicMock
     retry_after: MagicMock
+    send_email_confirmation: MagicMock
 
 
 @pytest.fixture
@@ -91,6 +101,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.attempt_count.return_value = 0
     calls.extend_window.return_value = None
     calls.retry_after.return_value = timedelta(minutes=5)
+    calls.send_email_confirmation.return_value = None
     return calls
 
 
@@ -114,8 +125,18 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def auth(session: MagicMock, redis: MagicMock, settings: Settings) -> AuthService:
-    return AuthService(cast(AsyncSession, session), cast(Redis, redis), settings)
+def mailer() -> MagicMock:
+    # only passed through to the mocked send_email_confirmation
+    return MagicMock(spec=Mailer)
+
+
+@pytest.fixture
+def auth(
+    session: MagicMock, redis: MagicMock, settings: Settings, mailer: MagicMock
+) -> AuthService:
+    return AuthService(
+        cast(AsyncSession, session), cast(Redis, redis), settings, cast(Mailer, mailer)
+    )
 
 
 async def _register(
@@ -124,12 +145,16 @@ async def _register(
     password: str = PASSWORD,
     password_confirm: str | None = None,
     invite_code: str = INVITE_CODE,
-) -> User:
+    email: str = "",
+    email_note: str = "",
+) -> Registration:
     return await auth.register(
         invite_code=invite_code,
         username=username,
         password=password,
         password_confirm=password if password_confirm is None else password_confirm,
+        email=email,
+        email_note=email_note,
         origin=ORIGIN,
     )
 
@@ -137,7 +162,7 @@ async def _register(
 async def test_register_creates_and_commits(
     auth: AuthService, session: MagicMock, calls: Calls
 ) -> None:
-    user = await _register(auth)
+    user = (await _register(auth)).user
 
     assert user is calls.create_user.return_value
     calls.hash_secret.assert_awaited_once_with(PASSWORD)
@@ -285,7 +310,7 @@ async def test_register_over_limit_refused(
 
 
 async def test_register_redeems_code(auth: AuthService, session: MagicMock, calls: Calls) -> None:
-    user = await _register(auth)
+    user = (await _register(auth)).user
 
     calls.invite_code_is_live.assert_awaited_once_with(
         session, code="ABCDEFGHJKMNPQR", expiry=timedelta(days=10)
@@ -425,7 +450,7 @@ async def test_register_records_event(auth: AuthService, session: MagicMock, cal
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
-    user = await _register(auth)
+    user = (await _register(auth)).user
 
     assert order.mock_calls == [
         call.mark_used(calls.lock_live_invite_code.return_value, user=user),
@@ -473,6 +498,118 @@ async def test_register_code_gone_records_nothing(auth: AuthService, calls: Call
         await _register(auth)
 
     calls.record_audit_event.assert_not_called()
+
+
+async def test_register_with_email(
+    auth: AuthService,
+    session: MagicMock,
+    redis: MagicMock,
+    settings: Settings,
+    mailer: MagicMock,
+    calls: Calls,
+) -> None:
+    order = MagicMock()
+    order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.send_email_confirmation, "send")
+
+    registration = await _register(auth, email=f" {EMAIL} ", email_note=" work gmail ")
+
+    assert registration == Registration(calls.create_user.return_value, True)
+    assert order.mock_calls == [
+        call.commit(),
+        call.send(
+            redis,
+            mailer,
+            settings,
+            user_id=7,
+            username="MyUser",
+            email=f" {EMAIL} ",
+            note="work gmail",
+        ),
+    ]
+
+
+async def test_register_without_email(auth: AuthService, calls: Calls) -> None:
+    registration = await _register(auth, email="  ", email_note="work gmail")
+
+    assert registration == Registration(calls.create_user.return_value, None)
+    calls.send_email_confirmation.assert_not_awaited()
+
+
+async def test_register_event_has_no_email(auth: AuthService, calls: Calls) -> None:
+    await _register(auth, email=EMAIL)
+
+    assert calls.record_audit_event.call_args is not None
+    assert calls.record_audit_event.call_args.kwargs["details"] == {
+        "invite_code": "ABCDEFGHJKMNPQR"
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "field", "message"),
+    [
+        ({"email": "not-an-email"}, "email", INVALID_EMAIL),
+        ({"email": EMAIL, "email_note": "a" * 101}, "email_note", "at most 100 characters"),
+        ({"email": EMAIL, "email_note": "work\x00"}, "email_note", "control characters"),
+    ],
+)
+async def test_register_invalid_email(
+    auth: AuthService,
+    session: MagicMock,
+    calls: Calls,
+    fields: dict[str, str],
+    field: str,
+    message: str,
+) -> None:
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, **fields)
+
+    assert set(raised.value.errors) == {field}
+    assert message in raised.value.errors[field]
+    calls.username_is_taken.assert_not_awaited()
+    calls.hash_secret.assert_not_awaited()
+    calls.create_user.assert_not_awaited()
+    calls.send_email_confirmation.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_register_email_errors_with_other_fields(auth: AuthService, calls: Calls) -> None:
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, username="my user", email="nope", email_note="a" * 101)
+
+    assert set(raised.value.errors) == {"username", "email", "email_note"}
+
+
+async def test_register_invalid_carries_note_not_email(auth: AuthService, calls: Calls) -> None:
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, username="my user", email=EMAIL, email_note=" work gmail ")
+
+    assert raised.value.email_note == "work gmail"
+    assert EMAIL not in repr(vars(raised.value))
+    assert EMAIL not in str(raised.value)
+
+
+async def test_register_invalid_code_carries_note(auth: AuthService, calls: Calls) -> None:
+    calls.invite_code_is_live.return_value = False
+
+    with pytest.raises(RegistrationInvalid) as raised:
+        await _register(auth, email="nope", email_note=" work gmail ")
+
+    assert raised.value.errors == {"invite_code": INVITE_CODE_INVALID}
+    assert raised.value.email_note == "work gmail"
+
+
+async def test_register_mail_failed_still_registers(
+    auth: AuthService, session: MagicMock, calls: Calls, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls.send_email_confirmation.side_effect = MailFailed()
+
+    registration = await _register(auth, email=EMAIL)
+
+    assert registration == Registration(calls.create_user.return_value, False)
+    session.commit.assert_awaited_once()
+    assert "confirm mail not sent" in caplog.text
+    assert EMAIL.lower() not in caplog.text.lower()
 
 
 @pytest.fixture

@@ -20,7 +20,12 @@ def test_table_name() -> None:
 
 
 def test_routine_actions() -> None:
-    assert {AuditAction.LOGIN, AuditAction.LOGIN_FAILED, AuditAction.LOGOUT} == ROUTINE_ACTIONS
+    assert {
+        AuditAction.LOGIN,
+        AuditAction.LOGIN_FAILED,
+        AuditAction.LOGOUT,
+        AuditAction.PASSWORD_RESET_REQUESTED,
+    } == ROUTINE_ACTIONS
 
 
 def test_column_types() -> None:

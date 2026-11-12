@@ -45,3 +45,52 @@ def test_site_url_required(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(ValidationError, match="site_url"):
         Settings()
+
+
+def test_mail_backend_defaults_to_none() -> None:
+    assert Settings().mail_backend == "none"
+
+
+def test_mail_backend_console_allowed_locally() -> None:
+    assert Settings(mail_backend="console", environment="local").mail_backend == "console"
+
+
+def test_mail_backend_console_rejected_in_production() -> None:
+    with pytest.raises(ValidationError, match="console"):
+        Settings(mail_backend="console", environment="production")
+
+
+def test_mail_backend_resend_accepted() -> None:
+    settings = Settings(mail_backend="resend", resend_api_key="re_secret")
+
+    assert settings.mail_backend == "resend"
+    assert "re_secret" not in repr(settings)
+
+
+def test_mail_backend_resend_needs_key() -> None:
+    with pytest.raises(ValidationError, match="resend_api_key"):
+        Settings(mail_backend="resend")
+
+
+@pytest.mark.parametrize("mail_from", [None, ""])
+def test_mail_sender_default(mail_from: str | None) -> None:
+    settings = Settings(
+        site_name="endless.moe", site_url="https://Endless.MOE:8443", mail_from=mail_from
+    )
+
+    assert settings.mail_sender == '"endless.moe" <noreply@endless.moe>'
+
+
+def test_mail_sender_override() -> None:
+    settings = Settings(mail_from="Site <hello@mail.site.test>")
+
+    assert settings.mail_sender == "Site <hello@mail.site.test>"
+
+
+def test_recovery_limits_default() -> None:
+    settings = Settings()
+
+    assert settings.email_change_failure_limit == 6
+    assert settings.email_confirm_send_limit == 5
+    assert settings.reset_ip_limit == 10
+    assert settings.reset_username_limit == 3

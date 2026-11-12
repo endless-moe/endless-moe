@@ -6,6 +6,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from endless_moe.config import Settings, get_settings
+from endless_moe.connectors.mail import Mailer
 from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
 from endless_moe.services.auth import AuthService
@@ -13,6 +14,7 @@ from endless_moe.services.comments import CommentService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
+from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.users import UserService
 
 
@@ -28,13 +30,21 @@ def get_redis(request: Request) -> Redis:
     return redis
 
 
+def get_mailer(request: Request) -> Mailer:
+    mailer: Mailer = request.app.state.mailer
+    return mailer
+
+
 DbSession = Annotated[AsyncSession, Depends(get_session)]
 RedisClient = Annotated[Redis, Depends(get_redis)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
+MailerDep = Annotated[Mailer, Depends(get_mailer)]
 
 
-def get_auth(session: DbSession, redis: RedisClient, settings: AppSettings) -> AuthService:
-    return AuthService(session, redis, settings)
+def get_auth(
+    session: DbSession, redis: RedisClient, settings: AppSettings, mailer: MailerDep
+) -> AuthService:
+    return AuthService(session, redis, settings, mailer)
 
 
 Auth = Annotated[AuthService, Depends(get_auth)]
@@ -75,6 +85,15 @@ def get_invite_service(session: DbSession, settings: AppSettings) -> InviteServi
 
 
 InviteServiceDep = Annotated[InviteService, Depends(get_invite_service)]
+
+
+def get_recovery_service(
+    session: DbSession, redis: RedisClient, settings: AppSettings, mailer: MailerDep
+) -> RecoveryService:
+    return RecoveryService(session, redis, settings, mailer)
+
+
+RecoveryServiceDep = Annotated[RecoveryService, Depends(get_recovery_service)]
 
 
 async def load_user(request: Request, auth: Auth, settings: AppSettings) -> User | None:

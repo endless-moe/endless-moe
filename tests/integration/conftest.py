@@ -3,8 +3,10 @@ import re
 import secrets
 import shlex
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import httpx2
 import pytest
@@ -14,6 +16,10 @@ BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
 # runs the admin CLI inside the stack; override to point at another deployment
 ADMIN_CLI = shlex.split(
     os.environ.get("ADMIN_CLI", "docker compose exec -T api python -m endless_moe.cli")
+)
+# prints the stack's ConsoleMailer output; override to point at another deployment
+MAIL_LOG = shlex.split(
+    os.environ.get("MAIL_LOG", "docker compose logs api --no-log-prefix --since 10m")
 )
 
 _INVITE_CODE = re.compile(r'class="invite-code">([^<]+)<')
@@ -116,10 +122,55 @@ def register(new_invite_code: Callable[[], str]) -> Iterator[Callable[[], Member
 def run_admin_cli() -> Callable[..., str]:
     """Return a function that runs an admin CLI command in the stack and returns its output."""
 
-    def run(*args: str) -> str:
+    def run(*args: str, input: str | None = None) -> str:
         result = subprocess.run(
-            [*ADMIN_CLI, *args], capture_output=True, text=True, check=True, timeout=30
+            [*ADMIN_CLI, *args],
+            input=input,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
         )
         return result.stdout
 
     return run
+
+
+_MAIL_BLOCK = re.compile(r"^--- mail ---\n(.*?)^--- end mail ---$", re.MULTILINE | re.DOTALL)
+_URL = re.compile(r"https?://\S+")
+
+
+def _mails(username: str) -> list[str]:
+    result = subprocess.run(MAIL_LOG, capture_output=True, text=True, check=True, timeout=30)
+    return [b for b in _MAIL_BLOCK.findall(result.stdout) if username in b]
+
+
+@pytest.fixture
+def mails() -> Callable[[str], list[str]]:
+    """Return a function that returns the mails naming a username in the stack's mail log."""
+    return _mails
+
+
+@pytest.fixture
+def mailed_link() -> Callable[[str, str], str]:
+    """
+    Return a function that finds the last mail naming a username in the stack's mail log, and
+    returns the path of its first link starting with a path prefix.
+
+    Waits up to 5 seconds for one: password reset mail is sent after the response.
+    """
+
+    def find(username: str, path_prefix: str) -> str:
+        deadline = time.monotonic() + 5
+        while True:
+            blocks = _mails(username)
+            if blocks:
+                for url in _URL.findall(blocks[-1]):
+                    path = urlsplit(url).path
+                    if path.startswith(path_prefix):
+                        return str(path)
+            if time.monotonic() > deadline:
+                pytest.fail(f"no {path_prefix} link in the last mail for {username}")
+            time.sleep(0.2)
+
+    return find

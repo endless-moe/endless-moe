@@ -1,8 +1,7 @@
 """
 User deletion: the operation the delete-account route performs.
 
-Commits its own work; the primitives it calls don't. Failed attempts are rate limited per
-user, as each one checks the password.
+Failed attempts are rate limited per user, as each one checks the password.
 """
 
 from datetime import UTC, datetime
@@ -13,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import delete_user_comments
+from endless_moe.data.email_confirmations import cancel_email_confirmation
 from endless_moe.data.invites import delete_unused_invite_codes
+from endless_moe.data.password_resets import cancel_password_reset
 from endless_moe.data.posts import delete_user_posts
 from endless_moe.data.rate_limits import (
     RateLimited,
@@ -65,9 +66,10 @@ class UserService:
         checked only once the other fields pass. Raises `RateLimited`, checking nothing, once the
         user has failed `delete_account_failure_limit` times in the window.
 
-        The username's hash moves to `reserved_usernames`; the username, password, admin role,
-        invites and unused invite codes go. Records an `account_deleted` audit event only when
-        the account is deleted. The caller ends the login session.
+        The username's hash moves to `reserved_usernames`; the username, password, recovery
+        email and its note, admin role, invites and unused invite codes go, and so do any
+        pending email confirmation and password reset. Records an `account_deleted` audit event
+        only when the account is deleted. The caller ends the login session.
         """
         failures = rate_limit_key("delete-account-failure", str(user.id))
         if await attempt_count(self.redis, failures) >= self.settings.delete_account_failure_limit:
@@ -98,6 +100,8 @@ class UserService:
         )
         locked.username = None
         locked.password_hash = None
+        locked.email_hash = None
+        locked.email_note = None
         locked.is_admin = False
         locked.invites_available = 0
         locked.deleted_at = now
@@ -113,3 +117,5 @@ class UserService:
             details={"content_deleted": delete_content},
         )
         await self.session.commit()
+        await cancel_email_confirmation(self.redis, locked.id)
+        await cancel_password_reset(self.redis, locked.id)

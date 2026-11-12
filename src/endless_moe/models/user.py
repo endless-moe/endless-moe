@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, DateTime, Index, String, false, func, text
@@ -12,6 +13,8 @@ _USERNAME_RE = re.compile(rf"\A{USERNAME_PATTERN}\Z")
 
 # named explicitly so callers can tell a taken username apart from other integrity errors
 USERNAME_UNIQUE_INDEX = "uq_users_lower_username"
+
+EMAIL_NOTE_MAX_LENGTH = 100
 
 
 def validate_username(value: str) -> None:
@@ -29,6 +32,22 @@ def validate_username(value: str) -> None:
         )
 
 
+def validate_email_note(value: str) -> str | None:
+    """
+    Return `value` stripped, or `None` if that leaves it empty.
+
+    Raises `ValueError` if it's longer than `EMAIL_NOTE_MAX_LENGTH` or holds a control or
+    format character; Postgres rejects NUL, which would fail the commit at confirm time,
+    after the link is used up.
+    """
+    value = value.strip()
+    if len(value) > EMAIL_NOTE_MAX_LENGTH:
+        raise ValueError(f"Notes may be at most {EMAIL_NOTE_MAX_LENGTH} characters.")
+    if any(unicodedata.category(char).startswith("C") for char in value):
+        raise ValueError("Notes may not contain control characters.")
+    return value or None
+
+
 class User(IdMixin, SlugMixin, TimestampMixin, Base):
     __tablename__ = "users"
 
@@ -41,6 +60,12 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     # string from lib.hashing; unbounded so parameter changes still fit. Deferred so it
     # never loads unasked and can't leak through a repr or traceback. NULL once deleted.
     password_hash: Mapped[str | None] = mapped_column(String, deferred=True)
+
+    # recovery email, normalized (lib.emails) then hashed (lib.hashing); never stored as
+    # plaintext. Deferred as `password_hash` is. NULL when unset and once deleted.
+    email_hash: Mapped[str | None] = mapped_column(String, deferred=True)
+    # the owner's reminder of which address `email_hash` is; shown only to them
+    email_note: Mapped[str | None] = mapped_column(String(EMAIL_NOTE_MAX_LENGTH))
 
     # set only by the CLI (endless_moe.cli)
     is_admin: Mapped[bool] = mapped_column(server_default=false())
@@ -57,6 +82,7 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
             text(
                 "(username IS NULL) = (deleted_at IS NOT NULL)"
                 " AND (password_hash IS NULL) = (deleted_at IS NOT NULL)"
+                " AND (deleted_at IS NULL OR (email_hash IS NULL AND email_note IS NULL))"
             ),
             name="deleted_identity",
         ),

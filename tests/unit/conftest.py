@@ -24,11 +24,15 @@ class FakeRedis:
         self._data: dict[str, bytes] = {}
         self._expiry: dict[str, timedelta] = {}
 
-    async def set(self, key: str, value: str | int, ex: timedelta | None = None) -> None:
+    async def set(
+        self, key: str, value: str | int, ex: timedelta | None = None, get: bool = False
+    ) -> bytes | None:
+        previous = self._data.get(key)
         self._data[key] = str(value).encode()
         self._expiry.pop(key, None)
         if ex is not None:
             self._expiry[key] = ex
+        return previous if get else None
 
     async def get(self, key: str) -> bytes | None:
         return self._data.get(key)
@@ -45,9 +49,30 @@ class FakeRedis:
         self._expiry[key] = time
         return True
 
-    async def delete(self, key: str) -> None:
-        self._data.pop(key, None)
+    async def getdel(self, key: str) -> bytes | None:
+        value = self._data.pop(key, None)
         self._expiry.pop(key, None)
+        return value
+
+    async def exists(self, *keys: str) -> int:
+        return sum(key in self._data for key in keys)
+
+    async def delete(self, *keys: str) -> int:
+        deleted = 0
+        for key in keys:
+            deleted += key in self._data
+            self._data.pop(key, None)
+            self._expiry.pop(key, None)
+        return deleted
+
+    async def execute_command(self, *args: str) -> int:
+        # only the Valkey commands redis-py has no method for
+        match args:
+            case ("DELIFEQ", key, value):
+                if self._data.get(key) != value.encode():
+                    return 0
+                return await self.delete(key)
+        raise NotImplementedError(args)
 
     async def ttl(self, key: str) -> int:
         # real Redis: -2 for a missing key, -1 for a key without expiry

@@ -16,8 +16,11 @@ from getpass import getpass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import get_settings
-from endless_moe.data.users import UserNotFound
+from endless_moe.data.audit_events import email_set_old_hashes
+from endless_moe.data.users import UserNotFound, get_email_hash
 from endless_moe.db import create_engine, create_session_factory
+from endless_moe.lib.emails import normalize_email
+from endless_moe.lib.hashing import verify_secret
 from endless_moe.services.admins import (
     AdminInvalid,
     ReservationInvalid,
@@ -58,11 +61,27 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "purge-audit-log",
         help=(
-            "blank IPs and user agents, and delete routine login events, past their retention "
-            "windows"
+            "blank IPs and user agents, remove old email hashes, and delete routine login and "
+            "reset request events, past their retention windows"
         ),
     )
+    check = commands.add_parser(
+        "check-email",
+        help=(
+            "read an address from one line of stdin and report whether it matches a user's "
+            "current or past recovery email"
+        ),
+    )
+    check.add_argument("username")
     return parser
+
+
+def _read_email() -> str:
+    # stdin, so the address stays out of shell history
+    email = normalize_email(sys.stdin.readline())
+    if not email:
+        raise _CommandFailed("No email on stdin.")
+    return email
 
 
 def _read_password(from_stdin: bool) -> str:
@@ -133,7 +152,27 @@ async def _purge_audit_log(session: AsyncSession) -> str:
         scrub_after=settings.audit_scrub_after,
         delete_after=settings.audit_delete_after,
     )
-    return f"Scrubbed audit events: {counts.scrubbed}, deleted: {counts.deleted}."
+    return (
+        f"Scrubbed audit events: {counts.scrubbed}, deleted: {counts.deleted}, "
+        f"email hashes removed: {counts.email_hashes}."
+    )
+
+
+async def _check_email(session: AsyncSession, *, username: str, email: str) -> str:
+    found = await get_email_hash(session, username)
+    if found is None:
+        raise _CommandFailed(f"No user named {username}.")
+    user_id, current_hash = found
+    lines = []
+    if current_hash is None:
+        lines.append("current: none")
+    else:
+        matches = await verify_secret(secret=email, hashed=current_hash)
+        lines.append(f"current: {'match' if matches else 'no match'}")
+    for created_at, old_hash in await email_set_old_hashes(session, user_id):
+        matches = await verify_secret(secret=email, hashed=old_hash)
+        lines.append(f"old ({created_at:%Y-%m-%d}): {'match' if matches else 'no match'}")
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -150,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
             operation = _purge_deleted
         elif args.command == "purge-audit-log":
             operation = _purge_audit_log
+        elif args.command == "check-email":
+            operation = partial(_check_email, username=args.username, email=_read_email())
         else:
             is_admin = args.command == "make-admin"
             operation = partial(_set_admin, username=args.username, is_admin=is_admin)

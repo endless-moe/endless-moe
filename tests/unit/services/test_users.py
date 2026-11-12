@@ -35,6 +35,8 @@ _PATCHED = (
     "count_attempt",
     "retry_after",
     "record_audit_event",
+    "cancel_email_confirmation",
+    "cancel_password_reset",
 )
 
 
@@ -51,6 +53,8 @@ class Calls:
     count_attempt: MagicMock
     retry_after: MagicMock
     record_audit_event: MagicMock
+    cancel_email_confirmation: MagicMock
+    cancel_password_reset: MagicMock
 
 
 @pytest.fixture
@@ -61,7 +65,13 @@ def user() -> User:
 @pytest.fixture
 def locked() -> User:
     return User(
-        id=7, username="MyUser", password_hash="stored-hash", is_admin=True, invites_available=3
+        id=7,
+        username="MyUser",
+        password_hash="stored-hash",
+        email_hash="stored-email-hash",
+        email_note="work",
+        is_admin=True,
+        invites_available=3,
     )
 
 
@@ -77,6 +87,8 @@ def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
     calls.record_audit_event.return_value = None
+    calls.cancel_email_confirmation.return_value = None
+    calls.cancel_password_reset.return_value = None
     return calls
 
 
@@ -222,6 +234,8 @@ async def test_delete_concurrently_deleted(
     calls.delete_unused_invite_codes.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
+    calls.cancel_email_confirmation.assert_not_awaited()
+    calls.cancel_password_reset.assert_not_awaited()
 
 
 @pytest.mark.parametrize("delete_content", [True, False])
@@ -243,4 +257,28 @@ async def test_delete_records_event(
             details={"content_deleted": delete_content},
         ),
         call.commit(),
+    ]
+
+
+async def test_delete_clears_email(
+    service: UserService,
+    session: MagicMock,
+    redis: MagicMock,
+    calls: Calls,
+    user: User,
+    locked: User,
+) -> None:
+    order = MagicMock()
+    order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.cancel_email_confirmation, "cancel_email_confirmation")
+    order.attach_mock(calls.cancel_password_reset, "cancel_password_reset")
+
+    await _delete(service, user)
+
+    assert locked.email_hash is None
+    assert locked.email_note is None
+    assert order.mock_calls == [
+        call.commit(),
+        call.cancel_email_confirmation(redis, 7),
+        call.cancel_password_reset(redis, 7),
     ]

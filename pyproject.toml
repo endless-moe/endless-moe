@@ -19,12 +19,12 @@ dependencies = [
     "markdown-it-py>=4.2",
     "linkify-it-py>=2.2",
     "nh3>=0.3.7",
+    "httpx2>=2.13.1",
 ]
 
 [dependency-groups]
 dev = [
     "anyio>=4.15.1",
-    "httpx2>=2.13.1",
     "import-linter>=2.15",
     "mypy>=2.3",
     "pytest>=9.1.1",
@@ -85,7 +85,8 @@ layers = [
     "endless_moe.deps | endless_moe.error_pages",
     "endless_moe.middleware | endless_moe.login_cookie | endless_moe.templating",
     "endless_moe.services",
-    "endless_moe.data",
+    # independent: data and connectors don't import each other
+    "endless_moe.data | endless_moe.connectors",
     "endless_moe.db",
     "endless_moe.models",
     "endless_moe.lib | endless_moe.config | endless_moe.errors",
@@ -97,6 +98,7 @@ type = "forbidden"
 source_modules = [
     "endless_moe.services",
     "endless_moe.data",
+    "endless_moe.connectors",
     "endless_moe.db",
     "endless_moe.models",
     "endless_moe.lib",
@@ -104,3 +106,9 @@ source_modules = [
     "endless_moe.errors",
 ]
 forbidden_modules = ["fastapi", "starlette"]
+
+[[tool.importlinter.contracts]]
+name = "Connectors don't touch storage"
+type = "forbidden"
+source_modules = ["endless_moe.connectors"]
+forbidden_modules = ["endless_moe.db", "endless_moe.models", "sqlalchemy", "redis"]

@@ -738,9 +738,9 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 }
 
 /*
- * Flattening, ported from Tildes' flatten-single-replies-above-depth mixin: from a depth on,
- * a reply that is the only reply of an only reply doesn't indent, and its text starts with
- * "(Reply to above comment)". Each selector starts with (depth - 2) .comment-tree-replies.
+ * Flattening: from a depth on, a reply that is the only reply of an only reply doesn't
+ * indent, and its text starts with "(Reply to above comment)". Each selector starts with
+ * (depth - 2) .comment-tree-replies.
  * Depth 10 on wide screens, 7 below 45rem, 4 below 30rem; the narrower rules match a
  * superset of the wider ones. The thresholds assume the 50rem main column.
  */

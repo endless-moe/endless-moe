@@ -4,7 +4,7 @@
   {% if errors[name] %}<p class="form-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
 {%- endmacro -%}
 
-{# data-keep-passwords: htmx-forms.js puts the typed passwords back after an error swap -#}
+{# data-keep-passwords: htmx-forms.js puts the typed passwords and email back after an error swap -#}
 <form id="register-form" class="form-narrow" method="post" action="/register" {{ form_attrs("/register") }} data-keep-passwords novalidate>
   {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
 
@@ -39,6 +39,32 @@
       autocomplete="new-password" required
       {% if errors.password_confirm %}aria-invalid="true" aria-describedby="password_confirm-error"{% endif %}>
     {{ field_error("password_confirm") }}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="email">Recovery email (optional)</label>
+    {# never given a value: the address isn't stored, and isn't echoed back #}
+    <input class="form-input" id="email" name="email" type="email" autocomplete="email"
+      maxlength="{{ email_max_length }}" data-keep
+      aria-describedby="email-hint{% if errors.email %} email-error{% endif %}"
+      {% if errors.email %}aria-invalid="true"{% endif %}>
+    <p class="form-hint" id="email-hint">
+      Optional. If you forget your password, you can reset it with this address. The address
+      itself isn't kept, only a scrambled version that can't be read back, so it's never shown
+      and never emailed unless you ask. A confirm link will be sent to it, and it starts working
+      after you click the link.
+    </p>
+    {{ field_error("email") }}
+  </div>
+
+  <div class="form-group">
+    <label class="form-label" for="email_note">Note (optional)</label>
+    <input class="form-input" id="email_note" name="email_note" type="text"
+      value="{{ email_note }}" autocomplete="off" maxlength="{{ email_note_max_length }}"
+      aria-describedby="email_note-hint{% if errors.email_note %} email_note-error{% endif %}"
+      {% if errors.email_note %}aria-invalid="true"{% endif %}>
+    <p class="form-hint" id="email_note-hint">A reminder of which address it is, like "work gmail", shown only to you. Don't put the address itself here.</p>
+    {{ field_error("email_note") }}
   </div>
 
   <div class="form-buttons">

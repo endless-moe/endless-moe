@@ -103,6 +103,7 @@ jobs:
         env:
           COMMIT: ${{ steps.resolve.outputs.commit }}
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           FORWARDED_ALLOW_IPS: ${{ vars.FORWARDED_ALLOW_IPS }}
           STAGING_DOMAIN: ${{ vars.STAGING_DOMAIN }}
           TRAEFIK_NETWORK: ${{ vars.TRAEFIK_NETWORK }}
@@ -124,6 +125,11 @@ jobs:
             echo "::error::FORWARDED_ALLOW_IPS must be the Traefik network subnet, not *"
             exit 1
           fi
+          # optional; written into .env, so a newline or "$" would add or interpolate lines
+          if [ -n "$RESEND_API_KEY" ] && [[ ! "$RESEND_API_KEY" =~ ^re_[A-Za-z0-9_]+$ ]]; then
+            echo "::error::RESEND_API_KEY must look like re_ followed by letters, digits and _"
+            exit 1
+          fi
           umask 077
           env_file="$RUNNER_TEMP/staging.env"
           {
@@ -140,6 +146,11 @@ jobs:
             printf 'TRAEFIK_NETWORK=%s\n' "$TRAEFIK_NETWORK"
             printf 'TRAEFIK_ENTRYPOINT=%s\n' "$TRAEFIK_ENTRYPOINT"
             printf 'TRAEFIK_CERTRESOLVER=%s\n' "$TRAEFIK_CERTRESOLVER"
+            # unset: mail_backend stays "none" and every send fails
+            if [ -n "$RESEND_API_KEY" ]; then
+              printf 'MAIL_BACKEND=resend\n'
+              printf 'RESEND_API_KEY=%s\n' "$RESEND_API_KEY"
+            fi
           } > "$env_file"
           # lands as compose.yaml so plain `docker compose` works in that directory
           ssh staging 'cat > /srv/endless-moe-staging/compose.yaml' < compose.staging.yaml

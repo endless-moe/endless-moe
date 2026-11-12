@@ -49,6 +49,11 @@ async def extend_window(redis: Redis, key: str, duration: timedelta) -> None:
     await redis.expire(key, duration)
 
 
+async def clear_attempts(redis: Redis, *keys: str) -> None:
+    """Delete `keys`' counts, ending their windows."""
+    await redis.delete(*keys)
+
+
 async def retry_after(redis: Redis, key: str) -> timedelta:
     """Return how long until `key`'s window ends."""
     seconds: int = await redis.ttl(key)

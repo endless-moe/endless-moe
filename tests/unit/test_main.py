@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from endless_moe import main
 from endless_moe.config import Settings, get_settings
+from endless_moe.connectors.mail import Mailer
+from endless_moe.connectors.mail import create_mailer as real_create_mailer
 from endless_moe.db import create_engine as real_create_engine
 from endless_moe.db import create_session_factory as real_create_session_factory
 
@@ -25,6 +27,8 @@ async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(Redis, "from_url", from_url)
     settings = get_settings()
     app = FastAPI()
+    mailer = create_autospec(Mailer, instance=True)
+    app.state.mailer = mailer
 
     async with main.lifespan(app):
         assert app.state.engine is engine
@@ -33,11 +37,25 @@ async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyP
         create_engine.assert_called_once_with(settings.database_url)
         create_session_factory.assert_called_once_with(engine)
         from_url.assert_called_once_with(settings.redis_url)
+        mailer.aclose.assert_not_awaited()
         redis.aclose.assert_not_awaited()
         engine.dispose.assert_not_awaited()
 
+    mailer.aclose.assert_awaited_once()
     redis.aclose.assert_awaited_once()
     engine.dispose.assert_awaited_once()
+
+
+def test_mailer_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    mailer = create_autospec(Mailer, instance=True)
+    create_mailer = create_autospec(real_create_mailer, return_value=mailer)
+    monkeypatch.setattr(main, "create_mailer", create_mailer)
+    settings = Settings()
+
+    app = main.create_app(settings)
+
+    create_mailer.assert_called_once_with(settings)
+    assert app.state.mailer is mailer
 
 
 def test_allowed_host_passes() -> None:

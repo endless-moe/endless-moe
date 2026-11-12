@@ -1,0 +1,72 @@
+{# the settings page includes this; htmx requests get it alone -#}
+{% from "_htmx_macros.html" import form_attrs -%}
+{% set email_errors = email_errors or {} -%}
+{% set remove_errors = remove_errors or {} -%}
+<section class="settings-section" id="recovery">
+  <h2>Account recovery</h2>
+  {% if recovery_message %}<p role="status">{{ recovery_message }}</p>{% endif %}
+
+  <p>Recovery email: {% if email_status.is_set %}set{% if email_status.note %} ({{ email_status.note }}){% endif %}{% else %}not set{% endif %}</p>
+  {% if email_status.pending %}<p>A new recovery email is pending confirmation.</p>{% endif %}
+  <p class="form-hint">
+    Optional. If you forget your password, you can reset it with this address. The address
+    itself isn't kept, only a scrambled version that can't be read back, so it's never shown
+    and never emailed unless you ask. A new address starts working after you click the link
+    sent to it.
+  </p>
+
+  {# data-keep-passwords: htmx-forms.js puts the typed email and password back after an error swap -#}
+  <form id="email-form" class="form-narrow" method="post" action="/settings/email" {{ form_attrs("/settings/email", target="#recovery") }} data-keep-passwords novalidate>
+    {% if email_form_error %}<p class="form-error" role="alert">{{ email_form_error }}</p>{% endif %}
+
+    <div class="form-group">
+      <label class="form-label" for="email">{% if email_status.is_set %}New recovery email{% else %}Recovery email{% endif %}</label>
+      {# never given a value: the address isn't stored, and isn't echoed back #}
+      <input class="form-input" id="email" name="email" type="email" autocomplete="email"
+        maxlength="{{ email_max_length }}" required data-keep
+        {% if email_errors.email %}aria-invalid="true" aria-describedby="email-error"{% endif %}>
+      {% if email_errors.email %}<p class="form-error" id="email-error">{{ email_errors.email }}</p>{% endif %}
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="email_note">Note (optional)</label>
+      <input class="form-input" id="email_note" name="email_note" type="text"
+        value="{{ email_note_value or '' }}" autocomplete="off" maxlength="{{ email_note_max_length }}"
+        aria-describedby="email_note-hint{% if email_errors.note %} email_note-error{% endif %}"
+        {% if email_errors.note %}aria-invalid="true"{% endif %}>
+      <p class="form-hint" id="email_note-hint">A reminder of which address it is, like "work gmail", shown only to you. Don't put the address itself here.</p>
+      {% if email_errors.note %}<p class="form-error" id="email_note-error">{{ email_errors.note }}</p>{% endif %}
+    </div>
+
+    <div class="form-group">
+      <label class="form-label" for="email-password">Current password</label>
+      <input class="form-input" id="email-password" name="password" type="password"
+        autocomplete="current-password" required
+        {% if email_errors.password %}aria-invalid="true" aria-describedby="email-password-error"{% endif %}>
+      {% if email_errors.password %}<p class="form-error" id="email-password-error">{{ email_errors.password }}</p>{% endif %}
+    </div>
+
+    <div class="form-buttons">
+      <button class="btn btn-primary" type="submit">Send confirm link</button>
+    </div>
+  </form>
+
+  {% if email_status.is_set %}
+  <form id="remove-email-form" class="form-narrow" method="post" action="/settings/email/remove" {{ form_attrs("/settings/email/remove", target="#recovery") }} data-keep-passwords novalidate>
+    <h3>Remove recovery email</h3>
+    {% if remove_form_error %}<p class="form-error" role="alert">{{ remove_form_error }}</p>{% endif %}
+
+    <div class="form-group">
+      <label class="form-label" for="remove-password">Current password</label>
+      <input class="form-input" id="remove-password" name="password" type="password"
+        autocomplete="current-password" required
+        {% if remove_errors.password %}aria-invalid="true" aria-describedby="remove-password-error"{% endif %}>
+      {% if remove_errors.password %}<p class="form-error" id="remove-password-error">{{ remove_errors.password }}</p>{% endif %}
+    </div>
+
+    <div class="form-buttons">
+      <button class="btn btn-danger" type="submit">Remove recovery email</button>
+    </div>
+  </form>
+  {% endif %}
+</section>

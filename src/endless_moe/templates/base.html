@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>{% block title_full %}{% block title %}{% endblock %} - endless.moe{% endblock %}</title>
+  <title>{% block title_full %}{% block title %}{% endblock %} - {{ site_name }}{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
   {# prefix: the second spelling htmx reads besides hx-, remove default of "data-hx-" #}
   <meta name="htmx-config" content='{"prefix":""}'>
@@ -16,7 +16,7 @@
 {# set by the load_user dependency; undefined (falsy) on routes without it #}
 {% set user = request.state.user %}
 <header id="site-header">
-  <a class="site-header-logo" href="/">endless.moe</a>
+  <a class="site-header-logo" href="/">{{ site_name }}</a>
   {% if not user %}
   <nav class="site-header-nav">
     <a href="/login">Log in</a>

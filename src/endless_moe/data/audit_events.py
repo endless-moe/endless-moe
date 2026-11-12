@@ -2,7 +2,7 @@ from datetime import datetime
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Any, cast
 
-from sqlalchemy import delete, or_, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,3 +84,37 @@ async def delete_routine_audit_events(session: AsyncSession, *, before: datetime
         .execution_options(synchronize_session=False)
     )
     return cast(CursorResult[Any], result).rowcount
+
+
+async def scrub_email_hashes(session: AsyncSession, *, before: datetime) -> int:
+    """Remove `old_hash` from `email_set` rows created before `before`; return how many."""
+    result = await session.execute(
+        update(AuditEvent)
+        .where(
+            AuditEvent.action == AuditAction.EMAIL_SET,
+            AuditEvent.created_at < before,
+            AuditEvent.details.has_key("old_hash"),
+        )
+        .values(details=AuditEvent.details.op("-")("old_hash"))
+        .execution_options(synchronize_session=False)
+    )
+    return cast(CursorResult[Any], result).rowcount
+
+
+async def email_set_old_hashes(session: AsyncSession, user_id: int) -> list[tuple[datetime, str]]:
+    """
+    Return the creation time and `old_hash` of user `user_id`'s `email_set` events that still
+    hold one, newest first.
+    """
+    old_hash = AuditEvent.details["old_hash"].astext
+    result = await session.execute(
+        select(AuditEvent.created_at, old_hash)
+        .where(
+            AuditEvent.action == AuditAction.EMAIL_SET,
+            AuditEvent.actor_id == user_id,
+            # also excludes a JSON null: the event that set the first email
+            old_hash.is_not(None),
+        )
+        .order_by(AuditEvent.created_at.desc())
+    )
+    return [(created_at, hashed) for created_at, hashed in result.all()]

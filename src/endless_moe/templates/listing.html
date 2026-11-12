@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_post_macros.html" import post_listing_item with context %}
 
-{% block title_full %}{% if group %}~{{ group.path }} - endless.moe{% else %}endless.moe{% endif %}{% endblock %}
+{% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
 
 {% block main_heading %}{% if group %}~{{ group.path }}{% endif %}{% endblock %}
 

@@ -6,4 +6,9 @@
 
 {% block content %}
 <p>Your account is ready. <a href="/login">Log in</a> to start using it.</p>
+{% if confirm == "sent" %}
+<p>A confirm link was sent to your recovery email. It expires in 24 hours.</p>
+{% elif confirm == "failed" %}
+<p>The confirm email couldn't be sent. Set your recovery email again from settings after logging in.</p>
+{% endif %}
 {% endblock %}

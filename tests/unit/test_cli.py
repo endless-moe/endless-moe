@@ -24,6 +24,9 @@ _PATCHED = (
     "create_engine",
     "create_session_factory",
     "getpass",
+    "get_email_hash",
+    "email_set_old_hashes",
+    "verify_secret",
 )
 
 
@@ -39,6 +42,9 @@ class Calls:
     create_engine: MagicMock
     create_session_factory: MagicMock
     getpass: MagicMock
+    get_email_hash: MagicMock
+    email_set_old_hashes: MagicMock
+    verify_secret: MagicMock
     engine: MagicMock
     session: MagicMock
 
@@ -61,7 +67,10 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> Calls:
     calls.purge_deleted_content.return_value = PurgeCounts(
         posts=2, comments=5, post_edits=3, comment_edits=4
     )
-    calls.purge_audit_log.return_value = AuditPurgeCounts(scrubbed=8, deleted=3)
+    calls.purge_audit_log.return_value = AuditPurgeCounts(scrubbed=8, deleted=3, email_hashes=2)
+    calls.get_email_hash.return_value = (7, "$argon2id$current")
+    calls.email_set_old_hashes.return_value = []
+    calls.verify_secret.return_value = False
     return calls
 
 
@@ -240,7 +249,102 @@ def test_purge_audit_log(calls: Calls, capsys: pytest.CaptureFixture[str]) -> No
     assert kwargs["scrub_after"] == timedelta(days=90)
     assert kwargs["delete_after"] == timedelta(days=365)
     calls.purge_deleted_content.assert_not_awaited()
-    assert capsys.readouterr().out == "Scrubbed audit events: 8, deleted: 3.\n"
+    assert capsys.readouterr().out == (
+        "Scrubbed audit events: 8, deleted: 3, email hashes removed: 2.\n"
+    )
+
+
+EMAIL = "Me@Example.com"
+OLD_NEWER = datetime(2026, 11, 5, 12, tzinfo=UTC)
+OLD_OLDER = datetime(2026, 10, 1, 12, tzinfo=UTC)
+
+
+def _check_email(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stdin: str
+) -> tuple[int, str, str]:
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    status = cli.main(["check-email", "MyUser"])
+    output = capsys.readouterr()
+    for text in (output.out, output.err):
+        assert EMAIL.lower() not in text.lower()
+        assert "$argon2" not in text
+    return status, output.out, output.err
+
+
+def test_check_email_current_match(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.verify_secret.return_value = True
+
+    status, out, _ = _check_email(monkeypatch, capsys, f"  {EMAIL} \n")
+
+    assert status == 0
+    assert out == "current: match\n"
+    calls.get_email_hash.assert_awaited_once_with(calls.session, "MyUser")
+    calls.email_set_old_hashes.assert_awaited_once_with(calls.session, 7)
+    calls.verify_secret.assert_awaited_once_with(
+        secret="me@example.com", hashed="$argon2id$current"
+    )
+
+
+def test_check_email_old_match(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.email_set_old_hashes.return_value = [
+        (OLD_NEWER, "$argon2id$newer"),
+        (OLD_OLDER, "$argon2id$older"),
+    ]
+    calls.verify_secret.side_effect = [False, False, True]
+
+    status, out, _ = _check_email(monkeypatch, capsys, f"{EMAIL}\n")
+
+    assert status == 0
+    assert out == ("current: no match\nold (2026-11-05): no match\nold (2026-10-01): match\n")
+    assert [c.kwargs["hashed"] for c in calls.verify_secret.await_args_list] == [
+        "$argon2id$current",
+        "$argon2id$newer",
+        "$argon2id$older",
+    ]
+
+
+def test_check_email_none(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.get_email_hash.return_value = (7, None)
+
+    status, out, _ = _check_email(monkeypatch, capsys, f"{EMAIL}\n")
+
+    assert status == 0
+    assert out == "current: none\n"
+    calls.verify_secret.assert_not_awaited()
+
+
+def test_check_email_unknown_user(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.get_email_hash.return_value = None
+
+    status, out, err = _check_email(monkeypatch, capsys, f"{EMAIL}\n")
+
+    assert status == 1
+    assert out == ""
+    assert err == "No user named MyUser.\n"
+    calls.email_set_old_hashes.assert_not_awaited()
+    calls.verify_secret.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stdin", ["", "\n", "   \n"])
+def test_check_email_no_email(
+    calls: Calls,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stdin: str,
+) -> None:
+    status, _, err = _check_email(monkeypatch, capsys, stdin)
+
+    assert status == 1
+    assert err == "No email on stdin.\n"
+    calls.create_engine.assert_not_called()
 
 
 def test_engine_from_settings(calls: Calls) -> None:

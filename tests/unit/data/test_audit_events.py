@@ -4,13 +4,15 @@ from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec
 
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import CursorResult
+from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.audit_events import (
     delete_routine_audit_events,
+    email_set_old_hashes,
     record_audit_event,
     scrub_audit_events,
+    scrub_email_hashes,
 )
 from endless_moe.models import AuditEvent
 from endless_moe.models.audit_event import AuditAction, Origin
@@ -143,6 +145,28 @@ async def test_scrub_audit_events(session: MagicMock) -> None:
     session.commit.assert_not_awaited()
 
 
+async def test_scrub_email_hashes(session: MagicMock) -> None:
+    _rowcount(session, 2)
+
+    assert await scrub_email_hashes(cast(AsyncSession, session), before=BEFORE) == 2
+
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    assert _sql(statement) == (
+        "UPDATE audit_events SET details=(audit_events.details - %(details_1)s::VARCHAR) "
+        "WHERE audit_events.action = %(action_1)s::VARCHAR "
+        "AND audit_events.created_at < %(created_at_1)s::TIMESTAMP WITH TIME ZONE "
+        "AND audit_events.details ? %(details_2)s::VARCHAR"
+    )
+    assert _params(statement) == {
+        "details_1": "old_hash",
+        "action_1": "email_set",
+        "created_at_1": BEFORE,
+        "details_2": "old_hash",
+    }
+    session.commit.assert_not_awaited()
+
+
 async def test_delete_routine_audit_events(session: MagicMock) -> None:
     _rowcount(session, 2)
 
@@ -157,6 +181,29 @@ async def test_delete_routine_audit_events(session: MagicMock) -> None:
     )
     assert _params(statement) == {
         "created_at_1": BEFORE,
-        "action_1": ["login", "login_failed", "logout"],
+        "action_1": ["login", "login_failed", "logout", "password_reset_requested"],
     }
     session.commit.assert_not_awaited()
+
+
+async def test_email_set_old_hashes(session: MagicMock) -> None:
+    newer = datetime(2026, 11, 5, tzinfo=UTC)
+    older = datetime(2026, 10, 1, tzinfo=UTC)
+    result = create_autospec(Result, instance=True)
+    result.all.return_value = [(newer, "hash-b"), (older, "hash-a")]
+    session.execute.return_value = result
+
+    hashes = await email_set_old_hashes(cast(AsyncSession, session), 7)
+
+    assert hashes == [(newer, "hash-b"), (older, "hash-a")]
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    assert " ".join(_sql(statement).split()) == (
+        "SELECT audit_events.created_at, audit_events.details ->> %(details_1)s::TEXT AS anon_1 "
+        "FROM audit_events "
+        "WHERE audit_events.action = %(action_1)s::VARCHAR "
+        "AND audit_events.actor_id = %(actor_id_1)s::BIGINT "
+        "AND (audit_events.details ->> %(details_1)s::TEXT) IS NOT NULL "
+        "ORDER BY audit_events.created_at DESC"
+    )
+    assert _params(statement) == {"details_1": "old_hash", "action_1": "email_set", "actor_id_1": 7}

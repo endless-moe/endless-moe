@@ -6,6 +6,7 @@ from redis.asyncio import Redis
 from endless_moe.data.rate_limits import (
     RATE_LIMIT_WINDOW,
     attempt_count,
+    clear_attempts,
     count_attempt,
     extend_window,
     rate_limit_key,
@@ -74,6 +75,19 @@ async def test_extend_window_replaces_end(redis: Redis) -> None:
 
     assert await redis.ttl(KEY) == timedelta(hours=6).total_seconds()
     assert await redis.get(KEY) == b"1"
+
+
+async def test_clear_attempts(redis: Redis) -> None:
+    other = rate_limit_key("login", "203.0.113.8")
+    kept = rate_limit_key("login", "203.0.113.9")
+    for key in (KEY, other, kept):
+        await count_attempt(redis, key)
+
+    await clear_attempts(redis, KEY, other)
+
+    assert await attempt_count(redis, KEY) == 0
+    assert await attempt_count(redis, other) == 0
+    assert await attempt_count(redis, kept) == 1
 
 
 async def test_retry_after(redis: Redis) -> None:
