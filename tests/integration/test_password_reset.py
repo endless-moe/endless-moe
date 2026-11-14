@@ -81,3 +81,103 @@ def test_reset_wrong_email_same_page(
     resets = [mail for mail in mails(member.username) if RESET_PREFIX in mail]
     assert len(resets) == 1
     assert path in resets[0]
+
+
+def _reset(
+    client: httpx2.Client,
+    member: Member,
+    email: str,
+    mailed_link: Callable[[str, str], str],
+    **form: str,
+) -> None:
+    """Request a reset from `client` and use the link."""
+    client.post("/password-reset", data={"username": member.username, "email": email})
+    new_password = secrets.token_urlsafe(18)
+    reset = client.post(
+        mailed_link(member.username, RESET_PREFIX),
+        data={"password": new_password, "password_confirm": new_password, **form},
+    )
+    assert reset.status_code == 303
+
+
+def test_reset_ends_other_sessions(
+    register: Callable[[], Member], mailed_link: Callable[[str, str], str]
+) -> None:
+    member = register()
+    email = _set_email(member, mailed_link)
+    with httpx2.Client(base_url=BASE_URL) as second:
+        login = second.post(
+            "/login", data={"username": member.username, "password": member.password}
+        )
+        assert login.status_code == 303
+
+        with httpx2.Client(base_url=BASE_URL) as third:
+            _reset(third, member, email, mailed_link, end_other_sessions="1")
+
+            assert member.client.get("/settings").status_code == 303
+            assert second.get("/settings").status_code == 303
+            assert third.get("/settings").status_code == 200
+
+
+def test_reset_keeps_other_sessions(
+    register: Callable[[], Member], mailed_link: Callable[[str, str], str]
+) -> None:
+    member = register()
+    email = _set_email(member, mailed_link)
+    with httpx2.Client(base_url=BASE_URL) as second:
+        login = second.post(
+            "/login", data={"username": member.username, "password": member.password}
+        )
+        assert login.status_code == 303
+
+        with httpx2.Client(base_url=BASE_URL) as third:
+            _reset(third, member, email, mailed_link)
+
+        assert second.get("/settings").status_code == 200
+
+
+def test_reset_cancels_pending_email(
+    register: Callable[[], Member], mailed_link: Callable[[str, str], str]
+) -> None:
+    member = register()
+    email = _set_email(member, mailed_link)
+    change = member.client.post(
+        "/settings/email",
+        data={
+            "email": f"it-{secrets.token_hex(4)}@example.com",
+            "email_note": "",
+            "password": member.password,
+        },
+    )
+    assert change.status_code == 303
+    pending = mailed_link(member.username, CONFIRM_PREFIX)
+    member.client.post("/logout")
+
+    with httpx2.Client(base_url=BASE_URL) as third:
+        _reset(third, member, email, mailed_link)
+
+    assert member.client.get(pending).status_code == 410
+    assert member.client.post(pending).status_code == 410
+
+
+def test_password_change_cancels_reset_link(
+    register: Callable[[], Member], mailed_link: Callable[[str, str], str]
+) -> None:
+    member = register()
+    email = _set_email(member, mailed_link)
+    with httpx2.Client(base_url=BASE_URL) as other:
+        other.post("/password-reset", data={"username": member.username, "email": email})
+    path = mailed_link(member.username, RESET_PREFIX)
+    new_password = secrets.token_urlsafe(18)
+
+    change = member.client.post(
+        "/settings/password",
+        data={
+            "current_password": member.password,
+            "password": new_password,
+            "password_confirm": new_password,
+        },
+    )
+
+    assert change.status_code == 303
+    assert member.client.get(path).status_code == 410

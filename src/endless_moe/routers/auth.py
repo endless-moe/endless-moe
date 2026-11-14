@@ -216,6 +216,7 @@ def _reset_page(
     token: str,
     *,
     errors: dict[str, str] | None = None,
+    end_other_sessions: bool = True,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     # htmx requests get the form alone, to swap in place
@@ -225,6 +226,7 @@ def _reset_page(
         {
             "token": token,
             "errors": errors or {},
+            "end_other_sessions": end_other_sessions,
             "password_min_length": PASSWORD_MIN_LENGTH,
         },
         status_code=status_code,
@@ -297,12 +299,14 @@ async def reset_password(
     settings: AppSettings,
     password: FormStr = "",
     password_confirm: FormStr = "",
+    end_other_sessions: FormStr = "",
 ) -> Response:
     try:
         login_token = await recovery_service.reset_password(
             token=token,
             password=password,
             password_confirm=password_confirm,
+            end_other_sessions=end_other_sessions != "",
             old_login_token=read_login_token(request, settings),
             origin=request_origin(request),
         )
@@ -314,7 +318,11 @@ async def reset_password(
         return _reset_link_expired_page(request)
     except PasswordResetInvalid as error:
         return _reset_page(
-            request, token, errors=error.errors, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
+            request,
+            token,
+            errors=error.errors,
+            end_other_sessions=end_other_sessions != "",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     response = see_other(request, "/")
     set_login_cookie(response, login_token, settings)

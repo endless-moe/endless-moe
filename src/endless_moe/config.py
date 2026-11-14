@@ -28,14 +28,13 @@ class Settings(BaseSettings):
     # failed logins per username from every client, against guessing spread over many
     login_username_failure_limit: int = 100
     register_ip_limit: int = 10
-    # failed account deletions per user: each is a password check
-    delete_account_failure_limit: int = 6
+    # failed current-password checks per user, counted together across password change, the
+    # recovery email forms, and account deletion
+    reauth_failure_limit: int = 6
     # posts created per user; refused submissions don't count
     post_user_limit: int = 10
     # Markdown previews per user per minute, not per hour; see services/previews.py
     preview_user_limit: int = 60
-    # failed password checks per user on the recovery email forms, as for account deletion
-    email_change_failure_limit: int = 6
     # recovery email confirm links sent per user
     email_confirm_send_limit: int = 5
     # password reset requests per client network

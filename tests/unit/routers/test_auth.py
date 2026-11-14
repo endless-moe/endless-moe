@@ -866,6 +866,8 @@ def test_reset_form(client: TestClient, recovery: MagicMock) -> None:
     assert 'action="/password-reset/reset-token"' in response.text
     assert 'name="password"' in response.text
     assert 'name="password_confirm"' in response.text
+    assert 'name="end_other_sessions" type="checkbox" value="1" checked' in response.text
+    assert "Log out other sessions" in response.text
     recovery.reset_token_live.assert_awaited_once_with("reset-token")
     recovery.reset_password.assert_not_awaited()
 
@@ -885,7 +887,11 @@ def test_reset_password_logs_in(
 ) -> None:
     response = client.post(
         "/password-reset/reset-token",
-        data={"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD},
+        data={
+            "password": NEW_PASSWORD,
+            "password_confirm": NEW_PASSWORD,
+            "end_other_sessions": "1",
+        },
     )
 
     assert response.status_code == 303
@@ -895,9 +901,20 @@ def test_reset_password_logs_in(
         token="reset-token",
         password=NEW_PASSWORD,
         password_confirm=NEW_PASSWORD,
+        end_other_sessions=True,
         old_login_token=None,
         origin=ORIGIN,
     )
+
+
+def test_reset_password_unchecked(client: TestClient, recovery: MagicMock) -> None:
+    client.post(
+        "/password-reset/reset-token",
+        data={"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD},
+    )
+
+    assert recovery.reset_password.await_args is not None
+    assert recovery.reset_password.await_args.kwargs["end_other_sessions"] is False
 
 
 def test_reset_password_ends_old_session(client: TestClient, recovery: MagicMock) -> None:
@@ -959,3 +976,21 @@ def test_reset_password_invalid(
     assert "short" not in response.text.replace("Too short.", "")
     assert ("<html" in response.text) is full_page
     assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("submitted", "checked"), [({}, False), ({"end_other_sessions": "1"}, True)]
+)
+def test_reset_password_invalid_keeps_unchecked(
+    client: TestClient, recovery: MagicMock, submitted: dict[str, str], checked: bool
+) -> None:
+    recovery.reset_password.side_effect = PasswordResetInvalid({"password": "Too short."})
+
+    response = client.post(
+        "/password-reset/reset-token",
+        data={"password": "short", "password_confirm": "short", **submitted},
+    )
+
+    assert response.status_code == 422
+    assert 'name="end_other_sessions" type="checkbox"' in response.text
+    assert ('value="1" checked' in response.text) is checked

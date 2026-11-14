@@ -17,8 +17,10 @@ from endless_moe.routers.user_settings import (
     EMAIL_REMOVED,
     EMAIL_SEND_FAILED,
     NO_INVITES_LEFT,
+    PASSWORD_CHANGED,
+    PASSWORD_CHANGED_OTHERS_ENDED,
 )
-from endless_moe.services.auth import AuthService
+from endless_moe.services.auth import AuthService, PasswordChangeInvalid
 from endless_moe.services.invites import InviteOverview, InviteService, NoInvitesLeft
 from endless_moe.services.recovery import (
     INVALID_EMAIL,
@@ -613,3 +615,128 @@ def test_account_deleted_page(client: TestClient) -> None:
     assert response.status_code == 200
     assert '<h1 class="heading-main">Account deleted</h1>' in response.text
     assert "Your account has been deleted." in response.text
+
+
+CURRENT_PASSWORD = "mai old waifu"
+NEW_PASSWORD = "mai new waifu"
+CONFIRM_PASSWORD = "mai other waifu"
+PASSWORD_FORM = {
+    "current_password": CURRENT_PASSWORD,
+    "password": NEW_PASSWORD,
+    "password_confirm": CONFIRM_PASSWORD,
+}
+CHECKBOX = 'id="password-end_other_sessions" name="end_other_sessions" type="checkbox" value="1"'
+
+
+def test_settings_page_has_password_section(client: TestClient, logged_in: User) -> None:
+    response = client.get("/settings")
+
+    text = response.text
+    assert '<section class="settings-section" id="password">' in text
+    assert 'id="current_password" name="current_password"' in text
+    assert 'id="new-password" name="password"' in text
+    assert 'id="new-password_confirm" name="password_confirm"' in text
+    assert 'minlength="8"' in text
+    assert CHECKBOX + "\n" in text
+    assert text.index('id="password"') < text.index('id="recovery"')
+
+
+def test_change_password_requires_login(client: TestClient, auth: MagicMock) -> None:
+    response = client.post("/settings/password", data=PASSWORD_FORM)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    auth.change_password.assert_not_awaited()
+
+
+def test_change_password_htmx_logged_out(client: TestClient, auth: MagicMock) -> None:
+    response = client.post("/settings/password", data=PASSWORD_FORM, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/login"
+    auth.change_password.assert_not_awaited()
+
+
+def test_change_password_redirect_sets_cookie(
+    client: TestClient, auth: MagicMock, logged_in: User
+) -> None:
+    # TestClient talks plain HTTP, which a Secure cookie is never sent over
+    settings = Settings(database_url="", redis_url="", environment="local")
+    app.dependency_overrides[get_settings] = lambda: settings
+    auth.change_password.return_value = "new-session"
+
+    response = client.post("/settings/password", data=PASSWORD_FORM)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings#password"
+    assert "session=new-session" in response.headers["set-cookie"]
+    auth.change_password.assert_awaited_once_with(
+        user=logged_in,
+        current_password=CURRENT_PASSWORD,
+        password=NEW_PASSWORD,
+        password_confirm=CONFIRM_PASSWORD,
+        end_other_sessions=False,
+        old_token="token",
+        origin=ORIGIN,
+    )
+
+
+def test_change_password_htmx_sets_cookie(
+    client: TestClient,
+    auth: MagicMock,
+    invite_service: MagicMock,
+    recovery_service: MagicMock,
+    logged_in: User,
+) -> None:
+    auth.change_password.return_value = "new-session"
+
+    response = client.post("/settings/password", data=PASSWORD_FORM, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section class="settings-section" id="password"')
+    assert f'<p role="status">{PASSWORD_CHANGED}</p>' in response.text
+    assert "session=new-session" in response.headers["set-cookie"]
+    invite_service.overview.assert_not_awaited()
+    recovery_service.email_status.assert_not_awaited()
+
+
+def test_change_password_checked(client: TestClient, auth: MagicMock, logged_in: User) -> None:
+    auth.change_password.return_value = "new-session"
+
+    response = client.post(
+        "/settings/password", data=PASSWORD_FORM | {"end_other_sessions": "1"}, headers=HTMX
+    )
+
+    assert auth.change_password.call_args.kwargs["end_other_sessions"] is True
+    assert PASSWORD_CHANGED_OTHERS_ENDED in response.text
+    assert CHECKBOX + "\n" in response.text
+
+
+def test_change_password_invalid(client: TestClient, auth: MagicMock, logged_in: User) -> None:
+    auth.change_password.side_effect = PasswordChangeInvalid(
+        {"current_password": "Wrong password.", "password_confirm": "Passwords don't match."}
+    )
+
+    response = client.post(
+        "/settings/password", data=PASSWORD_FORM | {"end_other_sessions": "1"}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert response.text.startswith('<section class="settings-section" id="password"')
+    assert "Wrong password." in response.text
+    assert "Passwords don&#39;t match." in response.text
+    assert CHECKBOX + " checked" in response.text
+    for typed in (CURRENT_PASSWORD, NEW_PASSWORD, CONFIRM_PASSWORD):
+        assert typed not in response.text
+    assert "set-cookie" not in response.headers
+
+
+def test_change_password_rate_limited(client: TestClient, auth: MagicMock, logged_in: User) -> None:
+    auth.change_password.side_effect = RateLimited(timedelta(minutes=5))
+
+    response = client.post("/settings/password", data=PASSWORD_FORM, headers=HTMX)
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "300"
+    assert "Too many attempts. Try again in 5 minutes." in response.text
+    assert CHECKBOX + "\n" in response.text

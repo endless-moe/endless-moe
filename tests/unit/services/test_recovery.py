@@ -30,7 +30,7 @@ from endless_moe.services.users import WRONG_PASSWORD
 
 PASSWORD = "mai waifu"
 EMAIL = "Sg-epk@Example.com"
-FAILURES_KEY = rate_limit_key("email-change-failure", "7")
+FAILURES_KEY = rate_limit_key("reauth-failure", "7")
 SENDS_KEY = rate_limit_key("email-confirm-send", "7")
 ORIGIN = Origin("203.0.113.5", "UA")
 SETTINGS = Settings(
@@ -59,6 +59,7 @@ _PATCHED = (
     "clear_attempts",
     "create_login_session",
     "delete_login_session",
+    "end_other_login_sessions",
 )
 
 
@@ -87,6 +88,7 @@ class Calls:
     clear_attempts: MagicMock
     create_login_session: MagicMock
     delete_login_session: MagicMock
+    end_other_login_sessions: MagicMock
 
 
 @pytest.fixture
@@ -126,6 +128,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
     calls.clear_attempts.return_value = None
     calls.create_login_session.return_value = "new-session"
     calls.delete_login_session.return_value = None
+    calls.end_other_login_sessions.return_value = None
     return calls
 
 
@@ -705,11 +708,13 @@ async def _reset(
     password: str = NEW_PASSWORD,
     password_confirm: str | None = None,
     old_login_token: str | None = "old-session",
+    end_other_sessions: bool = False,
 ) -> str:
     return await service.reset_password(
         token="reset-token",
         password=password,
         password_confirm=password if password_confirm is None else password_confirm,
+        end_other_sessions=end_other_sessions,
         old_login_token=old_login_token,
         origin=RESET_ORIGIN,
     )
@@ -729,6 +734,7 @@ async def test_reset_password(
     order.attach_mock(calls.lock_user, "lock")
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.cancel_email_confirmation, "cancel_email")
     order.attach_mock(calls.clear_attempts, "clear")
     order.attach_mock(calls.delete_login_session, "delete_session")
     order.attach_mock(calls.create_login_session, "create_session")
@@ -741,8 +747,15 @@ async def test_reset_password(
         call.take(redis, "reset-token"),
         call.hash(NEW_PASSWORD),
         call.lock(session, 7),
-        call.record(session, action=AuditAction.PASSWORD_RESET, origin=RESET_ORIGIN, actor_id=7),
+        call.record(
+            session,
+            action=AuditAction.PASSWORD_RESET,
+            origin=RESET_ORIGIN,
+            actor_id=7,
+            details={"other_sessions_ended": False},
+        ),
         call.commit(),
+        call.cancel_email(redis, 7),
         call.clear(
             redis,
             rate_limit_key("login-failure-username", "myuser"),
@@ -751,6 +764,23 @@ async def test_reset_password(
         call.delete_session(redis, "old-session"),
         call.create_session(redis, 7),
     ]
+    calls.end_other_login_sessions.assert_not_awaited()
+
+
+async def test_reset_password_ends_other_sessions(
+    service: RecoveryService, redis: MagicMock, calls: Calls, hashed: MagicMock
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.create_login_session, "create_session")
+    order.attach_mock(calls.end_other_login_sessions, "end_others")
+
+    token = await _reset(service, end_other_sessions=True)
+
+    assert order.mock_calls == [
+        call.create_session(redis, 7),
+        call.end_others(redis, 7, keep_token=token),
+    ]
+    assert calls.record_audit_event.call_args.kwargs["details"] == {"other_sessions_ended": True}
 
 
 async def test_reset_password_without_session(
@@ -796,6 +826,7 @@ async def test_reset_password_invalid_keeps_token(
     calls.take_password_reset.assert_not_awaited()
     hashed.assert_not_awaited()
     session.commit.assert_not_awaited()
+    calls.cancel_email_confirmation.assert_not_awaited()
 
 
 async def test_reset_password_expired(
@@ -808,6 +839,7 @@ async def test_reset_password_expired(
 
     calls.take_password_reset.assert_not_awaited()
     session.commit.assert_not_awaited()
+    calls.cancel_email_confirmation.assert_not_awaited()
 
 
 async def test_reset_token_single_use(
@@ -838,4 +870,5 @@ async def test_reset_password_deleted_user(
     assert calls.lock_user.return_value.password_hash == "old"
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
+    calls.cancel_email_confirmation.assert_not_awaited()
     calls.create_login_session.assert_not_awaited()

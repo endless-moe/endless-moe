@@ -1,3 +1,4 @@
+import builtins
 import os
 from datetime import timedelta
 from typing import cast
@@ -17,12 +18,17 @@ class FakeRedis:
     """
     Dict-backed stand-in for the Redis commands the app and tests use.
 
-    Records expiry for `ttl` but never applies it.
+    Records expiry for `ttl` but never applies it. Sets live in `_sets`, apart from string
+    values in `_data`; the key commands see both.
     """
 
     def __init__(self) -> None:
         self._data: dict[str, bytes] = {}
+        self._sets: dict[str, set[bytes]] = {}
         self._expiry: dict[str, timedelta] = {}
+
+    def _has(self, key: str) -> bool:
+        return key in self._data or key in self._sets
 
     async def set(
         self, key: str, value: str | int, ex: timedelta | None = None, get: bool = False
@@ -44,7 +50,7 @@ class FakeRedis:
         return value
 
     async def expire(self, key: str, time: timedelta, nx: bool = False) -> bool:
-        if key not in self._data or (nx and key in self._expiry):
+        if not self._has(key) or (nx and key in self._expiry):
             return False
         self._expiry[key] = time
         return True
@@ -55,13 +61,14 @@ class FakeRedis:
         return value
 
     async def exists(self, *keys: str) -> int:
-        return sum(key in self._data for key in keys)
+        return sum(self._has(key) for key in keys)
 
     async def delete(self, *keys: str) -> int:
         deleted = 0
         for key in keys:
-            deleted += key in self._data
+            deleted += self._has(key)
             self._data.pop(key, None)
+            self._sets.pop(key, None)
             self._expiry.pop(key, None)
         return deleted
 
@@ -76,13 +83,31 @@ class FakeRedis:
 
     async def ttl(self, key: str) -> int:
         # real Redis: -2 for a missing key, -1 for a key without expiry
-        if key not in self._data:
+        if not self._has(key):
             return -2
         expiry = self._expiry.get(key)
         return -1 if expiry is None else int(expiry.total_seconds())
 
     async def dbsize(self) -> int:
-        return len(self._data)
+        return len(self._data) + len(self._sets)
+
+    async def sadd(self, key: str, *values: str) -> int:
+        members = self._sets.setdefault(key, set())
+        added = {value.encode() for value in values} - members
+        members |= added
+        return len(added)
+
+    async def srem(self, key: str, *values: str) -> int:
+        members = self._sets.get(key, set())
+        removed = members & {value.encode() for value in values}
+        members -= removed
+        if not members:
+            # Valkey removes a set once it's empty
+            await self.delete(key)
+        return len(removed)
+
+    async def smembers(self, key: str) -> builtins.set[bytes]:
+        return set(self._sets.get(key, set()))
 
     async def ping(self) -> bool:
         return True

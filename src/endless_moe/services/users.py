@@ -64,15 +64,16 @@ class UserService:
         when no choice was made, which is refused; when False, the content stays up and can
         never be deleted. Raises `UserDeletionInvalid` with every field error; the password is
         checked only once the other fields pass. Raises `RateLimited`, checking nothing, once the
-        user has failed `delete_account_failure_limit` times in the window.
+        user has failed `reauth_failure_limit` password checks in the window, a count shared with
+        the other settings forms that check the current password.
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
         email and its note, admin role, invites and unused invite codes go, and so do any
         pending email confirmation and password reset. Records an `account_deleted` audit event
         only when the account is deleted. The caller ends the login session.
         """
-        failures = rate_limit_key("delete-account-failure", str(user.id))
-        if await attempt_count(self.redis, failures) >= self.settings.delete_account_failure_limit:
+        failures = rate_limit_key("reauth-failure", str(user.id))
+        if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
 
         # a logged-in user always has a username

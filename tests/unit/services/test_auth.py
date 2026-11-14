@@ -17,10 +17,12 @@ from endless_moe.services import auth as auth_service
 from endless_moe.services.auth import (
     INVITE_CODE_INVALID,
     AuthService,
+    PasswordChangeInvalid,
     Registration,
     RegistrationInvalid,
 )
-from endless_moe.services.recovery import INVALID_EMAIL
+from endless_moe.services.recovery import INVALID_EMAIL, PASSWORDS_DIFFER
+from endless_moe.services.users import WRONG_PASSWORD
 
 PASSWORD = "mai waifu"
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
@@ -48,6 +50,10 @@ _PATCHED = (
     "extend_window",
     "retry_after",
     "send_email_confirmation",
+    "clear_attempts",
+    "end_other_login_sessions",
+    "cancel_password_reset",
+    "cancel_email_confirmation",
 )
 
 
@@ -74,6 +80,10 @@ class Calls:
     extend_window: MagicMock
     retry_after: MagicMock
     send_email_confirmation: MagicMock
+    clear_attempts: MagicMock
+    end_other_login_sessions: MagicMock
+    cancel_password_reset: MagicMock
+    cancel_email_confirmation: MagicMock
 
 
 @pytest.fixture
@@ -102,6 +112,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.extend_window.return_value = None
     calls.retry_after.return_value = timedelta(minutes=5)
     calls.send_email_confirmation.return_value = None
+    calls.clear_attempts.return_value = None
+    calls.end_other_login_sessions.return_value = None
+    calls.cancel_password_reset.return_value = None
+    calls.cancel_email_confirmation.return_value = None
     return calls
 
 
@@ -921,3 +935,192 @@ async def test_current_user_deleted(auth: AuthService, calls: Calls) -> None:
     calls.login_session_user_id.return_value = 7
 
     assert await auth.current_user("token") is None
+
+
+NEW_PASSWORD = "mai new waifu"
+REAUTH_KEY = rate_limit_key("reauth-failure", "7")
+
+
+def _member() -> User:
+    return User(id=7, username="MyUser", password_hash="hashed")
+
+
+async def _change_password(
+    auth: AuthService,
+    *,
+    user: User | None = None,
+    current_password: str = PASSWORD,
+    password: str = NEW_PASSWORD,
+    password_confirm: str | None = None,
+    end_other_sessions: bool = False,
+    old_token: str | None = "old-token",
+) -> str:
+    return await auth.change_password(
+        user=_member() if user is None else user,
+        current_password=current_password,
+        password=password,
+        password_confirm=password if password_confirm is None else password_confirm,
+        end_other_sessions=end_other_sessions,
+        old_token=old_token,
+        origin=ORIGIN,
+    )
+
+
+@pytest.fixture
+def changing(calls: Calls) -> User:
+    """Set up a successful password change; return the user `lock_user` returns."""
+    calls.authenticate.return_value = _member()
+    calls.hash_secret.return_value = "new-hash"
+    locked = _member()
+    calls.lock_user.return_value = locked
+    return locked
+
+
+async def test_change_password_limit_checked_first(
+    auth: AuthService, redis: MagicMock, calls: Calls
+) -> None:
+    calls.attempt_count.return_value = 6
+
+    with pytest.raises(RateLimited) as caught:
+        await _change_password(auth, password="short", password_confirm="other")
+
+    assert caught.value.retry_after == timedelta(minutes=5)
+    calls.attempt_count.assert_awaited_once_with(redis, REAUTH_KEY)
+    calls.retry_after.assert_awaited_once_with(redis, REAUTH_KEY)
+    calls.authenticate.assert_not_awaited()
+    calls.hash_secret.assert_not_awaited()
+
+
+async def test_change_password_below_limit_allowed(
+    auth: AuthService, calls: Calls, changing: User
+) -> None:
+    calls.attempt_count.return_value = 5
+
+    assert await _change_password(auth) == "new-token"
+
+
+async def test_change_password_invalid_before_authenticate(auth: AuthService, calls: Calls) -> None:
+    with pytest.raises(PasswordChangeInvalid) as caught:
+        await _change_password(auth, password="short", password_confirm="other")
+
+    assert set(caught.value.errors) == {"password", "password_confirm"}
+    assert caught.value.errors["password_confirm"] == PASSWORDS_DIFFER
+    calls.authenticate.assert_not_awaited()
+    calls.count_attempt.assert_not_awaited()
+
+
+async def test_change_password_confirm_normalized(
+    auth: AuthService, calls: Calls, changing: User
+) -> None:
+    # U+FB01 LATIN SMALL LIGATURE FI normalizes to "fi" under NFKC
+    await _change_password(auth, password="mai fine waifu", password_confirm="mai \ufb01ne waifu")
+
+    calls.hash_secret.assert_awaited_once_with("mai fine waifu")
+
+
+async def test_change_password_wrong_current_counts_failure(
+    auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(PasswordChangeInvalid) as caught:
+        await _change_password(auth, current_password="wrong")
+
+    assert caught.value.errors == {"current_password": WRONG_PASSWORD}
+    calls.authenticate.assert_awaited_once_with(session, username="MyUser", password="wrong")
+    calls.count_attempt.assert_awaited_once_with(redis, REAUTH_KEY)
+    calls.hash_secret.assert_not_awaited()
+    session.commit.assert_not_awaited()
+    calls.delete_login_session.assert_not_awaited()
+    calls.create_login_session.assert_not_awaited()
+
+
+async def test_change_password_same_as_current_allowed(
+    auth: AuthService, calls: Calls, changing: User
+) -> None:
+    assert await _change_password(auth, password=PASSWORD) == "new-token"
+    calls.hash_secret.assert_awaited_once_with(PASSWORD)
+
+
+async def test_change_password_success_order(
+    auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls, changing: User
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.hash_secret, "hash")
+    order.attach_mock(calls.lock_user, "lock")
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.delete_login_session, "delete_session")
+    order.attach_mock(calls.create_login_session, "create_session")
+    order.attach_mock(calls.clear_attempts, "clear")
+    order.attach_mock(calls.cancel_password_reset, "cancel_reset")
+    order.attach_mock(calls.cancel_email_confirmation, "cancel_email")
+
+    token = await _change_password(auth)
+
+    assert token == "new-token"
+    assert changing.password_hash == "new-hash"
+    assert order.mock_calls == [
+        call.hash(NEW_PASSWORD),
+        call.lock(session, 7),
+        call.record(
+            session,
+            action=AuditAction.PASSWORD_CHANGED,
+            origin=ORIGIN,
+            actor_id=7,
+            details={"other_sessions_ended": False},
+        ),
+        call.commit(),
+        call.delete_session(redis, "old-token"),
+        call.create_session(redis, 7),
+        call.clear(
+            redis,
+            rate_limit_key("login-failure-username", "myuser"),
+            rate_limit_key("login-failure", f"{CLIENT_NETWORK}\nmyuser"),
+        ),
+        call.cancel_reset(redis, 7),
+        call.cancel_email(redis, 7),
+    ]
+    calls.end_other_login_sessions.assert_not_awaited()
+    calls.count_attempt.assert_not_awaited()
+
+
+async def test_change_password_ends_others_keeping_new_token(
+    auth: AuthService, redis: MagicMock, calls: Calls, changing: User
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.delete_login_session, "delete_session")
+    order.attach_mock(calls.create_login_session, "create_session")
+    order.attach_mock(calls.end_other_login_sessions, "end_others")
+
+    token = await _change_password(auth, end_other_sessions=True)
+
+    assert order.mock_calls == [
+        call.delete_session(redis, "old-token"),
+        call.create_session(redis, 7),
+        call.end_others(redis, 7, keep_token=token),
+    ]
+    assert calls.record_audit_event.call_args.kwargs["details"] == {"other_sessions_ended": True}
+
+
+async def test_change_password_without_old_token(
+    auth: AuthService, calls: Calls, changing: User
+) -> None:
+    await _change_password(auth, old_token=None)
+
+    calls.delete_login_session.assert_not_awaited()
+    calls.create_login_session.assert_awaited_once()
+
+
+async def test_change_password_deleted_user(
+    auth: AuthService, session: MagicMock, calls: Calls, changing: User
+) -> None:
+    changing.deleted_at = datetime.now(UTC)
+
+    with pytest.raises(PasswordChangeInvalid) as caught:
+        await _change_password(auth)
+
+    assert caught.value.errors == {"current_password": WRONG_PASSWORD}
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+    calls.delete_login_session.assert_not_awaited()
+    calls.create_login_session.assert_not_awaited()
+    calls.cancel_password_reset.assert_not_awaited()

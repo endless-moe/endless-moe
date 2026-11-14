@@ -28,6 +28,11 @@ def test_routine_actions() -> None:
     } == ROUTINE_ACTIONS
 
 
+def test_password_changed_action() -> None:
+    assert AuditAction.PASSWORD_CHANGED.value == "password_changed"
+    assert AuditAction.PASSWORD_CHANGED not in ROUTINE_ACTIONS
+
+
 def test_column_types() -> None:
     ddl = _ddl()
     assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in ddl

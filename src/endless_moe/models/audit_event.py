@@ -25,6 +25,7 @@ class AuditAction(StrEnum):
     EMAIL_SET = "email_set"
     PASSWORD_RESET_REQUESTED = "password_reset_requested"
     PASSWORD_RESET = "password_reset"
+    PASSWORD_CHANGED = "password_changed"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

@@ -3,6 +3,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.connectors.mail import MailFailed
 from endless_moe.data.rate_limits import RateLimited
+from endless_moe.data.users import PASSWORD_MIN_LENGTH
 from endless_moe.deps import (
     AppSettings,
     Auth,
@@ -14,7 +15,7 @@ from endless_moe.deps import (
 )
 from endless_moe.lib.emails import EMAIL_MAX_LENGTH
 from endless_moe.lib.invite_codes import normalize_invite_code
-from endless_moe.login_cookie import clear_login_cookie, read_login_token
+from endless_moe.login_cookie import clear_login_cookie, read_login_token, set_login_cookie
 from endless_moe.models.user import EMAIL_NOTE_MAX_LENGTH, User
 from endless_moe.routers import (
     FormStr,
@@ -25,6 +26,7 @@ from endless_moe.routers import (
     see_other,
     too_many_attempts,
 )
+from endless_moe.services.auth import PasswordChangeInvalid
 from endless_moe.services.invites import InviteService, NoInvitesLeft
 from endless_moe.services.recovery import EmailChangeInvalid, RecoveryService
 from endless_moe.services.users import UserDeletionInvalid
@@ -36,6 +38,8 @@ NO_INVITES_LEFT = "You have no invites remaining."
 EMAIL_CONFIRM_SENT = "Check your inbox for a confirm link. It expires in 24 hours."
 EMAIL_REMOVED = "Recovery email removed."
 EMAIL_SEND_FAILED = "Couldn't send the confirm email. Try again later."
+PASSWORD_CHANGED = "Password changed."
+PASSWORD_CHANGED_OTHERS_ENDED = "Password changed. Other sessions are logged out."
 
 
 def _to_login() -> RedirectResponse:
@@ -67,6 +71,8 @@ async def _user_settings_page(
     if not htmx or section == "invites":
         data["overview"] = await invite_service.overview(user)
         data["invite_expiry"] = invite_service.expiry
+    if not htmx or section == "password":
+        data["password_min_length"] = PASSWORD_MIN_LENGTH
     if not htmx or section == "recovery":
         data["email_status"] = await recovery_service.email_status(user)
         data["email_max_length"] = EMAIL_MAX_LENGTH
@@ -231,6 +237,74 @@ async def remove_email(
         context=context,
         status_code=status_code,
     )
+
+
+@router.post("/settings/password")
+async def change_password(
+    request: Request,
+    user: CurrentUser,
+    auth: Auth,
+    settings: AppSettings,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
+    current_password: FormStr = "",
+    password: FormStr = "",
+    password_confirm: FormStr = "",
+    end_other_sessions: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    ending_others = end_other_sessions != ""
+    # the typed passwords are never echoed back; htmx-forms.js restores them after an error swap
+    context: dict[str, object] = {"end_other_sessions_checked": ending_others}
+    try:
+        token = await auth.change_password(
+            user=user,
+            current_password=current_password,
+            password=password,
+            password_confirm=password_confirm,
+            end_other_sessions=ending_others,
+            old_token=read_login_token(request, settings),
+            origin=request_origin(request),
+        )
+    except PasswordChangeInvalid as error:
+        context["password_errors"] = error.errors
+        return await _user_settings_page(
+            request,
+            invite_service,
+            recovery_service,
+            user,
+            section="password",
+            context=context,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        context["password_form_error"] = too_many_attempts(error)
+        page = await _user_settings_page(
+            request,
+            invite_service,
+            recovery_service,
+            user,
+            section="password",
+            context=context,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    response: Response
+    if is_htmx(request):
+        message = PASSWORD_CHANGED_OTHERS_ENDED if ending_others else PASSWORD_CHANGED
+        response = await _user_settings_page(
+            request,
+            invite_service,
+            recovery_service,
+            user,
+            section="password",
+            context={"password_message": message},
+        )
+    else:
+        response = _to_user_settings("password")
+    set_login_cookie(response, token, settings)
+    return response
 
 
 def _link_expired_page(request: Request) -> HTMLResponse:

@@ -1,5 +1,5 @@
 """
-Registration, login, and logout: the operations the auth routes perform.
+Registration, login, logout, and password change: the operations the auth routes perform.
 
 Each operation commits its own work; the user and session primitives it calls don't.
 
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer, MailFailed
 from endless_moe.data.audit_events import record_audit_event
+from endless_moe.data.email_confirmations import cancel_email_confirmation
 from endless_moe.data.invites import (
     invite_code_is_live,
     lock_live_invite_code,
@@ -26,11 +27,14 @@ from endless_moe.data.invites import (
 from endless_moe.data.login_sessions import (
     create_login_session,
     delete_login_session,
+    end_other_login_sessions,
     login_session_user_id,
 )
+from endless_moe.data.password_resets import cancel_password_reset
 from endless_moe.data.rate_limits import (
     RateLimited,
     attempt_count,
+    clear_attempts,
     count_attempt,
     extend_window,
     rate_limit_key,
@@ -45,6 +49,7 @@ from endless_moe.data.users import (
     lock_user,
     prepare_credentials,
     username_is_taken,
+    validate_password,
 )
 from endless_moe.lib.emails import is_valid_email, normalize_email
 from endless_moe.lib.hashing import hash_secret, normalize_secret
@@ -52,7 +57,12 @@ from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.lib.network import client_network
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.user import User, validate_email_note
-from endless_moe.services.recovery import INVALID_EMAIL, send_email_confirmation
+from endless_moe.services.recovery import (
+    INVALID_EMAIL,
+    PASSWORDS_DIFFER,
+    send_email_confirmation,
+)
+from endless_moe.services.users import WRONG_PASSWORD
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +84,14 @@ class RegistrationInvalid(Exception):
         self.username = username
         self.invite_code = invite_code
         self.email_note = email_note
+        self.errors = errors
+
+
+class PasswordChangeInvalid(Exception):
+    """Password change refused; `errors` maps form field names to messages."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__(f"password change invalid: {', '.join(errors)}")
         self.errors = errors
 
 
@@ -265,12 +283,89 @@ class AuthService:
             )
             await self.session.commit()
 
+    async def change_password(
+        self,
+        *,
+        user: User,
+        current_password: str,
+        password: str,
+        password_confirm: str,
+        end_other_sessions: bool,
+        old_token: str | None,
+        origin: Origin,
+    ) -> str:
+        """
+        Set `user`'s password, commit, and return a new login session token for them.
+
+        Raises `RateLimited`, checking nothing, once the user has failed `reauth_failure_limit`
+        current-password checks in the window, a count shared with the other settings forms
+        that check the current password. Raises `PasswordChangeInvalid` with the new password
+        errors, or else for a wrong current password, which counts as a failure. The new
+        password may equal the current one.
+
+        Records a `password_changed` audit event, ends the session `old_token` names, and with
+        `end_other_sessions` every other session of the user. Clears the username's login
+        failure counts from every client and from this client's network, and cancels any live
+        password reset and any pending recovery email.
+        """
+        failures = rate_limit_key("reauth-failure", str(user.id))
+        await self._check_failures(failures, self.settings.reauth_failure_limit)
+
+        password = normalize_secret(password)
+        errors = {}
+        try:
+            validate_password(password)
+        except ValueError as error:
+            errors["password"] = str(error)
+        if password != normalize_secret(password_confirm):
+            errors["password_confirm"] = PASSWORDS_DIFFER
+        if errors:
+            raise PasswordChangeInvalid(errors)
+
+        # a logged-in user always has a username
+        username = user.username or ""
+        if await authenticate(self.session, username=username, password=current_password) is None:
+            await count_attempt(self.redis, failures)
+            raise PasswordChangeInvalid({"current_password": WRONG_PASSWORD})
+
+        # hashed before the lock, so the lock isn't held through the hash
+        password_hash = await hash_secret(password)
+        locked = await lock_user(self.session, user.id)
+        if locked.deleted_at is not None:
+            # deleted by a concurrent request since the password check
+            raise PasswordChangeInvalid({"current_password": WRONG_PASSWORD})
+        locked.password_hash = password_hash
+        record_audit_event(
+            self.session,
+            action=AuditAction.PASSWORD_CHANGED,
+            origin=origin,
+            actor_id=user.id,
+            details={"other_sessions_ended": end_other_sessions},
+        )
+        await self.session.commit()
+
+        if old_token is not None:
+            await delete_login_session(self.redis, old_token)
+        new_token = await create_login_session(self.redis, user.id)
+        if end_other_sessions:
+            await end_other_login_sessions(self.redis, user.id, keep_token=new_token)
+        username_lower = username.lower()
+        network = client_network(origin.ip or "")
+        await clear_attempts(
+            self.redis,
+            rate_limit_key("login-failure-username", username_lower),
+            rate_limit_key("login-failure", f"{network}\n{username_lower}"),
+        )
+        await cancel_password_reset(self.redis, user.id)
+        await cancel_email_confirmation(self.redis, user.id)
+        return new_token
+
     async def current_user(self, token: str | None) -> User | None:
         """
         Return the user `token` logs in as.
 
         A session whose user is gone or deleted counts as none: account deletion ends only the
-        deleting request's session, as sessions aren't indexed by user.
+        deleting request's session.
         """
         if token is None:
             return None

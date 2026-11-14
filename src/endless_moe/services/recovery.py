@@ -23,7 +23,11 @@ from endless_moe.data.email_confirmations import (
     peek_email_confirmation,
     take_email_confirmation,
 )
-from endless_moe.data.login_sessions import create_login_session, delete_login_session
+from endless_moe.data.login_sessions import (
+    create_login_session,
+    delete_login_session,
+    end_other_login_sessions,
+)
 from endless_moe.data.password_resets import (
     cancel_password_reset,
     create_password_reset,
@@ -157,14 +161,15 @@ class RecoveryService:
         """
         Mail a confirm link for `email` to it; the address takes effect when the link is used.
 
-        Raises `RateLimited`, checking nothing, once the user has failed
-        `email_change_failure_limit` password checks in the window; `EmailChangeInvalid` with
+        Raises `RateLimited`, checking nothing, once the user has failed `reauth_failure_limit`
+        password checks in the window, a count shared with the other settings forms that check
+        the current password; `EmailChangeInvalid` with
         the email and note errors, or else for a wrong password; `RateLimited` once
         `email_confirm_send_limit` links were sent in the window; `MailFailed` if the mail
         isn't sent.
         """
-        failures = rate_limit_key("email-change-failure", str(user.id))
-        if await attempt_count(self.redis, failures) >= self.settings.email_change_failure_limit:
+        failures = rate_limit_key("reauth-failure", str(user.id))
+        if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
 
         errors = {}
@@ -208,8 +213,8 @@ class RecoveryService:
         audit event with the old hash when an email was set. Cancels any pending email and any
         live password reset either way.
         """
-        failures = rate_limit_key("email-change-failure", str(user.id))
-        if await attempt_count(self.redis, failures) >= self.settings.email_change_failure_limit:
+        failures = rate_limit_key("reauth-failure", str(user.id))
+        if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
         # as in request_email_change
         if (
@@ -329,6 +334,7 @@ class RecoveryService:
         token: str,
         password: str,
         password_confirm: str,
+        end_other_sessions: bool,
         old_login_token: str | None,
         origin: Origin,
     ) -> str:
@@ -338,9 +344,10 @@ class RecoveryService:
 
         Raises `PasswordResetExpired` if the link expired, was used or replaced, or the user is
         deleted; `PasswordResetInvalid` for a refused password, leaving the link usable. Records
-        a `password_reset` audit event, clears the username's login failure counts from every
-        client and from this client's network, and ends the session `old_login_token` names.
-        Other sessions stay.
+        a `password_reset` audit event, cancels any pending recovery email, clears the
+        username's login failure counts from every client and from this client's network, and
+        ends the session `old_login_token` names. With `end_other_sessions`, also ends every
+        other session of the user.
         """
         if await peek_password_reset(self.redis, token) is None:
             raise PasswordResetExpired
@@ -366,9 +373,14 @@ class RecoveryService:
             raise PasswordResetExpired
         user.password_hash = password_hash
         record_audit_event(
-            self.session, action=AuditAction.PASSWORD_RESET, origin=origin, actor_id=user.id
+            self.session,
+            action=AuditAction.PASSWORD_RESET,
+            origin=origin,
+            actor_id=user.id,
+            details={"other_sessions_ended": end_other_sessions},
         )
         await self.session.commit()
+        await cancel_email_confirmation(self.redis, user.id)
 
         # only a deleted user has no username
         username = (user.username or "").lower()
@@ -380,4 +392,7 @@ class RecoveryService:
         )
         if old_login_token is not None:
             await delete_login_session(self.redis, old_login_token)
-        return await create_login_session(self.redis, user.id)
+        login_token = await create_login_session(self.redis, user.id)
+        if end_other_sessions:
+            await end_other_login_sessions(self.redis, user.id, keep_token=login_token)
+        return login_token

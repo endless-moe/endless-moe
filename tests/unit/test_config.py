@@ -90,7 +90,15 @@ def test_mail_sender_override() -> None:
 def test_recovery_limits_default() -> None:
     settings = Settings()
 
-    assert settings.email_change_failure_limit == 6
     assert settings.email_confirm_send_limit == 5
     assert settings.reset_ip_limit == 10
     assert settings.reset_username_limit == 3
+
+
+def test_reauth_failure_limit_default() -> None:
+    assert Settings().reauth_failure_limit == 6
+
+
+def test_no_per_form_reauth_limits() -> None:
+    assert "email_change_failure_limit" not in Settings.model_fields
+    assert "delete_account_failure_limit" not in Settings.model_fields

@@ -22,7 +22,7 @@ from endless_moe.services.users import (
 )
 
 PASSWORD = "mai waifu"
-FAILURES_KEY = rate_limit_key("delete-account-failure", "7")
+FAILURES_KEY = rate_limit_key("reauth-failure", "7")
 ORIGIN = Origin("203.0.113.5", "UA")
 
 _PATCHED = (
