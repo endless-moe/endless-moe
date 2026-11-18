@@ -223,8 +223,8 @@ class PostService:
         write it, and `PostEditInvalid` with every field error, including a changed title
         after the edit grace period unless `user` may edit titles, and tags that drop a pinned
         tag or add a barred one. Changing nothing commits nothing. After the grace period, a
-        text or tag change first saves the earlier text and tags, a text change sets
-        `edited_at`, and a tag added or removed or a title changed writes a post log entry. The
+        text change first saves the earlier text and tags and sets `edited_at`, and a tag added
+        or removed or a title changed writes a post log entry. The
         row stays locked until the commit, so a concurrent delete waits for it.
         """
         post = await get_post(self.session, slug, lock=True)
@@ -260,10 +260,10 @@ class PostService:
         if new_title == post.title and not text_changed and tag_list == post.tags:
             return post
         if not grace:
-            # versions hold text and tags; a title change is recorded in the post log
-            if text_changed or tag_list != post.tags:
-                add_post_edit(self.session, post, at=now)
+            # a version holds the text and the tags beside it; tag and title changes alone are
+            # recorded in the post log
             if text_changed:
+                add_post_edit(self.session, post, at=now)
                 post.edited_at = now
             if set(tag_list) != set(post.tags):
                 await record_post_log_entry(
