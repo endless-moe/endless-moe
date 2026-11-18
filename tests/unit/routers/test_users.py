@@ -4,15 +4,18 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.users import UserNotFound
-from endless_moe.deps import get_auth, get_invite_service, get_post_service
+from endless_moe.deps import get_auth, get_grant_service, get_invite_service, get_post_service
 from endless_moe.errors import NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Group, Post, User, UserGrant
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
+from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.posts import PostService
 
@@ -20,14 +23,16 @@ from endless_moe.services.posts import PostService
 ORIGIN = Origin("testclient", "testclient")
 
 
-def _profile_user(*, is_admin: bool = False) -> User:
-    return User(
+def _profile_user(*, is_admin: bool = False, grants: tuple[Grant, ...] = ()) -> User:
+    user = User(
         id=3,
         username="SomeOne",
         created_at=datetime(2026, 10, 15, 1, 2, tzinfo=UTC),
         is_admin=is_admin,
         invites_available=2,
     )
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    return user
 
 
 def _post() -> Post:
@@ -65,12 +70,20 @@ def invite_service() -> MagicMock:
 
 
 @pytest.fixture
+def grant_service() -> MagicMock:
+    mock: MagicMock = create_autospec(GrantService, instance=True)
+    mock.set_grants.return_value = _profile_user()
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, post_service: MagicMock, invite_service: MagicMock
+    auth: MagicMock, post_service: MagicMock, invite_service: MagicMock, grant_service: MagicMock
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
+    app.dependency_overrides[get_grant_service] = lambda: grant_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -353,3 +366,179 @@ def test_set_invites_htmx_logged_out_not_found(
 
     assert response.status_code == 404
     assert "hx-redirect" not in response.headers
+
+
+def _checkbox(text: str, grant: Grant) -> str:
+    """Return the attributes after `value` on `grant`'s checkbox in `text`."""
+    marker = f'name="grants" type="checkbox" value="{grant}"'
+    start = text.index(marker) + len(marker)
+    return text[start : text.index(">", start)]
+
+
+@pytest.mark.parametrize(
+    ("grants", "role"),
+    [((Grant.ALL,), "Moderator"), ((Grant.EDIT_TITLE,), "Trusted user")],
+)
+def test_user_page_role(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: User,
+    grants: tuple[Grant, ...],
+    role: str,
+) -> None:
+    post_service.user_page.return_value = (_profile_user(grants=grants), PostPage([], None))
+
+    assert f'<dd class="user-role">{role}</dd>' in client.get("/user/SomeOne").text
+
+
+@pytest.mark.parametrize(("is_admin", "grants"), [(False, ()), (True, (Grant.ALL,))])
+def test_user_page_no_role(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: User,
+    is_admin: bool,
+    grants: tuple[Grant, ...],
+) -> None:
+    post_service.user_page.return_value = (
+        _profile_user(is_admin=is_admin, grants=grants),
+        PostPage([], None),
+    )
+
+    assert "user-role" not in client.get("/user/SomeOne").text
+
+
+def test_grants_form_shown_to_admin(client: TestClient, admin: User) -> None:
+    text = client.get("/user/SomeOne").text
+
+    assert 'action="/user/SomeOne/grants"' in text
+    assert '<legend class="form-label">Grants</legend>' in text
+    labels = ['for="grant-all">Everything', 'for="grant-post.edit_tags">Edit tags']
+    labels.append('for="grant-post.edit_title">Edit title')
+    positions = [text.index(label) for label in labels]
+    assert positions == sorted(positions)
+    for grant in Grant:
+        assert _checkbox(text, grant) == ""
+    assert "Saved." not in text
+
+
+def test_grants_form_hidden_from_member(client: TestClient, logged_in: User) -> None:
+    assert 'name="grants"' not in client.get("/user/SomeOne").text
+
+
+def test_grants_form_for_admin_target(
+    client: TestClient, post_service: MagicMock, admin: User
+) -> None:
+    post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
+
+    assert 'name="grants"' not in client.get("/user/SomeOne").text
+
+
+def test_grants_form_one_held(client: TestClient, post_service: MagicMock, admin: User) -> None:
+    profile_user = _profile_user(grants=(Grant.EDIT_TAGS,))
+    post_service.user_page.return_value = (profile_user, PostPage([], None))
+
+    text = client.get("/user/SomeOne").text
+
+    assert _checkbox(text, Grant.ALL) == ""
+    assert _checkbox(text, Grant.EDIT_TAGS) == " checked"
+    assert _checkbox(text, Grant.EDIT_TITLE) == ""
+
+
+def test_grants_form_everything_held(
+    client: TestClient, post_service: MagicMock, admin: User
+) -> None:
+    profile_user = _profile_user(grants=(Grant.ALL,))
+    post_service.user_page.return_value = (profile_user, PostPage([], None))
+
+    text = client.get("/user/SomeOne").text
+
+    assert _checkbox(text, Grant.ALL) == " checked"
+    assert _checkbox(text, Grant.EDIT_TAGS) == " checked disabled"
+    assert _checkbox(text, Grant.EDIT_TITLE) == " checked disabled"
+
+
+def test_set_grants_redirects(client: TestClient, grant_service: MagicMock, admin: User) -> None:
+    response = client.post("/user/someone/grants", data={"grants": ["all", "post.edit_tags"]})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/user/SomeOne"
+    grant_service.set_grants.assert_awaited_once_with(
+        actor=admin, username="someone", grants={Grant.ALL, Grant.EDIT_TAGS}, origin=ORIGIN
+    )
+
+
+def test_set_grants_none_ticked(client: TestClient, grant_service: MagicMock, admin: User) -> None:
+    response = client.post("/user/someone/grants")
+
+    assert response.status_code == 303
+    grant_service.set_grants.assert_awaited_once_with(
+        actor=admin, username="someone", grants=set(), origin=ORIGIN
+    )
+
+
+def test_set_grants_logged_out_not_found(client: TestClient, grant_service: MagicMock) -> None:
+    response = client.post("/user/SomeOne/grants", data={"grants": "all"})
+
+    assert response.status_code == 404
+    grant_service.set_grants.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", ["all", "nonsense"])
+def test_set_grants_not_admin_forbidden(
+    client: TestClient, grant_service: MagicMock, logged_in: User, value: str
+) -> None:
+    response = client.post("/user/SomeOne/grants", data={"grants": value})
+
+    assert response.status_code == 403
+    grant_service.set_grants.assert_not_awaited()
+
+
+def test_set_grants_unknown_value(
+    client: TestClient, grant_service: MagicMock, admin: User
+) -> None:
+    response = client.post("/user/SomeOne/grants", data={"grants": ["all", "post.delete"]})
+
+    assert response.status_code == 422
+    grant_service.set_grants.assert_not_awaited()
+
+
+def test_set_grants_not_found(client: TestClient, grant_service: MagicMock, admin: User) -> None:
+    grant_service.set_grants.side_effect = UserNotFound("nobody")
+
+    assert client.post("/user/nobody/grants", data={"grants": "all"}).status_code == 404
+
+
+def test_set_grants_admin_target_forbidden(
+    client: TestClient, grant_service: MagicMock, admin: User
+) -> None:
+    grant_service.set_grants.side_effect = NotAllowed()
+
+    assert client.post("/user/SomeOne/grants", data={"grants": "all"}).status_code == 403
+
+
+def test_set_grants_htmx_shows_saved(
+    client: TestClient, post_service: MagicMock, grant_service: MagicMock, admin: User
+) -> None:
+    grant_service.set_grants.return_value = _profile_user(grants=(Grant.ALL,))
+
+    response = client.post("/user/someone/grants", data={"grants": "all"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.startswith('<section class="admin-tools" id="admin-tools"')
+    assert 'hx-post="/user/SomeOne/grants" hx-target="#admin-tools"' in response.text
+    assert '<span class="grants-saved" role="status">Saved.</span>' in response.text
+    assert "invites-saved" not in response.text
+    assert _checkbox(response.text, Grant.ALL) == " checked"
+    assert _checkbox(response.text, Grant.EDIT_TAGS) == " checked disabled"
+    post_service.user_page.assert_not_awaited()
+
+
+def test_set_invites_htmx_keeps_grants(
+    client: TestClient, invite_service: MagicMock, admin: User
+) -> None:
+    invite_service.set_invites_available.return_value = _profile_user(grants=(Grant.EDIT_TITLE,))
+
+    response = client.post("/user/someone/invites", data={"invites_available": "5"}, headers=HTMX)
+
+    assert _checkbox(response.text, Grant.EDIT_TITLE) == " checked"
+    assert "grants-saved" not in response.text

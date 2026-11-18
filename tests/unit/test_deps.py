@@ -11,8 +11,10 @@ from endless_moe.connectors.mail import Mailer
 from endless_moe.deps import (
     get_auth,
     get_comment_service,
+    get_grant_service,
     get_invite_service,
     get_mailer,
+    get_mod_log_service,
     get_post_service,
     get_preview_service,
     get_recovery_service,
@@ -132,6 +134,18 @@ def test_get_invite_service_wraps_session_and_expiry() -> None:
 
     assert invite_service.session is session
     assert invite_service.expiry == timedelta(days=3)
+
+
+def test_get_grant_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    assert get_grant_service(session).session is session
+
+
+def test_get_mod_log_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    assert get_mod_log_service(session).session is session
 
 
 def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:

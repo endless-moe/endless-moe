@@ -909,7 +909,18 @@ async def test_current_user(
 
     assert await auth.current_user("token") is user
     calls.login_session_user_id.assert_awaited_once_with(redis, "token")
-    calls.get_user.assert_awaited_once_with(session, user.id)
+
+
+async def test_current_user_loads_grants(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    # read per request, so a grant change applies to an existing login
+    calls.login_session_user_id.return_value = 7
+    calls.get_user.return_value = User(id=7, username="MyUser")
+
+    await auth.current_user("token")
+
+    calls.get_user.assert_awaited_once_with(session, 7, with_grants=True)
 
 
 async def test_current_user_deleted_user_is_none(auth: AuthService, calls: Calls) -> None:

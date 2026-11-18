@@ -17,10 +17,13 @@ from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.group import Group
 from endless_moe.models.invite_code import InviteCode
+from endless_moe.models.mod_action import ModActionEntry
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
+from endless_moe.models.post_log import PostLogEntry
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import User
+from endless_moe.models.user_grant import UserGrant
 
 __all__ = [
     "AuditEvent",
@@ -31,11 +34,14 @@ __all__ = [
     "Group",
     "IdMixin",
     "InviteCode",
+    "ModActionEntry",
     "Post",
     "PostEdit",
+    "PostLogEntry",
     "ReservedUsername",
     "SlugMixin",
     "SoftDeleteMixin",
     "TimestampMixin",
     "User",
+    "UserGrant",
 ]

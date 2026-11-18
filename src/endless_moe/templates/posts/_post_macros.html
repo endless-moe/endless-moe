@@ -46,7 +46,8 @@
 {#
   The author's edit form, inside the post's Edit control. A 422 swaps the form; with htmx, a
   saved edit swaps the whole post article (see the edit route). The title field shows only
-  while the title can still change. Links can't be edited.
+  while the title can still change: in the grace period, or always for a holder of the title
+  grant. Links can't be edited.
   The action has no fragment, unlike the comment forms': the form sits right under the post, so
   a 422 page shows it without scrolling, and a fragment would carry over to the success
   redirect.
@@ -69,10 +70,54 @@
     <label class="form-label" for="edit-tags-post">Tags <span class="form-optional">(optional)</span></label>
     {# own aria attributes: the hint and the error both describe this field #}
     <textarea class="form-input" id="edit-tags-post" name="tags" rows="4"
-      aria-describedby="edit-tags-hint-post{% if errors.tags %} edit-tags-error-post{% endif %}"
+      aria-describedby="edit-tags-hint-post{% if post.pinned_tags %} edit-tags-pinned-post{% endif %}{% if errors.tags %} edit-tags-error-post{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
     <p class="form-hint" id="edit-tags-hint-post">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.frieren</i>.</p>
+    {% if post.pinned_tags %}<p class="form-hint" id="edit-tags-pinned-post">Added by a moderator and can't be removed: {{ post.pinned_tags | join(", ") }}.</p>{% endif %}
     {% if errors.tags %}<p class="form-error" id="edit-tags-error-post">{{ errors.tags }}</p>{% endif %}
+  </div>
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Save</button>
+  </div>
+</form>
+{%- endmacro %}
+
+{#
+  A grant-holder's form for another user's tags and title, inside the post's "Change tags or
+  title" control. Only the fields the viewer's grants cover show. A 422 swaps the form;
+  a saved edit reloads the page.
+#}
+{% macro post_grant_form(action, values, errors, show_title, show_tags) -%}
+<form id="grant-edit-form-post" method="post" action="{{ action }}" class="edit-form"
+  {{ form_attrs(action) }} novalidate>
+  {% if show_title %}
+  <div class="form-group">
+    <label class="form-label" for="grant-title-post">Title</label>
+    <input class="form-input" id="grant-title-post" name="title" type="text" value="{{ values.title }}"
+      required maxlength="{{ title_max_length }}"
+      {% if errors.title %}aria-invalid="true" aria-describedby="grant-title-error-post"{% endif %}>
+    {% if errors.title %}<p class="form-error" id="grant-title-error-post">{{ errors.title }}</p>{% endif %}
+  </div>
+  {% endif %}
+  {% if show_tags %}
+  <div class="form-group">
+    <label class="form-label" for="grant-tags-post">Tags</label>
+    {# own aria attributes: the hint and the error both describe this field #}
+    <textarea class="form-input" id="grant-tags-post" name="tags" rows="4"
+      aria-describedby="grant-tags-hint-post{% if errors.tags %} grant-tags-error-post{% endif %}"
+      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
+    <p class="form-hint" id="grant-tags-hint-post">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Added tags can't be removed by the author, and removed tags can't be added back by them.</p>
+    {% if errors.tags %}<p class="form-error" id="grant-tags-error-post">{{ errors.tags }}</p>{% endif %}
+  </div>
+  {% endif %}
+  <div class="form-group">
+    <label class="form-label" for="grant-reason-post">Reason <span class="form-optional">(optional)</span></label>
+    <input class="form-input" id="grant-reason-post" name="reason" type="text" value="{{ values.reason }}"
+      maxlength="500"
+      aria-describedby="grant-reason-hint-post{% if errors.reason %} grant-reason-error-post{% endif %}"
+      {% if errors.reason %}aria-invalid="true"{% endif %}>
+    <p class="form-hint" id="grant-reason-hint-post">Shown in the moderation log, not the post log.</p>
+    {% if errors.reason %}<p class="form-error" id="grant-reason-error-post">{{ errors.reason }}</p>{% endif %}
   </div>
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">Save</button>

@@ -11,6 +11,7 @@ from endless_moe.deps import (
     AppSettings,
     CommentServiceDep,
     CurrentUser,
+    ModLogServiceDep,
     PostServiceDep,
     PreviewServiceDep,
     load_user,
@@ -28,12 +29,18 @@ from endless_moe.routers import (
     Router,
     is_htmx,
     rate_limited,
+    request_origin,
     see_other,
     too_many_attempts,
 )
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, CommentService
-from endless_moe.services.posts import PostEditInvalid, PostService, SubmissionInvalid
+from endless_moe.services.mod_log import ModLogService
+from endless_moe.services.posts import (
+    PostEditInvalid,
+    PostService,
+    SubmissionInvalid,
+)
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -117,6 +124,7 @@ async def _post_page(
     request: Request,
     post_service: PostService,
     comment_service: CommentService,
+    mod_log_service: ModLogService,
     settings: Settings,
     slug: str,
     requested_path: str,
@@ -127,7 +135,7 @@ async def _post_page(
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
-    return await _render_post(request, comment_service, settings, post)
+    return await _render_post(request, comment_service, mod_log_service, settings, post)
 
 
 def _comments_context(post: Post, settings: Settings) -> dict[str, object]:
@@ -160,17 +168,21 @@ def _post_article_context(post: Post, settings: Settings) -> dict[str, object]:
         "tag_max_length": TAG_MAX_LENGTH,
         "tags_max_count": TAGS_MAX_COUNT,
         "submitted_edit": None,
+        # the refused grant-holder form's values and errors; None on a normal view
+        "submitted_grant_edit": None,
     }
 
 
 async def _render_post(
     request: Request,
     comment_service: CommentService,
+    mod_log_service: ModLogService,
     settings: Settings,
     post: Post,
     *,
     submitted_comment: dict[str, object] | None = None,
     submitted_edit: dict[str, object] | None = None,
+    submitted_grant_edit: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     user = request.state.user
@@ -185,6 +197,8 @@ async def _render_post(
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
+        "submitted_grant_edit": submitted_grant_edit,
+        "post_log": await mod_log_service.post_log(post, user),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
 
@@ -194,12 +208,19 @@ async def post_page(
     request: Request,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
 ) -> Response:
     return await _post_page(
-        request, post_service, comment_service, settings, slug, f"/~{group_path}/{slug}"
+        request,
+        post_service,
+        comment_service,
+        mod_log_service,
+        settings,
+        slug,
+        f"/~{group_path}/{slug}",
     )
 
 
@@ -252,6 +273,7 @@ async def post_page_titled(
     request: Request,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -261,6 +283,7 @@ async def post_page_titled(
         request,
         post_service,
         comment_service,
+        mod_log_service,
         settings,
         slug,
         f"/~{group_path}/{slug}/{title_slug}",
@@ -274,6 +297,7 @@ async def comment(
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
     settings: AppSettings,
     post_slug: str,
     text: FormStr = "",
@@ -309,6 +333,7 @@ async def comment(
         return await _render_post(
             request,
             comment_service,
+            mod_log_service,
             settings,
             post,
             submitted_comment={
@@ -376,6 +401,7 @@ async def edit_post(
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no title field, so the title stays
@@ -413,6 +439,7 @@ async def edit_post(
         return await _render_post(
             request,
             comment_service,
+            mod_log_service,
             settings,
             refused,
             submitted_edit={
@@ -427,19 +454,82 @@ async def edit_post(
     # a form with a title field may have changed the title, and with it the page's URL, heading
     # and <title>: those reload. Otherwise only the article changed.
     if is_htmx(request) and title is None:
-        # the post article alone, replacing the one on the page
-        return templates.TemplateResponse(
-            request,
-            "posts/_post_article.html",
+        # the post article, replacing the one on the page, and the post log, swapped out of
+        # band: a tag change after the grace period added an entry
+        article = templates.get_template("posts/_post_article.html").render(
             {
                 **_post_article_context(post, settings),
+                "request": request,
                 "text_html": post.text_html,
                 "post_edits": [],
-            },
-            headers={"hx-retarget": "#post", "hx-reswap": "outerHTML"},
+            }
+        )
+        post_log = templates.get_template("posts/_post_log.html").render(
+            {
+                "request": request,
+                "post_log": await mod_log_service.post_log(post, user),
+                "oob": True,
+            }
+        )
+        return HTMLResponse(
+            article + post_log, headers={"hx-retarget": "#post", "hx-reswap": "outerHTML"}
         )
     # no fragment: htmx sets location.href, and a URL that differs from the page's only in its
     # fragment would scroll without loading
+    return see_other(request, post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/mod-edit")
+async def edit_post_by_grant(
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    # None: the form had no such field, so it stays
+    title: Annotated[str | None, Form()] = None,
+    tags: Annotated[str | None, Form()] = None,
+    reason: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        # found by slug only; the group in the URL is ignored
+        post = await post_service.edit_post_by_grant(
+            user=user,
+            slug=post_slug,
+            title=title,
+            tags=tags,
+            reason=reason,
+            origin=request_origin(request),
+        )
+    except PostEditInvalid as error:
+        refused = error.post
+        if is_htmx(request):
+            # the refused form alone, to swap in place
+            return templates.TemplateResponse(
+                request,
+                "posts/_post_grant_form.html",
+                {
+                    **_post_article_context(refused, settings),
+                    "action": f"/~{refused.group.path}/{refused.slug}/mod-edit",
+                    "values": error.values,
+                    "errors": error.errors,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return await _render_post(
+            request,
+            comment_service,
+            mod_log_service,
+            settings,
+            refused,
+            submitted_grant_edit={"values": error.values, "errors": error.errors},
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    # always a reload: the title may have changed the page's URL, heading and <title>
     return see_other(request, post.url_path)
 
 
@@ -450,6 +540,7 @@ async def edit_comment(
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -487,6 +578,7 @@ async def edit_comment(
         return await _render_post(
             request,
             comment_service,
+            mod_log_service,
             settings,
             post,
             submitted_edit={

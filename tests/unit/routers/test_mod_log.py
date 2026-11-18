@@ -1,0 +1,232 @@
+from datetime import UTC, datetime
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+
+from endless_moe.data.mod_actions import ModActionNotFound
+from endless_moe.data.post_log import PostLogEntryNotFound
+from endless_moe.errors import NotAllowed
+from endless_moe.models import Group, Post, PostLogEntry, User
+from endless_moe.models.audit_event import Origin
+from endless_moe.services.mod_log import LogEntry, ModLogPage
+
+AT = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+POST = Post(slug="abc123", title="A post", group=Group(path="anime"))
+
+
+def _entry(**overrides: object) -> LogEntry:
+    values: dict[str, object] = {
+        "slug": "mod111",
+        "created_at": AT,
+        "action": "post_tags_edited",
+        "actor": User(id=8, username="Holder"),
+        "is_op": False,
+        "description": "added tag 'spoilers'",
+        "reason": "Spoiler for episode 3",
+        "redact_slug": "ent111",
+        "post": POST,
+        "target_user": User(id=7, username="Author"),
+    }
+    return LogEntry(**(values | overrides))  # type: ignore[arg-type]
+
+
+def _admin(client: TestClient, auth: MagicMock) -> User:
+    user = User(id=1, username="Admin", is_admin=True)
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+def test_mod_log_logged_out(client: TestClient, mod_log_service: MagicMock) -> None:
+    response = client.get("/mod/log")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    mod_log_service.mod_log.assert_not_awaited()
+
+
+def test_mod_log_not_allowed(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    mod_log_service.mod_log.side_effect = NotAllowed
+
+    assert client.get("/mod/log").status_code == 403
+
+
+def test_modlog_bad_after(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
+    mod_log_service.mod_log.side_effect = ModActionNotFound("nope00")
+
+    assert client.get("/mod/log?after=nope00").status_code == 404
+    mod_log_service.mod_log.assert_awaited_once_with(logged_in, "nope00")
+
+
+def test_mod_log_renders_entries(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    mod_log_service.mod_log.return_value = ModLogPage([_entry()], None)
+
+    response = client.get("/mod/log")
+
+    assert response.status_code == 200
+    assert "<title>Moderation log" in response.text
+    assert f'datetime="{AT.isoformat()}"' in response.text
+    assert '<a class="log-user" href="/user/Holder">Holder</a>' in response.text
+    assert "added tag &#39;spoilers&#39;" in response.text
+    assert "Reason: Spoiler for episode 3" in response.text
+    assert f'<a class="log-post" href="{POST.url_path}">A post</a>' in response.text
+    assert 'rel="next"' not in response.text
+    mod_log_service.mod_log.assert_awaited_once_with(logged_in, None)
+
+
+def test_mod_log_empty(client: TestClient, logged_in: User) -> None:
+    assert "No moderation actions yet." in client.get("/mod/log").text
+
+
+def test_mod_log_entry_without_post(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    mod_log_service.mod_log.return_value = ModLogPage([_entry(post=None, target_user=None)], None)
+
+    response = client.get("/mod/log")
+
+    assert 'class="log-post"' not in response.text
+    assert "Author" not in response.text
+
+
+def test_mod_log_grant_targets(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    added = _entry(action="grant_added", post=None, description='gave the grant "Edit tags"')
+    removed = _entry(action="grant_removed", post=None, description='took away the grant "All"')
+    mod_log_service.mod_log.return_value = ModLogPage([added, removed], None)
+
+    text = " ".join(client.get("/mod/log").text.split())
+
+    assert '&#34;Edit tags&#34;</span> to <a class="log-user" href="/user/Author">' in text
+    assert '&#34;All&#34;</span> from <a class="log-user" href="/user/Author">' in text
+
+
+def test_mod_log_next_link(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
+    mod_log_service.mod_log.return_value = ModLogPage([_entry()], "mod111")
+
+    assert '<a href="?after=mod111" rel="next">Next</a>' in client.get("/mod/log").text
+
+
+def test_mod_log_deleted_actor(
+    client: TestClient, auth: MagicMock, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    gone = User(id=5, username=None, deleted_at=AT)
+    mod_log_service.mod_log.return_value = ModLogPage([_entry(actor=gone)], None)
+
+    text = client.get("/mod/log").text
+    assert '<span class="log-user">[deleted]</span>' in text
+
+    _admin(client, auth)
+    assert '<span class="log-user">[deleted user]</span>' in client.get("/mod/log").text
+
+
+def test_mod_log_redacted_entry(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    stub = "changed the title (details removed by an admin)"
+    entry = _entry(action="post_title_edited", description=stub, reason=None, redact_slug=None)
+    mod_log_service.mod_log.return_value = ModLogPage([entry], None)
+
+    text = client.get("/mod/log").text
+
+    assert stub in text
+    assert "Reason:" not in text
+
+
+REDACT_URL = "/mod/post-log/ent111/redact"
+REDACT_ACTION = f'action="{REDACT_URL}"'
+
+
+def test_redact_logged_out(client: TestClient, mod_log_service: MagicMock) -> None:
+    response = client.post(REDACT_URL)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    mod_log_service.redact.assert_not_awaited()
+
+
+def test_redact_not_admin(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
+    assert client.post(REDACT_URL, data={"reason": "x"}).status_code == 403
+    mod_log_service.redact.assert_not_awaited()
+
+
+def test_redact_back_to_mod_log(
+    client: TestClient, auth: MagicMock, mod_log_service: MagicMock
+) -> None:
+    admin = _admin(client, auth)
+    mod_log_service.redact.return_value = PostLogEntry(post=POST)
+
+    response = client.post(REDACT_URL, data={"reason": "Doxxing", "back": "modlog"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod/log"
+    mod_log_service.redact.assert_awaited_once_with(
+        actor=admin, slug="ent111", reason="Doxxing", origin=Origin("testclient", "testclient")
+    )
+
+
+def test_redact_back_to_post(
+    client: TestClient, auth: MagicMock, mod_log_service: MagicMock
+) -> None:
+    _admin(client, auth)
+    mod_log_service.redact.return_value = PostLogEntry(post=POST)
+
+    response = client.post(REDACT_URL)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == POST.url_path
+    assert mod_log_service.redact.await_args.kwargs["reason"] == ""
+
+
+def test_redact_unknown(client: TestClient, auth: MagicMock, mod_log_service: MagicMock) -> None:
+    _admin(client, auth)
+    mod_log_service.redact.side_effect = PostLogEntryNotFound("ent111")
+
+    assert client.post(REDACT_URL).status_code == 404
+
+
+def test_redact_reason_too_long(
+    client: TestClient, auth: MagicMock, mod_log_service: MagicMock
+) -> None:
+    _admin(client, auth)
+    mod_log_service.redact.side_effect = ValueError("Reasons may be at most 500 characters.")
+
+    assert client.post(REDACT_URL, data={"reason": "x" * 501}).status_code == 422
+
+
+def test_mod_log_redact_control_for_admin(
+    client: TestClient, auth: MagicMock, mod_log_service: MagicMock
+) -> None:
+    _admin(client, auth)
+    # the row's own slug is mod111; the form posts the post log entry's
+    mod_log_service.mod_log.return_value = ModLogPage([_entry()], None)
+
+    text = client.get("/mod/log").text
+
+    assert '<details class="redact-control">' in text
+    assert REDACT_ACTION in text
+    assert 'name="reason" type="text"\n      maxlength="500"' in text
+    assert '<input type="hidden" name="back" value="modlog">' in text
+    assert '<button class="btn btn-danger" type="submit">Remove details</button>' in text
+
+
+def test_mod_log_redact_control_absent(
+    client: TestClient, auth: MagicMock, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    mod_log_service.mod_log.return_value = ModLogPage([_entry()], None)
+    # a grant-holder never gets it
+    assert "redact-control" not in client.get("/mod/log").text
+
+    _admin(client, auth)
+    entries = [
+        _entry(redact_slug=None),
+        _entry(action="grant_added", post=None, redact_slug=None),
+        _entry(action="log_redacted", redact_slug=None),
+    ]
+    mod_log_service.mod_log.return_value = ModLogPage(entries, None)
+    assert "redact-control" not in client.get("/mod/log").text

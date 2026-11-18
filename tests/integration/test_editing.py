@@ -172,7 +172,7 @@ def test_purge_removes_old_versions(
     time.sleep(PURGE_RETENTION_SECONDS)
     output = run_admin_cli("purge-deleted")
 
-    match = re.search(r"comment versions: (\d+)\.", output)
+    match = re.search(r"comment versions: (\d+),", output)
     assert match is not None
     assert int(match.group(1)) >= 1
     assert "edit-versions" not in _comment_article(admin_client.get(post_path).text, slug)

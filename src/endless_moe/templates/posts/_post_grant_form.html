@@ -1,0 +1,3 @@
+{# htmx response to a refused grant-holder edit: the form with the submitted fields, values and errors -#}
+{% from "posts/_post_macros.html" import post_grant_form with context -%}
+{{ post_grant_form(action, values, errors, "title" in values, "tags" in values) }}

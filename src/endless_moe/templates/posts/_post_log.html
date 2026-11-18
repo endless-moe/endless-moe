@@ -1,0 +1,12 @@
+{% from "mod/_log_macros.html" import log_entry with context %}
+{# rendered with no entries too, so an out-of-band swap (oob) has a target; empty then, for :empty in main.css #}
+<section id="post-log" class="post-log"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- if post_log %}
+  <details>
+    <summary>Post log ({{ post_log | length }})</summary>
+    <ol class="log-entries">
+      {% for entry in post_log %}<li class="log-entry">{{ log_entry(entry, false) }}</li>{% endfor %}
+    </ol>
+  </details>
+  {% endif -%}
+</section>

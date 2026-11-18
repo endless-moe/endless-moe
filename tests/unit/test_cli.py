@@ -65,7 +65,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> Calls:
     calls.set_admin.return_value = User(id=7, username="MyUser")
     calls.getpass.return_value = PASSWORD
     calls.purge_deleted_content.return_value = PurgeCounts(
-        posts=2, comments=5, post_edits=3, comment_edits=4
+        posts=2, comments=5, post_edits=3, comment_edits=4, post_log_entries=6
     )
     calls.purge_audit_log.return_value = AuditPurgeCounts(scrubbed=8, deleted=3, email_hashes=2)
     calls.get_email_hash.return_value = (7, "$argon2id$current")
@@ -234,7 +234,8 @@ def test_purge_deleted(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None
     assert abs(datetime.now(UTC) - now) < timedelta(minutes=1)
     assert calls.purge_deleted_content.await_args.kwargs["retention"] == timedelta(days=30)
     assert capsys.readouterr().out == (
-        "Purged posts: 2, comments: 5, post versions: 3, comment versions: 4.\n"
+        "Purged posts: 2, comments: 5, post versions: 3, comment versions: 4, "
+        "post log entries: 6.\n"
     )
 
 

@@ -2,9 +2,9 @@
 Submitting, deleting and editing posts, and reading listings: the operations the post routes
 perform.
 
-`submit`, `delete_post` and `edit_post` commit their own work; the group and post primitives
-they call don't. The reads pass
-through to the primitives so routes never take a session.
+`submit`, `delete_post`, `edit_post` and `edit_post_by_grant` commit their own work; the
+primitives they call don't. The reads pass through to the primitives so routes never take a
+session.
 
 Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
 """
@@ -15,7 +15,10 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, list_groups
+from endless_moe.data.mod_actions import record_mod_action
+from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
@@ -36,15 +39,19 @@ from endless_moe.data.rate_limits import (
 from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
+from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.group import Group
+from endless_moe.models.mod_action import ModAction, validate_reason
 from endless_moe.models.post import (
     Post,
     validate_link,
     validate_text,
     validate_title,
 )
+from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
+from endless_moe.models.user_grant import Grant
 from endless_moe.services.tags import normalize_tags
 
 POSTS_PER_PAGE = 25
@@ -76,8 +83,9 @@ class PostEditInvalid(Exception):
     """
     Post edit refused; `errors` maps form field names to messages.
 
-    `values` holds every field as normalized, for re-rendering the form. `post` is the post being
-    edited, unchanged and with its group loaded.
+    `values` holds the form's fields as normalized, for re-rendering it: every field of the
+    author's form, or the submitted fields and `reason` of the grant-holder's. `post` is the post
+    being edited, unchanged and with its group loaded.
     """
 
     def __init__(self, post: Post, values: dict[str, str], errors: dict[str, str]) -> None:
@@ -117,6 +125,17 @@ def _validate(
     except ValueError as error:
         errors["tags"] = str(error)
     return link, errors
+
+
+def _locked_tag_error(post: Post, tags: list[str]) -> str | None:
+    """Return the error for `tags` dropping a pinned tag or holding a barred one, if they do."""
+    for tag in post.pinned_tags:
+        if tag not in tags:
+            return f'Tag "{tag}" was added by a moderator and can\'t be removed.'
+    for tag in tags:
+        if tag in post.barred_tags:
+            return f'Tag "{tag}" was removed by a moderator and can\'t be added.'
+    return None
 
 
 class PostService:
@@ -202,9 +221,11 @@ class PostService:
 
         Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `user` didn't
         write it, and `PostEditInvalid` with every field error, including a changed title
-        after the edit grace period. Changing nothing commits nothing. After the grace period, an
-        edit first saves the earlier text and tags, and a text change sets `edited_at`. The row
-        stays locked until the commit, so a concurrent delete waits for it.
+        after the edit grace period unless `user` may edit titles, and tags that drop a pinned
+        tag or add a barred one. Changing nothing commits nothing. After the grace period, a
+        text or tag change first saves the earlier text and tags, a text change sets
+        `edited_at`, and a tag added or removed or a title changed writes a post log entry. The
+        row stays locked until the commit, so a concurrent delete waits for it.
         """
         post = await get_post(self.session, slug, lock=True)
         # a deleted post can't be edited, the same as one that never existed
@@ -221,8 +242,12 @@ class PostService:
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
         _, errors = _validate(new_title, None, normalized_text, tag_list)
-        if new_title != post.title and not grace:
+        if new_title != post.title and not grace and not user.may(Grant.EDIT_TITLE):
             errors["title"] = title_locked(self.settings.edit_grace)
+        if "tags" not in errors:
+            tag_error = _locked_tag_error(post, tag_list)
+            if tag_error is not None:
+                errors["tags"] = tag_error
         if errors:
             values = {
                 "title": new_title,
@@ -235,9 +260,27 @@ class PostService:
         if new_title == post.title and not text_changed and tag_list == post.tags:
             return post
         if not grace:
-            add_post_edit(self.session, post, at=now)
+            # versions hold text and tags; a title change is recorded in the post log
+            if text_changed or tag_list != post.tags:
+                add_post_edit(self.session, post, at=now)
             if text_changed:
                 post.edited_at = now
+            if set(tag_list) != set(post.tags):
+                await record_post_log_entry(
+                    self.session,
+                    action=PostLogAction.POST_TAGS_EDITED,
+                    actor_id=user.id,
+                    post_id=post.id,
+                    details={"old": list(post.tags), "new": tag_list},
+                )
+            if new_title != post.title:
+                await record_post_log_entry(
+                    self.session,
+                    action=PostLogAction.POST_TITLE_EDITED,
+                    actor_id=user.id,
+                    post_id=post.id,
+                    details={"old": post.title, "new": new_title},
+                )
         post.title = new_title
         post.tags = tag_list
         if text_changed:
@@ -250,6 +293,128 @@ class PostService:
                     post.markdown_id_prefix,
                     await list_group_paths(self.session),
                 )
+            )
+        await self.session.commit()
+        return post
+
+    async def edit_post_by_grant(
+        self,
+        *,
+        user: User,
+        slug: str,
+        title: str | None,
+        tags: str | None,
+        reason: str,
+        origin: Origin,
+    ) -> Post:
+        """
+        Change the title and tags of the post with `slug` as a grant-holder, commit, and return
+        it with its group. `None` means the form had no such field.
+
+        Raises `PostNotFound` for an unknown or deleted post; `NotAllowed` when the post is
+        `user`'s own, no field is given, or a field needs a grant `user` lacks; and
+        `PostEditInvalid` with every field error. Each changed field writes a post log
+        entry, a `mod_actions` row linked to it holding `reason`, and an audit event naming
+        that row. Added tags are pinned and removed ones barred. Changing
+        nothing commits nothing. No version is saved and `edited_at` stays.
+        """
+        post = await get_post(self.session, slug, lock=True)
+        # as in edit_post
+        if post is None or post.deleted_at is not None:
+            raise PostNotFound(slug)
+        # an author edits their own post through edit_post, grants or not
+        if (
+            post.user_id == user.id
+            or (title is None and tags is None)
+            or (title is not None and not user.may(Grant.EDIT_TITLE))
+            or (tags is not None and not user.may(Grant.EDIT_TAGS))
+        ):
+            raise NotAllowed(f"grant edit refused on post {post.slug}")
+        # as in edit_post
+        assert post.title is not None
+
+        values = {"reason": reason.strip()}
+        errors = {}
+        if title is not None:
+            title = title.strip()
+            values["title"] = title
+            try:
+                validate_title(title)
+            except ValueError as error:
+                errors["title"] = str(error)
+        tag_list = None
+        if tags is not None:
+            tag_list = normalize_tags(tags)
+            values["tags"] = "\n".join(tag_list)
+            try:
+                validate_tags(tag_list)
+            except ValueError as error:
+                errors["tags"] = str(error)
+        try:
+            normalized_reason = validate_reason(reason)
+        except ValueError as error:
+            errors["reason"] = str(error)
+        if errors:
+            raise PostEditInvalid(post, values, errors)
+
+        changes: list[tuple[PostLogAction, ModAction, AuditAction, dict[str, object]]] = []
+        if tag_list is not None:
+            added = [tag for tag in tag_list if tag not in post.tags]
+            removed = [tag for tag in post.tags if tag not in tag_list]
+            if added or removed:
+                details: dict[str, object] = {"old": list(post.tags), "new": tag_list}
+                post.tags = tag_list
+                post.pinned_tags = [tag for tag in post.pinned_tags if tag not in removed] + [
+                    tag for tag in added if tag not in post.pinned_tags
+                ]
+                post.barred_tags = [tag for tag in post.barred_tags if tag not in added] + [
+                    tag for tag in removed if tag not in post.barred_tags
+                ]
+                changes.append(
+                    (
+                        PostLogAction.POST_TAGS_EDITED,
+                        ModAction.POST_TAGS_EDITED,
+                        AuditAction.POST_TAGS_EDITED,
+                        details,
+                    )
+                )
+        if title is not None and title != post.title:
+            details = {"old": post.title, "new": title}
+            post.title = title
+            changes.append(
+                (
+                    PostLogAction.POST_TITLE_EDITED,
+                    ModAction.POST_TITLE_EDITED,
+                    AuditAction.POST_TITLE_EDITED,
+                    details,
+                )
+            )
+        if not changes:
+            return post
+
+        for log_action, mod_action, audit_action, change in changes:
+            entry = await record_post_log_entry(
+                self.session,
+                action=log_action,
+                actor_id=user.id,
+                post_id=post.id,
+                details=change,
+            )
+            action = await record_mod_action(
+                self.session,
+                action=mod_action,
+                actor_id=user.id,
+                post_id=post.id,
+                post_log_entry_id=entry.id,
+                reason=normalized_reason,
+            )
+            record_audit_event(
+                self.session,
+                action=audit_action,
+                origin=origin,
+                actor_id=user.id,
+                target_user_id=post.user_id,
+                details={"mod_action_id": action.id},
             )
         await self.session.commit()
         return post
@@ -289,11 +454,12 @@ class PostService:
 
     async def user_page(self, username: str, after: str | None) -> tuple[User, PostPage]:
         """
-        Return the user named `username`, case-insensitively, and a page of their posts.
+        Return the user named `username`, case-insensitively, with their grants loaded, and a
+        page of their posts.
 
         Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
         """
-        user = await get_user_by_username(self.session, username)
+        user = await get_user_by_username(self.session, username, with_grants=True)
         if user is None:
             raise UserNotFound(username)
         page = await list_posts(self.session, limit=POSTS_PER_PAGE, user=user, after=after)

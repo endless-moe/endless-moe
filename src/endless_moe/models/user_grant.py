@@ -1,0 +1,46 @@
+from datetime import datetime
+from enum import StrEnum
+
+from sqlalchemy import DateTime, ForeignKey, Index, String, func, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from endless_moe.models.base import Base, IdMixin
+
+
+class Grant(StrEnum):
+    # every grant, including ones added later; stored as its own row, never expanded
+    ALL = "all"
+    EDIT_TAGS = "post.edit_tags"
+    EDIT_TITLE = "post.edit_title"
+
+
+# in the admin form's checkbox order
+GRANT_LABELS: dict[Grant, str] = {
+    Grant.ALL: "Everything",
+    Grant.EDIT_TAGS: "Edit tags",
+    Grant.EDIT_TITLE: "Edit title",
+}
+
+
+class UserGrant(IdMixin, Base):
+    """One permission an admin gave a user. Admins hold every grant without rows."""
+
+    __tablename__ = "user_grants"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    # a `Grant` value; no check constraint, so adding a grant only needs enum update
+    grant: Mapped[str] = mapped_column(String)
+    # NULL for a site-wide grant, the only kind so far
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="RESTRICT"))
+    granted_by_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index(
+            "uq_user_grants_user_id_grant_sitewide",
+            "user_id",
+            "grant",
+            unique=True,
+            postgresql_where=text("group_id IS NULL"),
+        ),
+    )

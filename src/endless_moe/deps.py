@@ -11,7 +11,9 @@ from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService
+from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
+from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
@@ -85,6 +87,20 @@ def get_invite_service(session: DbSession, settings: AppSettings) -> InviteServi
 
 
 InviteServiceDep = Annotated[InviteService, Depends(get_invite_service)]
+
+
+def get_grant_service(session: DbSession) -> GrantService:
+    return GrantService(session)
+
+
+GrantServiceDep = Annotated[GrantService, Depends(get_grant_service)]
+
+
+def get_mod_log_service(session: DbSession) -> ModLogService:
+    return ModLogService(session)
+
+
+ModLogServiceDep = Annotated[ModLogService, Depends(get_mod_log_service)]
 
 
 def get_recovery_service(

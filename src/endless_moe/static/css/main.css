@@ -197,7 +197,7 @@ main {
   grid-column: 2;
 }
 
-/* a group of radio buttons under one legend */
+/* a group of radio buttons or checkboxes under one legend */
 .form-choice {
   border: 0;
   margin-inline: 0;
@@ -301,6 +301,7 @@ main {
   margin: -0.8rem -0.8rem 0.8rem;
   padding: 0.4rem 0.8rem;
   border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
 }
 
 .logged-in-user:only-child {
@@ -312,7 +313,7 @@ main {
   font-weight: bold;
 }
 
-/* groups Settings with Log out at the right */
+/* groups Settings, Moderation log and Log out at the right */
 .logged-in-user-settings {
   margin-left: auto;
 }
@@ -733,6 +734,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 
 .comment-reply[open]::details-content,
 .edit-control[open]::details-content,
+.grant-edit-control[open]::details-content,
 .source-control[open]::details-content {
   margin-top: 0.4rem;
 }
@@ -796,6 +798,49 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 
 .pagination {
   margin-top: 0.8rem;
+}
+
+/* the post log in the sidebar, and the moderation log page */
+.post-log {
+  margin-top: 0.8rem;
+  font-size: 0.8rem;
+}
+
+/* no entries: kept on the page as an out-of-band swap target, not shown */
+.post-log:empty,
+#sidebar:has(> .post-log:only-child:empty) {
+  display: none;
+}
+
+.log-entries {
+  margin: 0.4rem 0 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.log-entry + .log-entry {
+  margin-top: 0.4rem;
+}
+
+.log-entry time,
+.log-reason {
+  color: var(--foreground-secondary);
+}
+
+.log-reason {
+  margin: 0.1rem 0 0;
+}
+
+.redact-control {
+  margin-top: 0.2rem;
+}
+
+.redact-control p {
+  margin: 0.2rem 0;
+}
+
+.redact-control .btn {
+  margin-top: 0.3rem;
 }
 
 .sidebar-submit {
@@ -864,7 +909,12 @@ textarea.form-input {
   font-size: 0.8rem;
 }
 
-.invites-saved {
+.admin-tools > form + form {
+  margin-top: 0.8rem;
+}
+
+.invites-saved,
+.grants-saved {
   margin-left: 0.6rem;
   font-size: 0.8rem;
 }

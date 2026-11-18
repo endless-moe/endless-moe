@@ -23,6 +23,7 @@ from endless_moe.data.rate_limits import (
     rate_limit_key,
     retry_after,
 )
+from endless_moe.data.user_grants import delete_user_grants
 from endless_moe.data.users import authenticate, lock_user
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models.audit_event import AuditAction, Origin
@@ -106,6 +107,9 @@ class UserService:
         locked.is_admin = False
         locked.invites_available = 0
         locked.deleted_at = now
+        # after every change above: these queries flush them, and ck_users_deleted_identity
+        # needs username and deleted_at to change together
+        await delete_user_grants(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         if delete_content:
             await delete_user_posts(self.session, user=locked, at=now)

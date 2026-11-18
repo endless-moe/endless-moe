@@ -108,7 +108,7 @@ class InviteService:
         Return the user named `username` (case-insensitive) for the admin invites form; writes
         nothing. Raises `UserNotFound` if they don't exist.
         """
-        target = await get_user_by_username(self.session, username)
+        target = await get_user_by_username(self.session, username, with_grants=True)
         if target is None:
             raise UserNotFound(username)
         return target
@@ -124,7 +124,7 @@ class InviteService:
         `NotAllowed` if the target is an admin. Records an `invites_set` audit event, with `actor`
         as the actor, only when the value is set.
         """
-        target = await lock_user_by_username(self.session, username)
+        target = await lock_user_by_username(self.session, username, with_grants=True)
         if target is None:
             raise UserNotFound(username)
         if target.is_admin:

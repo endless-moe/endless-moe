@@ -1,16 +1,18 @@
 import pytest
 from sqlalchemy import String, Table
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.schema import CreateTable
 
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
-from endless_moe.models import Base, User
+from endless_moe.models import Base, User, UserGrant
 from endless_moe.models.user import (
     EMAIL_NOTE_MAX_LENGTH,
     USERNAME_UNIQUE_INDEX,
     validate_email_note,
     validate_username,
 )
+from endless_moe.models.user_grant import Grant
 
 
 def _users() -> Table:
@@ -142,3 +144,56 @@ def test_identity_nullable_once_deleted() -> None:
         " AND (deleted_at IS NULL OR (email_hash IS NULL AND email_note IS NULL)))"
     )
     assert check in _ddl()
+
+
+def _user_with(*rows: UserGrant, is_admin: bool = False) -> User:
+    user = User(is_admin=is_admin)
+    # the relationship is view-only
+    set_committed_value(user, "grant_rows", list(rows))
+    return user
+
+
+def test_grant_rows_never_lazy_load() -> None:
+    relationship = User.__mapper__.relationships["grant_rows"]
+    assert relationship.lazy == "raise"
+    assert relationship.viewonly
+
+
+def test_may_admin() -> None:
+    user = _user_with(is_admin=True)
+
+    assert all(user.may(grant) for grant in Grant)
+
+
+def test_may_all() -> None:
+    user = _user_with(UserGrant(grant="all"))
+
+    assert user.grants == frozenset({"all"})
+    assert user.may(Grant.EDIT_TAGS)
+    assert user.may(Grant.EDIT_TITLE)
+
+
+def test_may_specific() -> None:
+    user = _user_with(UserGrant(grant="post.edit_tags"))
+
+    assert user.may(Grant.EDIT_TAGS)
+    assert not user.may(Grant.EDIT_TITLE)
+    assert not user.may(Grant.ALL)
+
+
+def test_may_none() -> None:
+    user = _user_with()
+
+    assert user.grants == frozenset()
+    assert not any(user.may(grant) for grant in Grant)
+
+
+def test_grants_ignores_group_rows() -> None:
+    user = _user_with(UserGrant(grant="post.edit_tags", group_id=3))
+
+    assert user.grants == frozenset()
+    assert not user.may(Grant.EDIT_TAGS)
+
+
+def test_grants_empty_on_new_user() -> None:
+    assert User().grants == frozenset()

@@ -92,6 +92,10 @@ class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, EditableMixin, B
     # `text` rendered when submitted; NULL when `text` is, otherwise NULL renders live on view
     text_html: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
+    # tag locking: set only by grant-holder tag edits; the author's edit must keep every
+    # pinned tag and may not add a barred one
+    pinned_tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
+    barred_tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     group: Mapped[Group] = relationship(lazy="raise")

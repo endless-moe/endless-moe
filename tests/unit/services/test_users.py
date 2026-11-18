@@ -29,6 +29,7 @@ _PATCHED = (
     "authenticate",
     "lock_user",
     "delete_unused_invite_codes",
+    "delete_user_grants",
     "delete_user_posts",
     "delete_user_comments",
     "attempt_count",
@@ -47,6 +48,7 @@ class Calls:
     authenticate: MagicMock
     lock_user: MagicMock
     delete_unused_invite_codes: MagicMock
+    delete_user_grants: MagicMock
     delete_user_posts: MagicMock
     delete_user_comments: MagicMock
     attempt_count: MagicMock
@@ -213,6 +215,18 @@ async def test_delete_keeps_content(
     session.commit.assert_awaited_once()
 
 
+async def test_delete_removes_grants(
+    service: UserService, session: MagicMock, calls: Calls, user: User
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.delete_user_grants, "delete_user_grants")
+    order.attach_mock(session.commit, "commit")
+
+    await _delete(service, user)
+
+    assert order.mock_calls == [call.delete_user_grants(session, user_id=7), call.commit()]
+
+
 async def test_delete_all_content(
     service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
 ) -> None:
@@ -232,6 +246,7 @@ async def test_delete_concurrently_deleted(
 
     session.add.assert_not_called()
     calls.delete_unused_invite_codes.assert_not_awaited()
+    calls.delete_user_grants.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
     calls.cancel_email_confirmation.assert_not_awaited()

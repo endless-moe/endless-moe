@@ -1,0 +1,552 @@
+from datetime import UTC, datetime
+from typing import cast
+from unittest.mock import ANY, MagicMock, call, create_autospec
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
+
+from endless_moe.data import audit_events as audit_events_module
+from endless_moe.data import mod_actions as mod_actions_module
+from endless_moe.data import post_log as post_log_module
+from endless_moe.errors import NotAllowed
+from endless_moe.models import ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.mod_action import ModAction
+from endless_moe.models.user_grant import Grant
+from endless_moe.services import mod_log as mod_log_module
+from endless_moe.services.mod_log import (
+    MOD_LOG_PER_PAGE,
+    LogEntry,
+    ModLogPage,
+    ModLogService,
+    describe,
+)
+
+AT = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
+ORIGIN = Origin("203.0.113.5", "UA")
+AUTHOR = User(id=7, username="Author")
+HOLDER = User(id=8, username="Holder")
+ADMIN = User(id=1, username="Admin", is_admin=True)
+
+
+def _user(*grants: Grant) -> User:
+    user = User(id=9, username="Viewer", is_admin=False)
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    return user
+
+
+def _post(*, deleted: bool = False, purged: bool = False) -> Post:
+    return Post(
+        id=1,
+        slug="abc123",
+        title=None if purged else "A post",
+        user_id=AUTHOR.id,
+        deleted_at=AT if deleted or purged else None,
+    )
+
+
+def _log_row(
+    *,
+    slug: str = "ent111",
+    action: str = "post_tags_edited",
+    actor: User = HOLDER,
+    details: dict[str, object] | None = None,
+    redacted: bool = False,
+) -> PostLogEntry:
+    return PostLogEntry(
+        slug=slug,
+        created_at=AT,
+        action=action,
+        actor_id=actor.id,
+        actor=actor,
+        post_id=1,
+        details={} if details is None else details,
+        redacted_at=AT if redacted else None,
+    )
+
+
+def _mod_row(
+    *,
+    slug: str = "mod111",
+    action: str = "post_tags_edited",
+    reason: str | None = None,
+    details: dict[str, object] | None = None,
+    post: Post | None = None,
+    target_user: User | None = None,
+    entry: PostLogEntry | None = None,
+) -> ModActionEntry:
+    return ModActionEntry(
+        slug=slug,
+        created_at=AT,
+        action=action,
+        actor=HOLDER,
+        reason=reason,
+        details={} if details is None else details,
+        post=post,
+        target_user=target_user,
+        post_log_entry=entry,
+    )
+
+
+@pytest.fixture
+def list_post_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(post_log_module.list_post_log, return_value=[])
+    monkeypatch.setattr(mod_log_module, "list_post_log", mock)
+    return mock
+
+
+@pytest.fixture
+def list_mod_actions(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(mod_actions_module.list_mod_actions, return_value=([], None))
+    monkeypatch.setattr(mod_log_module, "list_mod_actions", mock)
+    return mock
+
+
+@pytest.fixture
+def service(session: MagicMock) -> ModLogService:
+    return ModLogService(cast(AsyncSession, session))
+
+
+def test_describe_tag_added() -> None:
+    details: dict[str, object] = {"old": ["news"], "new": ["news", "spoilers"]}
+    assert describe("post_tags_edited", details, redacted=False) == "added tag 'spoilers'"
+
+
+def test_describe_tags_added() -> None:
+    details: dict[str, object] = {"old": [], "new": ["a", "b"]}
+    assert describe("post_tags_edited", details, redacted=False) == "added tags 'a', 'b'"
+
+
+def test_describe_tag_removed() -> None:
+    details: dict[str, object] = {"old": ["a", "news"], "new": ["a"]}
+    assert describe("post_tags_edited", details, redacted=False) == "removed tag 'news'"
+
+
+def test_describe_tag_added_and_two_removed() -> None:
+    details: dict[str, object] = {"old": ["a", "b", "c"], "new": ["c", "d"]}
+    assert (
+        describe("post_tags_edited", details, redacted=False)
+        == "added tag 'd' and removed tags 'a', 'b'"
+    )
+
+
+def test_describe_title() -> None:
+    details: dict[str, object] = {"old": "Old words", "new": "New words"}
+    assert (
+        describe("post_title_edited", details, redacted=False)
+        == 'changed the title from "Old words" to "New words"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "what"), [("post_tags_edited", "tags"), ("post_title_edited", "title")]
+)
+def test_describe_redacted(action: str, what: str) -> None:
+    assert (
+        describe(action, {}, redacted=True) == f"changed the {what} (details removed by an admin)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "what"), [("post_tags_edited", "tags"), ("post_title_edited", "title")]
+)
+def test_describe_purged(action: str, what: str) -> None:
+    assert describe(action, {}, redacted=False) == f"changed the {what}"
+
+
+def test_describe_grant_added() -> None:
+    details: dict[str, object] = {"grant": "post.edit_tags"}
+    assert describe("grant_added", details, redacted=False) == 'gave the grant "Edit tags"'
+
+
+def test_describe_grant_removed() -> None:
+    details: dict[str, object] = {"grant": "all"}
+    assert describe("grant_removed", details, redacted=False) == 'took away the grant "Everything"'
+
+
+def test_describe_unknown_grant_value() -> None:
+    details: dict[str, object] = {"grant": "post.retired"}
+    assert describe("grant_added", details, redacted=False) == 'gave the grant "post.retired"'
+
+
+def test_describe_log_redacted() -> None:
+    assert describe("log_redacted", {}, redacted=False) == "removed the details of a log entry"
+
+
+def test_describe_unknown_action() -> None:
+    assert describe("post_retired", {}, redacted=False) == "post_retired"
+
+
+async def test_post_log_marks_op(service: ModLogService, list_post_log: MagicMock) -> None:
+    details: dict[str, object] = {"old": "A", "new": "B"}
+    list_post_log.return_value = [
+        _log_row(slug="ent222", action="post_title_edited", actor=AUTHOR, details=details),
+        _log_row(slug="ent111", details={"old": [], "new": ["spoilers"]}),
+    ]
+    post = _post()
+
+    entries = await service.post_log(post, None)
+
+    list_post_log.assert_awaited_once_with(service.session, 1)
+    assert entries == [
+        LogEntry(
+            slug="ent222",
+            created_at=AT,
+            action="post_title_edited",
+            actor=AUTHOR,
+            is_op=True,
+            description='changed the title from "A" to "B"',
+            reason=None,
+            redact_slug="ent222",
+            post=None,
+            target_user=None,
+        ),
+        LogEntry(
+            slug="ent111",
+            created_at=AT,
+            action="post_tags_edited",
+            actor=HOLDER,
+            is_op=False,
+            description="added tag 'spoilers'",
+            reason=None,
+            redact_slug="ent111",
+            post=None,
+            target_user=None,
+        ),
+    ]
+
+
+@pytest.mark.parametrize("viewer", [None, AUTHOR, _user(Grant.ALL)])
+async def test_post_log_hidden_for_deleted_post(
+    service: ModLogService, list_post_log: MagicMock, viewer: User | None
+) -> None:
+    assert await service.post_log(_post(deleted=True), viewer) == []
+    list_post_log.assert_not_awaited()
+
+
+async def test_post_log_admin_sees_deleted(
+    service: ModLogService, list_post_log: MagicMock
+) -> None:
+    list_post_log.return_value = [_log_row()]
+
+    entries = await service.post_log(_post(deleted=True), ADMIN)
+
+    assert [entry.slug for entry in entries] == ["ent111"]
+
+
+async def test_post_log_purged_post(service: ModLogService, list_post_log: MagicMock) -> None:
+    assert await service.post_log(_post(purged=True), ADMIN) == []
+    list_post_log.assert_not_awaited()
+
+
+async def test_post_log_deleted_actor(service: ModLogService, list_post_log: MagicMock) -> None:
+    gone = User(id=5, username=None, deleted_at=AT)
+    list_post_log.return_value = [_log_row(actor=gone)]
+
+    entries = await service.post_log(_post(), None)
+
+    assert entries[0].actor is gone
+
+
+async def test_post_log_redact_slug(service: ModLogService, list_post_log: MagicMock) -> None:
+    list_post_log.return_value = [
+        _log_row(slug="ent222", redacted=True),
+        _log_row(slug="ent111", details={"old": [], "new": ["a"]}),
+    ]
+
+    entries = await service.post_log(_post(), None)
+
+    assert [entry.redact_slug for entry in entries] == [None, "ent111"]
+    assert entries[0].description == "changed the tags (details removed by an admin)"
+
+
+async def test_mod_log_admin(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    page = await service.mod_log(ADMIN, None)
+
+    assert page == ModLogPage([], None)
+    list_mod_actions.assert_awaited_once_with(
+        service.session, limit=MOD_LOG_PER_PAGE, actions=None, after=None
+    )
+
+
+async def test_mod_log_all_grant(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    await service.mod_log(_user(Grant.ALL), None)
+
+    assert list_mod_actions.await_args.kwargs["actions"] is None
+
+
+@pytest.mark.parametrize(
+    ("grants", "actions"),
+    [
+        ((Grant.EDIT_TITLE,), {ModAction.POST_TITLE_EDITED}),
+        ((Grant.EDIT_TAGS,), {ModAction.POST_TAGS_EDITED}),
+        (
+            (Grant.EDIT_TAGS, Grant.EDIT_TITLE),
+            {ModAction.POST_TAGS_EDITED, ModAction.POST_TITLE_EDITED},
+        ),
+    ],
+)
+async def test_mod_log_filters_by_grant(
+    service: ModLogService,
+    list_mod_actions: MagicMock,
+    grants: tuple[Grant, ...],
+    actions: set[ModAction],
+) -> None:
+    await service.mod_log(_user(*grants), None)
+
+    assert list_mod_actions.await_args.kwargs["actions"] == frozenset(actions)
+
+
+async def test_mod_log_no_grants(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    with pytest.raises(NotAllowed):
+        await service.mod_log(_user(), None)
+    list_mod_actions.assert_not_awaited()
+
+
+async def test_mod_log_reads_entry_values(
+    service: ModLogService, list_mod_actions: MagicMock
+) -> None:
+    post = _post()
+    entry = _log_row(slug="ent111", details={"old": ["news"], "new": []})
+    redacted = _log_row(slug="ent222", action="post_title_edited", redacted=True)
+    list_mod_actions.return_value = (
+        [
+            _mod_row(slug="mod111", reason="Spoilers", post=post, entry=entry, target_user=AUTHOR),
+            _mod_row(
+                slug="mod222",
+                action="post_title_edited",
+                reason="Typo",
+                post=post,
+                entry=redacted,
+            ),
+        ],
+        "mod222",
+    )
+
+    page = await service.mod_log(ADMIN, None)
+
+    assert page.next_after == "mod222"
+    first, second = page.entries
+    assert first == LogEntry(
+        slug="mod111",
+        created_at=AT,
+        action="post_tags_edited",
+        actor=HOLDER,
+        is_op=False,
+        description="removed tag 'news'",
+        reason="Spoilers",
+        redact_slug="ent111",
+        post=post,
+        target_user=AUTHOR,
+    )
+    # the reason is the moderator's, on the row itself, and stays after redaction
+    assert second.description == "changed the title (details removed by an admin)"
+    assert second.reason == "Typo"
+    assert second.redact_slug is None
+
+
+async def test_mod_log_grant_row(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    list_mod_actions.return_value = (
+        [_mod_row(action="grant_added", details={"grant": "all"}, target_user=AUTHOR)],
+        None,
+    )
+
+    page = await service.mod_log(ADMIN, None)
+
+    assert page.entries[0].description == 'gave the grant "Everything"'
+    assert page.entries[0].target_user is AUTHOR
+    assert page.entries[0].redact_slug is None
+
+
+async def test_mod_log_redaction_row(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    blanked = _log_row(redacted=True)
+    list_mod_actions.return_value = (
+        [_mod_row(action="log_redacted", reason="Doxxing", post=_post(), entry=blanked)],
+        None,
+    )
+
+    page = await service.mod_log(ADMIN, None)
+
+    assert page.entries[0].description == "removed the details of a log entry"
+    assert page.entries[0].reason == "Doxxing"
+    assert page.entries[0].redact_slug is None
+
+
+async def test_mod_log_hides_deleted_post_from_non_admin(
+    service: ModLogService, list_mod_actions: MagicMock
+) -> None:
+    post = _post(deleted=True)
+    list_mod_actions.return_value = ([_mod_row(post=post, entry=_log_row())], None)
+
+    hidden = await service.mod_log(_user(Grant.ALL), None)
+    shown = await service.mod_log(ADMIN, None)
+
+    assert hidden.entries[0].post is None
+    assert shown.entries[0].post is post
+
+
+async def test_mod_log_hides_purged_post(
+    service: ModLogService, list_mod_actions: MagicMock
+) -> None:
+    list_mod_actions.return_value = ([_mod_row(post=_post(purged=True), entry=_log_row())], None)
+
+    page = await service.mod_log(ADMIN, None)
+
+    assert page.entries[0].post is None
+    assert page.entries[0].description == "changed the tags"
+
+
+async def test_mod_log_cursor_passthrough(
+    service: ModLogService, list_mod_actions: MagicMock
+) -> None:
+    list_mod_actions.side_effect = mod_actions_module.ModActionNotFound("nope00")
+
+    with pytest.raises(mod_actions_module.ModActionNotFound):
+        await service.mod_log(ADMIN, "nope00")
+    assert list_mod_actions.await_args.kwargs["after"] == "nope00"
+
+
+@pytest.fixture
+def lock_post_log_entry(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(post_log_module.lock_post_log_entry)
+    monkeypatch.setattr(mod_log_module, "lock_post_log_entry", mock)
+    return mock
+
+
+@pytest.fixture
+def record_mod_action(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(
+        mod_actions_module.record_mod_action, return_value=ModActionEntry(id=31)
+    )
+    monkeypatch.setattr(mod_log_module, "record_mod_action", mock)
+    return mock
+
+
+@pytest.fixture
+def record_audit_event(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(audit_events_module.record_audit_event, return_value=None)
+    monkeypatch.setattr(mod_log_module, "record_audit_event", mock)
+    return mock
+
+
+def _locked_entry(*, action: str = "post_title_edited", redacted: bool = False) -> PostLogEntry:
+    entry = _log_row(
+        action=action, details={"old": "Old words", "new": "New words"}, redacted=redacted
+    )
+    entry.id = 21
+    entry.post = _post()
+    return entry
+
+
+async def _redact(service: ModLogService, reason: str = "") -> PostLogEntry:
+    return await service.redact(actor=ADMIN, slug="ent111", reason=reason, origin=ORIGIN)
+
+
+async def test_redact(
+    service: ModLogService,
+    session: MagicMock,
+    lock_post_log_entry: MagicMock,
+    record_mod_action: MagicMock,
+    record_audit_event: MagicMock,
+) -> None:
+    entry = _locked_entry()
+    lock_post_log_entry.return_value = entry
+    order = MagicMock()
+    order.attach_mock(record_mod_action, "record_mod_action")
+    order.attach_mock(record_audit_event, "record_audit_event")
+    order.attach_mock(session.commit, "commit")
+
+    assert await _redact(service) is entry
+
+    lock_post_log_entry.assert_awaited_once_with(session, "ent111")
+    assert entry.details == {}
+    assert entry.redacted_at is not None
+    assert entry.redacted_by_id == ADMIN.id
+    assert order.mock_calls == [
+        call.record_mod_action(
+            session,
+            action=ModAction.LOG_REDACTED,
+            actor_id=ADMIN.id,
+            post_id=1,
+            post_log_entry_id=21,
+            reason=None,
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.LOG_REDACTED,
+            origin=ORIGIN,
+            actor_id=ADMIN.id,
+            target_user_id=AUTHOR.id,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_redact_stores_redaction_reason(
+    service: ModLogService,
+    lock_post_log_entry: MagicMock,
+    record_mod_action: MagicMock,
+    record_audit_event: MagicMock,
+) -> None:
+    lock_post_log_entry.return_value = _locked_entry()
+
+    await _redact(service, "  Doxxing  ")
+
+    record_mod_action.assert_awaited_once_with(
+        ANY,
+        action=ModAction.LOG_REDACTED,
+        actor_id=ADMIN.id,
+        post_id=1,
+        post_log_entry_id=21,
+        reason="Doxxing",
+    )
+
+
+async def test_redact_already_redacted(
+    service: ModLogService,
+    session: MagicMock,
+    lock_post_log_entry: MagicMock,
+    record_mod_action: MagicMock,
+    record_audit_event: MagicMock,
+) -> None:
+    entry = _locked_entry(redacted=True)
+    lock_post_log_entry.return_value = entry
+
+    assert await _redact(service) is entry
+
+    assert entry.redacted_at == AT
+    record_mod_action.assert_not_awaited()
+    record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("found", [False, True])
+async def test_redact_unknown(
+    service: ModLogService,
+    session: MagicMock,
+    lock_post_log_entry: MagicMock,
+    record_mod_action: MagicMock,
+    found: bool,
+) -> None:
+    # found: the entry exists but its action isn't redactable
+    lock_post_log_entry.return_value = _locked_entry(action="post_removed") if found else None
+
+    with pytest.raises(post_log_module.PostLogEntryNotFound):
+        await _redact(service)
+    record_mod_action.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_redact_reason_too_long(
+    service: ModLogService,
+    session: MagicMock,
+    lock_post_log_entry: MagicMock,
+    record_mod_action: MagicMock,
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _redact(service, "x" * 501)
+    lock_post_log_entry.assert_not_awaited()
+    record_mod_action.assert_not_awaited()
+    session.commit.assert_not_awaited()
