@@ -458,7 +458,8 @@ async def test_edit_post_tags_only_after_grace(
 
     await _edit_post(service, text="old words", tags="Frieren")
 
-    calls.add_post_edit.assert_called_once()
+    # the post log records the tag change
+    calls.add_post_edit.assert_not_called()
     assert post.edited_at is None
     assert post.tags == ["frieren"]
     assert post.text_html == "<p>stored</p>"
@@ -847,9 +848,10 @@ async def test_edit_post_reorder_no_log(
 
     await _edit_post(service, text="old words", tags="b\na")
 
-    # saved as today, not logged
+    # saved, with no log entry and no version
     assert post.tags == ["b", "a"]
     calls.record_post_log_entry.assert_not_awaited()
+    calls.add_post_edit.assert_not_called()
     session.commit.assert_awaited_once_with()
 
 
@@ -1210,7 +1212,7 @@ async def test_edit_post_title_and_tags_after_grace_with_grant(
         user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="frieren"
     )
 
-    calls.add_post_edit.assert_called_once()
+    calls.add_post_edit.assert_not_called()
     assert [entry.kwargs["action"] for entry in calls.record_post_log_entry.await_args_list] == [
         PostLogAction.POST_TAGS_EDITED,
         PostLogAction.POST_TITLE_EDITED,
