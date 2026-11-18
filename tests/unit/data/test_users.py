@@ -68,6 +68,15 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
+def _loads_grants(options: Any) -> bool:
+    # selectinload runs its own query after the main one, so it shows only in the loader options
+    return any(
+        "User.grant_rows" in str(context.path) and context.strategy == (("lazy", "selectin"),)
+        for option in options
+        for context in option.context
+    )
+
+
 @dataclass
 class Calls:
     """The lower-layer functions `users` calls, each replaced by an autospecced mock."""
@@ -239,13 +248,40 @@ async def test_get_user(session: MagicMock) -> None:
     session.get.assert_awaited_once_with(User, 7)
 
 
+async def test_get_user_with_grants(session: MagicMock) -> None:
+    user = User(username="someone", password_hash="x")
+    session.get.return_value = user
+
+    assert await get_user(cast(AsyncSession, session), 7, with_grants=True) is user
+
+    assert session.get.await_args is not None
+    assert session.get.await_args.args == (User, 7)
+    assert _loads_grants(session.get.await_args.kwargs["options"])
+    assert session.get.await_args.kwargs["populate_existing"] is True
+
+
 async def test_get_user_by_username_folds_case(session: MagicMock) -> None:
     user = User(username="MyUser", password_hash="x")
     session.scalar.return_value = user
 
     assert await get_user_by_username(cast(AsyncSession, session), "MYUSER") is user
-    assert session.scalar.await_args is not None
-    assert "lower(users.username) = 'myuser'" in _sql(session.scalar.await_args.args[0])
+    statement = _statement(session)
+    assert "lower(users.username) = 'myuser'" in _sql(statement)
+    assert not _loads_grants(statement._with_options)
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+async def test_get_user_by_username_with_grants(session: MagicMock) -> None:
+    user = User(username="MyUser", password_hash="x")
+    session.scalar.return_value = user
+
+    assert (
+        await get_user_by_username(cast(AsyncSession, session), "MyUser", with_grants=True) is user
+    )
+
+    statement = _statement(session)
+    assert _loads_grants(statement._with_options)
+    assert statement.get_execution_options()["populate_existing"] is True
 
 
 @pytest.mark.parametrize("username", ["", "x", "my\x00user", "-myuser", "a" * 26])
@@ -269,6 +305,7 @@ async def test_lock_user_for_update(session: MagicMock) -> None:
     assert sql.endswith("FOR UPDATE")
     assert statement.get_execution_options()["populate_existing"] is True
     assert "users.email_hash" not in sql
+    assert _loads_grants(statement._with_options)
 
 
 async def test_lock_user_with_email_hash(session: MagicMock) -> None:
@@ -280,9 +317,11 @@ async def test_lock_user_with_email_hash(session: MagicMock) -> None:
     assert await lock_user(cast(AsyncSession, session), 7, with_email_hash=True) is user
 
     assert session.execute.await_args is not None
-    sql = _sql(session.execute.await_args.args[0])
+    statement = session.execute.await_args.args[0]
+    sql = _sql(statement)
     assert "users.email_hash" in sql
     assert sql.endswith("FOR UPDATE")
+    assert _loads_grants(statement._with_options)
 
 
 async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
@@ -296,6 +335,21 @@ async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
     assert "lower(users.username) = 'myuser'" in sql
     assert sql.endswith("FOR UPDATE")
     assert statement.get_execution_options()["populate_existing"] is True
+    assert not _loads_grants(statement._with_options)
+
+
+async def test_lock_user_by_username_with_grants(session: MagicMock) -> None:
+    user = User(id=7, username="MyUser")
+    session.scalar.return_value = user
+
+    assert (
+        await lock_user_by_username(cast(AsyncSession, session), "MyUser", with_grants=True) is user
+    )
+
+    statement = _statement(session)
+    assert _sql(statement).endswith("FOR UPDATE")
+    assert statement.get_execution_options()["populate_existing"] is True
+    assert _loads_grants(statement._with_options)
 
 
 async def test_lock_user_by_username_not_a_username(session: MagicMock) -> None:

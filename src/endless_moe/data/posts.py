@@ -117,17 +117,29 @@ async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> P
     Return the post with `slug`, case-insensitively, with its group and author loaded.
 
     With `lock`, the post's row is locked until the transaction ends, and the returned post has
-    the row's current values even if the session already held it.
+    the row's current values even if the session already held it; the author's grants are
+    loaded too.
     """
     slug = slug.lower()
     # skips the query when the input can't be a slug, including input with NUL, which
     # Postgres rejects in text parameters
     if not is_slug(slug):
         return None
-    query = select(Post).where(Post.slug == slug).options(*_RELATIONS)
+    query = select(Post).where(Post.slug == slug)
     if lock:
-        # OF posts: the joined group and user rows stay unlocked
-        query = query.with_for_update(of=Post).execution_options(populate_existing=True)
+        # populate_existing reloads the author too; when the author is the current user, a
+        # reload without grant_rows would leave them unloaded for the page rendered afterwards
+        query = (
+            query.options(
+                joinedload(Post.group, innerjoin=True),
+                joinedload(Post.user, innerjoin=True).selectinload(User.grant_rows),
+            )
+            # OF posts: the joined group and user rows stay unlocked
+            .with_for_update(of=Post)
+            .execution_options(populate_existing=True)
+        )
+    else:
+        query = query.options(*_RELATIONS)
     return await session.scalar(query)
 
 

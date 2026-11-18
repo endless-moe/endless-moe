@@ -200,3 +200,9 @@ def test_tags_gin_index() -> None:
     index = next(i for i in _posts().indexes if i.name == "ix_posts_tags")
 
     assert "USING gin (tags)" in _ddl(CreateIndex(index))
+
+
+def test_tag_lock_columns() -> None:
+    ddl = _ddl(CreateTable(_posts()))
+    assert "pinned_tags VARCHAR[] DEFAULT '{}' NOT NULL" in ddl
+    assert "barred_tags VARCHAR[] DEFAULT '{}' NOT NULL" in ddl

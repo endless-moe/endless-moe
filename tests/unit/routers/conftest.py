@@ -6,11 +6,18 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.posts import PostPage
-from endless_moe.deps import get_auth, get_comment_service, get_post_service, get_preview_service
+from endless_moe.deps import (
+    get_auth,
+    get_comment_service,
+    get_mod_log_service,
+    get_post_service,
+    get_preview_service,
+)
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService, Thread
+from endless_moe.services.mod_log import ModLogPage, ModLogService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 
@@ -78,10 +85,23 @@ def preview_service() -> MagicMock:
 
 
 @pytest.fixture
+def mod_log_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ModLogService, instance=True)
+    mock.post_log.return_value = []
+    mock.mod_log.return_value = ModLogPage([], None)
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, post_service: MagicMock, comment_service: MagicMock, preview_service: MagicMock
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    preview_service: MagicMock,
+    mod_log_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_mod_log_service] = lambda: mod_log_service
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_comment_service] = lambda: comment_service
     app.dependency_overrides[get_preview_service] = lambda: preview_service

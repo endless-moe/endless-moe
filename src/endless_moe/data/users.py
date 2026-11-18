@@ -1,7 +1,7 @@
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import selectinload, undefer
 
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
@@ -125,30 +125,52 @@ async def create_user(session: AsyncSession, *, username: str, password_hash: st
         raise
 
 
-async def get_user(session: AsyncSession, user_id: int) -> User | None:
+async def get_user(
+    session: AsyncSession, user_id: int, *, with_grants: bool = False
+) -> User | None:
+    """
+    Return user `user_id`.
+
+    With `with_grants`, `grant_rows` is loaded too, reread even if the session already held
+    the user.
+    """
+    if with_grants:
+        return await session.get(
+            User, user_id, options=[selectinload(User.grant_rows)], populate_existing=True
+        )
     return await session.get(User, user_id)
 
 
-async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
-    """Return the user named `username`, case-insensitively."""
+async def get_user_by_username(
+    session: AsyncSession, username: str, *, with_grants: bool = False
+) -> User | None:
+    """Return the user named `username`, case-insensitively; `with_grants` as in `get_user`."""
     # skips the query for input no username matches, including NUL, which Postgres rejects
     # in text parameters
     try:
         validate_username(username)
     except ValueError:
         return None
-    return await session.scalar(select(User).where(_by_username(username)))
+    query = select(User).where(_by_username(username))
+    if with_grants:
+        query = query.options(selectinload(User.grant_rows)).execution_options(
+            populate_existing=True
+        )
+    return await session.scalar(query)
 
 
 async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: bool = False) -> User:
     """
-    Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded.
+    Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded with
+    `grant_rows`.
 
     With `with_email_hash`, `email_hash` is loaded too; it's deferred otherwise.
     """
+    # grant_rows always: the reload can replace a current user whose page reads its grants
     query = (
         select(User)
         .where(User.id == user_id)
+        .options(selectinload(User.grant_rows))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -157,7 +179,9 @@ async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: boo
     return (await session.execute(query)).scalar_one()
 
 
-async def lock_user_by_username(session: AsyncSession, username: str) -> User | None:
+async def lock_user_by_username(
+    session: AsyncSession, username: str, *, with_grants: bool = False
+) -> User | None:
     """As `get_user_by_username`, locked `FOR UPDATE` until the transaction ends, reloaded."""
     # as in get_user_by_username
     try:
@@ -170,6 +194,8 @@ async def lock_user_by_username(session: AsyncSession, username: str) -> User | 
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    if with_grants:
+        query = query.options(selectinload(User.grant_rows))
     return await session.scalar(query)
 
 

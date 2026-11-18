@@ -8,6 +8,10 @@
 <dl class="user-info">
   <dt>Joined</dt>
   <dd><time datetime="{{ profile_user.created_at.isoformat() }}">{{ profile_user.created_at.strftime('%Y-%m-%d') }}</time></dd>
+  {% if not profile_user.is_admin and profile_user.grants %}
+  <dt>Role</dt>
+  <dd class="user-role">{{ "Moderator" if "all" in profile_user.grants else "Trusted user" }}</dd>
+  {% endif %}
 </dl>
 
 {% if request.state.user.is_admin %}

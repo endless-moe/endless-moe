@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "mod/_log_macros.html" import log_entry with context %}
+
+{% block title %}Moderation log{% endblock %}
+
+{% block main_heading %}Moderation log{% endblock %}
+
+{% block content %}
+{% if entries %}
+<ol class="log-entries">
+  {% for entry in entries %}<li class="log-entry">{{ log_entry(entry, true) }}</li>{% endfor %}
+</ol>
+{% else %}
+<p>No moderation actions yet.</p>
+{% endif %}
+
+{% if next_after %}
+<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
+{% endif %}
+{% endblock %}

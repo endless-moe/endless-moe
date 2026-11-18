@@ -1,9 +1,18 @@
-from fastapi import Depends, HTTPException, Request, status
+from typing import Annotated
+
+from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.posts import PostPage
-from endless_moe.deps import CurrentUser, InviteServiceDep, PostServiceDep, load_user
+from endless_moe.deps import (
+    CurrentUser,
+    GrantServiceDep,
+    InviteServiceDep,
+    PostServiceDep,
+    load_user,
+)
 from endless_moe.models.user import User
+from endless_moe.models.user_grant import GRANT_LABELS, Grant
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.posts import PostService
@@ -33,6 +42,7 @@ def _user_page(
             "invites_value": invites_value,
             "invites_error": invites_error,
             "invites_available_max": INVITES_AVAILABLE_MAX,
+            "grant_labels": GRANT_LABELS,
         },
         status_code=status_code,
     )
@@ -45,6 +55,7 @@ def _admin_tools(
     invites_value: str | None = None,
     invites_error: str | None = None,
     invites_saved: bool = False,
+    grants_saved: bool = False,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -56,6 +67,8 @@ def _admin_tools(
             "invites_error": invites_error,
             "invites_saved": invites_saved,
             "invites_available_max": INVITES_AVAILABLE_MAX,
+            "grant_labels": GRANT_LABELS,
+            "grants_saved": grants_saved,
         },
         status_code=status_code,
     )
@@ -142,4 +155,32 @@ async def set_invites_available(
     )
     if is_htmx(request):
         return _admin_tools(request, target, invites_saved=True)
+    return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/user/{username}/grants")
+async def set_grants(
+    request: Request,
+    user: CurrentUser,
+    grant_service: GrantServiceDep,
+    username: str,
+    # None when no box is ticked: browsers send nothing for unticked checkboxes
+    grants: Annotated[list[str] | None, Form()] = None,
+) -> Response:
+    # logged out, as on the user page, so the response can't confirm a username exists
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    # before parsing, so a non-admin gets 403 whatever they submit
+    if not user.is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN)
+    try:
+        parsed = {Grant(value) for value in grants or []}
+    except ValueError:
+        # the form offers only valid values
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT) from None
+    target = await grant_service.set_grants(
+        actor=user, username=username, grants=parsed, origin=request_origin(request)
+    )
+    if is_htmx(request):
+        return _admin_tools(request, target, grants_saved=True)
     return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)

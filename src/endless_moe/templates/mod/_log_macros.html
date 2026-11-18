@@ -1,0 +1,45 @@
+{# a log line's actor or target user; deleted users as post_meta shows authors #}
+{# user pages 404 when logged out, so only linked for logged-in viewers #}
+{% macro log_actor(user) -%}
+{% if user.deleted_at -%}
+<span class="log-user">{% if request.state.user and request.state.user.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
+{%- elif request.state.user -%}
+<a class="log-user" href="/user/{{ user.username }}">{{ user.username }}</a>
+{%- else -%}
+<span class="log-user">{{ user.username }}</span>
+{%- endif %}
+{%- endmacro %}
+
+{# one services.mod_log.LogEntry; show_target adds the post or user acted on #}
+{% macro log_entry(entry, show_target) %}
+<div class="log-entry-line">
+  <time datetime="{{ entry.created_at.isoformat() }}"
+    title="{{ entry.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ entry.created_at | age }}</time>
+  {{ log_actor(entry.actor) }}{% if entry.is_op %} (OP){% endif %}
+  <span class="log-description">{{ entry.description }}</span>
+  {% if show_target %}
+  {% if entry.post %}
+  on <a class="log-post" href="{{ entry.post.url_path }}">{{ entry.post.title }}</a>
+  {% elif entry.target_user %}
+  {% if entry.action == "grant_removed" %}from{% else %}to{% endif %} {{ log_actor(entry.target_user) }}
+  {% endif %}
+  {% endif %}
+</div>
+{% if entry.reason %}
+<p class="log-reason">Reason: {{ entry.reason }}</p>
+{% endif %}
+{% if entry.redact_slug and request.state.user and request.state.user.is_admin %}
+{# show_target is set only on the moderation log #}
+<details class="redact-control">
+  <summary>Remove details</summary>
+  <p>This can't be undone.</p>
+  <form method="post" action="/mod/post-log/{{ entry.redact_slug }}/redact">
+    <label class="form-label" for="redact-reason-{{ entry.slug }}">Reason</label>
+    <input class="form-input" id="redact-reason-{{ entry.slug }}" name="reason" type="text"
+      maxlength="500">
+    <input type="hidden" name="back" value="{{ 'modlog' if show_target else '' }}">
+    <button class="btn btn-danger" type="submit">Remove details</button>
+  </form>
+</details>
+{% endif %}
+{% endmacro %}

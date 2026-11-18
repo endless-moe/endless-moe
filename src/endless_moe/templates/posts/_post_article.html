@@ -1,9 +1,9 @@
 {#
   The post's article when the viewer may see its content: posts/post.html includes it, and with htmx a
   saved edit gets it alone, to swap in place. Reads post, text_html, post_edits, title_editable,
-  purge_retention, submitted_edit and the field limits.
+  purge_retention, submitted_edit, submitted_grant_edit and the field limits.
 -#}
-{% from "posts/_post_macros.html" import post_meta, post_edit_form, edit_versions, source_control with context -%}
+{% from "posts/_post_macros.html" import post_meta, post_edit_form, post_grant_form, edit_versions, source_control with context -%}
 {# deleted but visible: an admin inside the retention window #}
 <article id="post" class="post{% if post.deleted_at %} deleted-visible{% endif %}">
   {% if post.deleted_at %}
@@ -15,8 +15,13 @@
   {{ post_meta(post) }}
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   {% if text_html %}<div class="post-text" hx-ignore>{{ text_html | safe }}</div>{% endif %}
-  {% set own = request.state.user and request.state.user.id == post.user_id and not post.deleted_at %}
-  {% if own or post.text or post_edits %}
+  {% set viewer = request.state.user %}
+  {% set own = viewer and viewer.id == post.user_id and not post.deleted_at %}
+  {# on their own post a grant-holder uses the author's form #}
+  {% set others = viewer and viewer.id != post.user_id and not post.deleted_at %}
+  {% set grant_tags = others and viewer.may("post.edit_tags") %}
+  {% set grant_title = others and viewer.may("post.edit_title") %}
+  {% if own or grant_tags or grant_title or post.text or post_edits %}
   <div class="actions">
   {% if own %}
   {% set path = "/~" ~ post.group.path ~ "/" ~ post.slug %}
@@ -27,7 +32,7 @@
     {{ post_edit_form(path ~ "/edit",
       edit_refused["values"] if edit_refused else {"title": post.title, "text": post.text or "", "tags": post.tags | join("\n")},
       edit_refused["errors"] if edit_refused else {},
-      edit_refused["title_editable"] if edit_refused else title_editable,
+      edit_refused["title_editable"] if edit_refused else title_editable or viewer.may("post.edit_title"),
       edit_refused["preview_html"] if edit_refused else "") }}
   </details>
   <details class="delete-control" name="actions-post">
@@ -36,6 +41,19 @@
     <form method="post" action="{{ path }}/delete">
       <button class="btn btn-danger" type="submit">Delete this post</button>
     </form>
+  </details>
+  {% endif %}
+  {% if grant_tags or grant_title %}
+  <details class="grant-edit-control" name="actions-post"{% if submitted_grant_edit %} open{% endif %}>
+    <summary>Change tags or title</summary>
+    {% if submitted_grant_edit %}
+    {{ post_grant_form("/~" ~ post.group.path ~ "/" ~ post.slug ~ "/mod-edit",
+      submitted_grant_edit["values"], submitted_grant_edit["errors"],
+      "title" in submitted_grant_edit["values"], "tags" in submitted_grant_edit["values"]) }}
+    {% else %}
+    {{ post_grant_form("/~" ~ post.group.path ~ "/" ~ post.slug ~ "/mod-edit",
+      {"title": post.title, "tags": post.tags | join("\n"), "reason": ""}, {}, grant_title, grant_tags) }}
+    {% endif %}
   </details>
   {% endif %}
   {% if post.text %}

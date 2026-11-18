@@ -3,10 +3,11 @@ import unicodedata
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, DateTime, Index, String, false, func, text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
+from endless_moe.models.user_grant import Grant, UserGrant
 
 # \A and \Z, not ^ and $: Python's $ matches before a trailing newline
 _USERNAME_RE = re.compile(rf"\A{USERNAME_PATTERN}\Z")
@@ -74,6 +75,12 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     # account deletion; set once, never cleared. Users aren't purged, so no SoftDeleteMixin.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # loaded only where asked (`with_grants=True` in data.users); written through
+    # data.user_grants, so view-only
+    grant_rows: Mapped[list[UserGrant]] = relationship(
+        lazy="raise", foreign_keys="UserGrant.user_id", viewonly=True
+    )
+
     __table_args__ = (
         CheckConstraint(text(rf"username ~ '\A{USERNAME_PATTERN}\Z'"), name="username_shape"),
         Index(USERNAME_UNIQUE_INDEX, func.lower(username), unique=True),
@@ -87,3 +94,13 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
             name="deleted_identity",
         ),
     )
+
+    @property
+    def grants(self) -> frozenset[str]:
+        """The user's site-wide grant values; empty for a user built but never loaded."""
+        return frozenset(row.grant for row in self.grant_rows if row.group_id is None)
+
+    def may(self, grant: Grant) -> bool:
+        """Return whether the user is an admin, holds `Grant.ALL`, or holds `grant`."""
+        grants = self.grants
+        return self.is_admin or Grant.ALL in grants or grant in grants

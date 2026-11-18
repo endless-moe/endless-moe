@@ -26,6 +26,12 @@ class AuditAction(StrEnum):
     PASSWORD_RESET_REQUESTED = "password_reset_requested"
     PASSWORD_RESET = "password_reset"
     PASSWORD_CHANGED = "password_changed"
+    # the same strings as the `ModAction` each accompanies
+    POST_TAGS_EDITED = "post_tags_edited"
+    POST_TITLE_EDITED = "post_title_edited"
+    GRANT_ADDED = "grant_added"
+    GRANT_REMOVED = "grant_removed"
+    LOG_REDACTED = "log_redacted"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

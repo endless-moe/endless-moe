@@ -5,15 +5,20 @@ from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
+from endless_moe.errors import NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Group, Post, PostEdit, User
+from endless_moe.models import Group, Post, PostEdit, User, UserGrant
+from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import TITLE_MAX_LENGTH
+from endless_moe.models.user_grant import Grant
 from endless_moe.services.comments import Thread
+from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.posts import (
     NotPostAuthor,
     PostEditInvalid,
@@ -851,7 +856,7 @@ def test_post_edit_control_hidden_when_deleted(
     post.deleted_at = DELETED_AT
     post_service.post.return_value = post
 
-    assert "edit-control" not in client.get(post.url_path).text
+    assert 'class="edit-control"' not in client.get(post.url_path).text
 
 
 @pytest.mark.parametrize(
@@ -936,7 +941,7 @@ def test_post_versions_admin(
     # in the action row, in its group; the admin isn't the author, so it's the only control
     actions = text[text.index('<div class="actions">') :]
     assert '<details class="edit-versions" name="actions-post">' in actions
-    assert "edit-control" not in text
+    assert 'class="edit-control"' not in text
     assert "delete-control" not in text
     assert "<summary>2 earlier versions</summary>" in text
     assert '<pre class="markdown-source">&lt;b&gt;old&lt;/b&gt; words</pre>' in text
@@ -989,7 +994,7 @@ def test_deleted_post_versions_admin(
 
     # the author is an admin, but a deleted post has no edit or delete control
     assert '<details class="edit-versions" name="actions-post">' in text
-    assert "edit-control" not in text
+    assert 'class="edit-control"' not in text
     assert "delete-control" not in text
 
 
@@ -1166,3 +1171,449 @@ def test_post_edit_invalid_preview(
     assert response.status_code == 422
     assert _preview_body(response.text, "edit-text-post") == "<p>typed</p>"
     preview_service.form_preview.assert_awaited_once_with("typed")
+
+
+GRANT_EDIT_URL = "/~anime/abc123/mod-edit"
+
+
+def _grant_section(text: str) -> str:
+    start = text.index('<details class="grant-edit-control"')
+    return text[start : text.index("</details>", start)]
+
+
+def _log_in_holder(client: TestClient, auth: MagicMock, *grants: Grant, user_id: int = 9) -> User:
+    user = User(id=user_id, username="Helper")
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+def test_grant_edit_logged_out(client: TestClient, post_service: MagicMock) -> None:
+    response = client.post(GRANT_EDIT_URL, data={"title": "x"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    post_service.edit_post_by_grant.assert_not_awaited()
+
+
+def test_grant_edit(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    user = _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.return_value = make_post(title="New")
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(
+        "/~manga/ABC123/mod-edit", data={"title": "New", "tags": "a\nb", "reason": "why"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime/abc123/new"
+    post_service.edit_post_by_grant.assert_awaited_once_with(
+        user=user,
+        slug="ABC123",
+        title="New",
+        tags="a\nb",
+        reason="why",
+        origin=Origin("testclient", "testclient"),
+    )
+
+
+def test_grant_edit_htmx_redirects(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.EDIT_TAGS)
+    post_service.edit_post_by_grant.return_value = make_post()
+
+    response = client.post(GRANT_EDIT_URL, data={"tags": "a"}, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/~anime/abc123/ngnl_season_2_announced"
+
+
+def test_grant_edit_absent_fields_are_none(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.return_value = make_post()
+
+    client.post(GRANT_EDIT_URL)
+
+    assert post_service.edit_post_by_grant.await_args is not None
+    kwargs = post_service.edit_post_by_grant.await_args.kwargs
+    assert (kwargs["title"], kwargs["tags"], kwargs["reason"]) == (None, None, "")
+
+
+def test_grant_edit_invalid_htmx(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.side_effect = PostEditInvalid(
+        make_post(), {"tags": "typed", "reason": "my reason"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(GRANT_EDIT_URL, data={"tags": "typed"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="grant-edit-form-post"')
+    assert 'hx-post="/~anime/abc123/mod-edit"' in response.text
+    assert ">typed</textarea>" in response.text
+    assert "Bad tags." in response.text
+    assert 'value="my reason"' in response.text
+    # only the submitted fields
+    assert 'name="title"' not in response.text
+    assert "<html" not in response.text
+
+
+def test_grant_edit_invalid_no_js(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.side_effect = PostEditInvalid(
+        make_post(), {"title": "", "reason": ""}, {"title": "Bad title."}
+    )
+
+    response = client.post(GRANT_EDIT_URL, data={"title": ""})
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    section = _grant_section(response.text)
+    assert section.startswith('<details class="grant-edit-control" name="actions-post" open>')
+    assert "Bad title." in section
+    assert 'name="tags"' not in section
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(PostNotFound("abc123"), 404), (NotAllowed(), 403)]
+)
+def test_grant_edit_refused(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    error: Exception,
+    status_code: int,
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.side_effect = error
+
+    assert client.post(GRANT_EDIT_URL, data={"title": "x"}).status_code == status_code
+
+
+@pytest.mark.parametrize(
+    ("grants", "user_id", "title", "tags"),
+    [
+        ((Grant.ALL,), 9, True, True),
+        ((Grant.EDIT_TAGS,), 9, False, True),
+        ((Grant.EDIT_TITLE,), 9, True, False),
+    ],
+)
+def test_grant_edit_control_fields(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...],
+    user_id: int,
+    title: bool,
+    tags: bool,
+) -> None:
+    _log_in_holder(client, auth, *grants, user_id=user_id)
+    post = make_post(tags=["a", "b"])
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    section = _grant_section(client.get(post.url_path).text)
+
+    assert section.startswith('<details class="grant-edit-control" name="actions-post">')
+    assert "<summary>Change tags or title</summary>" in section
+    assert 'action="/~anime/abc123/mod-edit"' in section
+    assert ('name="title"' in section) is title
+    assert ('value="NGNL season 2 announced"' in section) is title
+    assert ('name="tags"' in section) is tags
+    assert (">a\nb</textarea>" in section) is tags
+    assert 'name="reason"' in section
+    assert "Shown in the moderation log, not the post log." in section
+
+
+@pytest.mark.parametrize("grant", list(Grant))
+def test_grant_edit_control_absent_on_own_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grant: Grant,
+) -> None:
+    # on their own post a holder uses the author's form
+    _log_in_holder(client, auth, grant, user_id=7)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "grant-edit-control" not in text
+    assert 'class="edit-control"' in text
+
+
+@pytest.mark.parametrize(
+    ("grants", "shown"),
+    [((Grant.EDIT_TITLE,), True), ((Grant.ALL,), True), ((Grant.EDIT_TAGS,), False), ((), False)],
+)
+def test_author_form_title_after_grace_with_grant(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...],
+    shown: bool,
+) -> None:
+    _log_in_holder(client, auth, *grants, user_id=7)
+    post = make_post()
+    post.user_id = 7
+    post.created_at = datetime.now(UTC) - timedelta(hours=1)
+    post_service.post.return_value = post
+
+    section = _edit_section(client.get(post.url_path).text)
+
+    assert ('name="title"' in section) is shown
+
+
+@pytest.mark.parametrize("logged_in_as", [None, "member"])
+def test_grant_edit_control_absent_without_grants(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in_as: str | None,
+) -> None:
+    if logged_in_as is not None:
+        _log_in_holder(client, auth)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "grant-edit-control" not in text
+    assert "/mod-edit" not in text
+
+
+def test_grant_edit_control_absent_on_deleted_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>text</p>", [], 0)
+
+    assert "grant-edit-control" not in client.get(post.url_path).text
+
+
+@pytest.mark.parametrize(("pinned", "shown"), [(["spoilers", "news"], True), ([], False)])
+def test_author_form_pinned_line(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+    pinned: list[str],
+    shown: bool,
+) -> None:
+    post = make_post(tags=["spoilers", "news"])
+    post.user_id = 7
+    post.pinned_tags = pinned
+    post_service.post.return_value = post
+
+    section = _edit_section(client.get(post.url_path).text)
+
+    line = (
+        '<p class="form-hint" id="edit-tags-pinned-post">'
+        "Added by a moderator and can't be removed: spoilers, news.</p>"
+    )
+    assert (line in section) is shown
+    assert ("edit-tags-hint-post edit-tags-pinned-post" in section) is shown
+
+
+def _log_entry(**overrides: object) -> LogEntry:
+    values: dict[str, object] = {
+        "slug": "ent111",
+        "created_at": datetime(2026, 11, 15, 12, 0, tzinfo=UTC),
+        "action": "post_tags_edited",
+        "actor": User(id=8, username="Helper"),
+        "is_op": False,
+        "description": "added tag 'spoilers'",
+        "reason": None,
+        "redact_slug": "ent111",
+        "post": None,
+        "target_user": None,
+    }
+    return LogEntry(**(values | overrides))  # type: ignore[arg-type]
+
+
+def _sidebar(html: str) -> str:
+    return html[html.index('<aside id="sidebar">') :]
+
+
+def test_post_page_shows_post_log(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+    author_entry = _log_entry(
+        slug="ent222",
+        action="post_title_edited",
+        actor=User(id=7, username="MyUser"),
+        is_op=True,
+        description='changed the title from "Old" to "New"',
+    )
+    mod_log_service.post_log.return_value = [author_entry, _log_entry()]
+
+    text = client.get(post.url_path).text
+
+    sidebar = _sidebar(text)
+    assert '<section id="post-log" class="post-log">' in sidebar
+    assert "<summary>Post log (2)</summary>" in sidebar
+    assert "added tag &#39;spoilers&#39;" in sidebar
+    assert "changed the title from &#34;Old&#34; to &#34;New&#34;" in sidebar
+    assert '<a class="log-user" href="/user/MyUser">MyUser</a> (OP)' in sidebar
+    assert '<a class="log-user" href="/user/Helper">Helper</a>\n' in sidebar
+    assert "Reason:" not in sidebar
+    # the log is in the sidebar only, not the article
+    assert "Post log" not in text[: text.index('<aside id="sidebar">')]
+    mod_log_service.post_log.assert_awaited_once_with(post, logged_in)
+
+
+def test_post_page_empty_post_log(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    # logged out, the sidebar holds only the empty section, which main.css hides
+    sidebar = _sidebar(text)
+    assert '<section id="post-log" class="post-log"></section>' in sidebar
+    assert "Post log" not in text
+
+
+def test_post_log_logged_out_unlinked(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+    mod_log_service.post_log.return_value = [_log_entry()]
+
+    sidebar = _sidebar(client.get(post.url_path).text)
+
+    assert '<span class="log-user">Helper</span>' in sidebar
+    assert 'href="/user/Helper"' not in sidebar
+    mod_log_service.post_log.assert_awaited_once_with(post, None)
+
+
+def test_post_log_absent_on_hidden_post(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    assert 'id="post-log"' not in client.get(post.url_path).text
+
+
+def test_post_log_redact_control(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+    mod_log_service.post_log.return_value = [_log_entry()]
+    # a grant-holder never gets it
+    assert "redact-control" not in client.get(post.url_path).text
+
+    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    sidebar = _sidebar(client.get(post.url_path).text)
+    assert '<details class="redact-control">' in sidebar
+    assert 'action="/mod/post-log/ent111/redact"' in sidebar
+    assert '<input type="hidden" name="back" value="">' in sidebar
+
+    mod_log_service.post_log.return_value = [_log_entry(redact_slug=None)]
+    assert "redact-control" not in client.get(post.url_path).text
+
+
+def test_edit_post_htmx_swaps_post_log(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post(tags=["spoilers"])
+    post_service.edit_post.return_value = post
+    mod_log_service.post_log.return_value = [_log_entry(actor=logged_in, is_op=True)]
+
+    response = client.post(EDIT_URL, data={"text": "", "tags": "spoilers"}, headers=HTMX)
+
+    assert response.status_code == 200
+    article_at = response.text.index('<article id="post" class="post">')
+    log_at = response.text.index('<section id="post-log" class="post-log" hx-swap-oob="true">')
+    assert article_at < log_at
+    assert "<summary>Post log (1)</summary>" in response.text
+    assert "(OP)" in response.text
+    mod_log_service.post_log.assert_awaited_once_with(post, logged_in)
+
+
+def test_edit_post_invalid_htmx_has_no_post_log(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post_service.edit_post.side_effect = PostEditInvalid(
+        make_post(), {"text": "", "tags": "a"}, {"tags": "Bad tag."}
+    )
+
+    response = client.post(EDIT_URL, data={"text": "", "tags": "a"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert "post-log" not in response.text
+    mod_log_service.post_log.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("is_admin", "grants", "shown"),
+    [(True, (), True), (False, (Grant.EDIT_TAGS,), True), (False, (), False)],
+)
+def test_mod_log_link(
+    client: TestClient, auth: MagicMock, is_admin: bool, grants: tuple[Grant, ...], shown: bool
+) -> None:
+    user = User(id=9, username="Someone", is_admin=is_admin)
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+
+    text = client.get("/").text
+
+    assert ('<a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>' in text) is shown

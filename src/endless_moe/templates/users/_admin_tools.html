@@ -18,5 +18,23 @@
     <button class="btn btn-primary" type="submit">Set</button>
     {% if invites_saved %}<span class="invites-saved" role="status">Saved.</span>{% endif %}
   </form>
+  {% set action = "/user/" ~ profile_user.username ~ "/grants" %}
+  {# with "Everything" held the others show as held; disabled boxes aren't submitted #}
+  {% set holds_all = "all" in profile_user.grants %}
+  <form method="post" action="{{ action }}" {{ form_attrs(action, target="#admin-tools") }} novalidate>
+    <fieldset class="form-group form-choice">
+      <legend class="form-label">Grants</legend>
+      {% for grant, label in grant_labels.items() %}
+      {% set implied = holds_all and grant != "all" %}
+      <div class="form-check">
+        <input id="grant-{{ grant }}" name="grants" type="checkbox" value="{{ grant }}"
+          {%- if implied or grant in profile_user.grants %} checked{% endif %}{% if implied %} disabled{% endif %}>
+        <label for="grant-{{ grant }}">{{ label }}</label>
+      </div>
+      {% endfor %}
+    </fieldset>
+    <button class="btn btn-primary" type="submit">Save</button>
+    {% if grants_saved %}<span class="grants-saved" role="status">Saved.</span>{% endif %}
+  </form>
   {% endif %}
 </section>

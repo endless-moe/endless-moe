@@ -40,6 +40,15 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
+def _loads_author_grants(statement: Any) -> bool:
+    # selectinload runs its own query after the main one, so it shows only in the loader options
+    return any(
+        "User.grant_rows" in str(context.path) and context.strategy == (("lazy", "selectin"),)
+        for option in statement._with_options
+        for context in option.context
+    )
+
+
 @pytest.mark.parametrize(
     ("raw", "link"),
     [
@@ -289,6 +298,12 @@ async def test_get_post_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert _sql(statement).endswith("FOR UPDATE OF posts")
     assert statement.get_execution_options()["populate_existing"] is True
+    # the author may be the current user, whose grants the page reads after the reload
+    assert _loads_author_grants(statement)
+    sql = _sql(statement)
+    assert "JOIN groups" in sql
+    assert "JOIN users" in sql
+    assert "LEFT OUTER" not in sql
 
 
 async def test_get_post_no_lock(session: MagicMock) -> None:
@@ -298,6 +313,7 @@ async def test_get_post_no_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert "FOR UPDATE" not in _sql(statement)
     assert "populate_existing" not in statement.get_execution_options()
+    assert not _loads_author_grants(statement)
 
 
 def test_add_post_edit(session: MagicMock) -> None:

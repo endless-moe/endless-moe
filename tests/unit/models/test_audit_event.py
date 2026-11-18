@@ -1,9 +1,11 @@
+import pytest
 from sqlalchemy import Table
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
 from endless_moe.models import AuditEvent, Base
 from endless_moe.models.audit_event import ROUTINE_ACTIONS, AuditAction
+from endless_moe.models.mod_action import ModAction
 
 
 def _audit_events() -> Table:
@@ -31,6 +33,21 @@ def test_routine_actions() -> None:
 def test_password_changed_action() -> None:
     assert AuditAction.PASSWORD_CHANGED.value == "password_changed"
     assert AuditAction.PASSWORD_CHANGED not in ROUTINE_ACTIONS
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        AuditAction.POST_TAGS_EDITED,
+        AuditAction.POST_TITLE_EDITED,
+        AuditAction.GRANT_ADDED,
+        AuditAction.GRANT_REMOVED,
+        AuditAction.LOG_REDACTED,
+    ],
+)
+def test_mod_actions(action: AuditAction) -> None:
+    assert action.value == ModAction[action.name].value
+    assert action not in ROUTINE_ACTIONS
 
 
 def test_column_types() -> None:

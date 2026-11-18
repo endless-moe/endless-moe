@@ -6,13 +6,19 @@ from unittest.mock import MagicMock, call, create_autospec
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
-from endless_moe.models import Group, Post, User
+from endless_moe.errors import NotAllowed
+from endless_moe.models import Group, ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.mod_action import ModAction
+from endless_moe.models.post_log import PostLogAction
+from endless_moe.models.user_grant import Grant
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
@@ -39,6 +45,9 @@ _PATCHED = (
     "count_attempt",
     "retry_after",
     "render_markdown",
+    "record_post_log_entry",
+    "record_mod_action",
+    "record_audit_event",
 )
 
 
@@ -58,6 +67,9 @@ class Calls:
     count_attempt: MagicMock
     retry_after: MagicMock
     render_markdown: MagicMock
+    record_post_log_entry: MagicMock
+    record_mod_action: MagicMock
+    record_audit_event: MagicMock
 
 
 @pytest.fixture
@@ -82,6 +94,9 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
     calls.render_markdown.return_value = "<p>html</p>"
+    calls.record_post_log_entry.side_effect = [PostLogEntry(id=21), PostLogEntry(id=22)]
+    calls.record_mod_action.side_effect = [ModActionEntry(id=31), ModActionEntry(id=32)]
+    calls.record_audit_event.return_value = None
     return calls
 
 
@@ -276,7 +291,7 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
 
 async def test_user_page(service: PostService, session: MagicMock, calls: Calls) -> None:
     assert await service.user_page("myuser", "p2") == (USER, calls.list_posts.return_value)
-    calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
+    calls.get_user_by_username.assert_awaited_once_with(session, "myuser", with_grants=True)
     calls.list_posts.assert_awaited_once_with(session, limit=POSTS_PER_PAGE, user=USER, after="p2")
 
 
@@ -378,6 +393,8 @@ def _own_post(
         text=text,
         text_html="<p>stored</p>",
         tags=["spoilers"],
+        pinned_tags=[],
+        barred_tags=[],
         created_at=datetime.now(UTC) - age,
     )
 
@@ -697,3 +714,518 @@ async def test_post_source_hidden(
 async def test_post_source_unknown(service: PostService, calls: Calls) -> None:
     with pytest.raises(PostNotFound):
         await service.post_source("gone1", viewer_is_admin=True)
+
+
+async def test_edit_post_missing_pinned_tag(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.tags = ["x", "spoilers"]
+    post.pinned_tags = ["spoilers"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, tags="x")
+
+    assert caught.value.errors == {
+        "tags": 'Tag "spoilers" was added by a moderator and can\'t be removed.'
+    }
+    assert post.tags == ["x", "spoilers"]
+    calls.record_post_log_entry.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_barred_tag(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.pinned_tags = ["spoilers"]
+    post.barred_tags = ["news"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, tags="spoilers\nnews")
+
+    assert caught.value.errors == {
+        "tags": 'Tag "news" was removed by a moderator and can\'t be added.'
+    }
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_pins_apply_in_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    post.pinned_tags = ["spoilers"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, tags="")
+
+    assert set(caught.value.errors) == {"tags"}
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_barred_exact_match_only(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    post.barred_tags = ["a.b"]
+    calls.get_post.return_value = post
+
+    await _edit_post(service, tags="spoilers\na")
+
+    assert post.tags == ["spoilers", "a"]
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_invalid_tags_skip_lock_check(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.pinned_tags = ["spoilers"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post(service, tags="\n".join(f"tag {n}" for n in range(11)))
+
+    assert "moderator" not in caught.value.errors["tags"]
+
+
+async def test_edit_post_logs_tag_change_after_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+    order = MagicMock()
+    order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
+    order.attach_mock(session.commit, "commit")
+
+    await _edit_post(service, text="old words", tags="spoilers\nfrieren")
+
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_TAGS_EDITED,
+            actor_id=USER.id,
+            post_id=3,
+            details={"old": ["spoilers"], "new": ["spoilers", "frieren"]},
+        ),
+        call.commit(),
+    ]
+    # an author's own edit isn't a moderation action
+    calls.record_mod_action.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+
+
+async def test_edit_post_no_log_in_grace(service: PostService, calls: Calls, group: Group) -> None:
+    calls.get_post.return_value = _own_post(group, age=IN_GRACE)
+
+    await _edit_post(service, tags="frieren")
+
+    calls.record_post_log_entry.assert_not_awaited()
+
+
+@pytest.mark.parametrize("tags", ["spoilers", "Spoilers"])
+async def test_edit_post_text_only_no_log(
+    service: PostService, session: MagicMock, calls: Calls, group: Group, tags: str
+) -> None:
+    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+
+    await _edit_post(service, tags=tags)
+
+    calls.record_post_log_entry.assert_not_awaited()
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_reorder_no_log(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.tags = ["a", "b"]
+    calls.get_post.return_value = post
+
+    await _edit_post(service, text="old words", tags="b\na")
+
+    # saved as today, not logged
+    assert post.tags == ["b", "a"]
+    calls.record_post_log_entry.assert_not_awaited()
+    session.commit.assert_awaited_once_with()
+
+
+GRANT_ORIGIN = Origin("203.0.113.5", "UA")
+
+
+def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
+    user = User(id=user_id, username="Helper", is_admin=is_admin)
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    return user
+
+
+def _others_post(group: Group, **values: object) -> Post:
+    post = _own_post(group, age=timedelta(days=1))
+    post.tags = ["news", "x"]
+    for name, value in values.items():
+        setattr(post, name, value)
+    return post
+
+
+async def _grant_edit(
+    service: PostService,
+    user: User,
+    *,
+    title: str | None = None,
+    tags: str | None = None,
+    reason: str = "",
+) -> Post:
+    return await service.edit_post_by_grant(
+        user=user, slug="ABC12", title=title, tags=tags, reason=reason, origin=GRANT_ORIGIN
+    )
+
+
+def _nothing_written(session: MagicMock, calls: Calls) -> None:
+    calls.record_post_log_entry.assert_not_awaited()
+    calls.record_mod_action.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_by_grant_tags(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+    holder = _holder(Grant.EDIT_TAGS)
+    order = MagicMock()
+    order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
+    order.attach_mock(calls.record_mod_action, "record_mod_action")
+    order.attach_mock(calls.record_audit_event, "record_audit_event")
+    order.attach_mock(session.commit, "commit")
+
+    assert await _grant_edit(service, holder, tags="x\nSpoilers", reason=" mark it ") is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert post.tags == ["x", "spoilers"]
+    assert post.pinned_tags == ["spoilers"]
+    assert post.barred_tags == ["news"]
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_TAGS_EDITED,
+            actor_id=9,
+            post_id=3,
+            details={"old": ["news", "x"], "new": ["x", "spoilers"]},
+        ),
+        call.record_mod_action(
+            session,
+            action=ModAction.POST_TAGS_EDITED,
+            actor_id=9,
+            post_id=3,
+            post_log_entry_id=21,
+            reason="mark it",
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.POST_TAGS_EDITED,
+            origin=GRANT_ORIGIN,
+            actor_id=9,
+            target_user_id=USER.id,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_edit_by_grant_reverses_pin_and_bar(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    post = _others_post(
+        group, tags=["spoilers", "x"], pinned_tags=["spoilers"], barred_tags=["news"]
+    )
+    calls.get_post.return_value = post
+
+    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nnews")
+
+    assert post.pinned_tags == ["news"]
+    assert post.barred_tags == ["spoilers"]
+
+
+async def test_edit_by_grant_title(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+
+    await _grant_edit(service, _holder(Grant.EDIT_TITLE), title=" New title ")
+
+    assert post.title == "New title"
+    calls.record_post_log_entry.assert_awaited_once_with(
+        session,
+        action=PostLogAction.POST_TITLE_EDITED,
+        actor_id=9,
+        post_id=3,
+        details={"old": "Old title", "new": "New title"},
+    )
+    calls.record_mod_action.assert_awaited_once_with(
+        session,
+        action=ModAction.POST_TITLE_EDITED,
+        actor_id=9,
+        post_id=3,
+        post_log_entry_id=21,
+        reason=None,
+    )
+    calls.record_audit_event.assert_called_once_with(
+        session,
+        action=AuditAction.POST_TITLE_EDITED,
+        origin=GRANT_ORIGIN,
+        actor_id=9,
+        target_user_id=USER.id,
+        details={"mod_action_id": 31},
+    )
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_by_grant_both_writes_two_rows_same_reason(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _others_post(group)
+
+    await _grant_edit(service, _holder(Grant.ALL), title="New title", tags="x", reason="cleanup")
+
+    entries = calls.record_post_log_entry.await_args_list
+    assert [entry.kwargs["action"] for entry in entries] == [
+        PostLogAction.POST_TAGS_EDITED,
+        PostLogAction.POST_TITLE_EDITED,
+    ]
+    actions = calls.record_mod_action.await_args_list
+    assert [a.kwargs["post_log_entry_id"] for a in actions] == [21, 22]
+    assert [a.kwargs["reason"] for a in actions] == ["cleanup", "cleanup"]
+    assert [e.kwargs["details"] for e in calls.record_audit_event.call_args_list] == [
+        {"mod_action_id": 31},
+        {"mod_action_id": 32},
+    ]
+    session.commit.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize(
+    ("title", "tags"),
+    [
+        (None, "News\nx"),
+        (None, "x\nnews"),
+        ("Old title ", None),
+        ("Old title", "news\nx"),
+    ],
+)
+async def test_edit_by_grant_no_change(
+    service: PostService,
+    session: MagicMock,
+    calls: Calls,
+    group: Group,
+    title: str | None,
+    tags: str | None,
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+
+    assert await _grant_edit(service, _holder(Grant.ALL), title=title, tags=tags) is post
+
+    assert post.tags == ["news", "x"]
+    assert post.pinned_tags == []
+    _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_same_tag_other_spelling(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _others_post(group, tags=["spoilers frieren"])
+    calls.get_post.return_value = post
+
+    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="Spoilers_Frieren")
+
+    assert post.tags == ["spoilers frieren"]
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize(
+    ("grants", "title", "tags", "own"),
+    [
+        ((Grant.ALL,), None, None, False),
+        ((Grant.EDIT_TAGS,), "New title", None, False),
+        ((Grant.EDIT_TITLE,), None, "x", False),
+        ((Grant.EDIT_TITLE,), "New title", "x", False),
+        ((), "New title", None, False),
+        # an author edits their own post through edit_post, grants or not
+        ((Grant.ALL,), None, "x", True),
+        ((Grant.ALL,), "New title", None, True),
+    ],
+)
+async def test_edit_by_grant_refused(
+    service: PostService,
+    session: MagicMock,
+    calls: Calls,
+    group: Group,
+    grants: tuple[Grant, ...],
+    title: str | None,
+    tags: str | None,
+    own: bool,
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+
+    with pytest.raises(NotAllowed):
+        await _grant_edit(
+            service, _holder(*grants, user_id=USER.id if own else 9), title=title, tags=tags
+        )
+
+    assert (post.title, post.tags) == ("Old title", ["news", "x"])
+    _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_deleted_post(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _others_post(group, deleted_at=DELETED_AT)
+
+    with pytest.raises(PostNotFound) as caught:
+        await _grant_edit(service, _holder(Grant.ALL), title="New title")
+
+    assert caught.value.slug == "ABC12"
+    _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_unknown_post(
+    service: PostService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(PostNotFound):
+        await _grant_edit(service, _holder(Grant.ALL), title="New title")
+
+    _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_invalid(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _grant_edit(
+            service,
+            _holder(Grant.ALL),
+            title="  ",
+            tags="\n".join(f"Tag {n}" for n in range(11)),
+            reason=" " + "r" * 501,
+        )
+
+    assert caught.value.post is post
+    assert set(caught.value.errors) == {"title", "tags", "reason"}
+    assert caught.value.values == {
+        "title": "",
+        "tags": "\n".join(f"tag {n}" for n in range(11)),
+        "reason": "r" * 501,
+    }
+    assert (post.title, post.tags) == ("Old title", ["news", "x"])
+    _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_invalid_values_hold_only_submitted(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _others_post(group)
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _grant_edit(service, _holder(Grant.EDIT_TITLE), title="", reason="why")
+
+    assert caught.value.values == {"title": "", "reason": "why"}
+    assert set(caught.value.errors) == {"title"}
+
+
+async def test_edit_by_grant_admin(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+
+    await _grant_edit(service, _holder(is_admin=True), title="New title", tags="x")
+
+    assert (post.title, post.tags) == ("New title", ["x"])
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_by_grant_no_post_edit_row(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    post = _others_post(group)
+    calls.get_post.return_value = post
+
+    await _grant_edit(service, _holder(Grant.ALL), title="New title", tags="x")
+
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
+
+
+def _title_holder() -> User:
+    holder = User(id=USER.id, username="MyUser")
+    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.EDIT_TITLE)])
+    return holder
+
+
+async def test_edit_post_title_after_grace_with_grant(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+    order = MagicMock()
+    order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
+    order.attach_mock(session.commit, "commit")
+
+    await service.edit_post(
+        user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
+    )
+
+    assert post.title == "New title"
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_TITLE_EDITED,
+            actor_id=USER.id,
+            post_id=3,
+            details={"old": "Old title", "new": "New title"},
+        ),
+        call.commit(),
+    ]
+    # versions hold text and tags only
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
+    calls.record_mod_action.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+
+
+async def test_edit_post_title_and_tags_after_grace_with_grant(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+
+    await service.edit_post(
+        user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="frieren"
+    )
+
+    calls.add_post_edit.assert_called_once()
+    assert [entry.kwargs["action"] for entry in calls.record_post_log_entry.await_args_list] == [
+        PostLogAction.POST_TAGS_EDITED,
+        PostLogAction.POST_TITLE_EDITED,
+    ]
+
+
+async def test_edit_post_title_in_grace_with_grant_no_log(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    calls.get_post.return_value = post
+
+    await service.edit_post(
+        user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
+    )
+
+    assert post.title == "New title"
+    calls.record_post_log_entry.assert_not_awaited()

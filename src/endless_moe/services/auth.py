@@ -372,7 +372,7 @@ class AuthService:
         user_id = await login_session_user_id(self.redis, token)
         if user_id is None:
             return None
-        user = await get_user(self.session, user_id)
+        user = await get_user(self.session, user_id, with_grants=True)
         if user is None or user.deleted_at is not None:
             return None
         return user

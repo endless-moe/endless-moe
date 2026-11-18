@@ -38,3 +38,7 @@
   {% endif %}
 </section>
 {% endblock %}
+
+{% block sidebar %}
+{% if not thread.post_hidden %}{% include "posts/_post_log.html" %}{% endif %}
+{% endblock %}
