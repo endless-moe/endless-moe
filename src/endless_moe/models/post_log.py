@@ -13,10 +13,21 @@ from endless_moe.models.user import User
 class PostLogAction(StrEnum):
     POST_TAGS_EDITED = "post_tags_edited"
     POST_TITLE_EDITED = "post_title_edited"
+    POST_REMOVED = "post_removed"
+    POST_UNREMOVED = "post_unremoved"
+    POST_LOCKED = "post_locked"
+    POST_UNLOCKED = "post_unlocked"
 
 
 # an admin may blank the details of these
 REDACTABLE_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
+    {PostLogAction.POST_TAGS_EDITED, PostLogAction.POST_TITLE_EDITED}
+)
+
+# the actor of these is named to every viewer; an author's own edits are among them. Every
+# other action's actor shows as "a moderator" to viewers who are neither admins nor holders of
+# the action's grant (`MOD_LOG_GRANT`).
+NAMED_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
     {PostLogAction.POST_TAGS_EDITED, PostLogAction.POST_TITLE_EDITED}
 )
 

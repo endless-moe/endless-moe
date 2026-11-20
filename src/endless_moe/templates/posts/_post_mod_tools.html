@@ -1,0 +1,24 @@
+{#
+  Moderation controls for the post in the post page's sidebar, above the post log. In the
+  sidebar so a holder can act on a removed post whose content they can't see. Plain forms: every
+  action reloads the page. Absent unless the viewer holds a control for this post.
+-#}
+{% set viewer = request.state.user %}
+{% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
+{% if can_remove %}
+{% set path = "/~" ~ post.group.path ~ "/" ~ post.slug ~ "/mod/" %}
+<section id="post-mod-tools" class="post-mod-tools">
+  <h2>Moderation</h2>
+  {% set word = "Restore" if post.removed_at else "Remove" %}
+  <details class="mod-control">
+    <summary>{{ word }}</summary>
+    <form method="post" action="{{ path }}{{ word | lower }}">
+      <div class="form-group">
+        <label class="form-label" for="post-{{ word | lower }}-reason">Reason <span class="form-optional">(optional)</span></label>
+        <input class="form-input" id="post-{{ word | lower }}-reason" name="reason" type="text" maxlength="500">
+      </div>
+      <button class="btn btn-primary" type="submit">{{ word }}</button>
+    </form>
+  </details>
+</section>
+{% endif %}

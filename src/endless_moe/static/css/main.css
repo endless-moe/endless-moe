@@ -440,6 +440,18 @@ main {
   font-size: 0.8rem;
 }
 
+/* a removal notice on a post or comment, and the marker on a listed removed post */
+.removed-label {
+  margin: 0 0 0.2rem;
+  color: var(--error);
+  font-size: 0.8rem;
+}
+
+.post-listing-title .removed-label {
+  margin-left: 0.4rem;
+  font-weight: normal;
+}
+
 .delete-control p {
   margin: 0.2rem 0;
   font-size: 0.8rem;
@@ -798,6 +810,17 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 
 .pagination {
   margin-top: 0.8rem;
+}
+
+/* moderation controls for the post, in the sidebar above the post log */
+.post-mod-tools {
+  margin-top: 0.8rem;
+  font-size: 0.8rem;
+}
+
+.post-mod-tools h2 {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
 }
 
 /* the post log in the sidebar, and the moderation log page */

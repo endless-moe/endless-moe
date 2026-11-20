@@ -123,7 +123,21 @@ def test_user_page_lists_posts(
     assert '<h1 class="heading-main">SomeOne</h1>' in response.text
     assert "<title>SomeOne - endless.moe</title>" in response.text
     assert f'href="{post.url_path}"' in response.text
-    post_service.user_page.assert_awaited_once_with("SomeOne", None)
+    post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
+
+
+def test_user_page_removed_marker(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    post = _post()
+    post.removed_at = datetime(2026, 10, 20, tzinfo=UTC)
+    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+
+    text = client.get("/user/SomeOne").text
+
+    assert '<span class="removed-label">Removed</span>' in text
+    # a removed post's path has no title slug
+    assert 'href="/~anime/abc123"' in text
 
 
 def test_user_page_empty(client: TestClient, logged_in: User) -> None:
@@ -139,7 +153,7 @@ def test_user_page_sidebar_join_date(client: TestClient, logged_in: User) -> Non
 def test_user_page_after(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
     client.get("/user/SomeOne?after=xyz789")
 
-    post_service.user_page.assert_awaited_once_with("SomeOne", "xyz789")
+    post_service.user_page.assert_awaited_once_with("SomeOne", "xyz789", logged_in)
 
 
 def test_user_page_next_link(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
@@ -272,7 +286,7 @@ def test_set_invites_out_of_range_rerenders(
     assert 'aria-describedby="invites_available-error"' in response.text
     assert "Houseki no Kuni season 2 announced" in response.text
     invite_service.set_invites_available.assert_not_awaited()
-    post_service.user_page.assert_awaited_once_with("someone", None)
+    post_service.user_page.assert_awaited_once_with("someone", None, admin)
 
 
 @pytest.mark.parametrize(
@@ -287,7 +301,7 @@ def test_set_invites_unparseable_rerenders(
     assert "Enter a whole number from 0 to 1000." in response.text
     assert f'value="{value.strip()}"' in response.text
     invite_service.set_invites_available.assert_not_awaited()
-    post_service.user_page.assert_awaited_once_with("someone", None)
+    post_service.user_page.assert_awaited_once_with("someone", None, admin)
 
 
 HTMX = {"HX-Request": "true"}

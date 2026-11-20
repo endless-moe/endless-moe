@@ -2,10 +2,11 @@
 {% from "posts/_post_macros.html" import post_meta with context %}
 {% from "comments/_comment_macros.html" import comment_start, comment_end, comment_form with context %}
 
-{# post_hidden: deleted, and the viewer may not see its content #}
-{% block title %}{% if thread.post_hidden %}[deleted]{% else %}{{ post.title }}{% endif %}{% endblock %}
+{# post_hidden: deleted or removed, and the viewer may not see its content #}
+{% set placeholder = "[deleted]" if post.deleted_at else "[removed]" %}
+{% block title %}{% if thread.post_hidden %}{{ placeholder }}{% else %}{{ post.title }}{% endif %}{% endblock %}
 
-{% block main_heading %}{% if thread.post_hidden %}[deleted]{% else %}{{ post.title }}{% endif %}{% endblock %}
+{% block main_heading %}{% if thread.post_hidden %}{{ placeholder }}{% else %}{{ post.title }}{% endif %}{% endblock %}
 
 {% block content %}
 {% if thread.post_hidden %}
@@ -40,5 +41,8 @@
 {% endblock %}
 
 {% block sidebar %}
-{% if not thread.post_hidden %}{% include "posts/_post_log.html" %}{% endif %}
+{% include "posts/_post_mod_tools.html" %}
+{# left out on a hidden deleted post; on a hidden removed post the log holds only the
+   removal and lock entries #}
+{% if not (thread.post_hidden and post.deleted_at) %}{% include "posts/_post_log.html" %}{% endif %}
 {% endblock %}

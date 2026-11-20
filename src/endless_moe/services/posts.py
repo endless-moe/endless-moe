@@ -311,16 +311,16 @@ class PostService:
         Change the title and tags of the post with `slug` as a grant-holder, commit, and return
         it with its group. `None` means the form had no such field.
 
-        Raises `PostNotFound` for an unknown or deleted post; `NotAllowed` when the post is
-        `user`'s own, no field is given, or a field needs a grant `user` lacks; and
-        `PostEditInvalid` with every field error. Each changed field writes a post log
-        entry, a `mod_actions` row linked to it holding `reason`, and an audit event naming
-        that row. Added tags are pinned and removed ones barred. Changing
+        Raises `PostNotFound` for an unknown or deleted post, or a removed one `user` can't
+        see; `NotAllowed` when the post is `user`'s own, no field is given, or a field needs a
+        grant `user` lacks; and `PostEditInvalid` with every field error. Each changed field
+        writes a post log entry, a `mod_actions` row linked to it holding `reason`, and an
+        audit event naming that row. Added tags are pinned and removed ones barred. Changing
         nothing commits nothing. No version is saved and `edited_at` stays.
         """
         post = await get_post(self.session, slug, lock=True)
-        # as in edit_post
-        if post is None or post.deleted_at is not None:
+        # as in edit_post; a removed post `user` can't see is unknown to them
+        if post is None or post.deleted_at is not None or not post.visible_to(user):
             raise PostNotFound(slug)
         # an author edits their own post through edit_post, grants or not
         if (
@@ -419,20 +419,15 @@ class PostService:
         await self.session.commit()
         return post
 
-    async def post_source(self, slug: str, *, viewer_is_admin: bool) -> tuple[Post, str]:
+    async def post_source(self, slug: str, viewer: User | None) -> tuple[Post, str]:
         """
-        Return the post with `slug` and its Markdown source, as `viewer_is_admin` may see them.
+        Return the post with `slug` and its Markdown source, as `viewer` may see them.
 
-        Raises `PostNotFound` for an unknown post, one without text, or one whose content the
-        viewer can't see on its page: deleted, unless an admin views it before the purge.
+        Raises `PostNotFound` for an unknown post, one without text, or one `viewer` can't see
+        (`Post.visible_to`).
         """
         post = await get_post(self.session, slug)
-        # purged content is NULL, so admins see only what the purge hasn't erased
-        if (
-            post is None
-            or post.text is None
-            or (post.deleted_at is not None and not viewer_is_admin)
-        ):
+        if post is None or post.text is None or not post.visible_to(viewer):
             raise PostNotFound(slug)
         return post, post.text
 
@@ -452,17 +447,26 @@ class PostService:
         page = await list_posts(self.session, limit=POSTS_PER_PAGE, group=group, after=after)
         return group, page
 
-    async def user_page(self, username: str, after: str | None) -> tuple[User, PostPage]:
+    async def user_page(
+        self, username: str, after: str | None, viewer: User
+    ) -> tuple[User, PostPage]:
         """
         Return the user named `username`, case-insensitively, with their grants loaded, and a
-        page of their posts.
+        page of their posts. Removed posts are included when `viewer` is that user or holds
+        `Grant.POST_REMOVE`.
 
         Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
         """
         user = await get_user_by_username(self.session, username, with_grants=True)
         if user is None:
             raise UserNotFound(username)
-        page = await list_posts(self.session, limit=POSTS_PER_PAGE, user=user, after=after)
+        page = await list_posts(
+            self.session,
+            limit=POSTS_PER_PAGE,
+            user=user,
+            after=after,
+            include_removed=viewer.id == user.id or viewer.may(Grant.POST_REMOVE),
+        )
         return user, page
 
     async def post(self, slug: str) -> Post | None:

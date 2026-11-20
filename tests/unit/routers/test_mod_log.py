@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from endless_moe.data.mod_actions import ModActionNotFound
 from endless_moe.data.post_log import PostLogEntryNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Group, Post, PostLogEntry, User
+from endless_moe.models import Comment, Group, Post, PostLogEntry, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.services.mod_log import LogEntry, ModLogPage
 
@@ -230,3 +230,52 @@ def test_mod_log_redact_control_absent(
     ]
     mod_log_service.mod_log.return_value = ModLogPage(entries, None)
     assert "redact-control" not in client.get("/mod/log").text
+
+
+def test_mod_log_removed_post_title_hidden(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    removed = Post(
+        slug="abc123", title="Secret title", user_id=5, group=Group(path="anime"), removed_at=AT
+    )
+    mod_log_service.mod_log.return_value = ModLogPage(
+        [_entry(action="post_removed", description="removed the post", post=removed)], None
+    )
+
+    response = client.get("/mod/log")
+
+    assert '<a class="log-post" href="/~anime/abc123">[removed]</a>' in response.text
+    assert "Secret title" not in response.text
+
+
+def test_mod_log_removed_post_title_for_admin(
+    client: TestClient, auth: MagicMock, mod_log_service: MagicMock
+) -> None:
+    _admin(client, auth)
+    removed = Post(
+        slug="abc123", title="Secret title", user_id=5, group=Group(path="anime"), removed_at=AT
+    )
+    mod_log_service.mod_log.return_value = ModLogPage([_entry(post=removed)], None)
+
+    assert (
+        '<a class="log-post" href="/~anime/abc123">Secret title</a>' in client.get("/mod/log").text
+    )
+
+
+def test_mod_log_comment_link(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    entry = _entry(
+        action="comment_removed",
+        description="removed a comment",
+        comment=Comment(slug="k3x9qa"),
+        target_user=None,
+    )
+    mod_log_service.mod_log.return_value = ModLogPage([entry], None)
+
+    response = client.get("/mod/log")
+
+    assert (
+        f'<span class="log-description">removed <a href="{POST.url_path}#comment-k3x9qa">'
+        "a comment</a></span>" in response.text
+    )

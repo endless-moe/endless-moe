@@ -79,3 +79,9 @@ def test_edited_at_nullable_timezone_aware() -> None:
         edited_at = Base.metadata.tables[table].c.edited_at
         assert edited_at.nullable is True
         assert edited_at.type.timezone is True  # type: ignore[attr-defined]
+
+
+def test_removable_mixin_on_posts_and_comments() -> None:
+    for table in ("posts", "comments"):
+        columns = Base.metadata.tables[table].c
+        assert {"removed_at", "removed_by_id", "removal_reason"} <= set(columns.keys())

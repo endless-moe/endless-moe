@@ -40,10 +40,11 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
-def _loads_author_grants(statement: Any) -> bool:
+def _loads_grants(statement: Any, relationship: str = "Post.user") -> bool:
     # selectinload runs its own query after the main one, so it shows only in the loader options
     return any(
-        "User.grant_rows" in str(context.path) and context.strategy == (("lazy", "selectin"),)
+        f"{relationship} -> Mapper[User(users)] -> User.grant_rows" in str(context.path)
+        and context.strategy == (("lazy", "selectin"),)
         for option in statement._with_options
         for context in option.context
     )
@@ -121,9 +122,10 @@ async def test_get_post_lowercases_slug_and_loads_relations(session: MagicMock) 
     sql = _sql(statement)
     assert "WHERE posts.slug = " in sql
     assert "abc123" in _params(statement).values()
-    assert "LEFT OUTER" not in sql
-    assert "JOIN groups" in sql
-    assert "JOIN users" in sql
+    assert "JOIN groups AS groups_1 ON groups_1.id = posts.group_id" in sql
+    assert "JOIN users AS users_1 ON users_1.id = posts.user_id" in sql
+    # the remover is NULL on a post that isn't removed
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in sql
 
 
 @pytest.mark.parametrize("slug", ["", "ab\x00c", "o0"])
@@ -145,9 +147,15 @@ async def _list(
     group: Group | None = None,
     user: User | None = None,
     after: str | None = None,
+    include_removed: bool = False,
 ) -> PostPage:
     return await list_posts(
-        cast(AsyncSession, session), limit=limit, group=group, user=user, after=after
+        cast(AsyncSession, session),
+        limit=limit,
+        group=group,
+        user=user,
+        after=after,
+        include_removed=include_removed,
     )
 
 
@@ -167,8 +175,39 @@ async def test_list_posts_first_page(session: MagicMock) -> None:
     assert "ORDER BY posts.created_at DESC, posts.id DESC" in sql
     assert "LIMIT" in sql
     assert 3 in _params(_listed(session)).values()  # limit + 1
-    assert "WHERE posts.deleted_at IS NULL ORDER BY" in sql
+    assert "WHERE posts.deleted_at IS NULL AND posts.removed_at IS NULL ORDER BY" in sql
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in sql
     session.execute.assert_not_awaited()
+
+
+async def test_list_posts_excludes_removed(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session)
+
+    assert "posts.removed_at IS NULL" in _sql(_listed(session))
+
+
+async def test_list_posts_include_removed(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, user=User(id=7), include_removed=True)
+
+    sql = _sql(_listed(session))
+    assert "removed_at IS NULL" not in sql
+    assert "WHERE posts.deleted_at IS NULL AND posts.user_id = " in sql
+
+
+async def test_list_posts_after_removed_cursor(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.scalars.return_value = []
+
+    await _list(session, after="p2")
+
+    # the cursor post is found even when removed, so the next page still starts after it
+    assert session.execute.await_args is not None
+    assert "removed_at" not in _sql(session.execute.await_args.args[0])
+    assert "(posts.created_at, posts.id) < (" in _sql(_listed(session))
 
 
 async def test_list_posts_excludes_deleted(session: MagicMock) -> None:
@@ -289,6 +328,7 @@ async def test_purge_deleted_posts(session: MagicMock) -> None:
     assert params["text"] is None
     assert params["text_html"] is None
     assert params["tags"] == []
+    assert params["removal_reason"] is None
 
 
 async def test_get_post_lock(session: MagicMock) -> None:
@@ -298,12 +338,13 @@ async def test_get_post_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert _sql(statement).endswith("FOR UPDATE OF posts")
     assert statement.get_execution_options()["populate_existing"] is True
-    # the author may be the current user, whose grants the page reads after the reload
-    assert _loads_author_grants(statement)
+    # the author or remover may be the current user, whose grants the page reads after the reload
+    assert _loads_grants(statement)
+    assert _loads_grants(statement, "Post.removed_by")
     sql = _sql(statement)
-    assert "JOIN groups" in sql
-    assert "JOIN users" in sql
-    assert "LEFT OUTER" not in sql
+    assert "JOIN groups AS groups_1 ON groups_1.id = posts.group_id" in sql
+    assert "JOIN users AS users_1 ON users_1.id = posts.user_id" in sql
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in sql
 
 
 async def test_get_post_no_lock(session: MagicMock) -> None:
@@ -313,7 +354,8 @@ async def test_get_post_no_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert "FOR UPDATE" not in _sql(statement)
     assert "populate_existing" not in statement.get_execution_options()
-    assert not _loads_author_grants(statement)
+    assert not _loads_grants(statement)
+    assert not _loads_grants(statement, "Post.removed_by")
 
 
 def test_add_post_edit(session: MagicMock) -> None:

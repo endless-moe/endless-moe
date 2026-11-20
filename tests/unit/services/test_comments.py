@@ -5,11 +5,13 @@ from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.comments import CommentNotFound
-from endless_moe.models import Comment, CommentEdit, Post, PostEdit, User
+from endless_moe.models import Comment, CommentEdit, Post, PostEdit, User, UserGrant
 from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.user_grant import Grant
 from endless_moe.services import comments as comment_service_module
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import (
@@ -23,7 +25,8 @@ from endless_moe.services.comments import (
 )
 
 USER = User(id=7, username="MyUser")
-PARENT = Comment(id=11, slug="k3x9qa")
+PARENT = Comment(id=11, slug="k3x9qa", text="parent")
+ADMIN = User(id=1, username="Admin", is_admin=True)
 
 _PATCHED = (
     "add_comment_edit",
@@ -181,9 +184,11 @@ async def test_thread_stored_html_skips_group_paths(
 ) -> None:
     post.text = "x"
     post.text_html = "<p>stored post</p>"
-    calls.list_comments.return_value = [Comment(id=1, slug="k3x9qa", text_html="<p>stored</p>")]
+    calls.list_comments.return_value = [
+        Comment(id=1, slug="k3x9qa", text="x", text_html="<p>stored</p>")
+    ]
 
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     assert thread.text_html == "<p>stored post</p>"
     calls.build_tree.assert_called_once_with(
@@ -203,7 +208,7 @@ async def test_thread_live_renders_once(
     ]
     calls.list_comments.return_value = comments
 
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     calls.list_group_paths.assert_awaited_once_with(session)
     assert calls.render_markdown.call_args_list == [
@@ -220,7 +225,7 @@ async def test_thread_live_renders_once(
 
 
 async def test_thread_post_without_text(service: CommentService, calls: Calls, post: Post) -> None:
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     assert thread.text_html is None
     calls.list_group_paths.assert_not_awaited()
@@ -230,8 +235,8 @@ async def test_thread_tokens_and_count(
     service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
     comments = [
-        Comment(id=1, slug="k3x9qa", text_html="<p>a</p>"),
-        Comment(id=2, slug="m4y8rb", text_html="<p>b</p>"),
+        Comment(id=1, slug="k3x9qa", text="x", text_html="<p>a</p>"),
+        Comment(id=2, slug="m4y8rb", text="x", text_html="<p>b</p>"),
     ]
     roots = [CommentNode(comments[0], "<p>a</p>")]
     tokens = [TreeToken("comment_start", roots[0]), TreeToken("comment_end")]
@@ -241,7 +246,7 @@ async def test_thread_tokens_and_count(
     calls.prune_hidden.return_value = pruned
     calls.flatten_tree.return_value = tokens
 
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     calls.list_comments.assert_awaited_once_with(session, post)
     calls.prune_hidden.assert_called_once_with(roots)
@@ -338,7 +343,7 @@ async def test_thread_hides_deleted_comment_with_replies(
     ]
     calls.list_comments.return_value = comments
 
-    await service.thread(post, viewer_is_admin=False)
+    await service.thread(post, None)
 
     # None is the placeholder; prune_hidden keeps it, as it has a visible reply
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: "<p>reply</p>"}, {})
@@ -354,7 +359,7 @@ async def test_thread_prunes_fully_deleted_branch(
     ]
     calls.list_comments.return_value = comments
 
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: None}, {})
     calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value)
@@ -374,7 +379,7 @@ async def test_thread_admin_sees_deleted_branch(
     ]
     calls.list_comments.return_value = comments
 
-    thread = await service.thread(post, viewer_is_admin=True)
+    thread = await service.thread(post, ADMIN)
 
     calls.build_tree.assert_called_once_with(comments, {1: "<p>html</p>", 2: "<p>html</p>"}, {})
     assert calls.render_markdown.call_args_list == [
@@ -393,7 +398,7 @@ async def test_thread_admin_purged_comment_is_placeholder(
     ]
     calls.list_comments.return_value = comments
 
-    await service.thread(post, viewer_is_admin=True)
+    await service.thread(post, ADMIN)
 
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: "<p>reply</p>"}, {})
     calls.render_markdown.assert_not_called()
@@ -405,7 +410,7 @@ async def test_thread_deleted_post_hidden(
     post.text = "secret text"
     post.deleted_at = DELETED_AT
 
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     assert thread.post_hidden
     assert thread.text_html is None
@@ -420,7 +425,7 @@ async def test_thread_deleted_post_hidden_ignores_stored_html(
     post.text_html = "<p>secret text</p>"
     post.deleted_at = DELETED_AT
 
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     assert thread.text_html is None
 
@@ -429,7 +434,7 @@ async def test_thread_deleted_post_admin(service: CommentService, calls: Calls, 
     post.text = "secret text"
     post.deleted_at = DELETED_AT
 
-    thread = await service.thread(post, viewer_is_admin=True)
+    thread = await service.thread(post, ADMIN)
 
     assert not thread.post_hidden
     assert thread.text_html == "<p>html</p>"
@@ -440,7 +445,7 @@ async def test_thread_purged_post_admin(service: CommentService, calls: Calls, p
     post.title = None
     post.deleted_at = DELETED_AT
 
-    thread = await service.thread(post, viewer_is_admin=True)
+    thread = await service.thread(post, ADMIN)
 
     assert thread.post_hidden
     assert thread.text_html is None
@@ -450,14 +455,27 @@ async def test_thread_count_excludes_deleted(
     service: CommentService, calls: Calls, post: Post
 ) -> None:
     calls.list_comments.return_value = [
-        Comment(id=1, slug="k3x9qa", text_html="<p>a</p>", deleted_at=DELETED_AT),
-        Comment(id=2, slug="m4y8rb", text_html="<p>b</p>"),
-        Comment(id=3, slug="p7q2wd", text_html="<p>c</p>"),
+        Comment(id=1, slug="k3x9qa", text="x", text_html="<p>a</p>", deleted_at=DELETED_AT),
+        Comment(id=2, slug="m4y8rb", text="x", text_html="<p>b</p>"),
+        Comment(id=3, slug="p7q2wd", text="x", text_html="<p>c</p>"),
     ]
 
-    for viewer_is_admin in (False, True):
-        thread = await service.thread(post, viewer_is_admin=viewer_is_admin)
+    for viewer in (None, ADMIN):
+        thread = await service.thread(post, viewer)
         assert thread.count == 2
+
+
+async def test_thread_count_excludes_removed(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    calls.list_comments.return_value = [
+        _removed_comment(1),
+        Comment(id=2, slug="m4y8rb", text="x", text_html="<p>b</p>"),
+    ]
+
+    for viewer in (None, ADMIN):
+        thread = await service.thread(post, viewer)
+        assert thread.count == 1
 
 
 def _own_comment(
@@ -498,9 +516,8 @@ async def test_edit_comment_text_after_grace(
 
     assert await _edit_comment(service, post) is comment
 
-    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True)
-    # set for rendering; get_comment doesn't load it
-    assert comment.user is USER
+    # with_users: the comment renders with its author and remover
+    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True, with_users=True)
     assert saved == ["old words"]
     assert comment.edited_at is not None
     assert abs(datetime.now(UTC) - comment.edited_at) < timedelta(minutes=1)
@@ -656,14 +673,14 @@ async def test_edit_comment_on_deleted_post(
 async def test_thread_admin_loads_edits(
     service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:
-    comments = [Comment(id=1, slug="k3x9qa", text_html="<p>a</p>")]
+    comments = [Comment(id=1, slug="k3x9qa", text="x", text_html="<p>a</p>")]
     calls.list_comments.return_value = comments
     post_edits = [PostEdit(id=1, post_id=3)]
     comment_edits = {1: [CommentEdit(id=2, comment_id=1)]}
     calls.list_post_edits.return_value = post_edits
     calls.list_comment_edits.return_value = comment_edits
 
-    thread = await service.thread(post, viewer_is_admin=True)
+    thread = await service.thread(post, ADMIN)
 
     calls.list_post_edits.assert_awaited_once_with(session, post)
     calls.list_comment_edits.assert_awaited_once_with(session, post)
@@ -674,7 +691,7 @@ async def test_thread_admin_loads_edits(
 async def test_thread_non_admin_skips_edits(
     service: CommentService, calls: Calls, post: Post
 ) -> None:
-    thread = await service.thread(post, viewer_is_admin=False)
+    thread = await service.thread(post, None)
 
     calls.list_post_edits.assert_not_awaited()
     calls.list_comment_edits.assert_not_awaited()
@@ -717,12 +734,12 @@ async def test_comment_source(
 ) -> None:
     calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", text="**hi**")
 
-    assert await service.comment_source(post, "K3X9QA", viewer_is_admin=False) == "**hi**"
+    assert await service.comment_source(post, "K3X9QA", None) == "**hi**"
     calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA")
 
 
 @pytest.mark.parametrize(
-    ("viewer_is_admin", "deleted", "text", "visible"),
+    ("is_admin", "deleted", "text", "visible"),
     [
         (False, True, "body", False),
         (True, True, "body", True),
@@ -735,7 +752,7 @@ async def test_comment_source_hidden(
     service: CommentService,
     calls: Calls,
     post: Post,
-    viewer_is_admin: bool,
+    is_admin: bool,
     deleted: bool,
     text: str | None,
     visible: bool,
@@ -743,14 +760,13 @@ async def test_comment_source_hidden(
     calls.get_comment.return_value = Comment(
         id=11, slug="k3x9qa", text=text, deleted_at=DELETED_AT if deleted else None
     )
+    viewer = ADMIN if is_admin else None
 
     if visible:
-        assert await service.comment_source(post, "k3x9qa", viewer_is_admin=viewer_is_admin) == (
-            "body"
-        )
+        assert await service.comment_source(post, "k3x9qa", viewer) == "body"
     else:
         with pytest.raises(CommentNotFound) as caught:
-            await service.comment_source(post, "k3x9qa", viewer_is_admin=viewer_is_admin)
+            await service.comment_source(post, "k3x9qa", viewer)
         assert caught.value.slug == "k3x9qa"
 
 
@@ -758,7 +774,7 @@ async def test_comment_source_unknown(service: CommentService, calls: Calls, pos
     calls.get_comment.return_value = None
 
     with pytest.raises(CommentNotFound):
-        await service.comment_source(post, "gone12", viewer_is_admin=True)
+        await service.comment_source(post, "gone12", ADMIN)
 
 
 async def test_comment_source_on_deleted_post(
@@ -767,4 +783,196 @@ async def test_comment_source_on_deleted_post(
     post.deleted_at = DELETED_AT
     calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", text="body")
 
-    assert await service.comment_source(post, "k3x9qa", viewer_is_admin=False) == "body"
+    assert await service.comment_source(post, "k3x9qa", None) == "body"
+
+
+REMOVED_AT = datetime(2026, 11, 18, tzinfo=UTC)
+
+
+def _holder(*grants: Grant, user_id: int = 8) -> User:
+    user = User(id=user_id, username="Helper")
+    # the relationship is view-only
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    return user
+
+
+def _removed_comment(comment_id: int = 1, **values: object) -> Comment:
+    comment = Comment(
+        id=comment_id,
+        slug="r5t6yu",
+        user_id=USER.id,
+        text="x",
+        text_html="<p>removed</p>",
+        removed_at=REMOVED_AT,
+        removed_by_id=9,
+    )
+    for name, value in values.items():
+        setattr(comment, name, value)
+    return comment
+
+
+async def test_thread_removed_comment_hidden_from_other(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    calls.list_comments.return_value = [_removed_comment()]
+
+    # the other remove grant doesn't show removed comments
+    await service.thread(post, _holder(Grant.POST_REMOVE))
+
+    calls.build_tree.assert_called_once_with(calls.list_comments.return_value, {1: None}, {})
+
+
+async def test_thread_removed_comment_visible_to_author(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    calls.list_comments.return_value = [_removed_comment()]
+
+    await service.thread(post, _holder(user_id=USER.id))
+
+    calls.build_tree.assert_called_once_with(
+        calls.list_comments.return_value, {1: "<p>removed</p>"}, {}
+    )
+
+
+async def test_thread_removed_comment_visible_to_holder(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    calls.list_comments.return_value = [_removed_comment()]
+
+    await service.thread(post, _holder(Grant.COMMENT_REMOVE))
+
+    calls.build_tree.assert_called_once_with(
+        calls.list_comments.return_value, {1: "<p>removed</p>"}, {}
+    )
+
+
+async def test_thread_removed_post_hidden(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    post.user_id = USER.id
+    post.text = "body"
+    post.text_html = "<p>body</p>"
+    post.removed_at = REMOVED_AT
+    post.removed_by_id = 9
+    calls.list_comments.return_value = [
+        Comment(id=2, slug="m4y8rb", text="x", text_html="<p>b</p>")
+    ]
+
+    thread = await service.thread(post, _holder(Grant.COMMENT_REMOVE))
+
+    assert thread.post_hidden
+    assert thread.text_html is None
+    # comments on a removed post are still shown
+    calls.build_tree.assert_called_once_with(calls.list_comments.return_value, {2: "<p>b</p>"}, {})
+
+
+async def test_thread_removed_post_visible_to_author(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    post.user_id = USER.id
+    post.text_html = "<p>body</p>"
+    post.removed_at = REMOVED_AT
+    post.removed_by_id = 9
+
+    thread = await service.thread(post, _holder(user_id=USER.id))
+
+    assert not thread.post_hidden
+    assert thread.text_html == "<p>body</p>"
+
+
+async def test_thread_removed_and_deleted(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    calls.list_comments.return_value = [_removed_comment(deleted_at=DELETED_AT)]
+
+    await service.thread(post, _holder(Grant.COMMENT_REMOVE))
+    await service.thread(post, ADMIN)
+
+    assert [c.args[1] for c in calls.build_tree.call_args_list] == [
+        {1: None},
+        {1: "<p>removed</p>"},
+    ]
+
+
+async def test_thread_versions_admin_only(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    thread = await service.thread(post, _holder(Grant.ALL))
+
+    calls.list_post_edits.assert_not_awaited()
+    calls.list_comment_edits.assert_not_awaited()
+    assert thread.post_edits == []
+
+
+async def test_submit_reply_to_removed_refused(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    calls.get_comment.return_value = _removed_comment(user_id=8)
+
+    with pytest.raises(CommentNotFound) as caught:
+        await _submit(service, post, parent_slug="R5T6YU")
+
+    assert caught.value.slug == "R5T6YU"
+    calls.create_comment.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_submit_reply_to_removed_by_author(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    parent = _removed_comment()
+    calls.get_comment.return_value = parent
+
+    await _submit(service, post, parent_slug="r5t6yu")
+
+    assert calls.create_comment.await_args is not None
+    assert calls.create_comment.await_args.kwargs["parent"] is parent
+
+
+async def test_submit_reply_to_removed_by_holder(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    parent = _removed_comment(user_id=8)
+    calls.get_comment.return_value = parent
+
+    await service.submit(
+        user=_holder(Grant.COMMENT_REMOVE, user_id=5),
+        post=post,
+        parent_slug="r5t6yu",
+        text="Hi",
+        tags="",
+    )
+
+    assert calls.create_comment.await_args is not None
+    assert calls.create_comment.await_args.kwargs["parent"] is parent
+
+
+async def test_submit_reply_to_deleted_by_admin_refused(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    # an admin can see a deleted comment but still can't reply to it
+    calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", text="x", deleted_at=DELETED_AT)
+
+    with pytest.raises(CommentNotFound):
+        await service.submit(user=ADMIN, post=post, parent_slug="k3x9qa", text="Hi", tags="")
+
+    calls.create_comment.assert_not_awaited()
+
+
+@pytest.mark.parametrize("viewer", [None, _holder(Grant.POST_REMOVE)])
+async def test_comment_source_removed_hidden(
+    service: CommentService, calls: Calls, post: Post, viewer: User | None
+) -> None:
+    calls.get_comment.return_value = _removed_comment()
+
+    with pytest.raises(CommentNotFound):
+        await service.comment_source(post, "r5t6yu", viewer)
+
+
+@pytest.mark.parametrize("viewer", [_holder(user_id=USER.id), _holder(Grant.COMMENT_REMOVE)])
+async def test_comment_source_removed_visible(
+    service: CommentService, calls: Calls, post: Post, viewer: User
+) -> None:
+    calls.get_comment.return_value = _removed_comment()
+
+    assert await service.comment_source(post, "r5t6yu", viewer) == "x"

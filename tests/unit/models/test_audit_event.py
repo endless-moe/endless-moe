@@ -43,11 +43,25 @@ def test_password_changed_action() -> None:
         AuditAction.GRANT_ADDED,
         AuditAction.GRANT_REMOVED,
         AuditAction.LOG_REDACTED,
+        AuditAction.POST_REMOVED,
+        AuditAction.POST_UNREMOVED,
+        AuditAction.POST_LOCKED,
+        AuditAction.POST_UNLOCKED,
+        AuditAction.COMMENT_REMOVED,
+        AuditAction.COMMENT_UNREMOVED,
+        AuditAction.COMMENT_LOCKED,
+        AuditAction.COMMENT_UNLOCKED,
+        AuditAction.POST_DELETED,
+        AuditAction.COMMENT_DELETED,
     ],
 )
 def test_mod_actions(action: AuditAction) -> None:
     assert action.value == ModAction[action.name].value
     assert action not in ROUTINE_ACTIONS
+
+
+def test_every_mod_action_has_audit_action() -> None:
+    assert {action.value for action in ModAction} <= {action.value for action in AuditAction}
 
 
 def test_column_types() -> None:

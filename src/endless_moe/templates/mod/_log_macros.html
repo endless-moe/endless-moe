@@ -1,7 +1,10 @@
 {# a log line's actor or target user; deleted users as post_meta shows authors #}
 {# user pages 404 when logged out, so only linked for logged-in viewers #}
+{# none: an actor the viewer isn't shown (services.mod_log.LogEntry.actor) #}
 {% macro log_actor(user) -%}
-{% if user.deleted_at -%}
+{% if user is none -%}
+<span class="log-user">a moderator</span>
+{%- elif user.deleted_at -%}
 <span class="log-user">{% if request.state.user and request.state.user.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
 {%- elif request.state.user -%}
 <a class="log-user" href="/user/{{ user.username }}">{{ user.username }}</a>
@@ -16,10 +19,17 @@
   <time datetime="{{ entry.created_at.isoformat() }}"
     title="{{ entry.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ entry.created_at | age }}</time>
   {{ log_actor(entry.actor) }}{% if entry.is_op %} (OP){% endif %}
+  {% if entry.comment and entry.post %}
+  {# comment descriptions read "<verb> a comment"; the words link to the comment #}
+  {% set parts = entry.description.split("a comment", 1) %}
+  <span class="log-description">{{ parts[0] }}<a href="{{ entry.post.url_path }}#comment-{{ entry.comment.slug }}">a comment</a>{{ parts[1] }}</span>
+  {% else %}
   <span class="log-description">{{ entry.description }}</span>
+  {% endif %}
   {% if show_target %}
   {% if entry.post %}
-  on <a class="log-post" href="{{ entry.post.url_path }}">{{ entry.post.title }}</a>
+  {# a removed post's title stays hidden from those who can't see the post #}
+  on <a class="log-post" href="{{ entry.post.url_path }}">{% if entry.post.visible_to(request.state.user) %}{{ entry.post.title }}{% else %}[removed]{% endif %}</a>
   {% elif entry.target_user %}
   {% if entry.action == "grant_removed" %}from{% else %}to{% endif %} {{ log_actor(entry.target_user) }}
   {% endif %}

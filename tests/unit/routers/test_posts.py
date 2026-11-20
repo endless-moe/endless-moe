@@ -158,26 +158,25 @@ def test_post_page(
     assert '<a href="https://example.com/news" rel="nofollow ugc">' in response.text
     assert '<div class="post-text" hx-ignore><p>rendered</p></div>' in response.text
     post_service.post.assert_awaited_once_with("abc123")
-    comment_service.thread.assert_awaited_once_with(post, viewer_is_admin=False)
+    comment_service.thread.assert_awaited_once_with(post, None)
 
 
-@pytest.mark.parametrize("is_admin", [False, True])
-def test_post_page_passes_viewer_is_admin(
+def test_post_page_passes_viewer(
     client: TestClient,
     auth: MagicMock,
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    is_admin: bool,
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=9, username="Someone", is_admin=is_admin)
+    viewer = User(id=9, username="Someone")
+    auth.current_user.return_value = viewer
     post = make_post()
     post_service.post.return_value = post
 
     client.get(post.url_path)
 
-    comment_service.thread.assert_awaited_once_with(post, viewer_is_admin=is_admin)
+    comment_service.thread.assert_awaited_once_with(post, viewer)
 
 
 def test_pages_load_spoiler_script(
@@ -580,10 +579,112 @@ def test_deleted_post_admin_sees_content(
 
     assert '<h1 class="heading-main">Secret title</h1>' in text
     assert '<article id="post" class="post deleted-visible">' in text
-    assert "Deleted by author · purges Nov 19" in text
+    assert "Deleted · purges Nov 19" in text
     assert "<p>secret text</p>" in text
     # admins can't delete other users' posts, and this post is deleted already
     assert "/delete" not in text
+
+
+REMOVER = User(id=5, username="ModName")
+
+
+def _removed_post(make_post: Callable[..., Post], *, reason: str | None = "spam") -> Post:
+    post = make_post(
+        title="Secret title", link="https://example.com/secret", text="x", tags=["secret-tag"]
+    )
+    post.removed_at = DELETED_AT
+    post.removed_by_id = REMOVER.id
+    post.removed_by = REMOVER
+    post.removal_reason = reason
+    return post
+
+
+def test_removed_post_hidden(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth)
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    response = client.get("/~anime/abc123")
+
+    assert response.status_code == 200
+    assert "<title>[removed] - endless.moe</title>" in response.text
+    assert '<h1 class="heading-main">[removed]</h1>' in response.text
+    assert "Secret title" not in response.text
+    assert "secret" not in response.text
+    assert "MyUser" not in response.text
+    assert "spam" not in response.text
+    assert "ModName" not in response.text
+    # comments on a removed post stay open
+    assert 'id="comment-form-post"' in response.text
+
+
+def test_removed_post_titled_url_redirects(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post_service.post.return_value = _removed_post(make_post)
+
+    response = client.get("/~anime/abc123/secret_title", follow_redirects=False)
+
+    assert response.status_code == 301
+    assert response.headers["location"] == "/~anime/abc123"
+    comment_service.thread.assert_not_awaited()
+
+
+def test_removed_post_author_sees_notice(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert '<h1 class="heading-main">Secret title</h1>' in text
+    assert '<p class="removed-label">Removed by a moderator: spam</p>' in text
+    assert "ModName" not in text
+
+
+def test_removed_post_holder_sees_remover(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert '<p class="removed-label">Removed by ModName: spam</p>' in text
+
+
+def test_removed_post_no_reason(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post_service.post.return_value = _removed_post(make_post, reason=None)
+    comment_service.thread.return_value = Thread(None, [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert '<p class="removed-label">Removed by a moderator</p>' in text
 
 
 def test_post_page_uses_settings_dependency(
@@ -607,7 +708,7 @@ def test_post_page_uses_settings_dependency(
     # the 2026-10-18 post is still in the overridden grace period
     assert 'name="title"' in client.get(post.url_path).text
     post_service.post.return_value = deleted
-    assert "Deleted by author · purges Oct 21" in client.get(deleted.url_path).text
+    assert "Deleted · purges Oct 21" in client.get(deleted.url_path).text
 
 
 def test_deleted_post_no_comment_form(
@@ -1012,7 +1113,7 @@ def test_post_source_htmx(
     assert response.status_code == 200
     assert response.text.strip() == '<pre class="markdown-source">**hi** &lt;b&gt;x&lt;/b&gt;</pre>'
     assert response.headers["vary"] == "HX-Request"
-    post_service.post_source.assert_awaited_once_with("abc123", viewer_is_admin=False)
+    post_service.post_source.assert_awaited_once_with("abc123", None)
 
 
 def test_post_source_page(
@@ -1036,19 +1137,20 @@ def test_post_source_not_found(client: TestClient, post_service: MagicMock) -> N
     assert client.get(SOURCE_URL).status_code == 404
 
 
-def test_post_source_passes_viewer_is_admin(
+def test_post_source_passes_viewer(
     client: TestClient,
     auth: MagicMock,
     post_service: MagicMock,
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    viewer = User(id=1, username="Admin", is_admin=True)
+    auth.current_user.return_value = viewer
     post_service.post_source.return_value = (make_post(text="x"), "x")
 
     client.get(SOURCE_URL)
 
-    post_service.post_source.assert_awaited_once_with("abc123", viewer_is_admin=True)
+    post_service.post_source.assert_awaited_once_with("abc123", viewer)
 
 
 def test_post_source_route_not_title(
@@ -1617,3 +1719,188 @@ def test_mod_log_link(
     text = client.get("/").text
 
     assert ('<a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>' in text) is shown
+
+
+# moderation: removal
+
+MOD_ORIGIN = Origin("testclient", "testclient")
+
+
+@pytest.mark.parametrize(("action", "removed"), [("remove", True), ("restore", False)])
+def test_moderate_post(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    action: str,
+    removed: bool,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    moderation_service.set_post_removed.return_value = post
+
+    response = client.post(f"/~manga/ABC123/mod/{action}", data={"reason": "spam"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+    moderation_service.set_post_removed.assert_awaited_once_with(
+        actor=holder, slug="ABC123", removed=removed, reason="spam", origin=MOD_ORIGIN
+    )
+
+
+def test_moderate_post_htmx(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    moderation_service.set_post_removed.return_value = post
+
+    response = client.post("/~anime/abc123/mod/remove", headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == post.url_path
+
+
+def test_moderate_post_unknown_action(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+
+    assert client.post("/~anime/abc123/mod/explode").status_code == 404
+    moderation_service.set_post_removed.assert_not_awaited()
+
+
+def test_moderate_post_logged_out(client: TestClient, moderation_service: MagicMock) -> None:
+    response = client.post("/~anime/abc123/mod/remove")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    moderation_service.set_post_removed.assert_not_awaited()
+
+
+def test_moderate_post_not_allowed(
+    client: TestClient, logged_in: User, moderation_service: MagicMock
+) -> None:
+    moderation_service.set_post_removed.side_effect = NotAllowed
+
+    assert client.post("/~anime/abc123/mod/remove").status_code == 403
+
+
+def test_moderate_post_not_found(
+    client: TestClient, logged_in: User, moderation_service: MagicMock
+) -> None:
+    moderation_service.set_post_removed.side_effect = PostNotFound("abc123")
+
+    assert client.post("/~anime/abc123/mod/remove").status_code == 404
+
+
+def test_moderate_post_invalid_reason(
+    client: TestClient, logged_in: User, moderation_service: MagicMock
+) -> None:
+    moderation_service.set_post_removed.side_effect = ValueError("Reasons may be at most 500.")
+
+    response = client.post("/~anime/abc123/mod/remove", data={"reason": "a" * 501})
+
+    assert response.status_code == 422
+
+
+def _mod_tools(html: str) -> str:
+    start = html.index('<section id="post-mod-tools"')
+    return html[start : html.index("</section>", start)]
+
+
+@pytest.mark.parametrize("grants", [(), (Grant.COMMENT_REMOVE, Grant.POST_LOCK)])
+def test_mod_tools_absent_for_member(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...],
+) -> None:
+    _log_in_holder(client, auth, *grants)
+    post = make_post()
+    post_service.post.return_value = post
+
+    assert 'id="post-mod-tools"' not in client.get(post.url_path).text
+
+
+def test_mod_tools_absent_logged_out(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+
+    assert 'id="post-mod-tools"' not in client.get(post.url_path).text
+
+
+def test_mod_tools_absent_on_deleted_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    assert 'id="post-mod-tools"' not in client.get(post.url_path).text
+
+
+def test_mod_tools_remove(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert "<h2>Moderation</h2>" in tools
+    assert "<summary>Remove</summary>" in tools
+    assert '<form method="post" action="/~anime/abc123/mod/remove">' in tools
+    assert 'name="reason" type="text" maxlength="500"' in tools
+    assert '<button class="btn btn-primary" type="submit">Remove</button>' in tools
+    # a plain form: the action reloads the page
+    assert "hx-post" not in tools
+
+
+def test_mod_tools_restore_on_hidden_removed_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    tools = _mod_tools(client.get("/~anime/abc123").text)
+
+    assert "<summary>Restore</summary>" in tools
+    assert 'action="/~anime/abc123/mod/restore"' in tools
+
+
+def test_post_log_shown_on_hidden_removed_post(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+    mod_log_service.post_log.return_value = [
+        _log_entry(action="post_removed", actor=None, description="removed the post")
+    ]
+
+    sidebar = _sidebar(client.get("/~anime/abc123").text)
+
+    assert '<span class="log-user">a moderator</span>' in sidebar
+    assert "removed the post" in sidebar

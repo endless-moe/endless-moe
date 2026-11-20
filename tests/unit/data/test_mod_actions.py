@@ -86,6 +86,7 @@ async def test_record_inserts_with_slug(session: MagicMock, insert_with_slug: Ma
         actor_id=7,
         post_id=3,
         target_user_id=None,
+        comment_id=None,
         post_log_entry_id=4,
         reason=None,
         details={},
@@ -155,6 +156,30 @@ async def test_list_mod_actions_loads_post_log_entry(session: MagicMock) -> None
     assert (
         "LEFT OUTER JOIN post_log_entries AS post_log_entries_1"
         " ON post_log_entries_1.id = mod_actions.post_log_entry_id" in _sql(_listed(session))
+    )
+
+
+async def test_record_with_comment(session: MagicMock, insert_with_slug: MagicMock) -> None:
+    await record_mod_action(
+        cast(AsyncSession, session),
+        action=ModAction.COMMENT_REMOVED,
+        actor_id=1,
+        post_id=3,
+        comment_id=11,
+    )
+
+    assert insert_with_slug.await_args is not None
+    assert insert_with_slug.await_args.kwargs["comment_id"] == 11
+
+
+async def test_list_mod_actions_loads_comment(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session)
+
+    assert (
+        "LEFT OUTER JOIN comments AS comments_1 ON comments_1.id = mod_actions.comment_id"
+        in _sql(_listed(session))
     )
 
 

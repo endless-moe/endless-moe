@@ -6,13 +6,12 @@ from sqlalchemy import DateTime, ForeignKey, Index, String, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from endless_moe.models.base import Base, IdMixin, SlugMixin
+from endless_moe.models.base import REASON_MAX_LENGTH, Base, IdMixin, SlugMixin
+from endless_moe.models.comment import Comment
 from endless_moe.models.post import Post
 from endless_moe.models.post_log import PostLogEntry
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
-
-REASON_MAX_LENGTH = 500
 
 
 def validate_reason(value: str) -> str | None:
@@ -35,6 +34,16 @@ class ModAction(StrEnum):
     GRANT_ADDED = "grant_added"
     GRANT_REMOVED = "grant_removed"
     LOG_REDACTED = "log_redacted"
+    POST_REMOVED = "post_removed"
+    POST_UNREMOVED = "post_unremoved"
+    POST_LOCKED = "post_locked"
+    POST_UNLOCKED = "post_unlocked"
+    COMMENT_REMOVED = "comment_removed"
+    COMMENT_UNREMOVED = "comment_unremoved"
+    COMMENT_LOCKED = "comment_locked"
+    COMMENT_UNLOCKED = "comment_unlocked"
+    POST_DELETED = "post_deleted"
+    COMMENT_DELETED = "comment_deleted"
 
 
 # the grant that shows an action in the moderation log; admins see every action
@@ -44,6 +53,16 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.GRANT_ADDED: Grant.ALL,
     ModAction.GRANT_REMOVED: Grant.ALL,
     ModAction.LOG_REDACTED: Grant.ALL,
+    ModAction.POST_REMOVED: Grant.POST_REMOVE,
+    ModAction.POST_UNREMOVED: Grant.POST_REMOVE,
+    ModAction.POST_LOCKED: Grant.POST_LOCK,
+    ModAction.POST_UNLOCKED: Grant.POST_LOCK,
+    ModAction.COMMENT_REMOVED: Grant.COMMENT_REMOVE,
+    ModAction.COMMENT_UNREMOVED: Grant.COMMENT_REMOVE,
+    ModAction.COMMENT_LOCKED: Grant.COMMENT_LOCK,
+    ModAction.COMMENT_UNLOCKED: Grant.COMMENT_LOCK,
+    ModAction.POST_DELETED: Grant.ALL,
+    ModAction.COMMENT_DELETED: Grant.ALL,
 }
 
 
@@ -68,6 +87,8 @@ class ModActionEntry(IdMixin, SlugMixin, Base):
     actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
     target_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    # the comment acted on, for comment actions
+    comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
     # the public entry this action wrote, or the one a redaction blanked
     post_log_entry_id: Mapped[int | None] = mapped_column(
         ForeignKey("post_log_entries.id", ondelete="RESTRICT")
@@ -80,8 +101,12 @@ class ModActionEntry(IdMixin, SlugMixin, Base):
     actor: Mapped[User] = relationship(lazy="raise", foreign_keys=[actor_id])
     post: Mapped[Post | None] = relationship(lazy="raise", foreign_keys=[post_id])
     target_user: Mapped[User | None] = relationship(lazy="raise", foreign_keys=[target_user_id])
+    comment: Mapped[Comment | None] = relationship(lazy="raise", foreign_keys=[comment_id])
     post_log_entry: Mapped[PostLogEntry | None] = relationship(
         lazy="raise", foreign_keys=[post_log_entry_id]
     )
 
-    __table_args__ = (Index("ix_mod_actions_created_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_mod_actions_created_at", "created_at"),
+        Index("ix_mod_actions_comment_id_created_at", "comment_id", "created_at"),
+    )

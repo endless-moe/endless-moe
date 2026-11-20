@@ -11,7 +11,15 @@ def _user_grants() -> Table:
 
 
 def test_grant_values() -> None:
-    assert [grant.value for grant in Grant] == ["all", "post.edit_tags", "post.edit_title"]
+    assert [grant.value for grant in Grant] == [
+        "all",
+        "post.edit_tags",
+        "post.edit_title",
+        "post.remove",
+        "comment.remove",
+        "post.lock",
+        "comment.lock",
+    ]
 
 
 def test_grant_labels_in_form_order() -> None:
@@ -19,6 +27,10 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.ALL, "Everything"),
         (Grant.EDIT_TAGS, "Edit tags"),
         (Grant.EDIT_TITLE, "Edit title"),
+        (Grant.POST_REMOVE, "Remove posts"),
+        (Grant.COMMENT_REMOVE, "Remove comments"),
+        (Grant.POST_LOCK, "Lock posts"),
+        (Grant.COMMENT_LOCK, "Lock comments"),
     ]
 
 

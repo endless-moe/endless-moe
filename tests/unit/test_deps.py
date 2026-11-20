@@ -15,6 +15,7 @@ from endless_moe.deps import (
     get_invite_service,
     get_mailer,
     get_mod_log_service,
+    get_moderation_service,
     get_post_service,
     get_preview_service,
     get_recovery_service,
@@ -146,6 +147,12 @@ def test_get_mod_log_service_wraps_session() -> None:
     session = cast(AsyncSession, object())
 
     assert get_mod_log_service(session).session is session
+
+
+def test_get_moderation_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    assert get_moderation_service(session).session is session
 
 
 def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:

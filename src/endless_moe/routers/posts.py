@@ -11,6 +11,7 @@ from endless_moe.deps import (
     AppSettings,
     CommentServiceDep,
     CurrentUser,
+    ModerationServiceDep,
     ModLogServiceDep,
     PostServiceDep,
     PreviewServiceDep,
@@ -186,7 +187,7 @@ async def _render_post(
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     user = request.state.user
-    thread = await comment_service.thread(post, viewer_is_admin=bool(user and user.is_admin))
+    thread = await comment_service.thread(post, user)
     context = {
         **_post_article_context(post, settings),
         "text_html": thread.text_html,
@@ -241,11 +242,8 @@ def _source_response(request: Request, text: str, back_url: str) -> HTMLResponse
 # title_url_slug never starts with "_", so no title's slug is "_source"
 @router.get("/~{group_path}/{post_slug}/_source")
 async def post_source(request: Request, post_service: PostServiceDep, post_slug: str) -> Response:
-    user = request.state.user
     # found by slug only; the group in the URL is ignored
-    post, text = await post_service.post_source(
-        post_slug, viewer_is_admin=bool(user and user.is_admin)
-    )
+    post, text = await post_service.post_source(post_slug, request.state.user)
     return _source_response(request, text, post.url_path)
 
 
@@ -257,14 +255,11 @@ async def comment_source(
     post_slug: str,
     comment_slug: str,
 ) -> Response:
-    user = request.state.user
     # found by slug only; the group in the URL is ignored
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    text = await comment_service.comment_source(
-        post, comment_slug, viewer_is_admin=bool(user and user.is_admin)
-    )
+    text = await comment_service.comment_source(post, comment_slug, request.state.user)
     return _source_response(request, text, f"{post.url_path}#comment-{comment_slug.lower()}")
 
 
@@ -594,6 +589,85 @@ async def edit_comment(
         # at depth 0: a comment flattened past the nesting cap loses its "Reply to" link until
         # the next page load.
         token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
+        return templates.TemplateResponse(
+            request,
+            "comments/_comment_edited.html",
+            {**_comments_context(post, settings), "submitted_comment": None, "token": token},
+            headers={
+                "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
+                "hx-reswap": "outerHTML",
+            },
+        )
+    return see_other(request, f"{post.url_path}#comment-{comment.slug}")
+
+
+# the moderation actions a route accepts, and the `removed` value each sets
+_REMOVAL_ACTIONS = {"remove": True, "restore": False}
+
+
+@router.post("/~{group_path}/{post_slug}/mod/{action}")
+async def moderate_post(
+    request: Request,
+    user: CurrentUser,
+    moderation_service: ModerationServiceDep,
+    post_slug: str,
+    action: str,
+    reason: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    if action not in _REMOVAL_ACTIONS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    try:
+        # found by slug only; the group in the URL is ignored
+        post = await moderation_service.set_post_removed(
+            actor=user,
+            slug=post_slug,
+            removed=_REMOVAL_ACTIONS[action],
+            reason=reason,
+            origin=request_origin(request),
+        )
+    except ValueError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    # always a reload: removal changes the page's URL, heading and <title>
+    return see_other(request, post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/mod/{action}")
+async def moderate_comment(
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    moderation_service: ModerationServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    comment_slug: str,
+    action: str,
+    reason: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    if action not in _REMOVAL_ACTIONS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    # found by slug only; the group in the URL is ignored
+    post = await post_service.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    try:
+        comment = await moderation_service.set_comment_removed(
+            actor=user,
+            post=post,
+            slug=comment_slug,
+            removed=_REMOVAL_ACTIONS[action],
+            reason=reason,
+            origin=request_origin(request),
+        )
+    except ValueError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    if is_htmx(request):
+        # the comment without its replies, as after an edit; hidden when the actor can't see it
+        text_html = comment.text_html or "" if comment.visible_to(user) else None
+        token = TreeToken(kind="comment_start", node=CommentNode(comment, text_html))
         return templates.TemplateResponse(
             request,
             "comments/_comment_edited.html",
