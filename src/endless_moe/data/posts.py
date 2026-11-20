@@ -22,9 +22,13 @@ from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
 
-# Post's relationships are lazy="raise"; every query that returns posts loads both. Inner
-# joins: both foreign keys are NOT NULL.
-_RELATIONS = (joinedload(Post.group, innerjoin=True), joinedload(Post.user, innerjoin=True))
+# Post's relationships are lazy="raise"; every query that returns posts loads them. Inner
+# joins for group and author: both foreign keys are NOT NULL.
+_RELATIONS = (
+    joinedload(Post.group, innerjoin=True),
+    joinedload(Post.user, innerjoin=True),
+    joinedload(Post.removed_by),
+)
 
 # RFC 3986 scheme followed by "://"; a bare "://" check also matches inside a query string
 _SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
@@ -99,14 +103,15 @@ async def delete_user_posts(session: AsyncSession, *, user: User, at: datetime) 
 
 async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int:
     """
-    Erase the content of posts deleted before `before` and not purged yet; return how many.
+    Erase the content and removal reason of posts deleted before `before` and not purged yet;
+    return how many.
 
     The rows stay. Every live post has a title, so a NULL title marks a purged one.
     """
     result = await session.execute(
         update(Post)
         .where(Post.deleted_at < before, Post.title.is_not(None))
-        .values(title=None, link=None, text=None, text_html=None, tags=[])
+        .values(title=None, link=None, text=None, text_html=None, tags=[], removal_reason=None)
         .execution_options(synchronize_session=False)
     )
     return cast(CursorResult[Any], result).rowcount
@@ -114,11 +119,11 @@ async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int
 
 async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> Post | None:
     """
-    Return the post with `slug`, case-insensitively, with its group and author loaded.
+    Return the post with `slug`, case-insensitively, with its group, author and remover loaded.
 
     With `lock`, the post's row is locked until the transaction ends, and the returned post has
-    the row's current values even if the session already held it; the author's grants are
-    loaded too.
+    the row's current values even if the session already held it; the grants of the author
+    and the remover are loaded too.
     """
     slug = slug.lower()
     # skips the query when the input can't be a slug, including input with NUL, which
@@ -127,14 +132,16 @@ async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> P
         return None
     query = select(Post).where(Post.slug == slug)
     if lock:
-        # populate_existing reloads the author too; when the author is the current user, a
-        # reload without grant_rows would leave them unloaded for the page rendered afterwards
+        # populate_existing reloads the author and remover too; when either is the current user,
+        # a reload without grant_rows would leave them unloaded for the page rendered afterwards
         query = (
             query.options(
                 joinedload(Post.group, innerjoin=True),
                 joinedload(Post.user, innerjoin=True).selectinload(User.grant_rows),
+                joinedload(Post.removed_by).selectinload(User.grant_rows),
             )
-            # OF posts: the joined group and user rows stay unlocked
+            # OF posts: the joined group and user rows stay unlocked, and Postgres can't lock
+            # the nullable side of the remover's outer join
             .with_for_update(of=Post)
             .execution_options(populate_existing=True)
         )
@@ -175,14 +182,16 @@ async def list_posts(
     group: Group | None = None,
     user: User | None = None,
     after: str | None = None,
+    include_removed: bool = False,
 ) -> PostPage:
     """
-    Return up to `limit` posts, newest first, with group and author loaded; deleted posts
-    are left out for every viewer.
+    Return up to `limit` posts, newest first, with group, author and remover loaded; deleted
+    posts are left out for every viewer, and removed posts unless `include_removed`.
 
     With `group`, only posts in that group or a group under it (`anime` covers
     `anime.episodes`). With `user`, only that user's posts. `after` is a post slug,
-    case-insensitive: the page starts with the post ordered right after it, deleted or not.
+    case-insensitive: the page starts with the post ordered right after it, deleted or removed
+    or not.
     Ties on `created_at` break on `id`, so every post has one position.
     Raises `PostNotFound` for an unknown `after`.
     """
@@ -194,6 +203,8 @@ async def list_posts(
         .order_by(Post.created_at.desc(), Post.id.desc())
         .limit(limit + 1)
     )
+    if not include_removed:
+        query = query.where(Post.removed_at.is_(None))
     if group is not None:
         # autoescape: "_" in a path is a LIKE wildcard otherwise
         subtree = select(Group.id).where(
@@ -208,8 +219,8 @@ async def list_posts(
     if after is not None:
         slug = after.lower()
         cursor = None
-        # the cursor post may have been deleted since the page linking here was served;
-        # deleted or not, its position is where the next page starts
+        # the cursor post may have been deleted or removed since the page linking here was
+        # served; either way, its position is where the next page starts
         # as in get_post
         if is_slug(slug):
             cursor = (

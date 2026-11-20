@@ -41,7 +41,8 @@ async def purge_deleted_content(
     session: AsyncSession, *, now: datetime, retention: timedelta
 ) -> PurgeCounts:
     """
-    Erase posts and comments deleted more than `retention` before `now`, blank the post log
+    Erase posts and comments deleted more than `retention` before `now`, removal reasons
+    included, blank the post log
     values of purged posts, delete versions replaced that long before `now`, and commit.
     """
     before = now - retention

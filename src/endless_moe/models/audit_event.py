@@ -32,6 +32,16 @@ class AuditAction(StrEnum):
     GRANT_ADDED = "grant_added"
     GRANT_REMOVED = "grant_removed"
     LOG_REDACTED = "log_redacted"
+    POST_REMOVED = "post_removed"
+    POST_UNREMOVED = "post_unremoved"
+    POST_LOCKED = "post_locked"
+    POST_UNLOCKED = "post_unlocked"
+    COMMENT_REMOVED = "comment_removed"
+    COMMENT_UNREMOVED = "comment_unremoved"
+    COMMENT_LOCKED = "comment_locked"
+    COMMENT_UNLOCKED = "comment_unlocked"
+    POST_DELETED = "post_deleted"
+    COMMENT_DELETED = "comment_deleted"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

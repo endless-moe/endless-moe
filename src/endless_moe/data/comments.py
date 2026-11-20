@@ -62,24 +62,26 @@ async def delete_user_comments(session: AsyncSession, *, user: User, at: datetim
 
 async def purge_deleted_comments(session: AsyncSession, *, before: datetime) -> int:
     """
-    Erase the content of comments deleted before `before` and not purged yet; return how many.
+    Erase the content and removal reason of comments deleted before `before` and not purged
+    yet; return how many.
 
     The rows stay. Every live comment has text, so NULL text marks a purged one.
     """
     result = await session.execute(
         update(Comment)
         .where(Comment.deleted_at < before, Comment.text.is_not(None))
-        .values(text=None, text_html=None, tags=[])
+        .values(text=None, text_html=None, tags=[], removal_reason=None)
         .execution_options(synchronize_session=False)
     )
     return cast(CursorResult[Any], result).rowcount
 
 
 async def get_comment(
-    session: AsyncSession, post: Post, slug: str, *, lock: bool = False
+    session: AsyncSession, post: Post, slug: str, *, lock: bool = False, with_users: bool = False
 ) -> Comment | None:
     """
-    Return the comment on `post` with `slug`, case-insensitively; relations not loaded.
+    Return the comment on `post` with `slug`, case-insensitively; relations not loaded unless
+    `with_users`, which loads the author and the remover, each with grants.
 
     With `lock`, the comment's row is locked until the transaction ends, and the returned
     comment has the row's current values even if the session already held it.
@@ -90,8 +92,17 @@ async def get_comment(
     if not is_slug(slug):
         return None
     query = select(Comment).where(Comment.post_id == post.id, Comment.slug == slug)
+    if with_users:
+        # with populate_existing, a user reloaded without grant_rows would leave them unloaded
+        # when that user is the current one
+        query = query.options(
+            joinedload(Comment.user, innerjoin=True).selectinload(User.grant_rows),
+            joinedload(Comment.removed_by).selectinload(User.grant_rows),
+        )
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        # OF comments: the joined user rows stay unlocked, and Postgres can't lock the nullable
+        # side of the remover's outer join
+        query = query.with_for_update(of=Comment).execution_options(populate_existing=True)
     return await session.scalar(query)
 
 
@@ -133,12 +144,12 @@ async def purge_comment_edits(session: AsyncSession, *, before: datetime) -> int
 
 
 async def list_comments(session: AsyncSession, post: Post) -> list[Comment]:
-    """Return every comment on `post`, oldest first, with authors loaded."""
-    # inner join: user_id is NOT NULL
+    """Return every comment on `post`, oldest first, with authors and removers loaded."""
+    # inner join for the author: user_id is NOT NULL
     query = (
         select(Comment)
         .where(Comment.post_id == post.id)
-        .options(joinedload(Comment.user, innerjoin=True))
+        .options(joinedload(Comment.user, innerjoin=True), joinedload(Comment.removed_by))
         .order_by(Comment.created_at, Comment.id)
     )
     return list(await session.scalars(query))

@@ -11,9 +11,15 @@ from endless_moe.data.mod_actions import list_mod_actions, record_mod_action
 from endless_moe.data.post_log import PostLogEntryNotFound, list_post_log, lock_post_log_entry
 from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.comment import Comment
 from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
 from endless_moe.models.post import Post
-from endless_moe.models.post_log import REDACTABLE_POST_LOG_ACTIONS, PostLogAction, PostLogEntry
+from endless_moe.models.post_log import (
+    NAMED_POST_LOG_ACTIONS,
+    REDACTABLE_POST_LOG_ACTIONS,
+    PostLogAction,
+    PostLogEntry,
+)
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
 
@@ -59,6 +65,26 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             return f'{verb} the grant "{label}"'
         case ModAction.LOG_REDACTED:
             return "removed the details of a log entry"
+        case ModAction.POST_REMOVED:
+            return "removed the post"
+        case ModAction.POST_UNREMOVED:
+            return "restored the post"
+        case ModAction.POST_LOCKED:
+            return "locked the post"
+        case ModAction.POST_UNLOCKED:
+            return "unlocked the post"
+        case ModAction.COMMENT_REMOVED:
+            return "removed a comment"
+        case ModAction.COMMENT_UNREMOVED:
+            return "restored a comment"
+        case ModAction.COMMENT_LOCKED:
+            return "locked a comment"
+        case ModAction.COMMENT_UNLOCKED:
+            return "unlocked a comment"
+        case ModAction.POST_DELETED:
+            return "deleted the post"
+        case ModAction.COMMENT_DELETED:
+            return "deleted a comment"
         case _:
             return action
 
@@ -70,8 +96,9 @@ class LogEntry:
     slug: str
     created_at: datetime
     action: str
-    actor: User
-    # the actor wrote the post; only set in the post log
+    # None: shown as "a moderator", for a post log viewer without the action's grant
+    actor: User | None
+    # the actor wrote the post; only set in the post log, and never with an unnamed actor
     is_op: bool
     description: str
     # the moderator's reason; always None in the post log, which is public
@@ -81,6 +108,8 @@ class LogEntry:
     # the post acted on, when the viewer may see it; always None in the post log
     post: Post | None
     target_user: User | None
+    # the comment acted on, for comment actions; always None in the post log
+    comment: Comment | None = None
 
 
 @dataclass(frozen=True)
@@ -99,28 +128,46 @@ class ModLogService:
         Return `post`'s log, newest first.
 
         Empty without a query when the post is purged, or deleted and `viewer` isn't an admin.
+        The actor of an entry outside `NAMED_POST_LOG_ACTIONS` is `None` unless `viewer` is an
+        admin or holds the action's grant (`MOD_LOG_GRANT`). On a removed post `viewer` can't
+        see, `NAMED_POST_LOG_ACTIONS` entries are left out: they hold the title and tags.
         """
         if post.title is None or (
             post.deleted_at is not None and not (viewer is not None and viewer.is_admin)
         ):
             return []
-        return [
-            LogEntry(
-                slug=row.slug,
-                created_at=row.created_at,
-                action=row.action,
-                actor=row.actor,
-                is_op=row.actor_id == post.user_id,
-                description=describe(row.action, row.details, redacted=row.redacted_at is not None),
-                reason=None,
-                redact_slug=row.slug
-                if row.action in REDACTABLE_POST_LOG_ACTIONS and row.redacted_at is None
-                else None,
-                post=None,
-                target_user=None,
+        hidden = not post.visible_to(viewer)
+        entries = []
+        for row in await list_post_log(self.session, post.id):
+            named_action = row.action in NAMED_POST_LOG_ACTIONS
+            if hidden and named_action:
+                continue
+            # post log actions share their strings with ModAction; None for a stored value no
+            # longer in ModAction, whose actor only admins see
+            grant = MOD_LOG_GRANT.get(cast(ModAction, row.action))
+            named = named_action or (
+                viewer is not None
+                and (viewer.is_admin or (grant is not None and viewer.may(grant)))
             )
-            for row in await list_post_log(self.session, post.id)
-        ]
+            entries.append(
+                LogEntry(
+                    slug=row.slug,
+                    created_at=row.created_at,
+                    action=row.action,
+                    actor=row.actor if named else None,
+                    is_op=named and row.actor_id == post.user_id,
+                    description=describe(
+                        row.action, row.details, redacted=row.redacted_at is not None
+                    ),
+                    reason=None,
+                    redact_slug=row.slug
+                    if row.action in REDACTABLE_POST_LOG_ACTIONS and row.redacted_at is None
+                    else None,
+                    post=None,
+                    target_user=None,
+                )
+            )
+        return entries
 
     async def mod_log(self, viewer: User, after: str | None) -> ModLogPage:
         """
@@ -176,6 +223,7 @@ class ModLogService:
                     redact_slug=redact_slug,
                     post=post,
                     target_user=row.target_user,
+                    comment=row.comment,
                 )
             )
         return ModLogPage(entries, next_slug)

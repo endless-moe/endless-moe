@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import BigInteger, DateTime, Identity, MetaData, String, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, MetaData, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # set before the first migration; changing it later means renaming every constraint
@@ -12,6 +12,9 @@ NAMING_CONVENTION = {
     "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
     "pk": "pk_%(table_name)s",
 }
+
+# moderator reasons: removal, lock, and every `mod_actions` row
+REASON_MAX_LENGTH = 500
 
 
 class Base(DeclarativeBase):
@@ -59,6 +62,18 @@ class SoftDeleteMixin:
     """
 
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RemovableMixin:
+    """
+    Moderator removal. `removed_at` and `removed_by_id` are set together; `removal_reason`
+    only with them. Un-removal clears all three. The purge clears `removal_reason`.
+    """
+
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    # shown to the author in the removal notice; the log's copy is on the `mod_actions` row
+    removal_reason: Mapped[str | None] = mapped_column(String(REASON_MAX_LENGTH))
 
 
 class EditableMixin:

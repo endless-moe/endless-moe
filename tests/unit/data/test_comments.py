@@ -34,6 +34,16 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
+def _loads_grants(statement: Any, relationship: str) -> bool:
+    # selectinload runs its own query after the main one, so it shows only in the loader options
+    return any(
+        f"{relationship} -> Mapper[User(users)] -> User.grant_rows" in str(context.path)
+        and context.strategy == (("lazy", "selectin"),)
+        for option in statement._with_options
+        for context in option.context
+    )
+
+
 def test_comment_not_found_keeps_slug() -> None:
     assert CommentNotFound("k3x9qa").slug == "k3x9qa"
 
@@ -92,8 +102,9 @@ async def test_list_comments_order_and_load(session: MagicMock) -> None:
     sql = _sql(statement)
     assert "WHERE comments.post_id = " in sql
     assert "ORDER BY comments.created_at, comments.id" in sql
-    assert "LEFT OUTER" not in sql
-    assert "JOIN users" in sql
+    assert "JOIN users AS users_1 ON users_1.id = comments.user_id" in sql
+    # the remover is NULL on a comment that isn't removed
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in sql
     assert 3 in _params(statement).values()
 
 
@@ -134,6 +145,7 @@ async def test_purge_deleted_comments(session: MagicMock) -> None:
     assert params["text"] is None
     assert params["text_html"] is None
     assert params["tags"] == []
+    assert params["removal_reason"] is None
 
 
 async def test_get_comment_lock(session: MagicMock) -> None:
@@ -141,8 +153,23 @@ async def test_get_comment_lock(session: MagicMock) -> None:
 
     assert session.scalar.await_args is not None
     statement = session.scalar.await_args.args[0]
-    assert _sql(statement).endswith("FOR UPDATE")
+    assert _sql(statement).endswith("FOR UPDATE OF comments")
     assert statement.get_execution_options()["populate_existing"] is True
+    assert "JOIN" not in _sql(statement)
+
+
+async def test_get_comment_with_users(session: MagicMock) -> None:
+    await get_comment(cast(AsyncSession, session), Post(id=3), "k3x9qa", lock=True, with_users=True)
+
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    sql = _sql(statement)
+    assert "JOIN users AS users_1 ON users_1.id = comments.user_id" in sql
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in sql
+    assert sql.endswith("FOR UPDATE OF comments")
+    # either may be the current user, whose grants the page reads after the reload
+    assert _loads_grants(statement, "Comment.user")
+    assert _loads_grants(statement, "Comment.removed_by")
 
 
 async def test_get_comment_no_lock(session: MagicMock) -> None:

@@ -30,6 +30,14 @@ from endless_moe.services.posts import (
 )
 
 USER = User(id=7, username="MyUser")
+
+
+def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
+    user = User(id=user_id, username="Helper", is_admin=is_admin)
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    return user
+
+
 LIMIT_KEY = rate_limit_key("post", "7")
 
 _PATCHED = (
@@ -290,16 +298,47 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
 
 
 async def test_user_page(service: PostService, session: MagicMock, calls: Calls) -> None:
-    assert await service.user_page("myuser", "p2") == (USER, calls.list_posts.return_value)
+    viewer = _holder(user_id=8)
+
+    assert await service.user_page("myuser", "p2", viewer) == (
+        USER,
+        calls.list_posts.return_value,
+    )
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser", with_grants=True)
-    calls.list_posts.assert_awaited_once_with(session, limit=POSTS_PER_PAGE, user=USER, after="p2")
+    calls.list_posts.assert_awaited_once_with(
+        session, limit=POSTS_PER_PAGE, user=USER, after="p2", include_removed=False
+    )
+
+
+async def test_user_page_includes_removed_for_owner(service: PostService, calls: Calls) -> None:
+    await service.user_page("myuser", None, _holder(user_id=USER.id))
+
+    assert calls.list_posts.await_args is not None
+    assert calls.list_posts.await_args.kwargs["include_removed"] is True
+
+
+async def test_user_page_includes_removed_for_holder(service: PostService, calls: Calls) -> None:
+    await service.user_page("myuser", None, _holder(Grant.POST_REMOVE, user_id=8))
+
+    assert calls.list_posts.await_args is not None
+    assert calls.list_posts.await_args.kwargs["include_removed"] is True
+
+
+async def test_user_page_not_for_other(service: PostService, calls: Calls) -> None:
+    # the other remove grant and the lock grants don't show removed posts
+    await service.user_page(
+        "myuser", None, _holder(Grant.COMMENT_REMOVE, Grant.POST_LOCK, user_id=8)
+    )
+
+    assert calls.list_posts.await_args is not None
+    assert calls.list_posts.await_args.kwargs["include_removed"] is False
 
 
 async def test_user_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
-        await service.user_page("nobody", None)
+        await service.user_page("nobody", None, _holder(user_id=8))
 
     calls.list_posts.assert_not_awaited()
 
@@ -670,12 +709,12 @@ async def test_post_source(service: PostService, session: MagicMock, calls: Call
     post = Post(id=3, slug="abc12", title="Title", text="**hi**")
     calls.get_post.return_value = post
 
-    assert await service.post_source("ABC12", viewer_is_admin=False) == (post, "**hi**")
+    assert await service.post_source("ABC12", None) == (post, "**hi**")
     calls.get_post.assert_awaited_once_with(session, "ABC12")
 
 
 @pytest.mark.parametrize(
-    ("viewer_is_admin", "deleted", "title", "text", "visible"),
+    ("is_admin", "deleted", "title", "text", "visible"),
     [
         (False, True, "Title", "body", False),
         (True, True, "Title", "body", True),
@@ -690,7 +729,7 @@ async def test_post_source(service: PostService, session: MagicMock, calls: Call
 async def test_post_source_hidden(
     service: PostService,
     calls: Calls,
-    viewer_is_admin: bool,
+    is_admin: bool,
     deleted: bool,
     title: str | None,
     text: str | None,
@@ -699,22 +738,57 @@ async def test_post_source_hidden(
     calls.get_post.return_value = Post(
         id=3,
         slug="abc12",
+        user_id=USER.id,
         title=title,
         text=text,
         deleted_at=DELETED_AT_SOURCE if deleted else None,
     )
+    viewer = _holder(user_id=8, is_admin=is_admin)
 
     if visible:
-        assert (await service.post_source("abc12", viewer_is_admin=viewer_is_admin))[1] == "body"
+        assert (await service.post_source("abc12", viewer))[1] == "body"
     else:
         with pytest.raises(PostNotFound) as caught:
-            await service.post_source("abc12", viewer_is_admin=viewer_is_admin)
+            await service.post_source("abc12", viewer)
         assert caught.value.slug == "abc12"
+
+
+def _removed_post() -> Post:
+    return Post(
+        id=3,
+        slug="abc12",
+        user_id=USER.id,
+        title="Title",
+        text="body",
+        removed_at=DELETED_AT_SOURCE,
+        removed_by_id=9,
+    )
+
+
+@pytest.mark.parametrize("viewer", [None, _holder(Grant.COMMENT_REMOVE, user_id=8)])
+async def test_post_source_removed_hidden(
+    service: PostService, calls: Calls, viewer: User | None
+) -> None:
+    calls.get_post.return_value = _removed_post()
+
+    with pytest.raises(PostNotFound):
+        await service.post_source("abc12", viewer)
+
+
+@pytest.mark.parametrize(
+    "viewer", [_holder(user_id=USER.id), _holder(Grant.POST_REMOVE, user_id=8)]
+)
+async def test_post_source_removed_visible_to_author(
+    service: PostService, calls: Calls, viewer: User
+) -> None:
+    calls.get_post.return_value = _removed_post()
+
+    assert (await service.post_source("abc12", viewer))[1] == "body"
 
 
 async def test_post_source_unknown(service: PostService, calls: Calls) -> None:
     with pytest.raises(PostNotFound):
-        await service.post_source("gone1", viewer_is_admin=True)
+        await service.post_source("gone1", _holder(user_id=8, is_admin=True))
 
 
 async def test_edit_post_missing_pinned_tag(
@@ -856,12 +930,6 @@ async def test_edit_post_reorder_no_log(
 
 
 GRANT_ORIGIN = Origin("203.0.113.5", "UA")
-
-
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
-    user = User(id=user_id, username="Helper", is_admin=is_admin)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
-    return user
 
 
 def _others_post(group: Group, **values: object) -> Post:
@@ -1093,6 +1161,28 @@ async def test_edit_by_grant_deleted_post(
 
     assert caught.value.slug == "ABC12"
     _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_removed_hidden(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _others_post(group, removed_at=DELETED_AT, removed_by_id=5)
+
+    # holds the tags grant but not post.remove, so the removed post is unknown to them
+    with pytest.raises(PostNotFound):
+        await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="news")
+
+    _nothing_written(session, calls)
+
+
+async def test_edit_by_grant_removed_visible(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _others_post(group, removed_at=DELETED_AT, removed_by_id=5)
+
+    await _grant_edit(service, _holder(Grant.EDIT_TAGS, Grant.POST_REMOVE), tags="news\ny")
+
+    session.commit.assert_awaited_once()
 
 
 async def test_edit_by_grant_unknown_post(

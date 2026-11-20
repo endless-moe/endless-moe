@@ -94,7 +94,7 @@ async def _invites_invalid_page(
             invites_error=INVITES_INVALID,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    profile_user, page = await post_service.user_page(username, None)
+    profile_user, page = await post_service.user_page(username, None, request.state.user)
     return _user_page(
         request,
         profile_user,
@@ -116,7 +116,7 @@ async def user_page(
     # logged out, every username is a 404, so the page can't confirm a username exists
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    profile_user, page = await post_service.user_page(username, after)
+    profile_user, page = await post_service.user_page(username, after, user)
     if profile_user.username != username:
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY

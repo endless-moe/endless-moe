@@ -3,7 +3,12 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
 from endless_moe.models import Base, PostLogEntry
-from endless_moe.models.post_log import REDACTABLE_POST_LOG_ACTIONS, PostLogAction
+from endless_moe.models.mod_action import ModAction
+from endless_moe.models.post_log import (
+    NAMED_POST_LOG_ACTIONS,
+    REDACTABLE_POST_LOG_ACTIONS,
+    PostLogAction,
+)
 
 
 def _post_log_entries() -> Table:
@@ -11,11 +16,33 @@ def _post_log_entries() -> Table:
 
 
 def test_action_values() -> None:
-    assert [action.value for action in PostLogAction] == ["post_tags_edited", "post_title_edited"]
+    assert [action.value for action in PostLogAction] == [
+        "post_tags_edited",
+        "post_title_edited",
+        "post_removed",
+        "post_unremoved",
+        "post_locked",
+        "post_unlocked",
+    ]
 
 
 def test_redactable_actions() -> None:
-    assert set(PostLogAction) == REDACTABLE_POST_LOG_ACTIONS
+    assert {
+        PostLogAction.POST_TAGS_EDITED,
+        PostLogAction.POST_TITLE_EDITED,
+    } == REDACTABLE_POST_LOG_ACTIONS
+
+
+def test_named_actions() -> None:
+    assert {
+        PostLogAction.POST_TAGS_EDITED,
+        PostLogAction.POST_TITLE_EDITED,
+    } == NAMED_POST_LOG_ACTIONS
+
+
+def test_actions_share_mod_action_strings() -> None:
+    # the post log looks up an action's grant through MOD_LOG_GRANT by this string
+    assert {action.value for action in PostLogAction} <= {action.value for action in ModAction}
 
 
 def test_table_name_and_slug_length() -> None:

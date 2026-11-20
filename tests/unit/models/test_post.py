@@ -3,9 +3,11 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import DateTime, Table, Text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from endless_moe.models import Base, Group, Post
+from endless_moe.models import Base, Group, Post, User, UserGrant
+from endless_moe.models.base import REASON_MAX_LENGTH
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
     TEXT_MAX_LENGTH,
@@ -15,6 +17,8 @@ from endless_moe.models.post import (
     validate_title,
 )
 from endless_moe.models.tags import TAGS_MAX_COUNT
+
+AT = datetime(2026, 11, 18, tzinfo=UTC)
 
 
 def _posts() -> Table:
@@ -118,6 +122,12 @@ def test_url_path_deleted() -> None:
     assert post.url_path == "/~anime/abc12"
 
 
+def test_url_path_removed_has_no_title_slug() -> None:
+    post = Post(slug="abc12", title="NGNL season 2", removed_at=AT, group=Group(path="anime"))
+
+    assert post.url_path == "/~anime/abc12"
+
+
 def test_url_path_without_title_slug() -> None:
     post = Post(slug="abc123", title="?!", group=Group(path="anime"))
 
@@ -152,6 +162,9 @@ def test_relationships_never_lazy_load() -> None:
     relationships = Post.__mapper__.relationships
     assert relationships["group"].lazy == "raise"
     assert relationships["user"].lazy == "raise"
+    assert relationships["removed_by"].lazy == "raise"
+    assert [c.name for c in relationships["user"].local_columns] == ["user_id"]
+    assert [c.name for c in relationships["removed_by"].local_columns] == ["removed_by_id"]
 
 
 def test_checks_in_db() -> None:
@@ -206,3 +219,100 @@ def test_tag_lock_columns() -> None:
     ddl = _ddl(CreateTable(_posts()))
     assert "pinned_tags VARCHAR[] DEFAULT '{}' NOT NULL" in ddl
     assert "barred_tags VARCHAR[] DEFAULT '{}' NOT NULL" in ddl
+
+
+def test_removal_columns() -> None:
+    columns = _posts().c
+    assert isinstance(columns.removed_at.type, DateTime)
+    assert columns.removed_at.type.timezone
+    assert columns.removed_at.nullable
+    assert columns.removed_by_id.nullable
+    assert columns.removal_reason.nullable
+    assert columns.removal_reason.type.length == REASON_MAX_LENGTH  # type: ignore[attr-defined]
+    assert isinstance(columns.locked_at.type, DateTime)
+    assert columns.locked_at.type.timezone
+    assert columns.locked_at.nullable
+    (key,) = columns.removed_by_id.foreign_keys
+    assert key.target_fullname == "users.id"
+    assert key.ondelete == "RESTRICT"
+
+
+def test_removal_checks_in_db() -> None:
+    ddl = _ddl(CreateTable(_posts()))
+    assert (
+        "CONSTRAINT ck_posts_removed_by_with_removed_at"
+        " CHECK ((removed_at IS NULL) = (removed_by_id IS NULL))" in ddl
+    )
+    assert (
+        "CONSTRAINT ck_posts_removal_reason_needs_removal"
+        " CHECK (removal_reason IS NULL OR removed_at IS NOT NULL)" in ddl
+    )
+
+
+AUTHOR_ID = 7
+VIEWERS = [
+    "logged_out",
+    "member",
+    "author",
+    "matching_remove_grant",
+    "other_remove_grant",
+    "lock_grants",
+    "all_grant",
+    "admin",
+]
+_VIEWER_GRANTS = {
+    "matching_remove_grant": ["post.remove"],
+    "other_remove_grant": ["comment.remove"],
+    "lock_grants": ["post.lock", "comment.lock"],
+    "all_grant": ["all"],
+}
+
+
+def _viewer(name: str) -> User | None:
+    if name == "logged_out":
+        return None
+    user = User(id=AUTHOR_ID if name == "author" else 8, is_admin=name == "admin")
+    # the relationship is view-only
+    set_committed_value(
+        user, "grant_rows", [UserGrant(grant=grant) for grant in _VIEWER_GRANTS.get(name, [])]
+    )
+    return user
+
+
+def _post(*, removed: bool = False, deleted: bool = False, purged: bool = False) -> Post:
+    return Post(
+        user_id=AUTHOR_ID,
+        title=None if purged else "x",
+        deleted_at=AT if deleted or purged else None,
+        removed_at=AT if removed else None,
+        removed_by_id=9 if removed else None,
+    )
+
+
+@pytest.mark.parametrize("viewer", VIEWERS)
+def test_visible_to_live(viewer: str) -> None:
+    assert _post().visible_to(_viewer(viewer))
+
+
+@pytest.mark.parametrize("viewer", VIEWERS)
+def test_visible_to_removed(viewer: str) -> None:
+    expected = viewer in {"author", "matching_remove_grant", "all_grant", "admin"}
+
+    assert _post(removed=True).visible_to(_viewer(viewer)) is expected
+
+
+@pytest.mark.parametrize("viewer", VIEWERS)
+def test_visible_to_deleted(viewer: str) -> None:
+    assert _post(deleted=True).visible_to(_viewer(viewer)) is (viewer == "admin")
+
+
+@pytest.mark.parametrize("viewer", VIEWERS)
+def test_visible_to_removed_and_deleted(viewer: str) -> None:
+    post = _post(removed=True, deleted=True)
+
+    assert post.visible_to(_viewer(viewer)) is (viewer == "admin")
+
+
+@pytest.mark.parametrize("viewer", VIEWERS)
+def test_visible_to_purged(viewer: str) -> None:
+    assert _post(purged=True).visible_to(_viewer(viewer)) is False

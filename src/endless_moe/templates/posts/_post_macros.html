@@ -158,6 +158,8 @@
     {% else %}
     <a href="{{ post.url_path }}">{{ post.title }}</a>
     {% endif %}
+    {# listed only to its author and holders of post.remove #}
+    {% if post.removed_at %}<span class="removed-label">Removed</span>{% endif %}
   </h2>
   {{ post_meta(post) }}
   <a class="post-permalink" href="{{ post.url_path }}">View post</a>

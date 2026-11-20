@@ -1,9 +1,10 @@
 import unicodedata
+from datetime import datetime
 from typing import Annotated
 from urllib.parse import urlsplit
 
 from pydantic import AnyUrl, TypeAdapter, UrlConstraints, ValidationError
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -13,6 +14,7 @@ from endless_moe.models.base import (
     Base,
     EditableMixin,
     IdMixin,
+    RemovableMixin,
     SlugMixin,
     SoftDeleteMixin,
     TimestampMixin,
@@ -20,6 +22,7 @@ from endless_moe.models.base import (
 from endless_moe.models.group import Group
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
+from endless_moe.models.user_grant import Grant
 
 TITLE_MAX_LENGTH = 500
 LINK_MAX_LENGTH = 2000
@@ -76,7 +79,9 @@ def validate_text(value: str) -> None:
         raise ValueError("Text can't contain control characters other than tabs and line breaks.")
 
 
-class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, EditableMixin, Base):
+class Post(
+    IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, RemovableMixin, EditableMixin, Base
+):
     __tablename__ = "posts"
 
     # 32^5 is about 33 million; a collision only lengthens that one slug
@@ -96,13 +101,25 @@ class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, EditableMixin, B
     # pinned tag and may not add a barred one
     pinned_tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
     barred_tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
+    # only holders of `post.lock` and admins may comment while set; the reason is on the
+    # `mod_actions` row
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     group: Mapped[Group] = relationship(lazy="raise")
-    user: Mapped[User] = relationship(lazy="raise")
+    user: Mapped[User] = relationship(lazy="raise", foreign_keys="Post.user_id")
+    removed_by: Mapped[User | None] = relationship(lazy="raise", foreign_keys="Post.removed_by_id")
 
     __table_args__ = (
         CheckConstraint(sql_text("length(trim(title)) > 0"), name="title_not_blank"),
+        CheckConstraint(
+            sql_text("(removed_at IS NULL) = (removed_by_id IS NULL)"),
+            name="removed_by_with_removed_at",
+        ),
+        CheckConstraint(
+            sql_text("removal_reason IS NULL OR removed_at IS NOT NULL"),
+            name="removal_reason_needs_removal",
+        ),
         CheckConstraint(
             sql_text("title IS NOT NULL OR deleted_at IS NOT NULL"), name="content_until_deleted"
         ),
@@ -113,13 +130,33 @@ class Post(IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, EditableMixin, B
 
     @property
     def url_path(self) -> str:
-        """Canonical path of the post's page, slugless once deleted; needs `group` loaded."""
+        """
+        Canonical path of the post's page, slugless once deleted or removed; needs `group`
+        loaded.
+        """
         path = f"/~{self.group.path}/{self.slug}"
         # a purged post's title is NULL, and a purged post is always deleted
-        if self.deleted_at is not None or self.title is None:
+        if self.deleted_at is not None or self.removed_at is not None or self.title is None:
             return path
         title_slug = title_url_slug(self.title)
         return f"{path}/{title_slug}" if title_slug else path
+
+    def visible_to(self, viewer: User | None) -> bool:
+        """
+        Return whether `viewer` may see the post's content.
+
+        Purged: nobody. Deleted: admins only. Removed: the author, holders of
+        `Grant.POST_REMOVE`, and admins. Otherwise everyone.
+        """
+        if self.title is None:
+            return False
+        if self.deleted_at is not None:
+            return viewer is not None and viewer.is_admin
+        if self.removed_at is not None:
+            return viewer is not None and (
+                viewer.id == self.user_id or viewer.may(Grant.POST_REMOVE)
+            )
+        return True
 
     @property
     def markdown_id_prefix(self) -> str:

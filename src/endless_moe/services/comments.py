@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.comments import (
@@ -88,9 +87,9 @@ class Thread:
     # the post's text as HTML; None when the post has no text or is hidden from the viewer
     text_html: str | None
     tokens: list[TreeToken]
-    # comments on the post that aren't deleted
+    # comments on the post that aren't deleted or removed
     count: int
-    # the post is deleted and the viewer may not see its content
+    # the post is deleted or removed and the viewer may not see its content
     post_hidden: bool = False
     # the post's saved earlier versions, newest first; only filled in for admins
     post_edits: list[PostEdit] = field(default_factory=list)
@@ -108,13 +107,15 @@ class CommentService:
         Create and commit a comment, raising `CommentInvalid` with every field error.
 
         Raises `CommentNotFound` without checking the fields when `parent_slug` isn't the slug
-        of a live comment on `post`, then `CommentsClosed` when `post` is deleted.
+        of a comment on `post` that is live, or removed and visible to `user`; then
+        `CommentsClosed` when `post` is deleted.
         """
         parent = None
         if parent_slug is not None:
             parent = await get_comment(self.session, post, parent_slug)
-            # a deleted parent can't be replied to, the same as one that never existed
-            if parent is None or parent.deleted_at is not None:
+            # a deleted parent, or a removed one `user` can't see, can't be replied to, the
+            # same as one that never existed
+            if parent is None or parent.deleted_at is not None or not parent.visible_to(user):
                 raise CommentNotFound(parent_slug)
         if post.deleted_at is not None:
             raise CommentsClosed(post.slug)
@@ -171,7 +172,7 @@ class CommentService:
     ) -> Comment:
         """
         Change the text and tags of the comment on `post` with `slug` by its author, commit, and
-        return it with its author set.
+        return it with its author and remover loaded.
 
         Raises `CommentNotFound` for an unknown or deleted comment, `NotCommentAuthor` when
         `user` didn't write it, and `CommentEditInvalid` with every field error. A deleted post
@@ -180,13 +181,12 @@ class CommentService:
         `edited_at`. The row stays locked until the commit, so a concurrent delete waits
         for it.
         """
-        comment = await get_comment(self.session, post, slug, lock=True)
+        comment = await get_comment(self.session, post, slug, lock=True, with_users=True)
         # a deleted comment can't be edited, the same as one that never existed
         if comment is None or comment.deleted_at is not None:
             raise CommentNotFound(slug)
         if comment.user_id != user.id:
             raise NotCommentAuthor(comment.slug)
-        set_committed_value(comment, "user", user)
         now = datetime.now(UTC)
 
         normalized_text = normalize_text(text)
@@ -223,43 +223,31 @@ class CommentService:
         await self.session.commit()
         return comment
 
-    async def comment_source(self, post: Post, slug: str, *, viewer_is_admin: bool) -> str:
+    async def comment_source(self, post: Post, slug: str, viewer: User | None) -> str:
         """
-        Return the Markdown source of the comment on `post` with `slug`, as `viewer_is_admin` may
-        see it.
+        Return the Markdown source of the comment on `post` with `slug`, as `viewer` may see it.
 
-        Raises `CommentNotFound` for an unknown comment or one the viewer can't see in the tree:
-        deleted, unless an admin views it before the purge. A deleted post doesn't hide its
-        comments.
+        Raises `CommentNotFound` for an unknown comment or one `viewer` can't see
+        (`Comment.visible_to`). A deleted or removed post doesn't hide its comments.
         """
         comment = await get_comment(self.session, post, slug)
-        # purged content is NULL, so admins see only what the purge hasn't erased
-        if (
-            comment is None
-            or comment.text is None
-            or (comment.deleted_at is not None and not viewer_is_admin)
-        ):
+        if comment is None or comment.text is None or not comment.visible_to(viewer):
             raise CommentNotFound(slug)
         return comment.text
 
-    async def thread(self, post: Post, *, viewer_is_admin: bool) -> Thread:
+    async def thread(self, post: Post, viewer: User | None) -> Thread:
         """
-        Return `post`'s rendered text and its comment tree, as `viewer_is_admin` may see them.
+        Return `post`'s rendered text and its comment tree, as `viewer` may see them.
 
-        Deleted content is visible only to admins, and only until the purge erases it. Hidden
+        What `viewer` sees follows `Post.visible_to` and `Comment.visible_to`. Hidden
         content has `None` for its HTML; a hidden comment with no visible reply below it is
         pruned from the tree. Stored HTML is used where present; the rest is rendered now and
         not saved. Group paths load once, and only when something visible renders now.
         Saved earlier versions of the post and its comments load for admins only.
         """
         comments = await list_comments(self.session, post)
-        # purged content is NULL, so admins see only what the purge hasn't erased
-        post_visible = post.deleted_at is None or (viewer_is_admin and post.title is not None)
-        visible = {
-            c.id
-            for c in comments
-            if c.deleted_at is None or (viewer_is_admin and c.text is not None)
-        }
+        post_visible = post.visible_to(viewer)
+        visible = {c.id for c in comments if c.visible_to(viewer)}
         # the post's text when it is visible and has no stored HTML
         post_text = post.text if post_visible and post.text_html is None else None
         group_paths: set[str] = set()
@@ -281,9 +269,9 @@ class CommentService:
         }
         post_edits: list[PostEdit] = []
         comment_edits: dict[int, list[CommentEdit]] = {}
-        if viewer_is_admin:
+        if viewer is not None and viewer.is_admin:
             post_edits = await list_post_edits(self.session, post)
             comment_edits = await list_comment_edits(self.session, post)
         tokens = flatten_tree(prune_hidden(build_tree(comments, comments_html, comment_edits)))
-        count = sum(c.deleted_at is None for c in comments)
+        count = sum(c.deleted_at is None and c.removed_at is None for c in comments)
         return Thread(text_html, tokens, count, post_hidden=not post_visible, post_edits=post_edits)

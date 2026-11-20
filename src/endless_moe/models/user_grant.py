@@ -12,6 +12,10 @@ class Grant(StrEnum):
     ALL = "all"
     EDIT_TAGS = "post.edit_tags"
     EDIT_TITLE = "post.edit_title"
+    POST_REMOVE = "post.remove"
+    COMMENT_REMOVE = "comment.remove"
+    POST_LOCK = "post.lock"
+    COMMENT_LOCK = "comment.lock"
 
 
 # in the admin form's checkbox order
@@ -19,6 +23,10 @@ GRANT_LABELS: dict[Grant, str] = {
     Grant.ALL: "Everything",
     Grant.EDIT_TAGS: "Edit tags",
     Grant.EDIT_TITLE: "Edit title",
+    Grant.POST_REMOVE: "Remove posts",
+    Grant.COMMENT_REMOVE: "Remove comments",
+    Grant.POST_LOCK: "Lock posts",
+    Grant.COMMENT_LOCK: "Lock comments",
 }
 
 

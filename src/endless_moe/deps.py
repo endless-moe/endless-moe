@@ -14,6 +14,7 @@ from endless_moe.services.comments import CommentService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_log import ModLogService
+from endless_moe.services.moderation import ModerationService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
@@ -101,6 +102,13 @@ def get_mod_log_service(session: DbSession) -> ModLogService:
 
 
 ModLogServiceDep = Annotated[ModLogService, Depends(get_mod_log_service)]
+
+
+def get_moderation_service(session: DbSession) -> ModerationService:
+    return ModerationService(session)
+
+
+ModerationServiceDep = Annotated[ModerationService, Depends(get_moderation_service)]
 
 
 def get_recovery_service(

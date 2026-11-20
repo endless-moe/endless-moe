@@ -65,8 +65,8 @@
 
 {#
   opens the comment's list item and article; its replies list, if any, goes before comment_end.
-  A node with text_html none is hidden from the viewer: "[deleted]" stands in for author, tags
-  and text.
+  A node with text_html none is hidden from the viewer: "[deleted]", or "[removed]" when it isn't
+  deleted, stands in for author, tags and text.
 #}
 {% macro comment_start(token) %}
 {% set comment = token.node.comment %}
@@ -84,13 +84,18 @@
 {% set comment = token.node.comment %}
 {% set viewer = request.state.user %}
 {% set hidden = token.node.text_html is none %}
+{% set placeholder = "[deleted]" if comment.deleted_at else "[removed]" %}
 <div class="comment-itself">
+  {% if comment.removed_at and not hidden %}
+  {# the remover is named only to those who could have removed it #}
+  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% else %}a moderator{% endif %}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}</p>
+  {% endif %}
   {% if comment.deleted_at and not hidden %}
-  <p class="deleted-label">Deleted by author · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
+  <p class="deleted-label">Deleted · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
   {% endif %}
   <div class="comment-header">
     {% if hidden %}
-    <span class="comment-author">[deleted]</span>
+    <span class="comment-author">{{ placeholder }}</span>
     {% elif comment.user.deleted_at %}
     <span class="comment-author">{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
     {# user pages 404 when logged out, so only link for logged-in viewers #}
@@ -104,11 +109,11 @@
     {% if not hidden %}{{ edited_marker(comment) }}{% endif %}
     {% if token.reply_to %}
     {% set parent = token.reply_to %}
-    <a class="comment-reply-to" href="#comment-{{ parent.comment.slug }}">Reply to {% if parent.text_html is none %}[deleted]{% elif parent.comment.user.deleted_at %}{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}{% else %}{{ parent.comment.user.username }}{% endif %}</a>
+    <a class="comment-reply-to" href="#comment-{{ parent.comment.slug }}">Reply to {% if parent.text_html is none %}{% if parent.comment.deleted_at %}[deleted]{% else %}[removed]{% endif %}{% elif parent.comment.user.deleted_at %}{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}{% else %}{{ parent.comment.user.username }}{% endif %}</a>
     {% endif %}
   </div>
   {% if hidden %}
-  <div class="comment-text">[deleted]</div>
+  <div class="comment-text">{{ placeholder }}</div>
   {% else %}
   {% if comment.tags %}
   <ul class="post-tags">{% for tag in comment.tags %}<li>{{ tag }}</li>{% endfor %}</ul>
@@ -117,10 +122,11 @@
   <div class="comment-text" hx-ignore>{{ token.node.text_html | safe }}</div>
   {% endif %}
   {% set own = viewer and viewer.id == comment.user_id and not comment.deleted_at %}
-  {% set can_reply = viewer and comments_open and not comment.deleted_at %}
+  {% set can_reply = viewer and comments_open and not comment.deleted_at and not hidden %}
   {# only admins get versions; a hidden comment is purged, and its versions were purged first #}
   {% set edits = [] if hidden else token.node.edits %}
-  {% if own or can_reply or not hidden or edits %}
+  {% set can_remove = viewer and not comment.deleted_at and viewer.may("comment.remove") %}
+  {% if own or can_reply or not hidden or edits or can_remove %}
   <div class="actions">
   {% if not hidden %}
   <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
@@ -156,6 +162,20 @@
   {{ source_control(comments_url ~ "/" ~ comment.slug ~ "/source", "actions-" ~ comment.slug) }}
   {% endif %}
   {{ edit_versions(edits, "actions-" ~ comment.slug, purge_retention) }}
+  {% if can_remove %}
+  {% set word = "Restore" if comment.removed_at else "Remove" %}
+  {% set mod_action = comments_url ~ "/" ~ comment.slug ~ "/mod/" ~ word | lower %}
+  <details class="mod-control" name="actions-{{ comment.slug }}">
+    <summary>{{ word }}</summary>
+    <form method="post" action="{{ mod_action }}" {{ form_attrs(mod_action) }}>
+      <div class="form-group">
+        <label class="form-label" for="{{ word | lower }}-reason-{{ comment.slug }}">Reason <span class="form-optional">(optional)</span></label>
+        <input class="form-input" id="{{ word | lower }}-reason-{{ comment.slug }}" name="reason" type="text" maxlength="500">
+      </div>
+      <button class="btn btn-primary" type="submit">{{ word }}</button>
+    </form>
+  </details>
+  {% endif %}
   </div>
   {% endif %}
 </div>

@@ -24,6 +24,7 @@ async def record_mod_action(
     actor_id: int,
     post_id: int | None = None,
     target_user_id: int | None = None,
+    comment_id: int | None = None,
     post_log_entry_id: int | None = None,
     reason: str | None = None,
     details: dict[str, object] | None = None,
@@ -36,6 +37,7 @@ async def record_mod_action(
         actor_id=actor_id,
         post_id=post_id,
         target_user_id=target_user_id,
+        comment_id=comment_id,
         post_log_entry_id=post_log_entry_id,
         reason=reason,
         details={} if details is None else details,
@@ -56,8 +58,8 @@ async def list_mod_actions(
     `actions` limits the rows to those actions; `None` means every action. `after` is a row's
     slug, case-insensitive: the page starts with the row ordered right after it, whether or
     not `actions` includes it. Ties on `created_at` break on `id`. Raises `ModActionNotFound`
-    for an unknown `after`. Loads actor, target user, post with its group and author, and the
-    linked post log entry.
+    for an unknown `after`. Loads actor, target user, post with its group and author, the linked
+    post log entry, and the comment.
     """
     # one extra row tells whether a next page exists
     query = (
@@ -69,6 +71,7 @@ async def list_mod_actions(
                 joinedload(Post.group, innerjoin=True), joinedload(Post.user, innerjoin=True)
             ),
             joinedload(ModActionEntry.post_log_entry),
+            joinedload(ModActionEntry.comment),
         )
         .order_by(ModActionEntry.created_at.desc(), ModActionEntry.id.desc())
         .limit(limit + 1)

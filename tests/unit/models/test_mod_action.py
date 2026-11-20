@@ -4,12 +4,8 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
 from endless_moe.models import Base, ModActionEntry
-from endless_moe.models.mod_action import (
-    MOD_LOG_GRANT,
-    REASON_MAX_LENGTH,
-    ModAction,
-    validate_reason,
-)
+from endless_moe.models.base import REASON_MAX_LENGTH
+from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
 from endless_moe.models.user_grant import Grant
 
 
@@ -24,6 +20,16 @@ def test_action_values() -> None:
         "grant_added",
         "grant_removed",
         "log_redacted",
+        "post_removed",
+        "post_unremoved",
+        "post_locked",
+        "post_unlocked",
+        "comment_removed",
+        "comment_unremoved",
+        "comment_locked",
+        "comment_unlocked",
+        "post_deleted",
+        "comment_deleted",
     ]
 
 
@@ -34,6 +40,16 @@ def test_mod_log_grant() -> None:
         ModAction.GRANT_ADDED: Grant.ALL,
         ModAction.GRANT_REMOVED: Grant.ALL,
         ModAction.LOG_REDACTED: Grant.ALL,
+        ModAction.POST_REMOVED: Grant.POST_REMOVE,
+        ModAction.POST_UNREMOVED: Grant.POST_REMOVE,
+        ModAction.POST_LOCKED: Grant.POST_LOCK,
+        ModAction.POST_UNLOCKED: Grant.POST_LOCK,
+        ModAction.COMMENT_REMOVED: Grant.COMMENT_REMOVE,
+        ModAction.COMMENT_UNREMOVED: Grant.COMMENT_REMOVE,
+        ModAction.COMMENT_LOCKED: Grant.COMMENT_LOCK,
+        ModAction.COMMENT_UNLOCKED: Grant.COMMENT_LOCK,
+        ModAction.POST_DELETED: Grant.ALL,
+        ModAction.COMMENT_DELETED: Grant.ALL,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
 
@@ -77,13 +93,14 @@ def test_columns() -> None:
         "actor_id",
         "post_id",
         "target_user_id",
+        "comment_id",
         "post_log_entry_id",
         "reason",
         "details",
     }
     for name in ("slug", "action", "actor_id", "details"):
         assert not columns[name].nullable
-    for name in ("post_id", "target_user_id", "post_log_entry_id", "reason"):
+    for name in ("post_id", "target_user_id", "comment_id", "post_log_entry_id", "reason"):
         assert columns[name].nullable
     assert columns.reason.type.length == REASON_MAX_LENGTH  # type: ignore[attr-defined]
     assert columns.slug.unique
@@ -102,6 +119,7 @@ def test_foreign_keys_restrict() -> None:
         "actor_id": "users.id",
         "post_id": "posts.id",
         "target_user_id": "users.id",
+        "comment_id": "comments.id",
         "post_log_entry_id": "post_log_entries.id",
     }
     for key in keys.values():
@@ -110,7 +128,13 @@ def test_foreign_keys_restrict() -> None:
 
 def test_relationships_never_lazy_load() -> None:
     relationships = ModActionEntry.__mapper__.relationships
-    assert set(relationships.keys()) == {"actor", "post", "target_user", "post_log_entry"}
+    assert set(relationships.keys()) == {
+        "actor",
+        "post",
+        "target_user",
+        "comment",
+        "post_log_entry",
+    }
     for relationship in relationships:
         assert relationship.lazy == "raise"
     local = {name: [c.name for c in r.local_columns] for name, r in relationships.items()}
@@ -118,6 +142,7 @@ def test_relationships_never_lazy_load() -> None:
         "actor": ["actor_id"],
         "post": ["post_id"],
         "target_user": ["target_user_id"],
+        "comment": ["comment_id"],
         "post_log_entry": ["post_log_entry_id"],
     }
 
@@ -127,4 +152,5 @@ def test_indexes() -> None:
     assert indexes == {
         "ix_mod_actions_slug": ["slug"],
         "ix_mod_actions_created_at": ["created_at"],
+        "ix_mod_actions_comment_id_created_at": ["comment_id", "created_at"],
     }
