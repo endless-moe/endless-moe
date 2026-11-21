@@ -1,6 +1,6 @@
 """
-Removing and restoring posts and comments by grant-holders: the operations the moderation routes
-perform.
+Removing, restoring, locking and unlocking posts and comments by grant-holders, and deleting them
+by admins: the operations the moderation routes perform.
 """
 
 from datetime import UTC, datetime
@@ -126,6 +126,191 @@ class ModerationService:
         record_audit_event(
             self.session,
             action=AuditAction.COMMENT_REMOVED if removed else AuditAction.COMMENT_UNREMOVED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=comment.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return comment
+
+    async def set_post_locked(
+        self, *, actor: User, slug: str, locked: bool, reason: str, origin: Origin
+    ) -> Post:
+        """
+        Lock or unlock comments on the post with `slug`; return it with its group, author and
+        remover.
+
+        Raises `NotAllowed` unless `actor` may lock posts, `ValueError` for an invalid
+        `reason`, both before anything is read, and `PostNotFound` for an unknown or deleted
+        post. A removed post can be locked. A post already in the wanted state is returned as
+        it is, with nothing written. Otherwise writes a post log entry, a `mod_actions` row
+        linked to it holding `reason`, and an audit event naming that row.
+        """
+        if not actor.may(Grant.POST_LOCK):
+            raise NotAllowed(f"lock refused on post {slug}")
+        normalized_reason = validate_reason(reason)
+        post = await get_post(self.session, slug, lock=True)
+        if post is None or post.deleted_at is not None:
+            raise PostNotFound(slug)
+        if (post.locked_at is not None) == locked:
+            return post
+        post.locked_at = datetime.now(UTC) if locked else None
+
+        entry = await record_post_log_entry(
+            self.session,
+            action=PostLogAction.POST_LOCKED if locked else PostLogAction.POST_UNLOCKED,
+            actor_id=actor.id,
+            post_id=post.id,
+        )
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.POST_LOCKED if locked else ModAction.POST_UNLOCKED,
+            actor_id=actor.id,
+            post_id=post.id,
+            post_log_entry_id=entry.id,
+            reason=normalized_reason,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.POST_LOCKED if locked else AuditAction.POST_UNLOCKED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=post.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return post
+
+    async def set_comment_locked(
+        self, *, actor: User, post: Post, slug: str, locked: bool, reason: str, origin: Origin
+    ) -> Comment:
+        """
+        Lock or unlock replies to the comment on `post` with `slug`; return it with its author
+        and remover.
+
+        Raises `NotAllowed` unless `actor` may lock comments, `ValueError` for an invalid
+        `reason`, both before anything is read, and `CommentNotFound` for an unknown or
+        deleted comment. A removed comment can be locked. A comment already in the wanted
+        state is returned as it is, with nothing written. Locking stores `reason` on the
+        comment; unlocking clears it. Otherwise writes a `mod_actions` row holding `reason`
+        and an audit event naming that row; comment actions aren't in the post log.
+        """
+        if not actor.may(Grant.COMMENT_LOCK):
+            raise NotAllowed(f"lock refused on comment {slug}")
+        normalized_reason = validate_reason(reason)
+        comment = await get_comment(self.session, post, slug, lock=True, with_users=True)
+        if comment is None or comment.deleted_at is not None:
+            raise CommentNotFound(slug)
+        if (comment.locked_at is not None) == locked:
+            return comment
+        if locked:
+            comment.locked_at = datetime.now(UTC)
+            comment.lock_reason = normalized_reason
+        else:
+            comment.locked_at = None
+            comment.lock_reason = None
+
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.COMMENT_LOCKED if locked else ModAction.COMMENT_UNLOCKED,
+            actor_id=actor.id,
+            post_id=post.id,
+            comment_id=comment.id,
+            reason=normalized_reason,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.COMMENT_LOCKED if locked else AuditAction.COMMENT_UNLOCKED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=comment.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return comment
+
+    async def admin_delete_post(
+        self, *, actor: User, slug: str, reason: str, origin: Origin
+    ) -> Post:
+        """
+        Mark the post with `slug` deleted by an admin; return it with its group, author and
+        remover.
+
+        Raises `NotAllowed` unless `actor` is an admin and `ValueError` for an invalid `reason`,
+        both before anything is read; `PostNotFound` for an unknown post; `NotAllowed` when
+        `actor` wrote the post, whose own delete is the way. A deleted post is returned as it
+        is, with nothing written. Otherwise sets `deleted_at` as an author's delete does,
+        leaving any removal as it is, and writes a `mod_actions` row holding `reason` and an
+        audit event naming that row; admin deletions aren't in the post log.
+        """
+        if not actor.is_admin:
+            raise NotAllowed(f"delete refused on post {slug}")
+        normalized_reason = validate_reason(reason)
+        post = await get_post(self.session, slug, lock=True)
+        if post is None:
+            raise PostNotFound(slug)
+        if post.user_id == actor.id:
+            raise NotAllowed(f"delete refused on own post {slug}")
+        if post.deleted_at is not None:
+            return post
+        post.deleted_at = datetime.now(UTC)
+
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.POST_DELETED,
+            actor_id=actor.id,
+            post_id=post.id,
+            reason=normalized_reason,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.POST_DELETED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=post.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return post
+
+    async def admin_delete_comment(
+        self, *, actor: User, post: Post, slug: str, reason: str, origin: Origin
+    ) -> Comment:
+        """
+        Mark the comment on `post` with `slug` deleted by an admin; return it with its author
+        and remover.
+
+        Raises `NotAllowed` unless `actor` is an admin and `ValueError` for an invalid `reason`,
+        both before anything is read; `CommentNotFound` for an unknown comment; `NotAllowed`
+        when `actor` wrote the comment. A deleted comment is returned as it is, with nothing
+        written. Otherwise sets `deleted_at` as an author's delete does, leaving any removal as
+        it is, and writes a `mod_actions` row holding `reason` and an audit event naming that
+        row.
+        """
+        if not actor.is_admin:
+            raise NotAllowed(f"delete refused on comment {slug}")
+        normalized_reason = validate_reason(reason)
+        comment = await get_comment(self.session, post, slug, lock=True, with_users=True)
+        if comment is None:
+            raise CommentNotFound(slug)
+        if comment.user_id == actor.id:
+            raise NotAllowed(f"delete refused on own comment {slug}")
+        if comment.deleted_at is not None:
+            return comment
+        comment.deleted_at = datetime.now(UTC)
+
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.COMMENT_DELETED,
+            actor_id=actor.id,
+            post_id=post.id,
+            comment_id=comment.id,
+            reason=normalized_reason,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.COMMENT_DELETED,
             origin=origin,
             actor_id=actor.id,
             target_user_id=comment.user_id,

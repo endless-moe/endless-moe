@@ -5,20 +5,43 @@
 -#}
 {% set viewer = request.state.user %}
 {% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
-{% if can_remove %}
+{% set can_lock = viewer and not post.deleted_at and viewer.may("post.lock") %}
+{# an admin deletes their own post with the author's control #}
+{% set can_delete = viewer and not post.deleted_at and viewer.is_admin and viewer.id != post.user_id %}
+{% macro mod_control(path, action, word) %}
+<details class="mod-control">
+  <summary>{{ word }}</summary>
+  <form method="post" action="{{ path }}{{ action }}">
+    <div class="form-group">
+      <label class="form-label" for="post-{{ action }}-reason">Reason <span class="form-optional">(optional)</span></label>
+      <input class="form-input" id="post-{{ action }}-reason" name="reason" type="text" maxlength="500">
+    </div>
+    <button class="btn btn-primary" type="submit">{{ word }}</button>
+  </form>
+</details>
+{% endmacro %}
+{% if can_remove or can_lock or can_delete %}
 {% set path = "/~" ~ post.group.path ~ "/" ~ post.slug ~ "/mod/" %}
 <section id="post-mod-tools" class="post-mod-tools">
   <h2>Moderation</h2>
-  {% set word = "Restore" if post.removed_at else "Remove" %}
-  <details class="mod-control">
-    <summary>{{ word }}</summary>
-    <form method="post" action="{{ path }}{{ word | lower }}">
+  {% if can_remove %}
+  {% if post.removed_at %}{{ mod_control(path, "restore", "Restore") }}{% else %}{{ mod_control(path, "remove", "Remove") }}{% endif %}
+  {% endif %}
+  {% if can_lock %}
+  {% if post.locked_at %}{{ mod_control(path, "unlock", "Unlock comments") }}{% else %}{{ mod_control(path, "lock", "Lock comments") }}{% endif %}
+  {% endif %}
+  {% if can_delete %}
+  <details class="delete-control admin-delete">
+    <summary>Delete</summary>
+    <p>This can't be undone.</p>
+    <form method="post" action="{{ path }}delete">
       <div class="form-group">
-        <label class="form-label" for="post-{{ word | lower }}-reason">Reason <span class="form-optional">(optional)</span></label>
-        <input class="form-input" id="post-{{ word | lower }}-reason" name="reason" type="text" maxlength="500">
+        <label class="form-label" for="post-delete-reason">Reason <span class="form-optional">(optional)</span></label>
+        <input class="form-input" id="post-delete-reason" name="reason" type="text" maxlength="500">
       </div>
-      <button class="btn btn-primary" type="submit">{{ word }}</button>
+      <button class="btn btn-danger" type="submit">Delete this post</button>
     </form>
   </details>
+  {% endif %}
 </section>
 {% endif %}

@@ -17,6 +17,7 @@ from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import (
     CommentEditInvalid,
     CommentInvalid,
+    CommentsLocked,
     NotCommentAuthor,
     Thread,
 )
@@ -1308,6 +1309,8 @@ def test_comment_remove_control(
     assert '<details class="mod-control" name="actions-a">' in section
     assert "<summary>Remove</summary>" in section
     assert f'action="{COMMENTS_URL}/a/mod/remove" hx-post="{COMMENTS_URL}/a/mod/remove"' in section
+    assert 'maxlength="500">' in section
+    assert "reason-hint" not in section
 
 
 def test_comment_restore_control(
@@ -1322,7 +1325,7 @@ def test_comment_restore_control(
     assert f'action="{COMMENTS_URL}/a/mod/restore"' in section
 
 
-@pytest.mark.parametrize("grants", [(), (Grant.POST_REMOVE, Grant.COMMENT_LOCK)])
+@pytest.mark.parametrize("grants", [(), (Grant.POST_REMOVE, Grant.POST_LOCK)])
 def test_comment_remove_control_absent(
     client: TestClient,
     auth: MagicMock,
@@ -1347,3 +1350,411 @@ def test_comment_remove_control_absent_on_deleted(
     )
 
     assert "mod-control" not in _section(client.get(post.url_path).text)
+
+
+# moderation: locking
+
+LOCKED_AT = datetime(2026, 11, 19, 9, 0, tzinfo=UTC)
+
+
+def _locked(comment: Comment, *, reason: str | None = "heated") -> Comment:
+    comment.locked_at = LOCKED_AT
+    comment.lock_reason = reason
+    return comment
+
+
+def test_locked_post_member(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    post.locked_at = LOCKED_AT
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<p class="locked-label">Comments are locked.</p>' in section
+    assert "<form" not in section
+    assert "comment-reply" not in section
+
+
+def test_locked_post_logged_out(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    post.locked_at = LOCKED_AT
+
+    assert "Comments are locked." in _section(client.get(post.url_path).text)
+
+
+@pytest.mark.parametrize("grant", [Grant.POST_LOCK, Grant.ALL])
+def test_locked_post_holder(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post, grant: Grant
+) -> None:
+    _log_in_holder(client, auth, grant)
+    post.locked_at = LOCKED_AT
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "Comments are locked." in section
+    assert 'id="comment-form-post"' in section
+    assert 'name="parent" value="a"' in section
+
+
+def test_unlocked_post_has_no_notice(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    assert "locked-label" not in _section(client.get(post.url_path).text)
+
+
+def test_comment_locked_refused(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.submit.side_effect = CommentsLocked("abc123")
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi"})
+
+    assert response.status_code == 403
+
+
+def test_comment_locked_refused_htmx(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.submit.side_effect = CommentsLocked("k3x9qa")
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"}, headers=HTMX)
+
+    assert response.status_code == 403
+
+
+def test_locked_comment_marker_logged_out(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_locked(_comment(1, "a"))])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<span class="locked-label">Locked: heated</span>' in section
+
+
+def test_locked_comment_marker_no_reason(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_locked(_comment(1, "a"), reason=None)])
+
+    assert '<span class="locked-label">Locked</span>' in _section(client.get(post.url_path).text)
+
+
+def test_locked_comment_marker_on_hidden(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    gone = _locked(_removed(_comment(1, "a", text_html="<p>secret</p>")))
+    reply = _comment(2, "a1", 1)
+    roots = build_tree([gone, reply], {1: None, 2: "<p>x</p>"})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 1)
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<span class="locked-label">Locked: heated</span>' in section
+    assert "secret" not in section
+
+
+def test_locked_comment_no_reply_for_member(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment_service.thread.return_value = _thread([_locked(_comment(1, "a")), _comment(2, "a1", 1)])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert 'name="parent" value="a"' not in section
+    # its existing replies can still be replied to
+    assert 'name="parent" value="a1"' in section
+    assert 'id="comment-form-post"' in section
+
+
+@pytest.mark.parametrize("grant", [Grant.COMMENT_LOCK, Grant.ALL])
+def test_locked_comment_reply_for_holder(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post, grant: Grant
+) -> None:
+    _log_in_holder(client, auth, grant)
+    comment_service.thread.return_value = _thread([_locked(_comment(1, "a"))])
+
+    assert 'name="parent" value="a"' in _section(client.get(post.url_path).text)
+
+
+@pytest.mark.parametrize(("action", "locked"), [("lock", True), ("unlock", False)])
+def test_moderate_comment_lock(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    post: Post,
+    action: str,
+    locked: bool,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    moderation_service.set_comment_locked.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(f"{COMMENTS_URL}/K3X9QA/mod/{action}", data={"reason": "heated"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
+    moderation_service.set_comment_locked.assert_awaited_once_with(
+        actor=holder,
+        post=post,
+        slug="K3X9QA",
+        locked=locked,
+        reason="heated",
+        origin=Origin("testclient", "testclient"),
+    )
+    moderation_service.set_comment_removed.assert_not_awaited()
+
+
+def test_moderate_comment_lock_htmx(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    moderation_service.set_comment_locked.return_value = _locked(
+        _comment(1, "k3x9qa", text_html="<p>words</p>")
+    )
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert '<span class="locked-label">Locked: heated</span>' in response.text
+    assert "<p>words</p>" in response.text
+    assert "<summary>Unlock</summary>" in response.text
+
+
+def test_moderate_comment_lock_htmx_hidden(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    # a lock-holder without the remove grant locks a removed comment they can't see
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    moderation_service.set_comment_locked.return_value = _locked(
+        _removed(_comment(1, "k3x9qa", text_html="<p>words</p>"))
+    )
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX)
+
+    assert '<div class="comment-text">[removed]</div>' in response.text
+    assert "words" not in response.text
+    assert "Locked: heated" in response.text
+    assert f'action="{COMMENTS_URL}/k3x9qa/mod/unlock"' in response.text
+
+
+def test_moderate_comment_lock_not_allowed(
+    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+) -> None:
+    moderation_service.set_comment_locked.side_effect = NotAllowed
+
+    assert client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock").status_code == 403
+
+
+def test_moderate_comment_lock_invalid_reason(
+    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+) -> None:
+    moderation_service.set_comment_locked.side_effect = ValueError("too long")
+
+    assert client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock").status_code == 422
+
+
+def test_comment_lock_control(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<details class="mod-control" name="actions-a">' in section
+    assert "<summary>Lock</summary>" in section
+    assert f'action="{COMMENTS_URL}/a/mod/lock" hx-post="{COMMENTS_URL}/a/mod/lock"' in section
+    assert 'maxlength="500" aria-describedby="lock-reason-hint-a">' in section
+    assert (
+        '<p class="form-hint" id="lock-reason-hint-a">Shown to everyone on the comment.</p>'
+        in section
+    )
+    assert "mod/remove" not in section
+
+
+def test_comment_unlock_control(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    comment_service.thread.return_value = _thread([_locked(_comment(1, "a"))])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "<summary>Unlock</summary>" in section
+    assert f'action="{COMMENTS_URL}/a/mod/unlock"' in section
+    # an unlock reason is only in the moderation log
+    assert "reason-hint" not in section
+
+
+def test_comment_lock_control_on_hidden_removed(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    gone = _removed(_comment(1, "a"))
+    comment_service.thread.return_value = Thread(
+        None, flatten_tree(build_tree([gone], {1: None})), 0
+    )
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<div class="comment-text">[removed]</div>' in section
+    assert f'action="{COMMENTS_URL}/a/mod/lock"' in section
+    assert "mod/restore" not in section
+
+
+@pytest.mark.parametrize("grants", [(), (Grant.POST_LOCK, Grant.COMMENT_REMOVE)])
+def test_comment_lock_control_absent(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    grants: tuple[Grant, ...],
+) -> None:
+    _log_in_holder(client, auth, *grants)
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    assert "mod/lock" not in _section(client.get(post.url_path).text)
+
+
+def test_comment_lock_control_absent_on_deleted(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    gone = _comment(1, "a")
+    gone.deleted_at = DELETED_AT
+    comment_service.thread.return_value = Thread(
+        None, flatten_tree(build_tree([gone], {1: None})), 0
+    )
+
+    assert "mod-control" not in _section(client.get(post.url_path).text)
+
+
+# moderation: admin deletion
+
+
+def _theirs(comment: Comment) -> Comment:
+    comment.user_id = AUTHOR.id
+    return comment
+
+
+def test_moderate_comment_delete(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    admin = _admin(client, auth)
+    moderation_service.admin_delete_comment.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(f"{COMMENTS_URL}/K3X9QA/mod/delete", data={"reason": "illegal"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
+    moderation_service.admin_delete_comment.assert_awaited_once_with(
+        actor=admin,
+        post=post,
+        slug="K3X9QA",
+        reason="illegal",
+        origin=Origin("testclient", "testclient"),
+    )
+    moderation_service.set_comment_removed.assert_not_awaited()
+    moderation_service.set_comment_locked.assert_not_awaited()
+
+
+def test_moderate_comment_delete_htmx(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    gone = _theirs(_comment(1, "k3x9qa", text_html="<p>words</p>"))
+    gone.deleted_at = DELETED_AT
+    moderation_service.admin_delete_comment.return_value = gone
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/delete", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    # the admin still sees it, with the deleted label and no controls left to act on it
+    assert '<p class="deleted-label">Deleted · purges' in response.text
+    assert "<p>words</p>" in response.text
+    assert "mod/delete" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [(NotAllowed(), 403), (CommentNotFound("k3x9qa"), 404), (ValueError("too long"), 422)],
+)
+def test_moderate_comment_delete_refused(
+    client: TestClient,
+    logged_in: User,
+    moderation_service: MagicMock,
+    post: Post,
+    error: Exception,
+    code: int,
+) -> None:
+    moderation_service.admin_delete_comment.side_effect = error
+
+    assert client.post(f"{COMMENTS_URL}/k3x9qa/mod/delete").status_code == code
+
+
+def test_comment_admin_delete_control(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    comment_service.thread.return_value = _thread([_theirs(_comment(1, "a"))])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<details class="delete-control admin-delete" name="actions-a">' in section
+    assert "<p>This can't be undone.</p>" in section
+    assert f'action="{COMMENTS_URL}/a/mod/delete" hx-post="{COMMENTS_URL}/a/mod/delete"' in section
+    assert 'id="delete-reason-a" name="reason" type="text" maxlength="500"' in section
+    assert '<button class="btn btn-danger" type="submit">Delete this comment</button>' in section
+
+
+def test_comment_admin_delete_control_on_removed(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    comment_service.thread.return_value = _thread([_theirs(_removed(_comment(1, "a")))])
+
+    assert f'action="{COMMENTS_URL}/a/mod/delete"' in _section(client.get(post.url_path).text)
+
+
+def test_comment_admin_delete_control_absent_for_all_grant(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    comment_service.thread.return_value = _thread([_theirs(_comment(1, "a"))])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert f"{COMMENTS_URL}/a/mod/remove" in section
+    assert "mod/delete" not in section
+
+
+def test_comment_admin_delete_control_absent_on_own(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    admin = _admin(client, auth)
+    comment = _comment(1, "a")
+    comment.user_id = admin.id
+    comment_service.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "mod/delete" not in section
+    # the author's own control
+    assert f'action="{COMMENTS_URL}/a/delete"' in section
+
+
+def test_comment_admin_delete_control_absent_on_deleted(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    gone = _theirs(_comment(1, "a"))
+    gone.deleted_at = DELETED_AT
+    comment_service.thread.return_value = _thread([gone])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "Deleted · purges" in section
+    assert "mod/delete" not in section

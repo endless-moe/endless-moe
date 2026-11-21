@@ -32,6 +32,7 @@
   {% endfor %}
   </ol>
   {% endif %}
+  {% if comments_locked %}<p class="locked-label">Comments are locked.</p>{% endif %}
   {% if request.state.user and comments_open %}
   {% set refused = submitted_comment if submitted_comment and not submitted_comment["parent"] else none %}
   {{ comment_form(comments_url, none, refused["values"] if refused else {}, refused["errors"] if refused else {},

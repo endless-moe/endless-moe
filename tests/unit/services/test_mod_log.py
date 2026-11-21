@@ -319,6 +319,17 @@ async def test_mod_log_filters_by_grant(
     assert list_mod_actions.await_args.kwargs["actions"] == frozenset(actions)
 
 
+async def test_mod_log_admin_deletions_need_all(
+    service: ModLogService, list_mod_actions: MagicMock
+) -> None:
+    await service.mod_log(_user(*(grant for grant in Grant if grant != Grant.ALL)), None)
+
+    actions = list_mod_actions.await_args.kwargs["actions"]
+    assert ModAction.POST_REMOVED in actions
+    assert ModAction.POST_DELETED not in actions
+    assert ModAction.COMMENT_DELETED not in actions
+
+
 async def test_mod_log_no_grants(service: ModLogService, list_mod_actions: MagicMock) -> None:
     with pytest.raises(NotAllowed):
         await service.mod_log(_user(), None)

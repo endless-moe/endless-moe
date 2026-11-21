@@ -452,6 +452,17 @@ main {
   font-weight: normal;
 }
 
+/* the notice on a locked post's comments, and the marker on a locked comment */
+.locked-label {
+  margin: 0 0 0.5rem;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+.comment-header .locked-label {
+  margin: 0;
+}
+
 .delete-control p {
   margin: 0.2rem 0;
   font-size: 0.8rem;
@@ -462,6 +473,13 @@ main {
  * its list outlined like deleted content. The details element itself lays out as contents.
  */
 .actions > .edit-versions > summary {
+  color: var(--error);
+}
+
+/* an admin's delete control on someone else's post or comment, colored like the other admin-only
+   controls */
+.actions > .admin-delete > summary,
+.post-mod-tools .admin-delete > summary {
   color: var(--error);
 }
 

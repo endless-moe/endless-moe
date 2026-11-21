@@ -20,6 +20,7 @@ from endless_moe.services.comments import (
     CommentInvalid,
     CommentsClosed,
     CommentService,
+    CommentsLocked,
     NotCommentAuthor,
     Thread,
 )
@@ -976,3 +977,165 @@ async def test_comment_source_removed_visible(
     calls.get_comment.return_value = _removed_comment()
 
     assert await service.comment_source(post, "r5t6yu", viewer) == "x"
+
+
+# locks
+
+
+LOCKED_AT = datetime(2026, 11, 19, tzinfo=UTC)
+
+
+def _locked_parent(**values: object) -> Comment:
+    parent = Comment(id=11, slug="k3x9qa", user_id=8, text="parent", locked_at=LOCKED_AT)
+    for name, value in values.items():
+        setattr(parent, name, value)
+    return parent
+
+
+async def test_submit_post_locked(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    post.locked_at = LOCKED_AT
+
+    # refused before the fields are checked
+    with pytest.raises(CommentsLocked) as caught:
+        await _submit(service, post, text="")
+
+    assert caught.value.slug == "abc12"
+    calls.create_comment.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_submit_reply_post_locked(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    post.locked_at = LOCKED_AT
+
+    with pytest.raises(CommentsLocked):
+        await _submit(service, post, parent_slug="K3X9QA")
+
+    calls.create_comment.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "user", [_holder(Grant.POST_LOCK), _holder(Grant.ALL), ADMIN], ids=["holder", "all", "admin"]
+)
+async def test_submit_post_locked_holder(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post, user: User
+) -> None:
+    post.locked_at = LOCKED_AT
+
+    await service.submit(user=user, post=post, parent_slug=None, text="Hi", tags="")
+
+    calls.create_comment.assert_awaited_once()
+    session.commit.assert_awaited_once()
+
+
+async def test_submit_parent_locked(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    calls.get_comment.return_value = _locked_parent()
+
+    with pytest.raises(CommentsLocked) as caught:
+        await _submit(service, post, parent_slug="K3X9QA", text="")
+
+    assert caught.value.slug == "k3x9qa"
+    calls.create_comment.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("user", [_holder(Grant.COMMENT_LOCK), ADMIN], ids=["holder", "admin"])
+async def test_submit_parent_locked_holder(
+    service: CommentService, calls: Calls, post: Post, user: User
+) -> None:
+    parent = _locked_parent()
+    calls.get_comment.return_value = parent
+
+    await service.submit(user=user, post=post, parent_slug="k3x9qa", text="Hi", tags="")
+
+    assert calls.create_comment.await_args is not None
+    assert calls.create_comment.await_args.kwargs["parent"] is parent
+
+
+async def test_submit_child_of_locked_allowed(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    # the lock blocks replies to the locked comment only, not to comments under it
+    child = Comment(id=12, slug="c4ild9", parent_id=11, user_id=8, text="child")
+    calls.get_comment.return_value = child
+
+    await _submit(service, post, parent_slug="c4ild9")
+
+    assert calls.create_comment.await_args is not None
+    assert calls.create_comment.await_args.kwargs["parent"] is child
+
+
+@pytest.mark.parametrize("grant", [Grant.POST_LOCK, Grant.COMMENT_LOCK])
+async def test_submit_both_locks_need_both_grants(
+    service: CommentService, calls: Calls, post: Post, grant: Grant
+) -> None:
+    post.locked_at = LOCKED_AT
+    calls.get_comment.return_value = _locked_parent()
+
+    with pytest.raises(CommentsLocked):
+        await service.submit(
+            user=_holder(grant, user_id=5), post=post, parent_slug="k3x9qa", text="Hi", tags=""
+        )
+
+    calls.create_comment.assert_not_awaited()
+
+
+async def test_submit_both_locks_with_both_grants(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    post.locked_at = LOCKED_AT
+    calls.get_comment.return_value = _locked_parent()
+
+    await service.submit(
+        user=_holder(Grant.POST_LOCK, Grant.COMMENT_LOCK, user_id=5),
+        post=post,
+        parent_slug="k3x9qa",
+        text="Hi",
+        tags="",
+    )
+
+    calls.create_comment.assert_awaited_once()
+
+
+async def test_submit_reply_to_removed_before_lock(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    # a removed parent the user can't see is not found, before any lock is checked
+    post.locked_at = LOCKED_AT
+    calls.get_comment.return_value = _removed_comment(user_id=8, locked_at=LOCKED_AT)
+
+    with pytest.raises(CommentNotFound):
+        await _submit(service, post, parent_slug="r5t6yu")
+
+
+async def test_edit_comment_in_locked_post(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    post.locked_at = LOCKED_AT
+    comment = _own_comment(age=AFTER_GRACE)
+    comment.locked_at = LOCKED_AT
+    calls.get_comment.return_value = comment
+
+    await _edit_comment(service, post)
+
+    assert comment.text == "new words"
+    session.commit.assert_awaited_once_with()
+
+
+async def test_delete_comment_in_locked_post(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    post.locked_at = LOCKED_AT
+    comment = Comment(id=11, slug="k3x9qa", user_id=USER.id, locked_at=LOCKED_AT)
+    calls.get_comment.return_value = comment
+
+    await service.delete_comment(user=USER, post=post, slug="k3x9qa")
+
+    assert comment.deleted_at is not None
+    session.commit.assert_awaited_once_with()

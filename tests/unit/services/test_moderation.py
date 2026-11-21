@@ -469,3 +469,542 @@ async def test_set_comment_removed_long_reason(
 
     calls.get_comment.assert_not_awaited()
     _nothing_written(session, calls)
+
+
+# locking
+
+
+async def _lock_post(
+    service: ModerationService, actor: User, *, locked: bool = True, reason: str = " heated "
+) -> Post:
+    return await service.set_post_locked(
+        actor=actor, slug="ABC12", locked=locked, reason=reason, origin=ORIGIN
+    )
+
+
+async def _lock_comment(
+    service: ModerationService, actor: User, *, locked: bool = True, reason: str = " heated "
+) -> Comment:
+    return await service.set_comment_locked(
+        actor=actor, post=_post(), slug="K3X9QA", locked=locked, reason=reason, origin=ORIGIN
+    )
+
+
+async def test_set_post_locked(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post()
+    calls.get_post.return_value = post
+    order = _order(session, calls)
+
+    assert await _lock_post(service, _holder(Grant.POST_LOCK)) is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert post.locked_at is not None
+    assert abs(datetime.now(UTC) - post.locked_at) < timedelta(minutes=1)
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session, action=PostLogAction.POST_LOCKED, actor_id=9, post_id=3
+        ),
+        call.record_mod_action(
+            session,
+            action=ModAction.POST_LOCKED,
+            actor_id=9,
+            post_id=3,
+            post_log_entry_id=21,
+            reason="heated",
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.POST_LOCKED,
+            origin=ORIGIN,
+            actor_id=9,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_set_post_unlocked(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post(locked_at=EARLIER)
+    calls.get_post.return_value = post
+
+    await _lock_post(service, _holder(Grant.POST_LOCK), locked=False, reason="")
+
+    assert post.locked_at is None
+    calls.record_post_log_entry.assert_awaited_once_with(
+        session, action=PostLogAction.POST_UNLOCKED, actor_id=9, post_id=3
+    )
+    assert calls.record_mod_action.await_args is not None
+    kwargs = calls.record_mod_action.await_args.kwargs
+    assert (kwargs["action"], kwargs["reason"]) == (ModAction.POST_UNLOCKED, None)
+    assert calls.record_audit_event.call_args is not None
+    assert calls.record_audit_event.call_args.kwargs["action"] == AuditAction.POST_UNLOCKED
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("locked_at", [EARLIER, None], ids=["lock", "unlock"])
+async def test_set_post_locked_twice(
+    service: ModerationService, session: MagicMock, calls: Calls, locked_at: datetime | None
+) -> None:
+    post = _post(locked_at=locked_at)
+    calls.get_post.return_value = post
+
+    await _lock_post(service, _holder(Grant.POST_LOCK), locked=locked_at is not None)
+
+    assert post.locked_at == locked_at
+    _nothing_written(session, calls)
+
+
+async def test_set_post_locked_needs_grant(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(NotAllowed):
+        await _lock_post(service, _holder(Grant.POST_REMOVE, Grant.COMMENT_LOCK))
+
+    calls.get_post.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize(
+    "actor", [_holder(user_id=1, is_admin=True), _holder(Grant.ALL)], ids=["admin", "all"]
+)
+async def test_set_post_locked_admin(
+    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+) -> None:
+    calls.get_post.return_value = _post()
+
+    await _lock_post(service, actor)
+
+    session.commit.assert_awaited_once()
+
+
+async def test_set_post_locked_deleted_post(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_post.return_value = _post(deleted_at=EARLIER)
+
+    with pytest.raises(PostNotFound) as caught:
+        await _lock_post(service, _holder(Grant.POST_LOCK))
+
+    assert caught.value.slug == "ABC12"
+    _nothing_written(session, calls)
+
+
+async def test_set_post_locked_unknown(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(PostNotFound):
+        await _lock_post(service, _holder(Grant.POST_LOCK))
+
+    _nothing_written(session, calls)
+
+
+async def test_set_post_locked_long_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _lock_post(service, _holder(Grant.POST_LOCK), reason="a" * 501)
+
+    calls.get_post.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_lock_removed_post_allowed(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    # the lock-holder can't see the removed post, and can still lock it
+    post = _post(**_removed())
+    calls.get_post.return_value = post
+
+    await _lock_post(service, _holder(Grant.POST_LOCK))
+
+    assert post.locked_at is not None
+    assert post.removed_at == EARLIER
+    session.commit.assert_awaited_once()
+
+
+async def test_set_comment_locked_stores_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment()
+    calls.get_comment.return_value = comment
+    order = _order(session, calls)
+
+    assert await _lock_comment(service, _holder(Grant.COMMENT_LOCK)) is comment
+
+    assert calls.get_comment.await_args is not None
+    assert calls.get_comment.await_args.args[2] == "K3X9QA"
+    assert calls.get_comment.await_args.kwargs == {"lock": True, "with_users": True}
+    assert comment.locked_at is not None
+    assert abs(datetime.now(UTC) - comment.locked_at) < timedelta(minutes=1)
+    assert comment.lock_reason == "heated"
+    assert order.mock_calls == [
+        call.record_mod_action(
+            session,
+            action=ModAction.COMMENT_LOCKED,
+            actor_id=9,
+            post_id=3,
+            comment_id=11,
+            reason="heated",
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.COMMENT_LOCKED,
+            origin=ORIGIN,
+            actor_id=9,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_set_comment_locked_no_reason(service: ModerationService, calls: Calls) -> None:
+    comment = _comment()
+    calls.get_comment.return_value = comment
+
+    await _lock_comment(service, _holder(Grant.COMMENT_LOCK), reason=" ")
+
+    assert comment.locked_at is not None
+    assert comment.lock_reason is None
+
+
+async def test_set_comment_unlocked_clears_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment(locked_at=EARLIER, lock_reason="heated")
+    calls.get_comment.return_value = comment
+
+    await _lock_comment(service, _holder(Grant.COMMENT_LOCK), locked=False, reason="cooled")
+
+    assert (comment.locked_at, comment.lock_reason) == (None, None)
+    assert calls.record_mod_action.await_args is not None
+    kwargs = calls.record_mod_action.await_args.kwargs
+    assert (kwargs["action"], kwargs["reason"]) == (ModAction.COMMENT_UNLOCKED, "cooled")
+    assert calls.record_audit_event.call_args is not None
+    assert calls.record_audit_event.call_args.kwargs["action"] == AuditAction.COMMENT_UNLOCKED
+    calls.record_post_log_entry.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("locked_at", [EARLIER, None], ids=["lock", "unlock"])
+async def test_set_comment_locked_twice(
+    service: ModerationService, session: MagicMock, calls: Calls, locked_at: datetime | None
+) -> None:
+    comment = _comment(locked_at=locked_at, lock_reason="a" if locked_at else None)
+    calls.get_comment.return_value = comment
+
+    await _lock_comment(service, _holder(Grant.COMMENT_LOCK), locked=locked_at is not None)
+
+    # the first lock's reason stays
+    assert (comment.locked_at, comment.lock_reason) == (locked_at, "a" if locked_at else None)
+    _nothing_written(session, calls)
+
+
+async def test_set_comment_locked_needs_grant(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(NotAllowed):
+        await _lock_comment(service, _holder(Grant.COMMENT_REMOVE, Grant.POST_LOCK))
+
+    calls.get_comment.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize(
+    "actor", [_holder(user_id=1, is_admin=True), _holder(Grant.ALL)], ids=["admin", "all"]
+)
+async def test_set_comment_locked_admin(
+    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+) -> None:
+    calls.get_comment.return_value = _comment()
+
+    await _lock_comment(service, actor)
+
+    session.commit.assert_awaited_once()
+
+
+async def test_set_comment_locked_deleted_comment(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_comment.return_value = _comment(deleted_at=EARLIER)
+
+    with pytest.raises(CommentNotFound) as caught:
+        await _lock_comment(service, _holder(Grant.COMMENT_LOCK))
+
+    assert caught.value.slug == "K3X9QA"
+    _nothing_written(session, calls)
+
+
+async def test_set_comment_locked_unknown(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(CommentNotFound):
+        await _lock_comment(service, _holder(Grant.COMMENT_LOCK))
+
+    _nothing_written(session, calls)
+
+
+async def test_set_comment_locked_long_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _lock_comment(service, _holder(Grant.COMMENT_LOCK), reason="a" * 501)
+
+    calls.get_comment.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_lock_removed_comment_allowed(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment(**_removed())
+    calls.get_comment.return_value = comment
+
+    await _lock_comment(service, _holder(Grant.COMMENT_LOCK))
+
+    assert comment.locked_at is not None
+    assert comment.removed_at == EARLIER
+    session.commit.assert_awaited_once()
+
+
+# admin deletion
+
+ADMIN = _holder(user_id=1, is_admin=True)
+
+
+async def _delete_post(service: ModerationService, actor: User, reason: str = " spam ") -> Post:
+    return await service.admin_delete_post(actor=actor, slug="ABC12", reason=reason, origin=ORIGIN)
+
+
+async def _delete_comment(
+    service: ModerationService, actor: User, reason: str = " spam "
+) -> Comment:
+    return await service.admin_delete_comment(
+        actor=actor, post=_post(), slug="K3X9QA", reason=reason, origin=ORIGIN
+    )
+
+
+async def test_admin_delete_post(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post()
+    calls.get_post.return_value = post
+    order = _order(session, calls)
+
+    assert await _delete_post(service, ADMIN) is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert post.deleted_at is not None
+    assert abs(datetime.now(UTC) - post.deleted_at) < timedelta(minutes=1)
+    assert post.removed_at is None
+    assert order.mock_calls == [
+        call.record_mod_action(
+            session, action=ModAction.POST_DELETED, actor_id=1, post_id=3, reason="spam"
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.POST_DELETED,
+            origin=ORIGIN,
+            actor_id=1,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_admin_delete_post_no_reason(service: ModerationService, calls: Calls) -> None:
+    calls.get_post.return_value = _post()
+
+    await _delete_post(service, ADMIN, reason="")
+
+    assert calls.record_mod_action.await_args is not None
+    assert calls.record_mod_action.await_args.kwargs["reason"] is None
+
+
+async def test_admin_delete_removed_post(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post(**_removed())
+    calls.get_post.return_value = post
+
+    await _delete_post(service, ADMIN)
+
+    assert post.deleted_at is not None
+    # the removal stays as it was
+    assert (post.removed_at, post.removed_by_id, post.removal_reason) == (EARLIER, 4, "a")
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [_holder(Grant.ALL), _holder(Grant.POST_REMOVE, Grant.COMMENT_REMOVE, Grant.POST_LOCK)],
+    ids=["all", "grants"],
+)
+async def test_admin_delete_post_not_admin(
+    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+) -> None:
+    with pytest.raises(NotAllowed):
+        await _delete_post(service, actor)
+
+    calls.get_post.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_own_post(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post(user_id=ADMIN.id)
+    calls.get_post.return_value = post
+
+    with pytest.raises(NotAllowed):
+        await _delete_post(service, ADMIN)
+
+    assert post.deleted_at is None
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_post_already_deleted(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post(deleted_at=EARLIER)
+    calls.get_post.return_value = post
+
+    assert await _delete_post(service, ADMIN) is post
+
+    assert post.deleted_at == EARLIER
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_post_unknown(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(PostNotFound) as caught:
+        await _delete_post(service, ADMIN)
+
+    assert caught.value.slug == "ABC12"
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_post_long_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _delete_post(service, ADMIN, reason="a" * 501)
+
+    calls.get_post.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_comment(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment()
+    calls.get_comment.return_value = comment
+    order = _order(session, calls)
+
+    assert await _delete_comment(service, ADMIN) is comment
+
+    assert calls.get_comment.await_args is not None
+    assert calls.get_comment.await_args.args[2] == "K3X9QA"
+    assert calls.get_comment.await_args.kwargs == {"lock": True, "with_users": True}
+    assert comment.deleted_at is not None
+    assert abs(datetime.now(UTC) - comment.deleted_at) < timedelta(minutes=1)
+    assert order.mock_calls == [
+        call.record_mod_action(
+            session,
+            action=ModAction.COMMENT_DELETED,
+            actor_id=1,
+            post_id=3,
+            comment_id=11,
+            reason="spam",
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.COMMENT_DELETED,
+            origin=ORIGIN,
+            actor_id=1,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+    calls.record_post_log_entry.assert_not_awaited()
+
+
+async def test_admin_delete_removed_comment(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment(**_removed())
+    calls.get_comment.return_value = comment
+
+    await _delete_comment(service, ADMIN)
+
+    assert comment.deleted_at is not None
+    assert (comment.removed_at, comment.removed_by_id, comment.removal_reason) == (EARLIER, 4, "a")
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [_holder(Grant.ALL), _holder(Grant.COMMENT_REMOVE, Grant.COMMENT_LOCK)],
+    ids=["all", "grants"],
+)
+async def test_admin_delete_comment_not_admin(
+    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+) -> None:
+    with pytest.raises(NotAllowed):
+        await _delete_comment(service, actor)
+
+    calls.get_comment.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_own_comment(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment(user_id=ADMIN.id)
+    calls.get_comment.return_value = comment
+
+    with pytest.raises(NotAllowed):
+        await _delete_comment(service, ADMIN)
+
+    assert comment.deleted_at is None
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_comment_already_deleted(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment(deleted_at=EARLIER)
+    calls.get_comment.return_value = comment
+
+    assert await _delete_comment(service, ADMIN) is comment
+
+    assert comment.deleted_at == EARLIER
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_comment_unknown(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(CommentNotFound) as caught:
+        await _delete_comment(service, ADMIN)
+
+    assert caught.value.slug == "K3X9QA"
+    _nothing_written(session, calls)
+
+
+async def test_admin_delete_comment_long_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _delete_comment(service, ADMIN, reason="a" * 501)
+
+    calls.get_comment.assert_not_awaited()
+    _nothing_written(session, calls)
