@@ -652,8 +652,9 @@ def test_removed_post_author_sees_notice(
     text = client.get("/~anime/abc123").text
 
     assert '<h1 class="heading-main">Secret title</h1>' in text
-    assert '<p class="removed-label">Removed by a moderator: spam</p>' in text
+    assert '<p class="removed-label">Removed by a moderator</p>' in text
     assert "ModName" not in text
+    assert "spam" not in text
 
 
 def test_removed_post_holder_sees_remover(
@@ -674,17 +675,18 @@ def test_removed_post_holder_sees_remover(
 
 def test_removed_post_no_reason(
     client: TestClient,
+    auth: MagicMock,
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
 ) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
     post_service.post.return_value = _removed_post(make_post, reason=None)
     comment_service.thread.return_value = Thread(None, [], 0)
 
     text = client.get("/~anime/abc123").text
 
-    assert '<p class="removed-label">Removed by a moderator</p>' in text
+    assert '<p class="removed-label">Removed by ModName</p>' in text
 
 
 def test_post_page_uses_settings_dependency(

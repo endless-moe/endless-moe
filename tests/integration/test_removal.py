@@ -103,8 +103,9 @@ def test_removed_post_matrix(cast: Cast, client: httpx2.Client) -> None:
     author_view = cast.a.client.get(page).text
     assert title in author_view
     assert "Body words" in author_view
-    assert '<p class="removed-label">Removed by a moderator: spam</p>' in author_view
+    assert '<p class="removed-label">Removed by a moderator</p>' in author_view
     assert cast.b.username not in author_view
+    assert "spam" not in author_view
     user_page = _flat(cast.a.client.get(f"/user/{cast.a.username}").text)
     assert f'{title}</a> <span class="removed-label">Removed</span>' in user_page
 
@@ -132,7 +133,8 @@ def test_removed_comment_matrix(cast: Cast) -> None:
 
     author_article = _comment_article(cast.a.client.get(post_path).text, parent)
     assert "parent words" in author_article
-    assert "Removed by a moderator: off topic" in author_article
+    assert '<p class="removed-label">Removed by a moderator</p>' in author_article
+    assert "off topic" not in author_article
 
     assert _comment(cast.c.client, post_path, "to a removed comment", parent).status_code == 404
     assert _comment(cast.a.client, post_path, "author replies", parent).status_code == 303

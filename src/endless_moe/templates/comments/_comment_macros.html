@@ -108,8 +108,8 @@
 {% set placeholder = "[deleted]" if comment.deleted_at else "[removed]" %}
 <div class="comment-itself">
   {% if comment.removed_at and not hidden %}
-  {# the remover is named only to those who could have removed it #}
-  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% else %}a moderator{% endif %}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}</p>
+  {# the remover and reason are shown only to those who could have removed it #}
+  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}{% else %}a moderator{% endif %}</p>
   {% endif %}
   {% if comment.deleted_at and not hidden %}
   <p class="deleted-label">Deleted · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
