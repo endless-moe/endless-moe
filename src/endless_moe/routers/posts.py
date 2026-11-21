@@ -25,6 +25,8 @@ from endless_moe.models.post import (
     Post,
 )
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
+from endless_moe.models.user import User
+from endless_moe.models.user_grant import Grant
 from endless_moe.routers import (
     FormStr,
     Router,
@@ -139,16 +141,22 @@ async def _post_page(
     return await _render_post(request, comment_service, mod_log_service, settings, post)
 
 
-def _comments_context(post: Post, settings: Settings) -> dict[str, object]:
-    """Return what the macros in comments/_comment_macros.html read, other than the request."""
+def _comments_context(post: Post, settings: Settings, user: User | None) -> dict[str, object]:
+    """
+    Return what the macros in comments/_comment_macros.html read, other than the request, as
+    `user` may use them.
+    """
     return {
         "purge_retention": settings.purge_retention,
         # by slug only: url_path can end in a title slug
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
         # canonical, for comment permalinks; a title edit redirects the old path here
         "post_path": post.url_path,
-        # a deleted post can't have new comments or replies added
-        "comments_open": post.deleted_at is None,
+        # a deleted post can't have new comments or replies added; a locked one only by holders
+        # of the post lock grant
+        "comments_open": post.deleted_at is None
+        and (post.locked_at is None or (user is not None and user.may(Grant.POST_LOCK))),
+        "comments_locked": post.locked_at is not None and post.deleted_at is None,
         "text_max_length": TEXT_MAX_LENGTH,
         "tag_max_length": TAG_MAX_LENGTH,
         "tags_max_count": TAGS_MAX_COUNT,
@@ -194,7 +202,7 @@ async def _render_post(
         "post_edits": thread.post_edits,
         "thread": thread,
         "submit_url": _submit_url(post.group),
-        **_comments_context(post, settings),
+        **_comments_context(post, settings, user),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
@@ -317,7 +325,7 @@ async def comment(
                 request,
                 "comments/_comment_form.html",
                 {
-                    **_comments_context(post, settings),
+                    **_comments_context(post, settings, user),
                     "parent_slug": error.parent_slug,
                     "values": error.values,
                     "errors": error.errors,
@@ -347,7 +355,7 @@ async def comment(
             request,
             "comments/_comment_created.html",
             {
-                **_comments_context(post, settings),
+                **_comments_context(post, settings, user),
                 "submitted_comment": None,
                 "token": token,
                 # slugs are lowercase; submit found the parent case-insensitively
@@ -555,7 +563,7 @@ async def edit_comment(
     except CommentEditInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
-            comments_context = _comments_context(post, settings)
+            comments_context = _comments_context(post, settings, user)
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
@@ -592,7 +600,7 @@ async def edit_comment(
         return templates.TemplateResponse(
             request,
             "comments/_comment_edited.html",
-            {**_comments_context(post, settings), "submitted_comment": None, "token": token},
+            {**_comments_context(post, settings, user), "submitted_comment": None, "token": token},
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
                 "hx-reswap": "outerHTML",
@@ -601,8 +609,15 @@ async def edit_comment(
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
-# the moderation actions a route accepts, and the `removed` value each sets
-_REMOVAL_ACTIONS = {"remove": True, "restore": False}
+# the moderation actions a route accepts: each one's state ("removed", "locked" or "deleted")
+# and the value it sets; deletion can't be undone, so its value is always True
+_MOD_ACTIONS = {
+    "remove": ("removed", True),
+    "restore": ("removed", False),
+    "lock": ("locked", True),
+    "unlock": ("locked", False),
+    "delete": ("deleted", True),
+}
 
 
 @router.post("/~{group_path}/{post_slug}/mod/{action}")
@@ -616,20 +631,28 @@ async def moderate_post(
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
-    if action not in _REMOVAL_ACTIONS:
+    if action not in _MOD_ACTIONS:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    state, value = _MOD_ACTIONS[action]
+    origin = request_origin(request)
     try:
         # found by slug only; the group in the URL is ignored
-        post = await moderation_service.set_post_removed(
-            actor=user,
-            slug=post_slug,
-            removed=_REMOVAL_ACTIONS[action],
-            reason=reason,
-            origin=request_origin(request),
-        )
+        if state == "removed":
+            post = await moderation_service.set_post_removed(
+                actor=user, slug=post_slug, removed=value, reason=reason, origin=origin
+            )
+        elif state == "locked":
+            post = await moderation_service.set_post_locked(
+                actor=user, slug=post_slug, locked=value, reason=reason, origin=origin
+            )
+        else:
+            post = await moderation_service.admin_delete_post(
+                actor=user, slug=post_slug, reason=reason, origin=origin
+            )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    # always a reload: removal changes the page's URL, heading and <title>
+    # always a reload: removal and deletion change the page's URL, heading and <title>, a lock
+    # the comment form
     return see_other(request, post.url_path)
 
 
@@ -647,21 +670,32 @@ async def moderate_comment(
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
-    if action not in _REMOVAL_ACTIONS:
+    if action not in _MOD_ACTIONS:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    state, value = _MOD_ACTIONS[action]
     # found by slug only; the group in the URL is ignored
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    origin = request_origin(request)
     try:
-        comment = await moderation_service.set_comment_removed(
-            actor=user,
-            post=post,
-            slug=comment_slug,
-            removed=_REMOVAL_ACTIONS[action],
-            reason=reason,
-            origin=request_origin(request),
-        )
+        if state == "removed":
+            comment = await moderation_service.set_comment_removed(
+                actor=user,
+                post=post,
+                slug=comment_slug,
+                removed=value,
+                reason=reason,
+                origin=origin,
+            )
+        elif state == "locked":
+            comment = await moderation_service.set_comment_locked(
+                actor=user, post=post, slug=comment_slug, locked=value, reason=reason, origin=origin
+            )
+        else:
+            comment = await moderation_service.admin_delete_comment(
+                actor=user, post=post, slug=comment_slug, reason=reason, origin=origin
+            )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     if is_htmx(request):
@@ -671,7 +705,7 @@ async def moderate_comment(
         return templates.TemplateResponse(
             request,
             "comments/_comment_edited.html",
-            {**_comments_context(post, settings), "submitted_comment": None, "token": token},
+            {**_comments_context(post, settings, user), "submitted_comment": None, "token": token},
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
                 "hx-reswap": "outerHTML",

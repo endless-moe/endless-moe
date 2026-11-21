@@ -1042,8 +1042,10 @@ def test_post_versions_admin(
     # in the action row, in its group; the admin isn't the author, so it's the only control
     actions = text[text.index('<div class="actions">') :]
     assert '<details class="edit-versions" name="actions-post">' in actions
-    assert 'class="edit-control"' not in text
-    assert "delete-control" not in text
+    article = text[text.index('<article id="post"') : text.index("</article>")]
+    assert 'class="edit-control"' not in article
+    # the admin delete control is in the sidebar, not the article
+    assert "delete-control" not in article
     assert "<summary>2 earlier versions</summary>" in text
     assert '<pre class="markdown-source">&lt;b&gt;old&lt;/b&gt; words</pre>' in text
     assert '<pre class="markdown-source"></pre>' in text
@@ -1812,7 +1814,7 @@ def _mod_tools(html: str) -> str:
     return html[start : html.index("</section>", start)]
 
 
-@pytest.mark.parametrize("grants", [(), (Grant.COMMENT_REMOVE, Grant.POST_LOCK)])
+@pytest.mark.parametrize("grants", [(), (Grant.COMMENT_REMOVE, Grant.COMMENT_LOCK)])
 def test_mod_tools_absent_for_member(
     client: TestClient,
     auth: MagicMock,
@@ -1904,3 +1906,247 @@ def test_post_log_shown_on_hidden_removed_post(
 
     assert '<span class="log-user">a moderator</span>' in sidebar
     assert "removed the post" in sidebar
+
+
+# moderation: locking
+
+
+@pytest.mark.parametrize(("action", "locked"), [("lock", True), ("unlock", False)])
+def test_moderate_post_lock(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    action: str,
+    locked: bool,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.POST_LOCK)
+    post = make_post()
+    moderation_service.set_post_locked.return_value = post
+
+    response = client.post(f"/~manga/ABC123/mod/{action}", data={"reason": "heated"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+    moderation_service.set_post_locked.assert_awaited_once_with(
+        actor=holder, slug="ABC123", locked=locked, reason="heated", origin=MOD_ORIGIN
+    )
+    moderation_service.set_post_removed.assert_not_awaited()
+
+
+def test_moderate_post_lock_not_allowed(
+    client: TestClient, logged_in: User, moderation_service: MagicMock
+) -> None:
+    moderation_service.set_post_locked.side_effect = NotAllowed
+
+    assert client.post("/~anime/abc123/mod/lock").status_code == 403
+
+
+def test_moderate_post_lock_invalid_reason(
+    client: TestClient, logged_in: User, moderation_service: MagicMock
+) -> None:
+    moderation_service.set_post_locked.side_effect = ValueError("Reasons may be at most 500.")
+
+    assert client.post("/~anime/abc123/mod/lock").status_code == 422
+
+
+def test_mod_tools_lock(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    post = make_post()
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert "<summary>Lock comments</summary>" in tools
+    assert '<form method="post" action="/~anime/abc123/mod/lock">' in tools
+    assert '<button class="btn btn-primary" type="submit">Lock comments</button>' in tools
+    assert "Remove" not in tools
+    assert "hx-post" not in tools
+
+
+def test_mod_tools_unlock(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    post = make_post()
+    post.locked_at = DELETED_AT
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert "<summary>Unlock comments</summary>" in tools
+    assert 'action="/~anime/abc123/mod/unlock"' in tools
+
+
+def test_mod_tools_remove_and_lock(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE, Grant.POST_LOCK)
+    post = make_post()
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert 'action="/~anime/abc123/mod/remove"' in tools
+    assert 'action="/~anime/abc123/mod/lock"' in tools
+    # labels and fields keep distinct ids
+    assert 'id="post-remove-reason"' in tools
+    assert 'id="post-lock-reason"' in tools
+
+
+def test_mod_tools_lock_on_hidden_removed_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    # a lock-holder can't see the removed post, and can still lock it
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+    tools = _mod_tools(text)
+
+    assert "Secret title" not in text
+    assert 'action="/~anime/abc123/mod/lock"' in tools
+    assert "restore" not in tools
+
+
+def test_mod_tools_lock_absent_on_deleted_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post.locked_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get(post.url_path).text
+
+    assert 'id="post-mod-tools"' not in text
+    # a deleted post's comments are closed, locked or not
+    assert "Comments are locked." not in text
+
+
+# moderation: admin deletion
+
+
+def _log_in_admin(client: TestClient, auth: MagicMock) -> User:
+    admin = User(id=1, username="Admin", is_admin=True)
+    set_committed_value(admin, "grant_rows", [])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = admin
+    return admin
+
+
+def test_moderate_post_delete(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    admin = _log_in_admin(client, auth)
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    moderation_service.admin_delete_post.return_value = post
+
+    response = client.post("/~manga/ABC123/mod/delete", data={"reason": "illegal"})
+
+    assert response.status_code == 303
+    # slugless now that it's deleted
+    assert response.headers["location"] == "/~anime/abc123"
+    moderation_service.admin_delete_post.assert_awaited_once_with(
+        actor=admin, slug="ABC123", reason="illegal", origin=MOD_ORIGIN
+    )
+    moderation_service.set_post_removed.assert_not_awaited()
+    moderation_service.set_post_locked.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [(NotAllowed(), 403), (PostNotFound("abc123"), 404), (ValueError("too long"), 422)],
+)
+def test_moderate_post_delete_refused(
+    client: TestClient,
+    logged_in: User,
+    moderation_service: MagicMock,
+    error: Exception,
+    code: int,
+) -> None:
+    moderation_service.admin_delete_post.side_effect = error
+
+    assert client.post("/~anime/abc123/mod/delete").status_code == code
+
+
+def test_mod_tools_delete_for_admin(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_admin(client, auth)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert '<details class="delete-control admin-delete">' in tools
+    assert "<p>This can't be undone.</p>" in tools
+    assert '<form method="post" action="/~anime/abc123/mod/delete">' in tools
+    assert 'id="post-delete-reason" name="reason" type="text" maxlength="500"' in tools
+    assert '<button class="btn btn-danger" type="submit">Delete this post</button>' in tools
+    assert "hx-post" not in tools
+
+
+def test_mod_tools_delete_absent_for_all_grant(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert "mod/remove" in tools
+    assert "mod/delete" not in tools
+
+
+def test_mod_tools_delete_absent_on_own_post(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    admin = _log_in_admin(client, auth)
+    post = make_post()
+    post.user_id = admin.id
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "mod/delete" not in text
+    # the author's own control
+    assert 'action="/~anime/abc123/delete"' in text
+
+
+def test_mod_tools_absent_for_admin_on_deleted_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_admin(client, auth)
+    post = make_post()
+    post.user_id = 7
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert 'id="post-mod-tools"' not in text
+    assert "mod/delete" not in text

@@ -241,3 +241,82 @@ def test_comment_removal_not_in_post_log(cast: Cast) -> None:
         assert "removed a comment" not in _post_log(viewer.get(post_path).text)
     # in the moderation log only, where "a comment" links to it
     assert f'#comment-{slug}">a comment</a>' in cast.d.client.get("/mod/log").text
+
+
+def test_admin_delete_looks_like_author_delete(
+    cast: Cast, admin_client: httpx2.Client, client: httpx2.Client
+) -> None:
+    post_path = _new_post(cast.a.client, f"Admin delete {secrets.token_hex(4)}")
+    secret = f"secret {secrets.token_hex(4)}"
+    slug = _comment_slug(_comment(cast.a.client, post_path, secret))
+    # a reply keeps the deleted comment's placeholder in the tree
+    _comment_slug(_comment(cast.c.client, post_path, "reply words", slug))
+    log_before = _post_log(cast.a.client.get(post_path).text)
+    reason = f"reason {secrets.token_hex(4)}"
+
+    deleted = admin_client.post(
+        f"{_slugless(post_path)}/comments/{slug}/mod/delete", data={"reason": reason}
+    )
+    assert deleted.status_code == 303
+
+    for viewer in (client, cast.a.client, cast.b.client, cast.c.client):
+        view = viewer.get(post_path).text
+        assert '<div class="comment-text">[deleted]</div>' in _comment_article(view, slug)
+        assert secret not in view
+    admin_article = _comment_article(admin_client.get(post_path).text, slug)
+    assert secret in admin_article
+    assert "Deleted · purges" in admin_article
+    assert _post_log(cast.a.client.get(post_path).text) == log_before
+
+    admin_log = _flat(admin_client.get("/mod/log").text)
+    assert f'deleted <a href="{post_path}#comment-{slug}">a comment</a>' in admin_log
+    assert f"Reason: {reason}" in admin_log
+    assert f"#comment-{slug}" not in cast.d.client.get("/mod/log").text
+
+
+def test_remove_then_admin_delete(cast: Cast, admin_client: httpx2.Client) -> None:
+    title = f"Removed then deleted {secrets.token_hex(4)}"
+    post_path = _new_post(cast.a.client, title)
+    _remove_post(cast.b.client, post_path, "spam")
+
+    deleted = admin_client.post(f"{_slugless(post_path)}/mod/delete", data={"reason": ""})
+    assert deleted.status_code == 303
+    page = deleted.headers["location"]
+    assert page == _slugless(post_path)
+
+    for viewer in (cast.a.client, cast.b.client):
+        view = viewer.get(page).text
+        assert "<title>[deleted] - " in view
+        assert title not in view
+        assert "Removed by" not in view
+    admin_view = admin_client.get(page).text
+    assert title in admin_view
+    assert "Deleted · purges" in admin_view
+    assert f"Removed by {cast.b.username}: spam" in admin_view
+
+
+def test_remove_then_author_delete(cast: Cast) -> None:
+    post_path = _new_post(cast.a.client, f"Author deletes {secrets.token_hex(4)}")
+    secret = f"secret {secrets.token_hex(4)}"
+    slug = _comment_slug(_comment(cast.a.client, post_path, secret))
+    _comment_slug(_comment(cast.c.client, post_path, "reply words", slug))
+    comment_path = f"{_slugless(post_path)}/comments/{slug}"
+    cast.b.client.post(f"{comment_path}/mod/remove", data={"reason": "off topic"})
+
+    assert cast.a.client.post(f"{comment_path}/delete").status_code == 303
+
+    for viewer in (cast.a.client, cast.b.client):
+        view = viewer.get(post_path).text
+        assert '<div class="comment-text">[deleted]</div>' in _comment_article(view, slug)
+        assert secret not in view
+        assert "off topic" not in view
+
+
+def test_moderator_cannot_delete(cast: Cast) -> None:
+    post_path = _new_post(cast.a.client, f"No delete {secrets.token_hex(4)}")
+    slug = _comment_slug(_comment(cast.a.client, post_path, "words"))
+
+    assert cast.b.client.post(f"{_slugless(post_path)}/mod/delete").status_code == 403
+    refused = cast.b.client.post(f"{_slugless(post_path)}/comments/{slug}/mod/delete")
+    assert refused.status_code == 403
+    assert "words" in cast.c.client.get(post_path).text

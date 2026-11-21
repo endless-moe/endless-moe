@@ -30,6 +30,7 @@ from endless_moe.models.post import Post, validate_text
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
+from endless_moe.models.user_grant import Grant
 from endless_moe.services.comment_tree import TreeToken, build_tree, flatten_tree, prune_hidden
 from endless_moe.services.tags import normalize_tags
 
@@ -82,6 +83,14 @@ class CommentsClosed(NotAllowed):
         self.slug = slug
 
 
+class CommentsLocked(NotAllowed):
+    """The post, or the comment being replied to, is locked, and the user may not lock it."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"comments locked on {slug}")
+        self.slug = slug
+
+
 @dataclass(frozen=True)
 class Thread:
     # the post's text as HTML; None when the post has no text or is hidden from the viewer
@@ -108,7 +117,9 @@ class CommentService:
 
         Raises `CommentNotFound` without checking the fields when `parent_slug` isn't the slug
         of a comment on `post` that is live, or removed and visible to `user`; then
-        `CommentsClosed` when `post` is deleted.
+        `CommentsClosed` when `post` is deleted; then `CommentsLocked` when `post` is locked
+        and `user` may not lock posts, or the parent is locked and `user` may not lock
+        comments.
         """
         parent = None
         if parent_slug is not None:
@@ -119,6 +130,10 @@ class CommentService:
                 raise CommentNotFound(parent_slug)
         if post.deleted_at is not None:
             raise CommentsClosed(post.slug)
+        if post.locked_at is not None and not user.may(Grant.POST_LOCK):
+            raise CommentsLocked(post.slug)
+        if parent is not None and parent.locked_at is not None and not user.may(Grant.COMMENT_LOCK):
+            raise CommentsLocked(parent.slug)
 
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
