@@ -644,8 +644,9 @@ def test_removed_comment_author_sees_notice(
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<p class="removed-label">Removed by a moderator: off topic</p>' in section
+    assert '<p class="removed-label">Removed by a moderator</p>' in section
     assert "ModName" not in section
+    assert "off topic" not in section
     # the author can still reply to their removed comment
     assert 'name="parent" value="a"' in section
 
@@ -657,11 +658,11 @@ def test_removed_comment_holder_sees_remover(
     set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.COMMENT_REMOVE)])
     client.cookies.set("session", "token")
     auth.current_user.return_value = holder
-    comment_service.thread.return_value = _thread([_removed(_comment(1, "a"), reason=None)])
+    comment_service.thread.return_value = _thread([_removed(_comment(1, "a"))])
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<p class="removed-label">Removed by ModName</p>' in section
+    assert '<p class="removed-label">Removed by ModName: off topic</p>' in section
 
 
 def test_deleted_user_author(

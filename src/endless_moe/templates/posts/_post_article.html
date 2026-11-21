@@ -7,8 +7,8 @@
 {# deleted but visible: an admin inside the retention window #}
 <article id="post" class="post{% if post.deleted_at %} deleted-visible{% endif %}">
   {% if post.removed_at %}
-  {# the remover is named only to those who could have removed it #}
-  <p class="removed-label">Removed by {% if request.state.user and request.state.user.may("post.remove") %}{{ post.removed_by.username }}{% else %}a moderator{% endif %}{% if post.removal_reason %}: {{ post.removal_reason }}{% endif %}</p>
+  {# the remover and reason are shown only to those who could have removed it #}
+  <p class="removed-label">Removed by {% if request.state.user and request.state.user.may("post.remove") %}{{ post.removed_by.username }}{% if post.removal_reason %}: {{ post.removal_reason }}{% endif %}{% else %}a moderator{% endif %}</p>
   {% endif %}
   {% if post.deleted_at %}
   <p class="deleted-label">Deleted · purges {{ (post.deleted_at + purge_retention).strftime('%b %-d') }}</p>
