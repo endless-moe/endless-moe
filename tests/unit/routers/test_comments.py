@@ -21,6 +21,7 @@ from endless_moe.services.comments import (
     NotCommentAuthor,
     Thread,
 )
+from endless_moe.services.mod_notes import ModNoteSummary
 
 AUTHOR = User(id=8, username="Commenter")
 COMMENTS_URL = "/~anime/abc123/comments"
@@ -1759,3 +1760,196 @@ def test_comment_admin_delete_control_absent_on_deleted(
 
     assert "Deleted · purges" in section
     assert "mod/delete" not in section
+
+
+# notes about users
+
+NOTE_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+SPAM_NOTE = ModNoteSummary(2, "spam_warning", "Spam warning", "links to spam", NOTE_AT)
+
+
+def _by(comment: Comment, user: User) -> Comment:
+    comment.user_id = user.id
+    comment.user = user
+    return comment
+
+
+def _actions(html: str, slug: str) -> str:
+    start = html.index(f'<article id="comment-{slug}"')
+    return html[start : html.index("</article>", start)]
+
+
+def test_post_page_summaries_one_call(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    post.user_id = 7
+    authors = [User(id=8 + n, username=f"Author{n}") for n in range(50)]
+    comment_service.thread.return_value = _thread(
+        [_by(_comment(n, f"c{n}"), authors[n % 50]) for n in range(200)]
+    )
+
+    client.get(post.url_path)
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {7} | {8 + n for n in range(50)})
+
+
+def test_comment_note_badge_and_control(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), AUTHOR)])
+    mod_note_service.summaries.return_value = {AUTHOR.id: SPAM_NOTE}
+
+    section = _actions(client.get(post.url_path).text, "k3x9qa")
+
+    header = section[section.index('<div class="comment-header">') : section.index("<time")]
+    assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in header
+    assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/Commenter"' in header
+    assert '<span class="mod-note-badge-more">+1</span>' in header
+    assert '<details class="mod-note-control" name="actions-k3x9qa">' in section
+    assert 'hx-post="/mod/notes/Commenter"' in section
+    assert 'hx-target="closest details"' in section
+    assert '<input type="hidden" name="post" value="abc123">' in section
+    assert '<input type="hidden" name="comment" value="k3x9qa">' in section
+
+
+def test_comment_note_empty_slot(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), AUTHOR)])
+
+    text = client.get(post.url_path).text
+
+    assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot"></span>' in text
+
+
+def test_comment_notes_absent_for_member(
+    client: TestClient,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+    logged_in: User,
+) -> None:
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), AUTHOR)])
+    mod_note_service.summaries.return_value = {AUTHOR.id: SPAM_NOTE}
+
+    text = client.get(post.url_path).text
+
+    for marker in ("mod-note-badge", "/mod/notes", "Add mod note"):
+        assert marker not in text
+
+
+def test_comment_notes_absent_when_hidden(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    hidden = _removed(_by(_comment(1, "k3x9qa"), AUTHOR))
+    roots = build_tree([hidden], {hidden.id: None})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 0)
+    mod_note_service.summaries.return_value = {AUTHOR.id: SPAM_NOTE}
+
+    text = _section(client.get(post.url_path).text)
+
+    assert '<span class="comment-author">[removed]</span>' in text
+    assert "mod-note-badge" not in text
+    assert "Add mod note" not in text
+
+
+def test_comment_notes_absent_for_deleted_author(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    gone = User(id=8, username=None, deleted_at=DELETED_AT)
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), gone)])
+    mod_note_service.summaries.return_value = {8: SPAM_NOTE}
+
+    text = _section(client.get(post.url_path).text)
+
+    assert "mod-note-badge" not in text
+    assert "Add mod note" not in text
+
+
+def test_comment_note_control_admin_on_deleted_comment(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    gone = _by(_comment(1, "k3x9qa"), AUTHOR)
+    gone.deleted_at = DELETED_AT
+    comment_service.thread.return_value = _thread([gone])
+
+    section = _actions(client.get(post.url_path).text, "k3x9qa")
+
+    assert '<details class="mod-note-control" name="actions-k3x9qa">' in section
+    assert '<input type="hidden" name="comment" value="k3x9qa">' in section
+
+
+def test_comment_htmx_created_has_badge(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    comment_service.submit.return_value = _by(_comment(2, "c1"), holder)
+    mod_note_service.summaries.return_value = {holder.id: SPAM_NOTE}
+
+    text = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX).text
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {holder.id})
+    assert '<span id="mod-note-badge-comment-c1" class="mod-note-badge-slot">' in text
+    assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/Helper"' in text
+
+
+def test_edit_comment_htmx_has_badge(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    comment_service.edit_comment.return_value = _by(_comment(1, "k3x9qa"), holder)
+    mod_note_service.summaries.return_value = {holder.id: SPAM_NOTE}
+
+    text = client.post(f"{COMMENTS_URL}/k3x9qa/edit", data={"text": "x"}, headers=HTMX).text
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {holder.id})
+    assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in text
+    assert 'class="mod-note-badge mod-note-spam_warning"' in text
+
+
+def test_moderate_comment_htmx_has_badge(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    mod_note_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.COMMENT_LOCK, Grant.USER_MOD_NOTES)
+    moderation_service.set_comment_locked.return_value = _locked(_by(_comment(1, "k3x9qa"), AUTHOR))
+    mod_note_service.summaries.return_value = {AUTHOR.id: SPAM_NOTE}
+
+    text = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX).text
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {AUTHOR.id})
+    assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in text
+    assert '<details class="mod-note-control" name="actions-k3x9qa">' in text

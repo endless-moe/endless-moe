@@ -13,6 +13,7 @@ from endless_moe.deps import (
     CurrentUser,
     ModerationServiceDep,
     ModLogServiceDep,
+    ModNoteServiceDep,
     PostServiceDep,
     PreviewServiceDep,
     load_user,
@@ -39,6 +40,7 @@ from endless_moe.routers import (
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, CommentService
 from endless_moe.services.mod_log import ModLogService
+from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import (
     PostEditInvalid,
     PostService,
@@ -58,7 +60,12 @@ def _submit_url(group: Group | None) -> str:
     return f"/submit?group={group.path}" if group is not None else "/submit"
 
 
-def _listing_page(request: Request, page: PostPage, group: Group | None = None) -> HTMLResponse:
+async def _listing_page(
+    request: Request, mod_note_service: ModNoteService, page: PostPage, group: Group | None = None
+) -> HTMLResponse:
+    summaries = await mod_note_service.summaries(
+        request.state.user, {post.user_id for post in page.posts}
+    )
     return templates.TemplateResponse(
         request,
         "posts/listing.html",
@@ -67,6 +74,7 @@ def _listing_page(request: Request, page: PostPage, group: Group | None = None) 
             "next_after": page.next_after,
             "group": group,
             "submit_url": _submit_url(group),
+            "mod_note_summaries": summaries,
         },
     )
 
@@ -107,20 +115,27 @@ async def _submit_page(
 
 @router.get("/")
 async def front_page(
-    request: Request, post_service: PostServiceDep, after: str | None = None
+    request: Request,
+    post_service: PostServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    after: str | None = None,
 ) -> Response:
     page = await post_service.front_page(after)
-    return _listing_page(request, page)
+    return await _listing_page(request, mod_note_service, page)
 
 
 @router.get("/~{group_path}")
 async def group_page(
-    request: Request, post_service: PostServiceDep, group_path: str, after: str | None = None
+    request: Request,
+    post_service: PostServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    group_path: str,
+    after: str | None = None,
 ) -> Response:
     group, page = await post_service.group_page(group_path, after)
     if group.path != group_path:
         return _moved(f"/~{group.path}")
-    return _listing_page(request, page, group)
+    return await _listing_page(request, mod_note_service, page, group)
 
 
 async def _post_page(
@@ -128,6 +143,7 @@ async def _post_page(
     post_service: PostService,
     comment_service: CommentService,
     mod_log_service: ModLogService,
+    mod_note_service: ModNoteService,
     settings: Settings,
     slug: str,
     requested_path: str,
@@ -138,7 +154,9 @@ async def _post_page(
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
-    return await _render_post(request, comment_service, mod_log_service, settings, post)
+    return await _render_post(
+        request, comment_service, mod_log_service, mod_note_service, settings, post
+    )
 
 
 def _comments_context(post: Post, settings: Settings, user: User | None) -> dict[str, object]:
@@ -150,6 +168,8 @@ def _comments_context(post: Post, settings: Settings, user: User | None) -> dict
         "purge_retention": settings.purge_retention,
         # by slug only: url_path can end in a title slug
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
+        # for the add-note forms on comments
+        "post_slug": post.slug,
         # canonical, for comment permalinks; a title edit redirects the old path here
         "post_path": post.url_path,
         # a deleted post can't have new comments or replies added; a locked one only by holders
@@ -186,6 +206,7 @@ async def _render_post(
     request: Request,
     comment_service: CommentService,
     mod_log_service: ModLogService,
+    mod_note_service: ModNoteService,
     settings: Settings,
     post: Post,
     *,
@@ -196,6 +217,9 @@ async def _render_post(
 ) -> HTMLResponse:
     user = request.state.user
     thread = await comment_service.thread(post, user)
+    author_ids = {post.user_id} | {
+        token.node.comment.user_id for token in thread.tokens if token.node is not None
+    }
     context = {
         **_post_article_context(post, settings),
         "text_html": thread.text_html,
@@ -208,6 +232,7 @@ async def _render_post(
         "submitted_edit": submitted_edit,
         "submitted_grant_edit": submitted_grant_edit,
         "post_log": await mod_log_service.post_log(post, user),
+        "mod_note_summaries": await mod_note_service.summaries(user, author_ids),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
 
@@ -218,6 +243,7 @@ async def post_page(
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -227,6 +253,7 @@ async def post_page(
         post_service,
         comment_service,
         mod_log_service,
+        mod_note_service,
         settings,
         slug,
         f"/~{group_path}/{slug}",
@@ -277,6 +304,7 @@ async def post_page_titled(
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -287,6 +315,7 @@ async def post_page_titled(
         post_service,
         comment_service,
         mod_log_service,
+        mod_note_service,
         settings,
         slug,
         f"/~{group_path}/{slug}/{title_slug}",
@@ -301,6 +330,7 @@ async def comment(
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     text: FormStr = "",
@@ -337,6 +367,7 @@ async def comment(
             request,
             comment_service,
             mod_log_service,
+            mod_note_service,
             settings,
             post,
             submitted_comment={
@@ -360,6 +391,7 @@ async def comment(
                 "token": token,
                 # slugs are lowercase; submit found the parent case-insensitively
                 "parent_slug": parent.lower() or None,
+                "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
             },
             status_code=status.HTTP_201_CREATED,
         )
@@ -405,6 +437,7 @@ async def edit_post(
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no title field, so the title stays
@@ -443,6 +476,7 @@ async def edit_post(
             request,
             comment_service,
             mod_log_service,
+            mod_note_service,
             settings,
             refused,
             submitted_edit={
@@ -465,6 +499,7 @@ async def edit_post(
                 "request": request,
                 "text_html": post.text_html,
                 "post_edits": [],
+                "mod_note_summaries": await mod_note_service.summaries(user, {post.user_id}),
             }
         )
         post_log = templates.get_template("posts/_post_log.html").render(
@@ -489,6 +524,7 @@ async def edit_post_by_grant(
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no such field, so it stays
@@ -527,6 +563,7 @@ async def edit_post_by_grant(
             request,
             comment_service,
             mod_log_service,
+            mod_note_service,
             settings,
             refused,
             submitted_grant_edit={"values": error.values, "errors": error.errors},
@@ -544,6 +581,7 @@ async def edit_comment(
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -582,6 +620,7 @@ async def edit_comment(
             request,
             comment_service,
             mod_log_service,
+            mod_note_service,
             settings,
             post,
             submitted_edit={
@@ -600,7 +639,12 @@ async def edit_comment(
         return templates.TemplateResponse(
             request,
             "comments/_comment_edited.html",
-            {**_comments_context(post, settings, user), "submitted_comment": None, "token": token},
+            {
+                **_comments_context(post, settings, user),
+                "submitted_comment": None,
+                "token": token,
+                "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
+            },
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
                 "hx-reswap": "outerHTML",
@@ -662,6 +706,7 @@ async def moderate_comment(
     user: CurrentUser,
     post_service: PostServiceDep,
     moderation_service: ModerationServiceDep,
+    mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -705,7 +750,12 @@ async def moderate_comment(
         return templates.TemplateResponse(
             request,
             "comments/_comment_edited.html",
-            {**_comments_context(post, settings, user), "submitted_comment": None, "token": token},
+            {
+                **_comments_context(post, settings, user),
+                "submitted_comment": None,
+                "token": token,
+                "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
+            },
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
                 "hx-reswap": "outerHTML",

@@ -13,7 +13,16 @@ from endless_moe.db import create_engine, create_session_factory
 from endless_moe.error_pages import error_page, not_allowed_page, not_found_page
 from endless_moe.errors import NotAllowed, NotFound
 from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
-from endless_moe.routers import auth, mod_log, posts, previews, user_settings, users, utility
+from endless_moe.routers import (
+    auth,
+    mod_log,
+    mod_notes,
+    posts,
+    previews,
+    user_settings,
+    users,
+    utility,
+)
 from endless_moe.templating import STATIC_DIR
 
 
@@ -62,6 +71,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(previews.router)
     app.include_router(users.router)
     app.include_router(mod_log.router)
+    app.include_router(mod_notes.router)
     app.include_router(user_settings.router)
     app.include_router(auth.router)
     app.include_router(utility.router)

@@ -1,4 +1,5 @@
 {% extends "posts/listing.html" %}
+{% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
 
 {% block title_full %}{{ profile_user.username }} - {{ site_name }}{% endblock %}
 
@@ -13,6 +14,15 @@
   <dd class="user-role">{{ "Moderator" if "all" in profile_user.grants else "Trusted user" }}</dd>
   {% endif %}
 </dl>
+
+{% if request.state.user.may("user.mod_notes") %}
+<section class="user-mod-notes">
+  <h2>Mod notes</h2>
+  {{ mod_note_badge(profile_user.id, profile_user.username, "mod-note-badge-user") }}
+  <a class="mod-note-history-link" href="/mod/notes/{{ profile_user.username }}">Mod note history</a>
+  {{ mod_note_control(profile_user.username, {}, {}, none, none) }}
+</section>
+{% endif %}
 
 {% if request.state.user.is_admin %}
 {% include "users/_admin_tools.html" %}

@@ -11,7 +11,7 @@ from endless_moe.data.login_sessions import LOGIN_SESSION_TTL
 from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import PASSWORD_MIN_LENGTH
-from endless_moe.deps import get_auth, get_post_service, get_recovery_service
+from endless_moe.deps import get_auth, get_mod_note_service, get_post_service, get_recovery_service
 from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.models.audit_event import Origin
@@ -22,6 +22,7 @@ from endless_moe.services.auth import (
     Registration,
     RegistrationInvalid,
 )
+from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import PostService
 from endless_moe.services.recovery import (
     OutgoingMail,
@@ -77,10 +78,23 @@ def recovery() -> MagicMock:
 
 
 @pytest.fixture
+def mod_note_service() -> MagicMock:
+    """Return a mock `ModNoteService` with no summaries, for the front page."""
+    mock: MagicMock = create_autospec(ModNoteService, instance=True)
+    mock.summaries.return_value = {}
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, post_service: MagicMock, recovery: MagicMock, settings: Settings
+    auth: MagicMock,
+    post_service: MagicMock,
+    recovery: MagicMock,
+    mod_note_service: MagicMock,
+    settings: Settings,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_recovery_service] = lambda: recovery
     app.dependency_overrides[get_settings] = lambda: settings

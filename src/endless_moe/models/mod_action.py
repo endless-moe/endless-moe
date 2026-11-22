@@ -44,6 +44,8 @@ class ModAction(StrEnum):
     COMMENT_UNLOCKED = "comment_unlocked"
     POST_DELETED = "post_deleted"
     COMMENT_DELETED = "comment_deleted"
+    MOD_NOTE_ADDED = "mod_note_added"
+    MOD_NOTE_DELETED = "mod_note_deleted"
 
 
 # the grant that shows an action in the moderation log; admins see every action
@@ -63,6 +65,8 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.COMMENT_UNLOCKED: Grant.COMMENT_LOCK,
     ModAction.POST_DELETED: Grant.ALL,
     ModAction.COMMENT_DELETED: Grant.ALL,
+    ModAction.MOD_NOTE_ADDED: Grant.USER_MOD_NOTES,
+    ModAction.MOD_NOTE_DELETED: Grant.USER_MOD_NOTES,
 }
 
 

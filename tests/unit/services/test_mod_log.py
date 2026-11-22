@@ -172,6 +172,23 @@ def test_describe_unknown_grant_value() -> None:
     assert describe("grant_added", details, redacted=False) == 'gave the grant "post.retired"'
 
 
+def test_describe_mod_note_added() -> None:
+    details: dict[str, object] = {"type": "spam_warning", "note_id": 5}
+    assert describe("mod_note_added", details, redacted=False) == "added a mod note (Spam warning)"
+
+
+def test_describe_mod_note_deleted() -> None:
+    details: dict[str, object] = {"type": "general"}
+    assert describe("mod_note_deleted", details, redacted=False) == "deleted a mod note (General)"
+
+
+def test_describe_unknown_note_type() -> None:
+    details: dict[str, object] = {"type": "retired_type"}
+    assert (
+        describe("mod_note_deleted", details, redacted=False) == "deleted a mod note (retired_type)"
+    )
+
+
 def test_describe_log_redacted() -> None:
     assert describe("log_redacted", {}, redacted=False) == "removed the details of a log entry"
 

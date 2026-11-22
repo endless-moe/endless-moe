@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data import audit_events as audit_events_module
 from endless_moe.data import comments as comments_module
+from endless_moe.data import mod_notes as mod_notes_module
 from endless_moe.data import post_log as post_log_module
 from endless_moe.data import posts as posts_module
 from endless_moe.services import purging as purging_module
@@ -29,12 +30,15 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
     comment_edits = create_autospec(comments_module.purge_comment_edits, return_value=4)
     monkeypatch.setattr(purging_module, "purge_post_edits", post_edits)
     monkeypatch.setattr(purging_module, "purge_comment_edits", comment_edits)
+    mod_notes = create_autospec(mod_notes_module.purge_deleted_mod_notes, return_value=7)
+    monkeypatch.setattr(purging_module, "purge_deleted_mod_notes", mod_notes)
     order = MagicMock()
     order.attach_mock(posts, "purge_deleted_posts")
     order.attach_mock(post_log, "blank_purged_post_log")
     order.attach_mock(comments, "purge_deleted_comments")
     order.attach_mock(post_edits, "purge_post_edits")
     order.attach_mock(comment_edits, "purge_comment_edits")
+    order.attach_mock(mod_notes, "purge_deleted_mod_notes")
     order.attach_mock(session.commit, "commit")
 
     counts = await purge_deleted_content(
@@ -44,9 +48,9 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
     )
 
     assert counts == PurgeCounts(
-        posts=2, comments=5, post_edits=3, comment_edits=4, post_log_entries=6
+        posts=2, comments=5, post_edits=3, comment_edits=4, post_log_entries=6, mod_notes=7
     )
-    # 30 days back for all four; the post log after the posts it reads; one commit after them
+    # 30 days back for all five; the post log after the posts it reads; one commit after them
     before = datetime(2026, 10, 31, tzinfo=UTC)
     assert order.mock_calls == [
         call.purge_deleted_posts(session, before=before),
@@ -54,6 +58,7 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
         call.purge_deleted_comments(session, before=before),
         call.purge_post_edits(session, before=before),
         call.purge_comment_edits(session, before=before),
+        call.purge_deleted_mod_notes(session, before=before),
         call.commit(),
     ]
 

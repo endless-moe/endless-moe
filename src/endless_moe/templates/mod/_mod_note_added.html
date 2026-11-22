@@ -1,0 +1,7 @@
+{#
+  htmx response to an add: a fresh closed form in place of the submitted one, and the badge it
+  belongs to, swapped out of band.
+-#}
+{% from "mod/_mod_note_macros.html" import mod_note_control, mod_note_badge with context -%}
+{{ mod_note_control(username, {}, {}, post_slug, comment_slug) }}
+{{ mod_note_badge(user_id, username, badge_id, oob=true) }}

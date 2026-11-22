@@ -1,13 +1,17 @@
 {#
   Moderation controls for the post in the post page's sidebar, above the post log. In the
   sidebar so a holder can act on a removed post whose content they can't see. Plain forms: every
-  action reloads the page. Absent unless the viewer holds a control for this post.
+  action reloads the page, except an htmx mod note add, which swaps the badge beside the post's
+  author. Absent unless the viewer holds a control for this post.
 -#}
+{% from "mod/_mod_note_macros.html" import mod_note_control with context %}
 {% set viewer = request.state.user %}
 {% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
 {% set can_lock = viewer and not post.deleted_at and viewer.may("post.lock") %}
 {# an admin deletes their own post with the author's control #}
 {% set can_delete = viewer and not post.deleted_at and viewer.is_admin and viewer.id != post.user_id %}
+{# also on a deleted post an admin can still see #}
+{% set can_mod_note = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.mod_notes") %}
 {% macro mod_control(path, action, word) %}
 <details class="mod-control">
   <summary>{{ word }}</summary>
@@ -20,7 +24,7 @@
   </form>
 </details>
 {% endmacro %}
-{% if can_remove or can_lock or can_delete %}
+{% if can_remove or can_lock or can_delete or can_mod_note %}
 {% set path = "/~" ~ post.group.path ~ "/" ~ post.slug ~ "/mod/" %}
 <section id="post-mod-tools" class="post-mod-tools">
   <h2>Moderation</h2>
@@ -42,6 +46,9 @@
       <button class="btn btn-danger" type="submit">Delete this post</button>
     </form>
   </details>
+  {% endif %}
+  {% if can_mod_note %}
+  {{ mod_note_control(post.user.username, {}, {}, post.slug, none) }}
   {% endif %}
 </section>
 {% endif %}

@@ -19,6 +19,7 @@ from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
+from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import (
     NotPostAuthor,
     PostEditInvalid,
@@ -2104,7 +2105,8 @@ def test_mod_tools_delete_for_admin(
     assert '<form method="post" action="/~anime/abc123/mod/delete">' in tools
     assert 'id="post-delete-reason" name="reason" type="text" maxlength="500"' in tools
     assert '<button class="btn btn-danger" type="submit">Delete this post</button>' in tools
-    assert "hx-post" not in tools
+    # only the add-note control is htmx
+    assert 'hx-post="/~anime' not in tools
 
 
 def test_mod_tools_delete_absent_for_all_grant(
@@ -2136,7 +2138,7 @@ def test_mod_tools_delete_absent_on_own_post(
     assert 'action="/~anime/abc123/delete"' in text
 
 
-def test_mod_tools_absent_for_admin_on_deleted_post(
+def test_mod_tools_admin_on_deleted_post_note_only(
     client: TestClient,
     auth: MagicMock,
     post_service: MagicMock,
@@ -2148,7 +2150,204 @@ def test_mod_tools_absent_for_admin_on_deleted_post(
     post.deleted_at = DELETED_AT
     post_service.post.return_value = post
 
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert '<details class="mod-note-control">' in tools
+    for action in ("mod/delete", "mod/remove", "mod/lock"):
+        assert action not in tools
+
+
+# notes about users
+
+NOTE_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+
+def _authored(post: Post, user_id: int, username: str) -> Post:
+    post.user_id = user_id
+    post.user = User(id=user_id, username=username)
+    return post
+
+
+def test_front_page_note_badges(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    first = _authored(make_post(slug="aaa111"), 7, "MyUser")
+    second = _authored(make_post(slug="bbb222"), 8, "Other")
+    post_service.front_page.return_value = PostPage([first, second], None)
+    mod_note_service.summaries.return_value = {
+        7: ModNoteSummary(3, "spam_warning", "Spam warning", "links to spam", NOTE_AT)
+    }
+
+    text = client.get("/").text
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {7, 8})
+    badge = text[text.index('<span id="mod-note-badge-post-aaa111"') :]
+    badge = badge[: badge.index("</a>")]
+    assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/MyUser"' in badge
+    assert 'title="Spam warning: links to spam · ' in badge
+    assert ">links to spam" in badge
+    assert '<span class="mod-note-badge-more">+2</span>' in badge
+    # no notes: the slot is there, empty
+    assert '<span id="mod-note-badge-post-bbb222" class="mod-note-badge-slot"></span>' in text
+
+
+def test_group_page_mod_note_summaries(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    group = Group(id=1, path="anime", short_description="Japanese animation")
+    post_service.group_page.return_value = (group, PostPage([_authored(make_post(), 8, "B")], None))
+
+    client.get("/~anime")
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {8})
+
+
+def test_note_badge_label_without_text(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    post_service.front_page.return_value = PostPage([_authored(make_post(), 8, "B")], None)
+    mod_note_service.summaries.return_value = {8: ModNoteSummary(1, "ban", "Ban", None, NOTE_AT)}
+
+    text = client.get("/").text
+
+    assert 'class="mod-note-badge mod-note-ban" href="/mod/notes/B"' in text
+    assert 'title="Ban · ' in text
+    assert ">Ban</a>" in text
+    assert "mod-note-badge-more" not in text
+
+
+def test_no_note_badge_for_member(
+    client: TestClient,
+    logged_in: User,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = _authored(make_post(), 8, "B")
+    post_service.front_page.return_value = PostPage([post], None)
+    post_service.post.return_value = post
+
+    for path in ("/", post.url_path):
+        text = client.get(path).text
+        for marker in ("mod-note-badge", "/mod/notes", "Add mod note"):
+            assert marker not in text
+
+
+def test_no_note_badge_for_deleted_author(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    post = make_post()
+    post.user_id = 8
+    post.user = User(id=8, username=None, deleted_at=DELETED_AT)
+    post_service.post.return_value = post
+    mod_note_service.summaries.return_value = {8: ModNoteSummary(1, "ban", "Ban", None, NOTE_AT)}
+
     text = client.get(post.url_path).text
 
+    assert "mod-note-badge" not in text
+    assert "Add mod note" not in text
+
+
+def test_no_note_badge_on_hidden_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    # removed, and the holder lacks the remove grant: only group and time show
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    post = _authored(_removed_post(make_post), 8, "B")
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+    mod_note_service.summaries.return_value = {8: ModNoteSummary(1, "ban", "Ban", None, NOTE_AT)}
+
+    text = client.get(post.url_path).text
+
+    assert "mod-note-badge" not in text
+    assert "Add mod note" not in text
     assert 'id="post-mod-tools"' not in text
-    assert "mod/delete" not in text
+
+
+def test_post_note_control_for_holder(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    post = _authored(make_post(), 8, "B")
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {8})
+    assert '<span id="mod-note-badge-post-abc123" class="mod-note-badge-slot"></span>' in text
+    tools = _mod_tools(text)
+    assert '<details class="mod-note-control">' in tools
+    assert 'hx-post="/mod/notes/B"' in tools
+    assert 'hx-target="closest details"' in tools
+    assert '<input type="hidden" name="post" value="abc123">' in tools
+    assert 'name="comment"' not in tools
+    # the holder has no other moderation grant
+    assert "mod/remove" not in tools
+
+
+def test_post_note_control_on_removed_post_holder_sees(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_MOD_NOTES, Grant.POST_REMOVE)
+    post = _authored(_removed_post(make_post), 8, "B")
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert '<details class="mod-note-control">' in tools
+    assert '<input type="hidden" name="post" value="abc123">' in tools
+
+
+def test_edit_post_htmx_article_has_badge(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
+    post = _authored(make_post(text="new words"), holder.id, "Helper")
+    post.text_html = "<p>new words</p>"
+    post_service.edit_post.return_value = post
+    mod_note_service.summaries.return_value = {
+        holder.id: ModNoteSummary(1, "helpful_user", "Helpful user", None, NOTE_AT)
+    }
+
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers=HTMX)
+
+    mod_note_service.summaries.assert_awaited_once_with(holder, {holder.id})
+    assert '<span id="mod-note-badge-post-abc123" class="mod-note-badge-slot">' in response.text
+    assert 'class="mod-note-badge mod-note-helpful_user"' in response.text

@@ -16,6 +16,7 @@ class Grant(StrEnum):
     COMMENT_REMOVE = "comment.remove"
     POST_LOCK = "post.lock"
     COMMENT_LOCK = "comment.lock"
+    USER_MOD_NOTES = "user.mod_notes"
 
 
 # in the admin form's checkbox order
@@ -27,6 +28,7 @@ GRANT_LABELS: dict[Grant, str] = {
     Grant.COMMENT_REMOVE: "Remove comments",
     Grant.POST_LOCK: "Lock posts",
     Grant.COMMENT_LOCK: "Lock comments",
+    Grant.USER_MOD_NOTES: "Mod notes",
 }
 
 

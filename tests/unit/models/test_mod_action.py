@@ -6,6 +6,7 @@ from sqlalchemy.schema import CreateTable
 from endless_moe.models import Base, ModActionEntry
 from endless_moe.models.base import REASON_MAX_LENGTH
 from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
+from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.user_grant import Grant
 
 
@@ -30,6 +31,8 @@ def test_action_values() -> None:
         "comment_unlocked",
         "post_deleted",
         "comment_deleted",
+        "mod_note_added",
+        "mod_note_deleted",
     ]
 
 
@@ -50,8 +53,16 @@ def test_mod_log_grant() -> None:
         ModAction.COMMENT_UNLOCKED: Grant.COMMENT_LOCK,
         ModAction.POST_DELETED: Grant.ALL,
         ModAction.COMMENT_DELETED: Grant.ALL,
+        ModAction.MOD_NOTE_ADDED: Grant.USER_MOD_NOTES,
+        ModAction.MOD_NOTE_DELETED: Grant.USER_MOD_NOTES,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
+
+
+def test_note_actions_stay_out_of_post_log() -> None:
+    post_log_values = {action.value for action in PostLogAction}
+    assert ModAction.MOD_NOTE_ADDED.value not in post_log_values
+    assert ModAction.MOD_NOTE_DELETED.value not in post_log_values
 
 
 @pytest.mark.parametrize(

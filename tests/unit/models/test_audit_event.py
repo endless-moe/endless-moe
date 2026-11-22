@@ -53,6 +53,8 @@ def test_password_changed_action() -> None:
         AuditAction.COMMENT_UNLOCKED,
         AuditAction.POST_DELETED,
         AuditAction.COMMENT_DELETED,
+        AuditAction.MOD_NOTE_ADDED,
+        AuditAction.MOD_NOTE_DELETED,
     ],
 )
 def test_mod_actions(action: AuditAction) -> None:
