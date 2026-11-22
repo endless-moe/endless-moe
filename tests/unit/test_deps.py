@@ -1,6 +1,7 @@
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import create_autospec
 
 from fastapi import Request
 from redis.asyncio import Redis
@@ -11,6 +12,7 @@ from endless_moe.connectors.mail import Mailer
 from endless_moe.deps import (
     get_auth,
     get_comment_service,
+    get_conversation_service,
     get_grant_service,
     get_invite_service,
     get_mailer,
@@ -23,7 +25,12 @@ from endless_moe.deps import (
     get_redis,
     get_session,
     get_user_service,
+    load_user,
 )
+from endless_moe.login_cookie import cookie_name
+from endless_moe.models import User
+from endless_moe.services.auth import AuthService
+from endless_moe.services.conversations import ConversationService
 
 
 class FakeSession:
@@ -162,6 +169,18 @@ def test_get_mod_note_service_wraps_session() -> None:
     assert get_mod_note_service(session).session is session
 
 
+def test_get_conversation_service_wraps_session_redis_and_settings() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
+
+    conversation_service = get_conversation_service(session, redis, settings)
+
+    assert conversation_service.session is session
+    assert conversation_service.redis is redis
+    assert conversation_service.settings is settings
+
+
 def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
@@ -174,3 +193,41 @@ def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:
     assert recovery_service.redis is redis
     assert recovery_service.settings is settings
     assert recovery_service.mailer is mailer
+
+
+def _load_user_request(settings: Settings) -> Request:
+    return cast(
+        Request,
+        SimpleNamespace(cookies={cookie_name(settings): "token"}, state=SimpleNamespace()),
+    )
+
+
+async def test_load_user_sets_unread_count() -> None:
+    settings = Settings(database_url="", redis_url="")
+    user = User(id=7, username="MyUser")
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = user
+    conversations = create_autospec(ConversationService, instance=True)
+    conversations.unread_count.return_value = 3
+    request = _load_user_request(settings)
+
+    assert await load_user(request, auth, settings, conversations) is user
+
+    auth.current_user.assert_awaited_once_with("token")
+    conversations.unread_count.assert_awaited_once_with(user)
+    assert request.state.user is user
+    assert request.state.unread_messages == 3
+
+
+async def test_load_user_logged_out_count_zero() -> None:
+    settings = Settings(database_url="", redis_url="")
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = None
+    conversations = create_autospec(ConversationService, instance=True)
+    request = _load_user_request(settings)
+
+    assert await load_user(request, auth, settings, conversations) is None
+
+    conversations.unread_count.assert_not_called()
+    assert request.state.user is None
+    assert request.state.unread_messages == 0

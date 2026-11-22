@@ -1,0 +1,37 @@
+{#
+  The conversation page and its htmx partials use these. A deleted account has no user page,
+  so its name shows as "[deleted]", unlinked, to everyone.
+#}
+{% macro message_author(user) -%}
+{% if user is none or user.deleted_at %}<span class="message-author">[deleted]</span>
+{%- else %}<a class="message-author" href="/user/{{ user.username }}">{{ user.username }}</a>{% endif %}
+{%- endmacro %}
+
+{#
+  one MessageView in the conversation with `conversation_slug`; a deleted one keeps its author
+  and time, and its view has no text
+#}
+{% macro message_item(view, conversation_slug) -%}
+<article id="message-{{ view.slug }}" class="message">
+  <div class="message-header">
+    {{ message_author(view.author) }}
+    <time datetime="{{ view.created_at.isoformat() }}"
+      title="{{ view.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ view.created_at | age }}</time>
+  </div>
+  {% if view.deleted %}
+  <div class="message-text message-deleted">[deleted]</div>
+  {% else %}
+  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  <div class="message-text" hx-ignore>{{ view.text_html | safe }}</div>
+  {% if view.own %}
+  <details class="delete-control">
+    <summary>Delete</summary>
+    <p>This can't be undone.</p>
+    <form method="post" action="/messages/{{ conversation_slug }}/{{ view.slug }}/delete">
+      <button class="btn btn-danger" type="submit">Delete this message</button>
+    </form>
+  </details>
+  {% endif %}
+  {% endif %}
+</article>
+{%- endmacro %}

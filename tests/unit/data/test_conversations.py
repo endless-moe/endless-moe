@@ -1,0 +1,446 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import MagicMock, create_autospec
+
+import pytest
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import CursorResult, Result
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from endless_moe import db
+from endless_moe.data import conversations
+from endless_moe.data.conversations import (
+    ConversationNotFound,
+    ConversationRow,
+    MessageNotFound,
+    count_unread_conversations,
+    create_conversation,
+    create_message,
+    delete_user_messages,
+    delete_user_subjects,
+    get_conversation,
+    list_conversations,
+    list_messages,
+    lock_message,
+    purge_deleted_messages,
+    purge_deleted_subjects,
+)
+from endless_moe.errors import NotFound
+from endless_moe.models import Conversation, ConversationParticipant, Message, User
+
+AT = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
+
+UNREAD = (
+    "EXISTS (SELECT * FROM messages "
+    "WHERE messages.conversation_id = {p}.conversation_id "
+    "AND messages.author_id != {p}.user_id "
+    "AND messages.deleted_at IS NULL "
+    "AND ({p}.last_read_at IS NULL OR messages.created_at > {p}.last_read_at))"
+)
+
+
+def _sql(statement: Any) -> str:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    return " ".join(str(statement.compile(dialect=dialect)).split())
+
+
+def _params(statement: Any) -> dict[str, Any]:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    params: dict[str, Any] = statement.compile(dialect=dialect).params
+    return params
+
+
+def _result(*, one_or_none: object = None, rows: list[Any] | None = None) -> MagicMock:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.one_or_none.return_value = one_or_none
+    result.all.return_value = [] if rows is None else rows
+    return result
+
+
+def _executed(session: MagicMock, index: int = -1) -> Any:
+    return session.execute.await_args_list[index].args[0]
+
+
+@pytest.fixture
+def insert_with_slug(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(db.insert_with_slug)
+    monkeypatch.setattr(conversations, "insert_with_slug", mock)
+    return mock
+
+
+def test_not_found_errors() -> None:
+    conversation_error = ConversationNotFound("abcd2345")
+    message_error = MessageNotFound("efgh6789")
+
+    assert isinstance(conversation_error, NotFound)
+    assert conversation_error.slug == "abcd2345"
+    assert isinstance(message_error, NotFound)
+    assert message_error.slug == "efgh6789"
+
+
+async def test_create_conversation_adds_two_participants(
+    session: MagicMock, insert_with_slug: MagicMock
+) -> None:
+    inserted = Conversation(id=9, slug="abcd2345")
+    insert_with_slug.return_value = inserted
+
+    conversation = await create_conversation(
+        cast(AsyncSession, session),
+        creator=User(id=3),
+        recipient=User(id=7),
+        subject="Hello",
+        at=AT,
+    )
+
+    assert conversation is inserted
+    insert_with_slug.assert_awaited_once_with(
+        session,
+        Conversation,
+        subject="Hello",
+        creator_id=3,
+        created_at=AT,
+        last_activity_at=AT,
+    )
+    session.add_all.assert_called_once()
+    participants = session.add_all.call_args.args[0]
+    assert [type(p) for p in participants] == [ConversationParticipant, ConversationParticipant]
+    assert [(p.conversation_id, p.user_id, p.last_read_at) for p in participants] == [
+        (9, 3, None),
+        (9, 7, None),
+    ]
+    session.commit.assert_not_awaited()
+
+
+async def test_create_message_updates_last_activity(
+    session: MagicMock, insert_with_slug: MagicMock
+) -> None:
+    inserted = Message(id=12, slug="efgh6789")
+    insert_with_slug.return_value = inserted
+    conversation = Conversation(id=9, last_activity_at=datetime(2026, 11, 1, tzinfo=UTC))
+    author = User(id=3)
+
+    message = await create_message(
+        cast(AsyncSession, session), conversation=conversation, author=author, text="Hi", at=AT
+    )
+
+    assert message is inserted
+    insert_with_slug.assert_awaited_once_with(
+        session, Message, conversation_id=9, author_id=3, text="Hi", created_at=AT
+    )
+    assert conversation.last_activity_at == AT
+    assert message.author is author
+    session.commit.assert_not_awaited()
+
+
+async def test_get_conversation_participant(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345")
+    participant = ConversationParticipant(id=1, conversation_id=9, user_id=3)
+    other = User(id=7)
+    session.execute.return_value = _result(one_or_none=(conversation, participant, other))
+
+    found = await get_conversation(cast(AsyncSession, session), slug="ABCD2345", user_id=3)
+
+    assert found == (conversation, participant, other)
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert sql.startswith("SELECT conversations.subject, ")
+    assert "conversation_participants_1.last_read_at" in sql.split(" FROM ", 1)[0]
+    assert (
+        "JOIN conversation_participants AS conversation_participants_1 "
+        "ON conversation_participants_1.conversation_id = conversations.id "
+        "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT" in sql
+    )
+    assert (
+        "JOIN conversation_participants AS conversation_participants_2 "
+        "ON conversation_participants_2.conversation_id = conversations.id "
+        "AND conversation_participants_2.user_id != %(user_id_2)s::BIGINT" in sql
+    )
+    assert "JOIN users ON users.id = conversation_participants_2.user_id" in sql
+    assert sql.endswith("WHERE conversations.slug = %(slug_2)s::VARCHAR")
+    assert "user_grants" not in sql
+    params = _params(statement)
+    assert params == {"user_id_1": 3, "user_id_2": 3, "slug_2": "abcd2345"}
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+async def test_get_conversation_non_participant(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    assert await get_conversation(cast(AsyncSession, session), slug="abcd2345", user_id=5) is None
+
+
+@pytest.mark.parametrize("slug", ["", "to", "ab\x00c"])
+async def test_get_conversation_not_slug(session: MagicMock, slug: str) -> None:
+    assert await get_conversation(cast(AsyncSession, session), slug=slug, user_id=3) is None
+    session.execute.assert_not_awaited()
+
+
+async def test_list_messages_order(session: MagicMock) -> None:
+    rows = [Message(id=1), Message(id=2)]
+    session.scalars.return_value = rows
+
+    assert await list_messages(cast(AsyncSession, session), 9) == rows
+
+    assert session.scalars.await_args is not None
+    statement = session.scalars.await_args.args[0]
+    sql = _sql(statement)
+    assert "WHERE messages.conversation_id = %(conversation_id_1)s::BIGINT" in sql
+    # the author always exists
+    assert "JOIN users AS users_1 ON users_1.id = messages.author_id" in sql
+    assert "LEFT OUTER JOIN" not in sql
+    assert sql.endswith("ORDER BY messages.created_at, messages.id")
+    assert _params(statement) == {"conversation_id_1": 9}
+
+
+async def test_lock_message_scoped_to_conversation(session: MagicMock) -> None:
+    found = Message(id=12, slug="efgh6789")
+    session.scalar.return_value = found
+
+    locked = await lock_message(cast(AsyncSession, session), conversation_id=9, slug="EFGH6789")
+
+    assert locked is found
+    assert session.scalar.await_args is not None
+    statement = session.scalar.await_args.args[0]
+    sql = _sql(statement)
+    assert (
+        "WHERE messages.conversation_id = %(conversation_id_1)s::BIGINT "
+        "AND messages.slug = %(slug_1)s::VARCHAR" in sql
+    )
+    assert _params(statement) == {"conversation_id_1": 9, "slug_1": "efgh6789"}
+    assert "JOIN" not in sql
+    assert sql.endswith("FOR UPDATE")
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+@pytest.mark.parametrize("slug", ["", "o0", "ab\x00c"])
+async def test_lock_message_not_slug(session: MagicMock, slug: str) -> None:
+    assert await lock_message(cast(AsyncSession, session), conversation_id=9, slug=slug) is None
+    session.scalar.assert_not_awaited()
+
+
+async def _list(
+    session: MagicMock, *, limit: int = 25, after: str | None = None
+) -> tuple[list[ConversationRow], str | None]:
+    return await list_conversations(
+        cast(AsyncSession, session), user_id=3, limit=limit, after=after
+    )
+
+
+async def test_list_conversations_order(session: MagicMock) -> None:
+    first = Conversation(id=2, slug="abcd2345")
+    second = Conversation(id=1, slug="efgh6789")
+    alice, bob = User(id=7), User(id=8)
+    session.execute.return_value = _result(rows=[(first, alice, True), (second, bob, False)])
+
+    rows, next_after = await _list(session)
+
+    assert rows == [ConversationRow(first, alice, True), ConversationRow(second, bob, False)]
+    assert next_after is None
+    session.execute.assert_awaited_once()
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert sql.startswith("SELECT conversations.subject, ")
+    assert UNREAD.format(p="conversation_participants_1") + " AS anon_1" in sql
+    assert (
+        "JOIN conversation_participants AS conversation_participants_1 "
+        "ON conversation_participants_1.conversation_id = conversations.id "
+        "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT" in sql
+    )
+    assert (
+        "JOIN conversation_participants AS conversation_participants_2 "
+        "ON conversation_participants_2.conversation_id = conversations.id "
+        "AND conversation_participants_2.user_id != %(user_id_2)s::BIGINT" in sql
+    )
+    assert "JOIN users ON users.id = conversation_participants_2.user_id" in sql
+    assert "WHERE" not in sql.split("AS anon_1", 1)[1]
+    assert sql.endswith(
+        "ORDER BY conversations.last_activity_at DESC, conversations.id DESC "
+        "LIMIT %(param_1)s::INTEGER"
+    )
+    params = _params(statement)
+    assert params["user_id_1"] == 3
+    assert params["user_id_2"] == 3
+    assert params["param_1"] == 26
+
+
+async def test_list_conversations_same_activity_time_breaks_on_id(session: MagicMock) -> None:
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=5)),
+        _result(rows=[]),
+    ]
+
+    await _list(session, after="abcd2345")
+
+    sql = _sql(_executed(session))
+    # a row-value comparison: same time with a lower id comes next, nothing is skipped
+    assert (
+        "WHERE (conversations.last_activity_at, conversations.id) "
+        "< (%(param_1)s::TIMESTAMP WITH TIME ZONE, %(param_2)s::INTEGER)" in sql
+    )
+    assert "ORDER BY conversations.last_activity_at DESC, conversations.id DESC" in sql
+
+
+async def test_list_conversations_after(session: MagicMock) -> None:
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=5)),
+        _result(rows=[]),
+    ]
+
+    assert await _list(session, after="ABCD2345") == ([], None)
+
+    cursor_statement = _executed(session, 0)
+    cursor_sql = _sql(cursor_statement)
+    assert cursor_sql == (
+        "SELECT conversations.last_activity_at, conversations.id FROM conversations "
+        "JOIN conversation_participants "
+        "ON conversation_participants.conversation_id = conversations.id "
+        "AND conversation_participants.user_id = %(user_id_1)s::BIGINT "
+        "WHERE conversations.slug = %(slug_1)s::VARCHAR"
+    )
+    assert _params(cursor_statement) == {"user_id_1": 3, "slug_1": "abcd2345"}
+    params = _params(_executed(session))
+    assert params["param_1"] == AT
+    assert params["param_2"] == 5
+
+
+async def test_list_conversations_unknown_after(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    with pytest.raises(ConversationNotFound) as raised:
+        await _list(session, after="abcd2345")
+
+    assert raised.value.slug == "abcd2345"
+    # unknown, or not one of the user's: the cursor query only, never the listing
+    session.execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize("after", ["", "to", "ab\x00c"])
+async def test_list_conversations_unknown_after_not_slug(session: MagicMock, after: str) -> None:
+    with pytest.raises(ConversationNotFound):
+        await _list(session, after=after)
+
+    session.execute.assert_not_awaited()
+
+
+async def test_list_conversations_next_cursor(session: MagicMock) -> None:
+    found = [(Conversation(id=10 - i, slug=f"abcd234{i}"), User(id=7), False) for i in range(3)]
+    session.execute.return_value = _result(rows=found)
+
+    rows, next_after = await _list(session, limit=2)
+
+    assert [row.conversation.slug for row in rows] == ["abcd2340", "abcd2341"]
+    assert next_after == "abcd2341"
+
+
+async def test_unread_other_message_after_read(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    sql = _sql(_executed(session))
+    assert "messages.created_at > conversation_participants_1.last_read_at" in sql
+
+
+async def test_unread_never_read(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    assert "conversation_participants_1.last_read_at IS NULL OR " in _sql(_executed(session))
+
+
+async def test_unread_ignores_own_messages(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    # the subquery is correlated to the user's own participant row, not the other side's
+    assert "messages.author_id != conversation_participants_1.user_id" in _sql(_executed(session))
+
+
+async def test_unread_ignores_deleted(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    assert "AND messages.deleted_at IS NULL AND" in _sql(_executed(session))
+
+
+async def test_count_unread_conversations(session: MagicMock) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.scalar_one.return_value = 2
+    session.execute.return_value = result
+
+    assert await count_unread_conversations(cast(AsyncSession, session), 3) == 2
+
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "SELECT count(*) AS count_1 FROM conversation_participants "
+        "WHERE conversation_participants.user_id = %(user_id_1)s::BIGINT AND ("
+        + UNREAD.format(p="conversation_participants")
+        + ")"
+    )
+    assert _params(statement) == {"user_id_1": 3}
+
+
+async def test_delete_user_messages(session: MagicMock) -> None:
+    await delete_user_messages(cast(AsyncSession, session), user=User(id=7), at=AT)
+
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "UPDATE messages SET deleted_at=%(deleted_at)s::TIMESTAMP WITH TIME ZONE "
+        "WHERE messages.author_id = %(author_id_1)s::BIGINT AND messages.deleted_at IS NULL"
+    )
+    assert _params(statement) == {"deleted_at": AT, "author_id_1": 7}
+    session.commit.assert_not_awaited()
+
+
+async def test_delete_user_subjects(session: MagicMock) -> None:
+    await delete_user_subjects(cast(AsyncSession, session), user=User(id=7), at=AT)
+
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "UPDATE conversations SET subject_deleted_at=%(subject_deleted_at)s::TIMESTAMP WITH TIME "
+        "ZONE WHERE conversations.creator_id = %(creator_id_1)s::BIGINT "
+        "AND conversations.subject_deleted_at IS NULL"
+    )
+    assert _params(statement) == {"subject_deleted_at": AT, "creator_id_1": 7}
+    session.commit.assert_not_awaited()
+
+
+async def test_purge_deleted_messages(session: MagicMock) -> None:
+    result = create_autospec(CursorResult, instance=True)
+    result.rowcount = 2
+    session.execute.return_value = result
+
+    assert await purge_deleted_messages(cast(AsyncSession, session), before=AT) == 2
+
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "UPDATE messages SET text=%(text)s::VARCHAR, text_html=%(text_html)s::VARCHAR "
+        "WHERE messages.deleted_at < %(deleted_at_1)s::TIMESTAMP WITH TIME ZONE "
+        "AND messages.text IS NOT NULL"
+    )
+    assert _params(statement) == {"text": None, "text_html": None, "deleted_at_1": AT}
+    assert statement.get_execution_options()["synchronize_session"] is False
+    session.commit.assert_not_awaited()
+
+
+async def test_purge_deleted_subjects(session: MagicMock) -> None:
+    result = create_autospec(CursorResult, instance=True)
+    result.rowcount = 1
+    session.execute.return_value = result
+
+    assert await purge_deleted_subjects(cast(AsyncSession, session), before=AT) == 1
+
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "UPDATE conversations SET subject=%(subject)s::VARCHAR "
+        "WHERE conversations.subject_deleted_at < "
+        "%(subject_deleted_at_1)s::TIMESTAMP WITH TIME ZONE "
+        "AND conversations.subject IS NOT NULL"
+    )
+    assert _params(statement) == {"subject": None, "subject_deleted_at_1": AT}
+    assert statement.get_execution_options()["synchronize_session"] is False
+    session.commit.assert_not_awaited()

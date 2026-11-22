@@ -11,6 +11,7 @@ from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService
+from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_log import ModLogService
@@ -128,15 +129,28 @@ def get_recovery_service(
 RecoveryServiceDep = Annotated[RecoveryService, Depends(get_recovery_service)]
 
 
-async def load_user(request: Request, auth: Auth, settings: AppSettings) -> User | None:
+def get_conversation_service(
+    session: DbSession, redis: RedisClient, settings: AppSettings
+) -> ConversationService:
+    return ConversationService(session, redis, settings)
+
+
+ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation_service)]
+
+
+async def load_user(
+    request: Request, auth: Auth, settings: AppSettings, conversations: ConversationServiceDep
+) -> User | None:
     """
     Return the logged-in user, or `None`.
 
-    Also stored on `request.state.user` for templates. A session whose user no longer exists
-    or is deleted counts as logged out.
+    Also stored on `request.state.user` for templates, with the user's unread conversation
+    count on `request.state.unread_messages` (0 when logged out). A session whose user no
+    longer exists or is deleted counts as logged out.
     """
     user = await auth.current_user(read_login_token(request, settings))
     request.state.user = user
+    request.state.unread_messages = await conversations.unread_count(user) if user else 0
     return user
 
 

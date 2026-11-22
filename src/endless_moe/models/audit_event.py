@@ -26,6 +26,7 @@ class AuditAction(StrEnum):
     PASSWORD_RESET_REQUESTED = "password_reset_requested"
     PASSWORD_RESET = "password_reset"
     PASSWORD_CHANGED = "password_changed"
+    CONVERSATION_STARTED = "conversation_started"
     # the same strings as the `ModAction` each accompanies
     POST_TAGS_EDITED = "post_tags_edited"
     POST_TITLE_EDITED = "post_title_edited"
@@ -53,6 +54,7 @@ ROUTINE_ACTIONS: frozenset[AuditAction] = frozenset(
         AuditAction.LOGIN_FAILED,
         AuditAction.LOGOUT,
         AuditAction.PASSWORD_RESET_REQUESTED,
+        AuditAction.CONVERSATION_STARTED,
     }
 )
 

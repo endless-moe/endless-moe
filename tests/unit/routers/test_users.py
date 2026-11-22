@@ -10,6 +10,7 @@ from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.users import UserNotFound
 from endless_moe.deps import (
     get_auth,
+    get_conversation_service,
     get_grant_service,
     get_invite_service,
     get_mod_note_service,
@@ -21,6 +22,7 @@ from endless_moe.models import Group, Post, User, UserGrant
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
+from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
@@ -91,14 +93,24 @@ def mod_note_service() -> MagicMock:
 
 
 @pytest.fixture
+def conversation_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ConversationService, instance=True)
+    # load_user renders the count in the header; the autospec default is a truthy mock
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
     invite_service: MagicMock,
     grant_service: MagicMock,
     mod_note_service: MagicMock,
+    conversation_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_grant_service] = lambda: grant_service
@@ -161,6 +173,21 @@ def test_user_page_removed_marker(
 
 def test_user_page_empty(client: TestClient, logged_in: User) -> None:
     assert "No posts yet." in client.get("/user/SomeOne").text
+
+
+def test_user_page_send_message_link(client: TestClient, logged_in: User) -> None:
+    text = client.get("/user/SomeOne").text
+
+    assert '<a class="user-send-message" href="/messages/to/SomeOne">Send a message</a>' in text
+
+
+def test_user_page_own_no_send_message_link(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    own = User(id=7, username="MyUser", created_at=datetime(2026, 10, 15, tzinfo=UTC))
+    post_service.user_page.return_value = (own, PostPage([], None))
+
+    assert "user-send-message" not in client.get("/user/MyUser").text
 
 
 def test_user_page_sidebar_join_date(client: TestClient, logged_in: User) -> None:

@@ -95,6 +95,10 @@ def test_recovery_limits_default() -> None:
     assert settings.reset_username_limit == 3
 
 
+def test_conversation_user_limit_default() -> None:
+    assert Settings().conversation_user_limit == 10
+
+
 def test_reauth_failure_limit_default() -> None:
     assert Settings().reauth_failure_limit == 6
 

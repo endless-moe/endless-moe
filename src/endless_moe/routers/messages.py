@@ -1,0 +1,221 @@
+from fastapi import Depends, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from endless_moe.data.rate_limits import RateLimited
+from endless_moe.deps import ConversationServiceDep, CurrentUser, PreviewServiceDep, load_user
+from endless_moe.models.conversation import SUBJECT_MAX_LENGTH
+from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.user import User
+from endless_moe.routers import (
+    FormStr,
+    Router,
+    is_htmx,
+    rate_limited,
+    request_origin,
+    see_other,
+    too_many_attempts,
+)
+from endless_moe.services.conversations import (
+    ConversationInvalid,
+    ConversationService,
+    MessageInvalid,
+)
+from endless_moe.templating import templates
+
+router = Router(tags=["messages"], include_in_schema=False, dependencies=[Depends(load_user)])
+
+
+def _to_login() -> RedirectResponse:
+    return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _compose_page(
+    request: Request,
+    username: str,
+    *,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    form_error: str | None = None,
+    preview_html: str = "",
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    # htmx requests get the form alone, to swap in place
+    return templates.TemplateResponse(
+        request,
+        "messages/_compose_form.html" if is_htmx(request) else "messages/compose.html",
+        {
+            "username": username,
+            "values": values or {},
+            "errors": errors or {},
+            "form_error": form_error,
+            "preview_html": preview_html,
+            "subject_max_length": SUBJECT_MAX_LENGTH,
+            "text_max_length": TEXT_MAX_LENGTH,
+        },
+        status_code=status_code,
+    )
+
+
+async def _conversation_page(
+    request: Request,
+    conversations: ConversationService,
+    user: User,
+    slug: str,
+    *,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    preview_html: str = "",
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    view = await conversations.conversation(user, slug)
+    # load_user counted before this view marked the conversation read
+    request.state.unread_messages = await conversations.unread_count(user)
+    return templates.TemplateResponse(
+        request,
+        "messages/conversation.html",
+        {
+            "view": view,
+            "values": values or {},
+            "errors": errors or {},
+            "preview_html": preview_html,
+            "text_max_length": TEXT_MAX_LENGTH,
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/messages")
+async def message_list(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    after: str | None = None,
+) -> Response:
+    if user is None:
+        return _to_login()
+    page = await conversations.inbox(user, after)
+    return templates.TemplateResponse(
+        request, "messages/list.html", {"rows": page.rows, "next_after": page.next_after}
+    )
+
+
+@router.get("/messages/to/{username}")
+async def compose(
+    request: Request, user: CurrentUser, conversations: ConversationServiceDep, username: str
+) -> Response:
+    if user is None:
+        return _to_login()
+    recipient = await conversations.compose_target(user, username)
+    # compose_target never returns a deleted account, whose username is NULL
+    return _compose_page(request, recipient.username or username)
+
+
+@router.post("/messages/to/{username}")
+async def start(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    preview_service: PreviewServiceDep,
+    username: str,
+    subject: FormStr = "",
+    text: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        conversation = await conversations.start(
+            user=user,
+            username=username,
+            subject=subject,
+            text=text,
+            origin=request_origin(request),
+        )
+    except ConversationInvalid as error:
+        return _compose_page(
+            request,
+            # as in compose
+            error.recipient.username or username,
+            values=error.values,
+            errors=error.errors,
+            preview_html=await preview_service.form_preview(error.values["text"]),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        page = _compose_page(
+            request,
+            username,
+            values={"subject": subject, "text": text},
+            form_error=too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    return see_other(request, f"/messages/{conversation.slug}")
+
+
+@router.get("/messages/{slug}")
+async def conversation_page(
+    request: Request, user: CurrentUser, conversations: ConversationServiceDep, slug: str
+) -> Response:
+    if user is None:
+        return _to_login()
+    return await _conversation_page(request, conversations, user, slug)
+
+
+@router.post("/messages/{slug}/reply")
+async def reply(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    preview_service: PreviewServiceDep,
+    slug: str,
+    text: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        message = await conversations.reply(user=user, slug=slug, text=text)
+    except MessageInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
+        if is_htmx(request):
+            return templates.TemplateResponse(
+                request,
+                "messages/_reply_form.html",
+                {
+                    # slugs are lowercase; MessageInvalid is raised after the lookup by slug
+                    "slug": slug.lower(),
+                    "values": error.values,
+                    "errors": error.errors,
+                    "preview_html": preview_html,
+                    "text_max_length": TEXT_MAX_LENGTH,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return await _conversation_page(
+            request,
+            conversations,
+            user,
+            slug,
+            values=error.values,
+            errors=error.errors,
+            preview_html=preview_html,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    url = f"/messages/{slug.lower()}"
+    # htmx: a redirect to the current URL plus a fragment only scrolls, without reloading
+    if is_htmx(request):
+        return see_other(request, url)
+    return RedirectResponse(f"{url}#message-{message.slug}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/messages/{slug}/{message_slug}/delete")
+async def delete_message(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    slug: str,
+    message_slug: str,
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    await conversations.delete_message(user=user, slug=slug, message_slug=message_slug)
+    return see_other(request, f"/messages/{slug.lower()}")

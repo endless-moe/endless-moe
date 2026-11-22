@@ -1,0 +1,22 @@
+{# the compose page includes this; htmx requests get it alone -#}
+{% from "macros/htmx.html" import form_attrs -%}
+{% from "macros/markdown.html" import markdown_field -%}
+{% set action = "/messages/to/" ~ username -%}
+<form id="compose-form" method="post" action="{{ action }}" {{ form_attrs(action) }} novalidate>
+  {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
+
+  <div class="form-group">
+    <label class="form-label" for="subject">Subject</label>
+    <input class="form-input" id="subject" name="subject" type="text" value="{{ values.subject }}"
+      required maxlength="{{ subject_max_length }}"
+      {% if errors.subject %}aria-invalid="true" aria-describedby="subject-error"{% endif %}>
+    {% if errors.subject %}<p class="form-error" id="subject-error">{{ errors.subject }}</p>{% endif %}
+  </div>
+
+  {{ markdown_field("text", "text-error", "Message", values.text, errors.text, text_max_length, 8, true,
+    preview_html) }}
+
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Send</button>
+  </div>
+</form>

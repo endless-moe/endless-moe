@@ -15,6 +15,7 @@ from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.services import users as user_service_module
 from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
+    NO_MESSAGES_CHOICE,
     WRONG_PASSWORD,
     WRONG_USERNAME,
     UserDeletionInvalid,
@@ -32,6 +33,8 @@ _PATCHED = (
     "delete_user_grants",
     "delete_user_posts",
     "delete_user_comments",
+    "delete_user_messages",
+    "delete_user_subjects",
     "attempt_count",
     "count_attempt",
     "retry_after",
@@ -51,6 +54,8 @@ class Calls:
     delete_user_grants: MagicMock
     delete_user_posts: MagicMock
     delete_user_comments: MagicMock
+    delete_user_messages: MagicMock
+    delete_user_subjects: MagicMock
     attempt_count: MagicMock
     count_attempt: MagicMock
     retry_after: MagicMock
@@ -113,12 +118,14 @@ async def _delete(
     username: str = "MyUser",
     password: str = PASSWORD,
     delete_content: bool | None = False,
+    delete_messages: bool | None = False,
 ) -> None:
     await service.delete(
         user=user,
         password=password,
         username=username,
         delete_content=delete_content,
+        delete_messages=delete_messages,
         origin=ORIGIN,
     )
 
@@ -211,6 +218,8 @@ async def test_delete_keeps_content(
     calls.delete_unused_invite_codes.assert_awaited_once_with(session, user=locked)
     calls.delete_user_posts.assert_not_awaited()
     calls.delete_user_comments.assert_not_awaited()
+    calls.delete_user_messages.assert_not_awaited()
+    calls.delete_user_subjects.assert_not_awaited()
     calls.count_attempt.assert_not_awaited()
     session.commit.assert_awaited_once()
 
@@ -237,6 +246,52 @@ async def test_delete_all_content(
     session.commit.assert_awaited_once()
 
 
+async def test_delete_account_messages_choice_required(
+    service: UserService, calls: Calls, user: User
+) -> None:
+    with pytest.raises(UserDeletionInvalid) as raised:
+        await _delete(service, user, username="wrong", delete_content=None, delete_messages=None)
+
+    assert raised.value.errors == {
+        "username": WRONG_USERNAME,
+        "content": NO_CONTENT_CHOICE,
+        "messages": NO_MESSAGES_CHOICE,
+    }
+    calls.authenticate.assert_not_awaited()
+
+
+async def test_delete_account_messages_deleted(
+    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.delete_user_grants, "delete_user_grants")
+    order.attach_mock(calls.delete_user_messages, "delete_user_messages")
+    order.attach_mock(calls.delete_user_subjects, "delete_user_subjects")
+    order.attach_mock(session.commit, "commit")
+
+    await _delete(service, user, delete_messages=True)
+
+    at = locked.deleted_at
+    assert order.mock_calls == [
+        call.delete_user_grants(session, user_id=7),
+        call.delete_user_messages(session, user=locked, at=at),
+        call.delete_user_subjects(session, user=locked, at=at),
+        call.commit(),
+    ]
+    calls.delete_user_posts.assert_not_awaited()
+    calls.delete_user_comments.assert_not_awaited()
+
+
+async def test_delete_account_messages_kept(
+    service: UserService, session: MagicMock, calls: Calls, user: User
+) -> None:
+    await _delete(service, user, delete_content=True, delete_messages=False)
+
+    calls.delete_user_messages.assert_not_awaited()
+    calls.delete_user_subjects.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
 async def test_delete_concurrently_deleted(
     service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
 ) -> None:
@@ -253,15 +308,20 @@ async def test_delete_concurrently_deleted(
     calls.cancel_password_reset.assert_not_awaited()
 
 
-@pytest.mark.parametrize("delete_content", [True, False])
+@pytest.mark.parametrize(("delete_content", "delete_messages"), [(True, False), (False, True)])
 async def test_delete_records_event(
-    service: UserService, session: MagicMock, calls: Calls, user: User, delete_content: bool
+    service: UserService,
+    session: MagicMock,
+    calls: Calls,
+    user: User,
+    delete_content: bool,
+    delete_messages: bool,
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
-    await _delete(service, user, delete_content=delete_content)
+    await _delete(service, user, delete_content=delete_content, delete_messages=delete_messages)
 
     assert order.mock_calls == [
         call.record(
@@ -269,7 +329,7 @@ async def test_delete_records_event(
             action=AuditAction.ACCOUNT_DELETED,
             origin=ORIGIN,
             actor_id=7,
-            details={"content_deleted": delete_content},
+            details={"content_deleted": delete_content, "messages_deleted": delete_messages},
         ),
         call.commit(),
     ]

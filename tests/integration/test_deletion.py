@@ -140,6 +140,7 @@ def _delete_account(member: Member, *, delete_content: bool) -> None:
         "password": member.password,
         "username": member.username.upper(),
         "content": "delete" if delete_content else "keep",
+        "messages": "keep",
     }
     response = member.client.post("/settings/delete-account", data=data)
     assert response.status_code == 303
@@ -198,7 +199,12 @@ def test_delete_account_all_content(register: Callable[[], Member], client: http
 
 def test_delete_account_wrong_password(register: Callable[[], Member]) -> None:
     member = register()
-    data = {"password": "wrong password", "username": member.username, "content": "keep"}
+    data = {
+        "password": "wrong password",
+        "username": member.username,
+        "content": "keep",
+        "messages": "keep",
+    }
 
     response = member.client.post("/settings/delete-account", data=data)
 

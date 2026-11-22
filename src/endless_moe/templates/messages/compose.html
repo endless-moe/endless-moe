@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+
+{% block title %}Message to {{ username }}{% endblock %}
+
+{% block main_heading %}Message to {{ username }}{% endblock %}
+
+{% block content %}
+{% include "messages/_compose_form.html" %}
+{% endblock %}

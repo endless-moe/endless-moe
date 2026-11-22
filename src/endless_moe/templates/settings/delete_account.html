@@ -44,6 +44,19 @@
     {% if errors.content %}<p class="form-error" id="content-error">{{ errors.content }}</p>{% endif %}
   </fieldset>
 
+  <fieldset class="form-group form-choice"{% if errors.messages %} aria-describedby="messages-error"{% endif %}>
+    <legend class="form-label">Your messages</legend>
+    <div class="form-check">
+      <input id="messages-delete" name="messages" type="radio" value="delete" required{% if values.messages == "delete" %} checked{% endif %}>
+      <label for="messages-delete">Delete them all.</label>
+    </div>
+    <div class="form-check">
+      <input id="messages-keep" name="messages" type="radio" value="keep"{% if values.messages == "keep" %} checked{% endif %}>
+      <label for="messages-keep">Keep them, shown as from [deleted].</label>
+    </div>
+    {% if errors.messages %}<p class="form-error" id="messages-error">{{ errors.messages }}</p>{% endif %}
+  </fieldset>
+
   <div class="form-buttons">
     <button class="btn btn-danger" type="submit">Delete my account</button>
   </div>

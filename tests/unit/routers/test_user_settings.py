@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 from endless_moe.config import Settings, get_settings
 from endless_moe.connectors.mail import MailFailed
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import get_auth, get_invite_service, get_recovery_service, get_user_service
+from endless_moe.deps import (
+    get_auth,
+    get_conversation_service,
+    get_invite_service,
+    get_recovery_service,
+    get_user_service,
+)
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import Origin
@@ -21,6 +27,7 @@ from endless_moe.routers.user_settings import (
     PASSWORD_CHANGED_OTHERS_ENDED,
 )
 from endless_moe.services.auth import AuthService, PasswordChangeInvalid
+from endless_moe.services.conversations import ConversationService
 from endless_moe.services.invites import InviteOverview, InviteService, NoInvitesLeft
 from endless_moe.services.recovery import (
     INVALID_EMAIL,
@@ -30,6 +37,7 @@ from endless_moe.services.recovery import (
 )
 from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
+    NO_MESSAGES_CHOICE,
     WRONG_USERNAME,
     UserDeletionInvalid,
     UserService,
@@ -77,10 +85,23 @@ def recovery_service() -> MagicMock:
 
 
 @pytest.fixture
+def conversation_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ConversationService, instance=True)
+    # load_user renders the count in the header; the autospec default is a truthy mock
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, invite_service: MagicMock, user_service: MagicMock, recovery_service: MagicMock
+    auth: MagicMock,
+    invite_service: MagicMock,
+    user_service: MagicMock,
+    recovery_service: MagicMock,
+    conversation_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_user_service] = lambda: user_service
     app.dependency_overrides[get_recovery_service] = lambda: recovery_service
@@ -489,7 +510,12 @@ def test_confirm_email_expired(client: TestClient, recovery_service: MagicMock) 
     assert "This link has expired or was already used." in response.text
 
 
-DELETE_FORM = {"password": "mai waifu", "username": "MyUser", "content": "keep"}
+DELETE_FORM = {
+    "password": "mai waifu",
+    "username": "MyUser",
+    "content": "keep",
+    "messages": "delete",
+}
 
 
 def test_settings_links_delete_account(client: TestClient, logged_in: User) -> None:
@@ -519,6 +545,10 @@ def test_delete_account_form(client: TestClient, logged_in: User) -> None:
     assert 'name="content" type="radio" value="delete" required>' in text
     assert 'name="content" type="radio" value="keep"\n' in text
     assert "You will never be able to delete them." in text
+    assert '<legend class="form-label">Your messages</legend>' in text
+    assert 'name="messages" type="radio" value="delete" required>' in text
+    assert 'name="messages" type="radio" value="keep">' in text
+    assert "Keep them, shown as from [deleted]." in text
     assert "Delete my account" in text
 
 
@@ -538,6 +568,7 @@ def test_delete_account(
         password="mai waifu",
         username="MyUser",
         delete_content=False,
+        delete_messages=True,
         origin=ORIGIN,
     )
     auth.log_out.assert_awaited_once_with("token", ORIGIN)
@@ -568,6 +599,28 @@ def test_delete_account_content_choice(
     assert user_service.delete.await_args.kwargs["delete_content"] is delete_content
 
 
+@pytest.mark.parametrize(
+    ("fields", "delete_messages"),
+    [
+        ({}, None),
+        ({"messages": "delete"}, True),
+        ({"messages": "keep"}, False),
+        ({"messages": "other"}, None),
+    ],
+)
+def test_delete_account_messages_choice(
+    client: TestClient,
+    user_service: MagicMock,
+    logged_in: User,
+    fields: dict[str, str],
+    delete_messages: bool | None,
+) -> None:
+    client.post("/settings/delete-account", data={"password": "x", "username": "MyUser"} | fields)
+
+    assert user_service.delete.await_args is not None
+    assert user_service.delete.await_args.kwargs["delete_messages"] is delete_messages
+
+
 def test_delete_account_invalid(
     client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: User
 ) -> None:
@@ -586,14 +639,35 @@ def test_delete_account_invalid(
     assert "Choose what happens to your posts and comments." in text
     assert 'aria-describedby="content-error"' in text
     assert 'value="Wrong"' in text
-    assert 'value="delete" required checked>' in text
-    assert 'value="keep"\n' in text
+    assert 'name="content" type="radio" value="delete" required checked>' in text
+    assert 'name="content" type="radio" value="keep"\n' in text
     # the password is never echoed back
     assert "mai waifu" not in text
     password_input = text[text.index('id="password"') :]
     assert "value=" not in password_input[: password_input.index(">")]
     auth.log_out.assert_not_awaited()
     assert "set-cookie" not in response.headers
+
+
+def test_delete_account_messages_choice_missing(
+    client: TestClient, user_service: MagicMock, logged_in: User
+) -> None:
+    user_service.delete.side_effect = UserDeletionInvalid({"messages": NO_MESSAGES_CHOICE})
+
+    response = client.post(
+        "/settings/delete-account",
+        data={"password": "mai waifu", "username": "MyUser", "content": "keep"},
+    )
+
+    assert response.status_code == 422
+    text = response.text
+    assert "Choose what happens to your messages." in text
+    assert 'aria-describedby="messages-error"' in text
+    assert "content-error" not in text
+    # the content choice made is kept
+    assert 'name="content" type="radio" value="keep" checked\n' in text
+    assert 'name="messages" type="radio" value="delete" required>' in text
+    assert 'name="messages" type="radio" value="keep">' in text
 
 
 def test_delete_account_rate_limited(
