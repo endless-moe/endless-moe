@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import delete_user_comments
+from endless_moe.data.conversations import delete_user_messages, delete_user_subjects
 from endless_moe.data.email_confirmations import cancel_email_confirmation
 from endless_moe.data.invites import delete_unused_invite_codes
 from endless_moe.data.password_resets import cancel_password_reset
@@ -32,6 +33,7 @@ from endless_moe.models.user import User
 
 WRONG_USERNAME = "That isn't your username."
 NO_CONTENT_CHOICE = "Choose what happens to your posts and comments."
+NO_MESSAGES_CHOICE = "Choose what happens to your messages."
 WRONG_PASSWORD = "Wrong password."
 
 
@@ -56,17 +58,21 @@ class UserService:
         password: str,
         username: str,
         delete_content: bool | None,
+        delete_messages: bool | None,
         origin: Origin,
     ) -> None:
         """
-        Delete `user`'s account and commit; with `delete_content`, their posts and comments too.
+        Delete `user`'s account and commit; with `delete_content`, their posts and comments too;
+        with `delete_messages`, their messages and the subjects of conversations they started.
 
-        The username, case-insensitively, and the password must match. `delete_content` is None
-        when no choice was made, which is refused; when False, the content stays up and can
-        never be deleted. Raises `UserDeletionInvalid` with every field error; the password is
-        checked only once the other fields pass. Raises `RateLimited`, checking nothing, once the
-        user has failed `reauth_failure_limit` password checks in the window, a count shared with
-        the other settings forms that check the current password.
+        The username, case-insensitively, and the password must match. `delete_content` and
+        `delete_messages` are None when no choice was made, which is refused; when
+        `delete_content` is False, the content stays up and can never be deleted; when
+        `delete_messages` is False, the messages stay readable by the other participant. Raises
+        `UserDeletionInvalid` with every field error; the password is checked only once the other
+        fields pass. Raises `RateLimited`, checking nothing, once the user has failed
+        `reauth_failure_limit` password checks in the window, a count shared with the other
+        settings forms that check the current password.
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
         email and its note, admin role, invites and unused invite codes go, and so do any
@@ -84,6 +90,8 @@ class UserService:
             errors["username"] = WRONG_USERNAME
         if delete_content is None:
             errors["content"] = NO_CONTENT_CHOICE
+        if delete_messages is None:
+            errors["messages"] = NO_MESSAGES_CHOICE
         if errors:
             raise UserDeletionInvalid(errors)
         if await authenticate(self.session, username=current_username, password=password) is None:
@@ -114,12 +122,15 @@ class UserService:
         if delete_content:
             await delete_user_posts(self.session, user=locked, at=now)
             await delete_user_comments(self.session, user=locked, at=now)
+        if delete_messages:
+            await delete_user_messages(self.session, user=locked, at=now)
+            await delete_user_subjects(self.session, user=locked, at=now)
         record_audit_event(
             self.session,
             action=AuditAction.ACCOUNT_DELETED,
             origin=origin,
             actor_id=locked.id,
-            details={"content_deleted": delete_content},
+            details={"content_deleted": delete_content, "messages_deleted": delete_messages},
         )
         await self.session.commit()
         await cancel_email_confirmation(self.redis, locked.id)

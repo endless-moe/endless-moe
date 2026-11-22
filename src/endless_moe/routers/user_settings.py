@@ -366,17 +366,23 @@ async def delete_account(
     password: FormStr = "",
     username: FormStr = "",
     content: FormStr = "",
+    messages: FormStr = "",
 ) -> Response:
     if user is None:
         return _to_login()
     # radio buttons send nothing until one is chosen
-    values: dict[str, object] = {"username": username.strip(), "content": content}
+    values: dict[str, object] = {
+        "username": username.strip(),
+        "content": content,
+        "messages": messages,
+    }
     try:
         await user_service.delete(
             user=user,
             password=password,
             username=username,
             delete_content={"delete": True, "keep": False}.get(content),
+            delete_messages={"delete": True, "keep": False}.get(messages),
             origin=request_origin(request),
         )
     except UserDeletionInvalid as error:

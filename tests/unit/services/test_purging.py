@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data import audit_events as audit_events_module
 from endless_moe.data import comments as comments_module
+from endless_moe.data import conversations as conversations_module
 from endless_moe.data import mod_notes as mod_notes_module
 from endless_moe.data import post_log as post_log_module
 from endless_moe.data import posts as posts_module
@@ -32,6 +33,10 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
     monkeypatch.setattr(purging_module, "purge_comment_edits", comment_edits)
     mod_notes = create_autospec(mod_notes_module.purge_deleted_mod_notes, return_value=7)
     monkeypatch.setattr(purging_module, "purge_deleted_mod_notes", mod_notes)
+    messages = create_autospec(conversations_module.purge_deleted_messages, return_value=9)
+    subjects = create_autospec(conversations_module.purge_deleted_subjects, return_value=1)
+    monkeypatch.setattr(purging_module, "purge_deleted_messages", messages)
+    monkeypatch.setattr(purging_module, "purge_deleted_subjects", subjects)
     order = MagicMock()
     order.attach_mock(posts, "purge_deleted_posts")
     order.attach_mock(post_log, "blank_purged_post_log")
@@ -39,6 +44,8 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
     order.attach_mock(post_edits, "purge_post_edits")
     order.attach_mock(comment_edits, "purge_comment_edits")
     order.attach_mock(mod_notes, "purge_deleted_mod_notes")
+    order.attach_mock(messages, "purge_deleted_messages")
+    order.attach_mock(subjects, "purge_deleted_subjects")
     order.attach_mock(session.commit, "commit")
 
     counts = await purge_deleted_content(
@@ -48,9 +55,16 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
     )
 
     assert counts == PurgeCounts(
-        posts=2, comments=5, post_edits=3, comment_edits=4, post_log_entries=6, mod_notes=7
+        posts=2,
+        comments=5,
+        post_edits=3,
+        comment_edits=4,
+        post_log_entries=6,
+        mod_notes=7,
+        messages=9,
+        conversation_subjects=1,
     )
-    # 30 days back for all five; the post log after the posts it reads; one commit after them
+    # 30 days back for every purge; the post log after the posts it reads; one commit after them
     before = datetime(2026, 10, 31, tzinfo=UTC)
     assert order.mock_calls == [
         call.purge_deleted_posts(session, before=before),
@@ -59,6 +73,8 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
         call.purge_post_edits(session, before=before),
         call.purge_comment_edits(session, before=before),
         call.purge_deleted_mod_notes(session, before=before),
+        call.purge_deleted_messages(session, before=before),
+        call.purge_deleted_subjects(session, before=before),
         call.commit(),
     ]
 

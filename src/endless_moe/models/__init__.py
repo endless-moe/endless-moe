@@ -16,6 +16,7 @@ from endless_moe.models.base import (
 )
 from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
+from endless_moe.models.conversation import Conversation, ConversationParticipant, Message
 from endless_moe.models.group import Group
 from endless_moe.models.invite_code import InviteCode
 from endless_moe.models.mod_action import ModActionEntry
@@ -32,10 +33,13 @@ __all__ = [
     "Base",
     "Comment",
     "CommentEdit",
+    "Conversation",
+    "ConversationParticipant",
     "EditableMixin",
     "Group",
     "IdMixin",
     "InviteCode",
+    "Message",
     "ModActionEntry",
     "ModNote",
     "Post",

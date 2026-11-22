@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     reauth_failure_limit: int = 6
     # posts created per user; refused submissions don't count
     post_user_limit: int = 10
+    # conversations started per user; refused starts don't count, replies aren't limited
+    conversation_user_limit: int = 10
     # Markdown previews per user per minute, not per hour; see services/previews.py
     preview_user_limit: int = 60
     # recovery email confirm links sent per user

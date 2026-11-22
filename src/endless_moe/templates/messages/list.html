@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "messages/_message_macros.html" import message_author %}
+
+{% block title %}Messages{% endblock %}
+
+{% block main_heading %}Messages{% endblock %}
+
+{% block content %}
+{% if rows %}
+<ol class="conversation-list">
+  {% for row in rows %}
+  {% set conversation = row.conversation %}
+  <li class="conversation-row{% if row.unread %} unread{% endif %}">
+    <a class="conversation-subject" href="/messages/{{ conversation.slug }}">
+      {%- if conversation.subject_deleted_at or conversation.subject is none %}[deleted]{% else %}{{ conversation.subject }}{% endif -%}
+    </a>
+    <div class="conversation-meta">
+      {% if row.unread %}<span class="unread-label">Unread</span>{% endif %}
+      {{ message_author(row.other) }}
+      <time datetime="{{ conversation.last_activity_at.isoformat() }}"
+        title="{{ conversation.last_activity_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ conversation.last_activity_at | age }}</time>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>No messages yet.</p>
+{% endif %}
+
+{% if next_after %}
+<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
+{% endif %}
+{% endblock %}

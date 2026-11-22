@@ -181,7 +181,13 @@ async def test_delete_routine_audit_events(session: MagicMock) -> None:
     )
     assert _params(statement) == {
         "created_at_1": BEFORE,
-        "action_1": ["login", "login_failed", "logout", "password_reset_requested"],
+        "action_1": [
+            "conversation_started",
+            "login",
+            "login_failed",
+            "logout",
+            "password_reset_requested",
+        ],
     }
     session.commit.assert_not_awaited()
 

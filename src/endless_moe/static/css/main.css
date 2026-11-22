@@ -358,13 +358,17 @@ main {
 .post-domain,
 .post-meta,
 .post-permalink,
-.comment-header {
+.comment-header,
+.message-header,
+.conversation-meta {
   color: var(--foreground-secondary);
   font-size: 0.8rem;
 }
 
 .post-meta,
-.comment-header {
+.comment-header,
+.message-header,
+.conversation-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
@@ -388,6 +392,7 @@ main {
 .post-link,
 .post-text,
 .comment-text,
+.message-text,
 .markdown-preview-body {
   overflow-wrap: anywhere;
 }
@@ -505,56 +510,56 @@ main {
 
 /* rendered Markdown, in posts and comments */
 
-:is(.post-text, .comment-text, .markdown-preview-body) > :first-child {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) > :first-child {
   margin-top: 0;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) > :last-child {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) > :last-child {
   margin-bottom: 0;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) p,
-:is(.post-text, .comment-text, .markdown-preview-body) ul,
-:is(.post-text, .comment-text, .markdown-preview-body) ol,
-:is(.post-text, .comment-text, .markdown-preview-body) pre,
-:is(.post-text, .comment-text, .markdown-preview-body) blockquote,
-:is(.post-text, .comment-text, .markdown-preview-body) table {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) p,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) ul,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) ol,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) pre,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) blockquote,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) table {
   margin: 0 0 0.6rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) h2,
-:is(.post-text, .comment-text, .markdown-preview-body) h3,
-:is(.post-text, .comment-text, .markdown-preview-body) h4,
-:is(.post-text, .comment-text, .markdown-preview-body) h5,
-:is(.post-text, .comment-text, .markdown-preview-body) h6 {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h2,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h3,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h4,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h5,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h6 {
   margin: 0.8rem 0 0.4rem;
   line-height: 1.2;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) h2 {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h2 {
   margin: 1.2rem 0 0.6rem;
   font-size: 1.25rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) h3 {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h3 {
   font-size: 1.1rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) h4 {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h4 {
   font-size: 1rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) h5,
-:is(.post-text, .comment-text, .markdown-preview-body) h6 {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h5,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h6 {
   font-size: 0.875rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) h6 {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) h6 {
   color: var(--foreground-secondary);
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) ul,
-:is(.post-text, .comment-text, .markdown-preview-body) ol {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) ul,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) ol {
   padding-left: 1.6rem;
 }
 
@@ -562,80 +567,80 @@ main {
  * bullets by nesting within the text; browser defaults count the lists around it, which in
  * comments include the comment tree
  */
-:is(.post-text, .comment-text, .markdown-preview-body) ul {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) ul {
   list-style-type: disc;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) :is(ul, ol) ul {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) :is(ul, ol) ul {
   list-style-type: circle;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) :is(ul, ol) :is(ul, ol) ul {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) :is(ul, ol) :is(ul, ol) ul {
   list-style-type: square;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) li > p,
-:is(.post-text, .comment-text, .markdown-preview-body) li > ul,
-:is(.post-text, .comment-text, .markdown-preview-body) li > ol {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) li > p,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) li > ul,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) li > ol {
   margin-bottom: 0.3rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) li > :last-child {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) li > :last-child {
   margin-bottom: 0;
 }
 
 /* items of a loose list (blank lines between items) wrap their text in <p> */
-:is(.post-text, .comment-text, .markdown-preview-body) li:has(> p) + li {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) li:has(> p) + li {
   margin-top: 0.3rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) blockquote {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) blockquote {
   padding-left: 0.6rem;
   border-left: 3px solid var(--border);
   color: var(--foreground-secondary);
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) code {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) code {
   padding: 0 0.2rem;
   background: var(--background-secondary);
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.8rem;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) pre {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) pre {
   padding: 0.4rem 0.6rem;
   background: var(--background-secondary);
   overflow-x: auto;
-  /* code lines keep their breaks and spacing; :is(.post-text, .comment-text, .markdown-preview-body) breaks words anywhere */
+  /* code lines keep their breaks and spacing; :is(.post-text, .comment-text, .message-text, .markdown-preview-body) breaks words anywhere */
   overflow-wrap: normal;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) pre code {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) pre code {
   padding: 0;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) hr {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) hr {
   border: 0;
   border-top: 1px solid var(--border);
 }
 
 /* wide tables scroll instead of widening the page */
-:is(.post-text, .comment-text, .markdown-preview-body) table {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) table {
   display: block;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) th,
-:is(.post-text, .comment-text, .markdown-preview-body) td {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) th,
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) td {
   padding: 0.2rem 0.6rem;
   border: 1px solid var(--border);
   /* words in cells stay whole, so a table too wide for the page scrolls */
   overflow-wrap: normal;
 }
 
-:is(.post-text, .comment-text, .markdown-preview-body) th {
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body) th {
   background: var(--background-secondary);
 }
 
@@ -697,6 +702,65 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.unread-count {
+  padding: 0 0.3rem;
+  border-radius: 0.6rem;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.8rem;
+  font-weight: bold;
+}
+
+.conversation-list,
+.message-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversation-list > li + li {
+  margin-top: 0.8rem;
+}
+
+.conversation-row.unread .conversation-subject {
+  font-weight: bold;
+}
+
+.unread-label {
+  color: var(--link);
+  font-weight: bold;
+}
+
+.conversation-with {
+  margin: 0 0 0.8rem;
+  color: var(--foreground-secondary);
+}
+
+.message {
+  padding: 0.4rem 0;
+}
+
+.message-list > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.message-text {
+  margin-top: 0.2rem;
+}
+
+.message-deleted {
+  color: var(--foreground-secondary);
+}
+
+.reply-form {
+  margin-top: 0.8rem;
+}
+
+.user-send-message {
+  display: block;
+  margin-top: 0.8rem;
 }
 
 .comment-tree {

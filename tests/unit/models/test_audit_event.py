@@ -27,12 +27,18 @@ def test_routine_actions() -> None:
         AuditAction.LOGIN_FAILED,
         AuditAction.LOGOUT,
         AuditAction.PASSWORD_RESET_REQUESTED,
+        AuditAction.CONVERSATION_STARTED,
     } == ROUTINE_ACTIONS
 
 
 def test_password_changed_action() -> None:
     assert AuditAction.PASSWORD_CHANGED.value == "password_changed"
     assert AuditAction.PASSWORD_CHANGED not in ROUTINE_ACTIONS
+
+
+def test_conversation_started_action() -> None:
+    assert AuditAction.CONVERSATION_STARTED.value == "conversation_started"
+    assert AuditAction.CONVERSATION_STARTED in ROUTINE_ACTIONS
 
 
 @pytest.mark.parametrize(

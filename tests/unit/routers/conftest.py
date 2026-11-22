@@ -9,6 +9,7 @@ from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
     get_auth,
     get_comment_service,
+    get_conversation_service,
     get_mod_log_service,
     get_mod_note_service,
     get_moderation_service,
@@ -19,6 +20,7 @@ from endless_moe.main import app
 from endless_moe.models import Group, Post, User
 from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService, Thread
+from endless_moe.services.conversations import ConversationService
 from endless_moe.services.mod_log import ModLogPage, ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.moderation import ModerationService
@@ -111,6 +113,14 @@ def mod_note_service() -> MagicMock:
 
 
 @pytest.fixture
+def conversation_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ConversationService, instance=True)
+    # load_user renders the count in the header; the autospec default is a truthy mock
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -119,8 +129,10 @@ def client(
     mod_log_service: MagicMock,
     moderation_service: MagicMock,
     mod_note_service: MagicMock,
+    conversation_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_mod_log_service] = lambda: mod_log_service
     app.dependency_overrides[get_moderation_service] = lambda: moderation_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service

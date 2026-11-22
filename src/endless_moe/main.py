@@ -15,6 +15,7 @@ from endless_moe.errors import NotAllowed, NotFound
 from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
 from endless_moe.routers import (
     auth,
+    messages,
     mod_log,
     mod_notes,
     posts,
@@ -72,6 +73,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(users.router)
     app.include_router(mod_log.router)
     app.include_router(mod_notes.router)
+    app.include_router(messages.router)
     app.include_router(user_settings.router)
     app.include_router(auth.router)
     app.include_router(utility.router)

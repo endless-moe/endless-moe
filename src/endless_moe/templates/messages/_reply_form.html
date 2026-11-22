@@ -1,0 +1,14 @@
+{#
+  The conversation page includes this; htmx requests get it alone. The action's fragment
+  scrolls a 422 re-render to the form; a success redirect's Location carries its own fragment.
+-#}
+{% from "macros/htmx.html" import form_attrs -%}
+{% from "macros/markdown.html" import markdown_field -%}
+{% set action = "/messages/" ~ slug ~ "/reply" -%}
+<form id="reply-form" method="post" action="{{ action }}#reply-form" class="reply-form" {{ form_attrs(action) }} novalidate>
+  {{ markdown_field("text", "text-error", "Reply", values.text, errors.text, text_max_length, 5, true,
+    preview_html) }}
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Reply</button>
+  </div>
+</form>
