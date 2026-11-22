@@ -1,0 +1,62 @@
+{#
+  Mod notes about users, for holders of the "user.mod_notes" grant. Import with context: the
+  badge reads request.state.user and mod_note_summaries (user id -> services.mod_notes.ModNoteSummary).
+-#}
+{% from "macros/htmx.html" import form_attrs %}
+
+{# htmx: the form replaces the closest <details>, as inside mod_note_control #}
+{% macro mod_note_form(username, values, errors, post_slug, comment_slug, htmx=false) %}
+{% set action = "/mod/notes/" ~ username %}
+{% set prefix = "mod-note-" ~ (comment_slug or post_slug or "user") %}
+<form class="mod-note-form" method="post" action="{{ action }}"{% if htmx %} {{ form_attrs(action, target="closest details") }}{% endif %} novalidate>
+  <div class="form-group">
+    <label class="form-label" for="{{ prefix }}-type">Type</label>
+    <select class="form-input" id="{{ prefix }}-type" name="type">
+      {% for value, label in mod_note_labels.items() %}
+      <option value="{{ value }}"{% if value == (values.type or "general") %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="form-group">
+    <label class="form-label" for="{{ prefix }}-text">Text <span class="form-optional">(optional, except for General)</span></label>
+    <input class="form-input" id="{{ prefix }}-text" name="text" type="text"
+      maxlength="{{ mod_note_text_max_length }}" value="{{ values.text or '' }}"
+      {%- if errors.text %} aria-invalid="true" aria-describedby="{{ prefix }}-text-error"{% endif %}>
+    {% if errors.text %}<p class="form-error" id="{{ prefix }}-text-error">{{ errors.text }}</p>{% endif %}
+  </div>
+  {% if post_slug %}<input type="hidden" name="post" value="{{ post_slug }}">{% endif %}
+  {% if comment_slug %}<input type="hidden" name="comment" value="{{ comment_slug }}">{% endif %}
+  <button class="btn btn-primary" type="submit">Add mod note</button>
+</form>
+{% endmacro %}
+
+{#
+  a collapsed add form; an htmx add replaces the whole element. On a comment it joins the
+  comment's action row group, actions-<slug>.
+#}
+{% macro mod_note_control(username, values, errors, post_slug, comment_slug, open=false) %}
+<details class="mod-note-control"{% if comment_slug %} name="actions-{{ comment_slug }}"{% endif %}{% if open %} open{% endif %}>
+  <summary>Add mod note</summary>
+  {{ mod_note_form(username, values, errors, post_slug, comment_slug, htmx=true) }}
+</details>
+{% endmacro %}
+
+{#
+  The latest note and the number of others; the slot is always there for a holder, as the target
+  of an add's out-of-band swap. badge_id: mod-note-badge-post-<slug>, mod-note-badge-comment-<slug> or
+  mod-note-badge-user.
+#}
+{% macro mod_note_badge(user_id, username, badge_id, oob=false) %}
+{% if request.state.user and request.state.user.may("user.mod_notes") %}
+{% set summary = (mod_note_summaries or {}).get(user_id) %}
+<span id="{{ badge_id }}" class="mod-note-badge-slot"{% if oob %} hx-swap-oob="true"{% endif %}>
+{%- if summary -%}
+<a class="mod-note-badge mod-note-{{ summary.latest_type }}" href="/mod/notes/{{ username }}"
+  title="{{ summary.latest_label }}{% if summary.latest_text %}: {{ summary.latest_text }}{% endif %} · {{ summary.latest_at | age }}">
+  {{- summary.latest_text | truncate(40, true, "…", 0) if summary.latest_text else summary.latest_label -}}
+  {%- if summary.total > 1 %} <span class="mod-note-badge-more">+{{ summary.total - 1 }}</span>{% endif -%}
+</a>
+{%- endif -%}
+</span>
+{% endif %}
+{% endmacro %}

@@ -19,6 +19,7 @@ def test_grant_values() -> None:
         "comment.remove",
         "post.lock",
         "comment.lock",
+        "user.mod_notes",
     ]
 
 
@@ -31,6 +32,7 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.COMMENT_REMOVE, "Remove comments"),
         (Grant.POST_LOCK, "Lock posts"),
         (Grant.COMMENT_LOCK, "Lock comments"),
+        (Grant.USER_MOD_NOTES, "Mod notes"),
     ]
 
 

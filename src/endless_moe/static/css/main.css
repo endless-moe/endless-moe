@@ -959,3 +959,123 @@ textarea.form-input {
   margin-left: 0.6rem;
   font-size: 0.8rem;
 }
+
+/*
+ * mod notes about users, for holders of the mod notes grant: the badge beside a name, the add
+ * control, the user page section and the history page. Each note type has its own color; hues
+ * group by meaning.
+ */
+.mod-note-general {
+  --mod-note-color: #6b7280;
+}
+
+.mod-note-helpful_user {
+  --mod-note-color: #2e7d32;
+}
+
+.mod-note-solid_contributor {
+  --mod-note-color: #1b5e20;
+}
+
+.mod-note-spam_watch {
+  --mod-note-color: #8e44ad;
+}
+
+.mod-note-spam_warning {
+  --mod-note-color: #6a1b9a;
+}
+
+.mod-note-abuse_warning {
+  --mod-note-color: #d35400;
+}
+
+.mod-note-ban {
+  --mod-note-color: #c62828;
+}
+
+.mod-note-permaban {
+  --mod-note-color: #8b0000;
+}
+
+.mod-note-badge-slot:empty {
+  display: none;
+}
+
+.mod-note-badge,
+.mod-note-type {
+  display: inline-block;
+  padding: 0 0.4rem;
+  border-radius: 0.6rem;
+  background: var(--mod-note-color, #6b7280);
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.mod-note-badge,
+.mod-note-badge:visited {
+  color: #fff;
+  text-decoration: none;
+}
+
+.mod-note-badge:hover {
+  filter: brightness(1.15);
+}
+
+.mod-note-badge-more {
+  opacity: 0.85;
+}
+
+.mod-note-control > summary {
+  cursor: pointer;
+}
+
+.user-mod-notes {
+  margin-top: 0.8rem;
+  font-size: 0.8rem;
+}
+
+.user-mod-notes h2 {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.mod-note-history-link {
+  margin-left: 0.4rem;
+}
+
+.mod-notes-total {
+  color: var(--foreground-secondary);
+  font-weight: normal;
+}
+
+.mod-notes-list {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mod-note + .mod-note {
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+.mod-note-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.mod-note-line time,
+.mod-note-item {
+  color: var(--foreground-secondary);
+}
+
+.mod-note-text {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+}

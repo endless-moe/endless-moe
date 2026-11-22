@@ -1,0 +1,3 @@
+{# htmx response to a refused add: the form open with its values and errors -#}
+{% from "mod/_mod_note_macros.html" import mod_note_control with context -%}
+{{ mod_note_control(username, values, errors, post_slug, comment_slug, open=true) }}

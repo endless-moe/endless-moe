@@ -13,6 +13,7 @@ from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
 from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
+from endless_moe.models.mod_note import MOD_NOTE_LABELS, ModNoteType
 from endless_moe.models.post import Post
 from endless_moe.models.post_log import (
     NAMED_POST_LOG_ACTIONS,
@@ -63,6 +64,14 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             label = GRANT_LABELS[Grant(grant)] if grant in Grant else grant
             verb = "gave" if action == ModAction.GRANT_ADDED else "took away"
             return f'{verb} the grant "{label}"'
+        case ModAction.MOD_NOTE_ADDED | ModAction.MOD_NOTE_DELETED:
+            note_type = str(details.get("type", ""))
+            # a value no longer in ModNoteType shows as stored
+            label = (
+                MOD_NOTE_LABELS[ModNoteType(note_type)] if note_type in ModNoteType else note_type
+            )
+            verb = "added" if action == ModAction.MOD_NOTE_ADDED else "deleted"
+            return f"{verb} a mod note ({label})"
         case ModAction.LOG_REDACTED:
             return "removed the details of a log entry"
         case ModAction.POST_REMOVED:

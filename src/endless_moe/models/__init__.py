@@ -19,6 +19,7 @@ from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.group import Group
 from endless_moe.models.invite_code import InviteCode
 from endless_moe.models.mod_action import ModActionEntry
+from endless_moe.models.mod_note import ModNote
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.post_log import PostLogEntry
@@ -36,6 +37,7 @@ __all__ = [
     "IdMixin",
     "InviteCode",
     "ModActionEntry",
+    "ModNote",
     "Post",
     "PostEdit",
     "PostLogEntry",

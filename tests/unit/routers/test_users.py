@@ -8,7 +8,13 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.users import UserNotFound
-from endless_moe.deps import get_auth, get_grant_service, get_invite_service, get_post_service
+from endless_moe.deps import (
+    get_auth,
+    get_grant_service,
+    get_invite_service,
+    get_mod_note_service,
+    get_post_service,
+)
 from endless_moe.errors import NotAllowed
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User, UserGrant
@@ -17,6 +23,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
+from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.posts import PostService
 
 # TestClient's request.client.host and default User-Agent
@@ -77,13 +84,25 @@ def grant_service() -> MagicMock:
 
 
 @pytest.fixture
+def mod_note_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ModNoteService, instance=True)
+    mock.summaries.return_value = {}
+    return mock
+
+
+@pytest.fixture
 def client(
-    auth: MagicMock, post_service: MagicMock, invite_service: MagicMock, grant_service: MagicMock
+    auth: MagicMock,
+    post_service: MagicMock,
+    invite_service: MagicMock,
+    grant_service: MagicMock,
+    mod_note_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_grant_service] = lambda: grant_service
+    app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -556,3 +575,64 @@ def test_set_invites_htmx_keeps_grants(
 
     assert _checkbox(response.text, Grant.EDIT_TITLE) == " checked"
     assert "grants-saved" not in response.text
+
+
+def _notes_holder(client: TestClient, auth: MagicMock, *, user_id: int = 7) -> User:
+    user = User(id=user_id, username="MyUser")
+    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.USER_MOD_NOTES)])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+def test_user_page_notes_for_holder(
+    client: TestClient, auth: MagicMock, mod_note_service: MagicMock
+) -> None:
+    holder = _notes_holder(client, auth)
+    mod_note_service.summaries.return_value = {
+        3: ModNoteSummary(2, "spam_warning", "Spam warning", "links to spam", datetime.now(UTC))
+    }
+
+    response = client.get("/user/SomeOne")
+
+    assert '<section class="user-mod-notes">' in response.text
+    assert '<span id="mod-note-badge-user" class="mod-note-badge-slot">' in response.text
+    assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/SomeOne"' in response.text
+    assert "links to spam" in response.text
+    assert '<span class="mod-note-badge-more">+1</span>' in response.text
+    history_link = '<a class="mod-note-history-link" href="/mod/notes/SomeOne">Mod note history</a>'
+    assert history_link in response.text
+    assert '<details class="mod-note-control">' in response.text
+    assert 'hx-post="/mod/notes/SomeOne"' in response.text
+    assert 'name="post"' not in response.text
+    mod_note_service.summaries.assert_awaited_once_with(holder, {3})
+
+
+def test_user_page_notes_on_own_page(
+    client: TestClient, auth: MagicMock, post_service: MagicMock
+) -> None:
+    _notes_holder(client, auth, user_id=3)
+
+    response = client.get("/user/SomeOne")
+
+    assert '<section class="user-mod-notes">' in response.text
+    # no notes: the slot stays as an add's swap target
+    assert '<span id="mod-note-badge-user" class="mod-note-badge-slot"></span>' in response.text
+
+
+def test_user_page_no_notes_for_member(
+    client: TestClient, logged_in: User, mod_note_service: MagicMock
+) -> None:
+    response = client.get("/user/SomeOne")
+
+    for marker in ("user-mod-notes", "mod-note-badge", "/mod/notes", "Add mod note"):
+        assert marker not in response.text
+    mod_note_service.summaries.assert_awaited_once_with(logged_in, {3})
+
+
+def test_set_invites_rerender_has_mod_note_summaries(
+    client: TestClient, admin: User, mod_note_service: MagicMock
+) -> None:
+    client.post("/user/someone/invites", data={"invites_available": "x"})
+
+    mod_note_service.summaries.assert_awaited_once_with(admin, {3})

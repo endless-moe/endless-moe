@@ -279,3 +279,47 @@ def test_mod_log_comment_link(
         f'<span class="log-description">removed <a href="{POST.url_path}#comment-k3x9qa">'
         "a comment</a></span>" in response.text
     )
+
+
+def test_mod_log_note_entry_names_subject(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    entry = _entry(
+        action="mod_note_added",
+        description="added a mod note (Spam warning)",
+        reason=None,
+        redact_slug=None,
+        comment=Comment(slug="k3x9qa"),
+        target_user=User(id=7, username="Author"),
+    )
+    mod_log_service.mod_log.return_value = ModLogPage([entry], None)
+
+    response = client.get("/mod/log")
+
+    text = " ".join(response.text.split())
+    assert (
+        '<span class="log-description">added a mod note (Spam warning)</span> about '
+        '<a class="log-user" href="/mod/notes/Author">Author</a>'
+    ) in text
+    assert "#comment-k3x9qa" not in text
+    assert 'class="log-post"' not in text
+
+
+def test_mod_log_note_entry_deleted_subject(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    entry = _entry(
+        action="mod_note_deleted",
+        description="deleted a mod note (Ban)",
+        reason=None,
+        redact_slug=None,
+        post=None,
+        target_user=User(id=7, deleted_at=AT),
+    )
+    mod_log_service.mod_log.return_value = ModLogPage([entry], None)
+
+    response = client.get("/mod/log")
+
+    text = " ".join(response.text.split())
+    assert 'about <span class="log-user">[deleted]</span>' in text
+    assert "/mod/notes/" not in text

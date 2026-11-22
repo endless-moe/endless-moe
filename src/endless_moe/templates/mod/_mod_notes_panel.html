@@ -1,0 +1,42 @@
+{#
+  A user's mod note history: heading, add form, notes. Holds nothing page-level, so other pages can
+  load it on its own. Its forms post and reload the page.
+-#}
+{% from "mod/_mod_note_macros.html" import mod_note_form with context %}
+{% from "mod/_log_macros.html" import log_actor with context %}
+<section class="mod-notes-panel">
+  <h1 class="heading-main">Mod notes on {{ subject.username }} <span class="mod-notes-total">({{ views | length }})</span></h1>
+  {{ mod_note_form(subject.username, values, errors, values.post, values.comment) }}
+  {% if views %}
+  <ol class="mod-notes-list">
+    {% for view in views %}
+    {% set note = view.note %}
+    <li class="mod-note">
+      <div class="mod-note-line">
+        <span class="mod-note-type mod-note-{{ note.type }}">{{ mod_note_labels[note.type] if note.type in mod_note_labels else note.type }}</span>
+        {{ log_actor(note.author) }}
+        <time datetime="{{ note.created_at.isoformat() }}"
+          title="{{ note.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ note.created_at | age }}</time>
+        {% if view.item_url %}
+        <a class="mod-note-item" href="{{ view.item_url }}">{{ "comment" if note.comment_id else "post" }}</a>
+        {% elif view.item_hidden %}
+        <span class="mod-note-item">{{ view.item_hidden }}</span>
+        {% endif %}
+      </div>
+      {% if note.text %}<p class="mod-note-text">{{ note.text }}</p>{% endif %}
+      {% if view.deletable %}
+      <details class="delete-control">
+        <summary>Delete</summary>
+        <p>This can't be undone.</p>
+        <form method="post" action="/mod/notes/{{ subject.username }}/{{ note.slug }}/delete">
+          <button class="btn btn-danger" type="submit">Delete this note</button>
+        </form>
+      </details>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p>No notes yet.</p>
+  {% endif %}
+</section>

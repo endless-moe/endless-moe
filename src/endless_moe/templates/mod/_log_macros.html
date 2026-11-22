@@ -19,7 +19,8 @@
   <time datetime="{{ entry.created_at.isoformat() }}"
     title="{{ entry.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ entry.created_at | age }}</time>
   {{ log_actor(entry.actor) }}{% if entry.is_op %} (OP){% endif %}
-  {% if entry.comment and entry.post %}
+  {% set is_note = entry.action in ("mod_note_added", "mod_note_deleted") %}
+  {% if entry.comment and entry.post and not is_note %}
   {# comment descriptions read "<verb> a comment"; the words link to the comment #}
   {% set parts = entry.description.split("a comment", 1) %}
   <span class="log-description">{{ parts[0] }}<a href="{{ entry.post.url_path }}#comment-{{ entry.comment.slug }}">a comment</a>{{ parts[1] }}</span>
@@ -27,7 +28,14 @@
   <span class="log-description">{{ entry.description }}</span>
   {% endif %}
   {% if show_target %}
-  {% if entry.post %}
+  {% if is_note %}
+  {# a mod note's entry names its subject; the item it was written from shows in the history #}
+  about {% if entry.target_user.deleted_at -%}
+  {{ log_actor(entry.target_user) }}
+  {%- else -%}
+  <a class="log-user" href="/mod/notes/{{ entry.target_user.username }}">{{ entry.target_user.username }}</a>
+  {%- endif %}
+  {% elif entry.post %}
   {# a removed post's title stays hidden from those who can't see the post #}
   on <a class="log-post" href="{{ entry.post.url_path }}">{% if entry.post.visible_to(request.state.user) %}{{ entry.post.title }}{% else %}[removed]{% endif %}</a>
   {% elif entry.target_user %}

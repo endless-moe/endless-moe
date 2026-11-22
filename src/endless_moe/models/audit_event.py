@@ -42,6 +42,8 @@ class AuditAction(StrEnum):
     COMMENT_UNLOCKED = "comment_unlocked"
     POST_DELETED = "post_deleted"
     COMMENT_DELETED = "comment_deleted"
+    MOD_NOTE_ADDED = "mod_note_added"
+    MOD_NOTE_DELETED = "mod_note_deleted"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept
