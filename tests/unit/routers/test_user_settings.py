@@ -12,6 +12,7 @@ from endless_moe.deps import (
     get_auth,
     get_conversation_service,
     get_invite_service,
+    get_modmail_service,
     get_recovery_service,
     get_user_service,
 )
@@ -29,6 +30,7 @@ from endless_moe.routers.user_settings import (
 from endless_moe.services.auth import AuthService, PasswordChangeInvalid
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.invites import InviteOverview, InviteService, NoInvitesLeft
+from endless_moe.services.modmail import ModmailService
 from endless_moe.services.recovery import (
     INVALID_EMAIL,
     EmailChangeInvalid,
@@ -93,14 +95,24 @@ def conversation_service() -> MagicMock:
 
 
 @pytest.fixture
+def modmail_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ModmailService, instance=True)
+    # load_user renders the count in the header for holders
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     invite_service: MagicMock,
     user_service: MagicMock,
     recovery_service: MagicMock,
     conversation_service: MagicMock,
+    modmail_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_user_service] = lambda: user_service

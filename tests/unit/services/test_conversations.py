@@ -15,6 +15,7 @@ from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import Conversation, ConversationParticipant, Message, User
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.services import conversations as conversation_service_module
 from endless_moe.services.conversations import (
     CONVERSATIONS_PER_PAGE,
@@ -39,6 +40,7 @@ _PATCHED = (
     "retry_after",
     "create_conversation",
     "create_message",
+    "create_team_conversation",
     "get_conversation",
     "list_messages",
     "lock_message",
@@ -60,6 +62,7 @@ class Calls:
     retry_after: MagicMock
     create_conversation: MagicMock
     create_message: MagicMock
+    create_team_conversation: MagicMock
     get_conversation: MagicMock
     list_messages: MagicMock
     lock_message: MagicMock
@@ -70,8 +73,8 @@ class Calls:
     record_audit_event: MagicMock
 
 
-def _conversation() -> Conversation:
-    return Conversation(id=3, slug="convslug", subject="Hello")
+def _conversation(team_state: TeamState | None = None) -> Conversation:
+    return Conversation(id=3, slug="convslug", subject="Hello", team_state=team_state)
 
 
 def _participant() -> ConversationParticipant:
@@ -98,6 +101,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.retry_after.return_value = timedelta(minutes=20)
     calls.create_conversation.return_value = _conversation()
     calls.create_message.return_value = _message()
+    calls.create_team_conversation.return_value = _conversation(TeamState.NEW)
     calls.get_conversation.return_value = (_conversation(), _participant(), OTHER)
     calls.list_messages.return_value = []
     calls.lock_message.return_value = _message()
@@ -283,7 +287,9 @@ async def test_reply(service: ConversationService, session: MagicMock, calls: Ca
     message = await service.reply(user=USER, slug="ConvSlug", text="one\r\n")
 
     assert message is calls.create_message.return_value
-    calls.get_conversation.assert_awaited_once_with(session, slug="ConvSlug", user_id=USER.id)
+    calls.get_conversation.assert_awaited_once_with(
+        session, slug="ConvSlug", user_id=USER.id, lock=True
+    )
     calls.create_message.assert_awaited_once_with(
         session, conversation=conversation, author=USER, text="one", at=ANY
     )
@@ -493,3 +499,243 @@ async def test_unread_count_passthrough(
 
     assert await service.unread_count(USER) == 2
     calls.count_unread_conversations.assert_awaited_once_with(session, USER.id)
+
+
+async def _start_with_team(
+    service: ConversationService, *, subject: str = "Hello", text: str = "hi"
+) -> Conversation:
+    return await service.start_with_team(user=USER, subject=subject, text=text, origin=ORIGIN)
+
+
+async def test_start_with_team(
+    service: ConversationService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    order = MagicMock()
+    for name in (
+        "attempt_count",
+        "create_team_conversation",
+        "create_message",
+        "record_audit_event",
+    ):
+        order.attach_mock(getattr(calls, name), name)
+    order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.count_attempt, "count_attempt")
+
+    conversation = await _start_with_team(service, subject="  Hello  ", text="one\r\ntwo\r\n")
+
+    assert conversation is calls.create_team_conversation.return_value
+    assert order.mock_calls == [
+        call.attempt_count(redis, LIMIT_KEY),
+        call.create_team_conversation(
+            session, user=USER, creator=USER, subject="Hello", state=TeamState.NEW, at=ANY
+        ),
+        call.create_message(
+            session, conversation=conversation, author=USER, text="one\ntwo", at=ANY
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.CONVERSATION_STARTED,
+            origin=ORIGIN,
+            actor_id=USER.id,
+            details={"conversation_id": 3, "team": True},
+        ),
+        call.commit(),
+        call.count_attempt(redis, LIMIT_KEY),
+    ]
+    assert (
+        calls.create_message.call_args.kwargs["at"]
+        == (calls.create_team_conversation.call_args.kwargs["at"])
+    )
+    calls.render_markdown.assert_called_once_with("one\ntwo", "message-msgslug1", {"anime"})
+    assert calls.create_message.return_value.text_html == "<p>html</p>"
+    calls.get_user_by_username.assert_not_called()
+
+
+async def test_start_with_team_invalid(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ConversationInvalid) as info:
+        await _start_with_team(service, subject="   ", text="body\r\n")
+
+    assert info.value.recipient is None
+    assert info.value.values == {"subject": "", "text": "body"}
+    assert info.value.errors == {"subject": "Subjects can't be blank."}
+    calls.create_team_conversation.assert_not_called()
+    calls.create_message.assert_not_called()
+    calls.count_attempt.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_start_with_team_rate_limited(
+    service: ConversationService, settings: Settings, redis: MagicMock, calls: Calls
+) -> None:
+    calls.attempt_count.return_value = settings.conversation_user_limit
+
+    with pytest.raises(RateLimited) as info:
+        await _start_with_team(service, subject="")
+
+    assert info.value.retry_after == timedelta(minutes=20)
+    calls.retry_after.assert_awaited_once_with(redis, LIMIT_KEY)
+    calls.create_team_conversation.assert_not_called()
+    calls.count_attempt.assert_not_called()
+
+
+def _team_found(
+    team_state: TeamState = TeamState.IN_PROGRESS,
+) -> tuple[Conversation, ConversationParticipant, None]:
+    return (_conversation(team_state), _participant(), None)
+
+
+async def test_reply_team_kind_is_none(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    found = _team_found()
+    calls.get_conversation.return_value = found
+
+    await service.reply(user=USER, slug="convslug", text="hi")
+
+    calls.create_message.assert_awaited_once_with(
+        session, conversation=found[0], author=USER, text="hi", at=ANY
+    )
+    session.commit.assert_awaited_once_with()
+
+
+async def test_reply_team_reopens_archived(service: ConversationService, calls: Calls) -> None:
+    found = _team_found(TeamState.ARCHIVED)
+    calls.get_conversation.return_value = found
+
+    await service.reply(user=USER, slug="convslug", text="hi")
+
+    assert found[0].team_state == TeamState.IN_PROGRESS
+
+
+async def test_reply_team_keeps_new(service: ConversationService, calls: Calls) -> None:
+    found = _team_found(TeamState.NEW)
+    calls.get_conversation.return_value = found
+
+    await service.reply(user=USER, slug="convslug", text="hi")
+
+    assert found[0].team_state == TeamState.NEW
+
+
+async def test_delete_message_team_conversation(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_conversation.return_value = _team_found()
+    # the user's own message
+    calls.lock_message.return_value = _message(author=USER)
+
+    with pytest.raises(NotAllowed):
+        await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+
+    calls.lock_message.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_conversation_team(service: ConversationService, calls: Calls) -> None:
+    found = _team_found()
+    calls.get_conversation.return_value = found
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.conversation is found[0]
+    assert view.other is None
+    assert view.team
+    assert view.can_reply
+    assert found[1].last_read_at is not None
+
+
+async def test_user_view_drops_private_notes(service: ConversationService, calls: Calls) -> None:
+    calls.get_conversation.return_value = _team_found()
+    own = _message("msgslug1", USER, text_html="<p>mine</p>")
+    note = _message("msgslug2", OTHER, text_html="<p>note</p>", team_kind=TeamKind.PRIVATE_NOTE)
+    calls.list_messages.return_value = [own, note]
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.messages == [
+        MessageView("msgslug1", AT, USER, own=True, deleted=False, text_html="<p>mine</p>")
+    ]
+
+
+async def test_user_view_team_message_has_no_author(
+    service: ConversationService, calls: Calls
+) -> None:
+    calls.get_conversation.return_value = _team_found()
+    calls.list_messages.return_value = [
+        _message("msgslug1", OTHER, text_html="<p>team</p>", team_kind=TeamKind.TEAM)
+    ]
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.messages == [
+        MessageView(
+            "msgslug1",
+            AT,
+            None,
+            own=False,
+            deleted=False,
+            text_html="<p>team</p>",
+            team_label="Moderation team",
+        )
+    ]
+
+
+async def test_user_view_team_message_by_same_account(
+    service: ConversationService, calls: Calls
+) -> None:
+    calls.get_conversation.return_value = _team_found()
+    # a holder's team reply on the thread they started as a user
+    calls.list_messages.return_value = [_message("msgslug1", USER, team_kind=TeamKind.TEAM)]
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.messages[0].author is None
+    assert not view.messages[0].own
+
+
+async def test_user_view_named_team_message(service: ConversationService, calls: Calls) -> None:
+    calls.get_conversation.return_value = _team_found()
+    calls.list_messages.return_value = [
+        _message("msgslug1", OTHER, text_html="<p>team</p>", team_kind=TeamKind.TEAM_NAMED)
+    ]
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.messages == [
+        MessageView(
+            "msgslug1",
+            AT,
+            None,
+            own=False,
+            deleted=False,
+            text_html="<p>team</p>",
+            team_label="Moderation team (Other)",
+        )
+    ]
+
+
+async def test_user_view_named_deleted_moderator(
+    service: ConversationService, calls: Calls
+) -> None:
+    calls.get_conversation.return_value = _team_found()
+    calls.list_messages.return_value = [
+        _message("msgslug1", DELETED, team_kind=TeamKind.TEAM_NAMED)
+    ]
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.messages[0].team_label == "Moderation team ([deleted])"
+    assert view.messages[0].author is None
+
+
+async def test_reply_locks_conversation(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_conversation.return_value = _team_found()
+
+    await service.reply(user=USER, slug="convslug", text="hi")
+
+    calls.get_conversation.assert_awaited_once_with(
+        session, slug="convslug", user_id=USER.id, lock=True
+    )

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "messages/_message_macros.html" import message_author, message_item %}
+{% from "messages/_message_macros.html" import message_author, message_item, team_author %}
 
 {% set conversation = view.conversation %}
 {% set subject = "[deleted]" if conversation.subject_deleted_at or conversation.subject is none else conversation.subject %}
@@ -9,10 +9,10 @@
 {% block main_heading %}{{ subject }}{% endblock %}
 
 {% block content %}
-<p class="conversation-with">With {{ message_author(view.other) }}</p>
+<p class="conversation-with">With {% if view.team %}{{ team_author(team_name) }}{% else %}{{ message_author(view.other) }}{% endif %}</p>
 
 <ol class="message-list">
-  {% for message in view.messages %}<li>{{ message_item(message, conversation.slug) }}</li>{% endfor %}
+  {% for message in view.messages %}<li>{{ message_item(message, conversation.slug, view.team) }}</li>{% endfor %}
 </ol>
 
 {% if view.can_reply %}

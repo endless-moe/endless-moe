@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% from "messages/_message_macros.html" import message_author, team_author %}
+
+{% set conversation = view.conversation %}
+{% set subject = "[deleted]" if conversation.subject_deleted_at or conversation.subject is none else conversation.subject %}
+
+{% block title %}{{ subject }}{% endblock %}
+
+{% block main_heading %}{{ subject }}{% endblock %}
+
+{% block content %}
+<p class="conversation-with">With {{ message_author(view.user) }}</p>
+
+<ol class="message-list">
+  {% for message in view.messages %}
+  {% set kind = message.kind %}
+  <li>
+    <article id="message-{{ message.slug }}" class="message{% if kind in ('team', 'team_named') %} official official-moderator{% elif kind == 'private_note' %} private-note{% endif %}">
+      <div class="message-header">
+        {% if kind == "team" %}
+        {{ team_author(team_name) }} <span class="message-sent-by">(sent by {{ message_author(message.author) }})</span>
+        {% elif kind == "team_named" %}
+        {{ team_author(team_name ~ " (" ~ ("[deleted]" if message.author.deleted_at else message.author.username) ~ ")") }}
+        {% elif kind == "private_note" %}
+        <span class="private-note-label">Private note</span> {{ message_author(message.author) }}
+        {% else %}
+        {{ message_author(message.author) }}
+        {% endif %}
+        <time datetime="{{ message.created_at.isoformat() }}"
+          title="{{ message.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ message.created_at | age }}</time>
+      </div>
+      {% if message.deleted %}
+      <div class="message-text message-deleted">[deleted]</div>
+      {% else %}
+      {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+      <div class="message-text" hx-ignore>{{ message.text_html | safe }}</div>
+      {% endif %}
+    </article>
+  </li>
+  {% endfor %}
+</ol>
+
+{% if view.can_send %}
+{% set slug = conversation.slug %}
+{% include "mod/_mail_reply_form.html" %}
+{% endif %}
+{% endblock %}
+
+{% block sidebar %}
+<section class="mail-tools">
+  <h2>State</h2>
+  <p class="mail-state">{{ team_state_labels[conversation.team_state] }}</p>
+  {% if conversation.team_state == "archived" %}
+  <form method="post" action="/mod/mail/{{ conversation.slug }}/unarchive">
+    <button class="btn" type="submit">Unarchive</button>
+  </form>
+  {% else %}
+  <form method="post" action="/mod/mail/{{ conversation.slug }}/archive">
+    <button class="btn" type="submit">Archive</button>
+  </form>
+  {% endif %}
+  <a href="/mod/mail?state={{ conversation.team_state }}">Back to {{ team_state_labels[conversation.team_state] }}</a>
+</section>
+{% endblock %}

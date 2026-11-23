@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+
+{% block title %}Message to {{ username }} as moderators{% endblock %}
+
+{% block main_heading %}Message to {{ username }} as moderators{% endblock %}
+
+{% block content %}
+{% include "mod/_mail_compose_form.html" %}
+{% endblock %}

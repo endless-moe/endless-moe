@@ -31,7 +31,7 @@ def _to_login() -> RedirectResponse:
 
 def _compose_page(
     request: Request,
-    username: str,
+    username: str | None,
     *,
     values: dict[str, str] | None = None,
     errors: dict[str, str] | None = None,
@@ -39,11 +39,21 @@ def _compose_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    # htmx requests get the form alone, to swap in place
+    """
+    Render the compose page to `username`, or to the moderation team for `None`. htmx requests
+    get the form alone, to swap in place.
+    """
+    if username is None:
+        action = "/messages/mods"
+        template = "messages/compose_team.html"
+    else:
+        action = f"/messages/to/{username}"
+        template = "messages/compose.html"
     return templates.TemplateResponse(
         request,
-        "messages/_compose_form.html" if is_htmx(request) else "messages/compose.html",
+        "messages/_compose_form.html" if is_htmx(request) else template,
         {
+            "action": action,
             "username": username,
             "values": values or {},
             "errors": errors or {},
@@ -99,6 +109,49 @@ async def message_list(
     )
 
 
+@router.get("/messages/mods")
+async def compose_team(request: Request, user: CurrentUser) -> Response:
+    if user is None:
+        return _to_login()
+    return _compose_page(request, None)
+
+
+@router.post("/messages/mods")
+async def start_team(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    preview_service: PreviewServiceDep,
+    subject: FormStr = "",
+    text: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        conversation = await conversations.start_with_team(
+            user=user, subject=subject, text=text, origin=request_origin(request)
+        )
+    except ConversationInvalid as error:
+        return _compose_page(
+            request,
+            None,
+            values=error.values,
+            errors=error.errors,
+            preview_html=await preview_service.form_preview(error.values["text"]),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        page = _compose_page(
+            request,
+            None,
+            values={"subject": subject, "text": text},
+            form_error=too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    return see_other(request, f"/messages/{conversation.slug}")
+
+
 @router.get("/messages/to/{username}")
 async def compose(
     request: Request, user: CurrentUser, conversations: ConversationServiceDep, username: str
@@ -131,6 +184,8 @@ async def start(
             origin=request_origin(request),
         )
     except ConversationInvalid as error:
+        # start always names the recipient
+        assert error.recipient is not None
         return _compose_page(
             request,
             # as in compose

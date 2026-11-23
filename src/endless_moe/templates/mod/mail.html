@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "messages/_message_macros.html" import message_author %}
+
+{% block title %}Modmail{% endblock %}
+
+{% block main_heading %}Modmail{% endblock %}
+
+{% block content %}
+<nav class="mail-states">
+  {% for value, label in team_state_labels.items() %}
+  <a href="/mod/mail?state={{ value }}"{% if value == state %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% if rows %}
+<ol class="conversation-list">
+  {% for row in rows %}
+  {% set conversation = row.conversation %}
+  <li class="conversation-row{% if row.unread %} unread{% endif %}">
+    <a class="conversation-subject" href="/mod/mail/{{ conversation.slug }}">
+      {%- if conversation.subject_deleted_at or conversation.subject is none %}[deleted]{% else %}{{ conversation.subject }}{% endif -%}
+    </a>
+    <div class="conversation-meta">
+      {% if row.unread %}<span class="unread-label">Unread</span>{% endif %}
+      {{ message_author(row.user) }}
+      <time datetime="{{ conversation.last_activity_at.isoformat() }}"
+        title="{{ conversation.last_activity_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ conversation.last_activity_at | age }}</time>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>Nothing here.</p>
+{% endif %}
+
+{% if next_after %}
+<nav class="pagination"><a href="?state={{ state }}&amp;after={{ next_after }}" rel="next">Next</a></nav>
+{% endif %}
+{% endblock %}

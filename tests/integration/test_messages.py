@@ -208,3 +208,28 @@ def test_account_deletion_choices(register: Callable[[], Member]) -> None:
     assert "Reply from D." not in page
     assert "Reply from C." in page
     assert subject not in c.client.get("/messages").text
+
+
+def test_message_the_moderators(cast: Cast) -> None:
+    subject = f"Question {secrets.token_hex(4)}"
+    response = cast.a.client.post(
+        "/messages/mods", data={"subject": subject, "text": "Is this allowed?"}
+    )
+    assert response.status_code == 303
+    path = response.headers["location"]
+
+    row = _list_row(cast.a, path)
+    assert subject in row
+    assert '<span class="message-author">Moderation team</span>' in row
+    assert "Unread" not in row
+    page = cast.a.client.get(path).text
+    assert "Is this allowed?" in page
+    assert f'href="/user/{cast.a.username}">{cast.a.username}</a>' in page
+    assert "delete-control" not in page
+
+    [slug] = _message_slugs(cast.a, path)
+    assert cast.a.client.post(f"{path}/{slug}/delete").status_code == 403
+    assert "Is this allowed?" in cast.a.client.get(path).text
+    assert cast.a.client.post(f"{path}/reply", data={"text": "One more."}).status_code == 303
+    # nobody else is on the user side
+    assert cast.b.client.get(path).status_code == 404

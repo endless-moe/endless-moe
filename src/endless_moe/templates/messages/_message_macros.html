@@ -7,14 +7,20 @@
 {%- else %}<a class="message-author" href="/user/{{ user.username }}">{{ user.username }}</a>{% endif %}
 {%- endmacro %}
 
+{# the other side of a team conversation, with the mark distinguished content has #}
+{% macro team_author(label) -%}
+<span class="message-author">{{ label }}</span> <span class="official-label">Moderator</span>
+{%- endmacro %}
+
 {#
   one MessageView in the conversation with `conversation_slug`; a deleted one keeps its author
-  and time, and its view has no text
+  and time, and its view has no text. `team`: the conversation is with the moderation team,
+  where no message can be deleted.
 #}
-{% macro message_item(view, conversation_slug) -%}
-<article id="message-{{ view.slug }}" class="message">
+{% macro message_item(view, conversation_slug, team) -%}
+<article id="message-{{ view.slug }}" class="message{% if view.team_label %} official official-moderator{% endif %}">
   <div class="message-header">
-    {{ message_author(view.author) }}
+    {% if view.team_label %}{{ team_author(view.team_label) }}{% else %}{{ message_author(view.author) }}{% endif %}
     <time datetime="{{ view.created_at.isoformat() }}"
       title="{{ view.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ view.created_at | age }}</time>
   </div>
@@ -23,7 +29,7 @@
   {% else %}
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   <div class="message-text" hx-ignore>{{ view.text_html | safe }}</div>
-  {% if view.own %}
+  {% if view.own and not team %}
   <details class="delete-control">
     <summary>Delete</summary>
     <p>This can't be undone.</p>

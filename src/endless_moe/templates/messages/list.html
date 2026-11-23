@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "messages/_message_macros.html" import message_author %}
+{% from "messages/_message_macros.html" import message_author, team_author %}
 
 {% block title %}Messages{% endblock %}
 
@@ -16,7 +16,7 @@
     </a>
     <div class="conversation-meta">
       {% if row.unread %}<span class="unread-label">Unread</span>{% endif %}
-      {{ message_author(row.other) }}
+      {% if row.conversation.team_state %}{{ team_author(team_name) }}{% else %}{{ message_author(row.other) }}{% endif %}
       <time datetime="{{ conversation.last_activity_at.isoformat() }}"
         title="{{ conversation.last_activity_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ conversation.last_activity_at | age }}</time>
     </div>

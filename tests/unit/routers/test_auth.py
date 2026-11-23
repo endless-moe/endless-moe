@@ -15,6 +15,7 @@ from endless_moe.deps import (
     get_auth,
     get_conversation_service,
     get_mod_note_service,
+    get_modmail_service,
     get_post_service,
     get_recovery_service,
 )
@@ -30,6 +31,7 @@ from endless_moe.services.auth import (
 )
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.mod_notes import ModNoteService
+from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
 from endless_moe.services.recovery import (
     OutgoingMail,
@@ -101,6 +103,14 @@ def conversation_service() -> MagicMock:
 
 
 @pytest.fixture
+def modmail_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ModmailService, instance=True)
+    # load_user renders the count in the header for holders
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -108,8 +118,10 @@ def client(
     mod_note_service: MagicMock,
     settings: Settings,
     conversation_service: MagicMock,
+    modmail_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     app.dependency_overrides[get_post_service] = lambda: post_service

@@ -1,0 +1,30 @@
+{#
+  The team conversation page includes this; htmx requests get it alone. The action's fragment
+  scrolls a 422 re-render to the form; a success redirect's Location carries its own fragment.
+-#}
+{% from "macros/htmx.html" import form_attrs -%}
+{% from "macros/markdown.html" import markdown_field -%}
+{% set action = "/mod/mail/" ~ slug ~ "/reply" -%}
+{% set kind = values.kind or "team" -%}
+<form id="reply-form" method="post" action="{{ action }}#reply-form" class="reply-form" {{ form_attrs(action) }} novalidate>
+  {{ markdown_field("text", "text-error", "Reply", values.text, errors.text, text_max_length, 5, true,
+    preview_html) }}
+  <fieldset class="form-group form-choice">
+    <legend class="form-label">Send as</legend>
+    <div class="form-check">
+      <input id="kind-team" name="kind" type="radio" value="team"{% if kind == "team" %} checked{% endif %}>
+      <label for="kind-team">Moderation team</label>
+    </div>
+    <div class="form-check">
+      <input id="kind-team-named" name="kind" type="radio" value="team_named"{% if kind == "team_named" %} checked{% endif %}>
+      <label for="kind-team-named">Moderation team, with your name</label>
+    </div>
+    <div class="form-check">
+      <input id="kind-private-note" name="kind" type="radio" value="private_note"{% if kind == "private_note" %} checked{% endif %}>
+      <label for="kind-private-note">Private note, visible only to moderators</label>
+    </div>
+  </fieldset>
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Send</button>
+  </div>
+</form>

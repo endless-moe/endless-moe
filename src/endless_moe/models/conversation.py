@@ -1,5 +1,6 @@
 import unicodedata
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import (
     CheckConstraint,
@@ -9,6 +10,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
 from sqlalchemy import text as sql_text
@@ -19,6 +21,40 @@ from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.user import User
 
 SUBJECT_MAX_LENGTH = 200
+
+# the other side of a team conversation, as users see it
+TEAM_NAME = "Moderation team"
+
+
+class TeamState(StrEnum):
+    """A team conversation's state, shared by every holder of the modmail grant."""
+
+    NEW = "new"
+    IN_PROGRESS = "in_progress"
+    ARCHIVED = "archived"
+
+
+# in the team inbox's tab order
+TEAM_STATE_LABELS: dict[TeamState, str] = {
+    TeamState.NEW: "New",
+    TeamState.IN_PROGRESS: "In progress",
+    TeamState.ARCHIVED: "Archived",
+}
+
+
+class TeamKind(StrEnum):
+    """How a holder sent a message in a team conversation."""
+
+    # shown to the user as from the team, without the holder's name
+    TEAM = "team"
+    # shown to the user as from the team, with the holder's name
+    TEAM_NAMED = "team_named"
+    # shown to holders only
+    PRIVATE_NOTE = "private_note"
+
+
+# the kinds the user sees
+PUBLIC_TEAM_KINDS: frozenset[TeamKind] = frozenset({TeamKind.TEAM, TeamKind.TEAM_NAMED})
 
 
 def validate_subject(value: str) -> None:
@@ -36,7 +72,11 @@ class Conversation(IdMixin, SlugMixin, Base):
     A private conversation with a subject; its participants and messages are separate rows.
 
     Account deletion with "Delete them all" sets `subject_deleted_at` on the conversations
-    the user started; the purge then empties `subject`.
+    the user started, except those the user started for the moderation team; the purge then
+    empties `subject`.
+
+    A team conversation has a `team_state`, one user-side participant row, and one `is_team`
+    participant row per holder who has opened it.
     """
 
     __tablename__ = "conversations"
@@ -53,17 +93,31 @@ class Conversation(IdMixin, SlugMixin, Base):
         DateTime(timezone=True), server_default=func.now()
     )
     subject_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # a `TeamState` value; NULL for a conversation between two users
+    team_state: Mapped[str | None] = mapped_column(String)
 
     __table_args__ = (
         CheckConstraint(
             sql_text("subject IS NOT NULL OR subject_deleted_at IS NOT NULL"),
             name="subject_until_deleted",
         ),
+        Index(
+            "ix_conversations_team_state_last_activity_at_id",
+            "team_state",
+            "last_activity_at",
+            "id",
+            postgresql_where=sql_text("team_state IS NOT NULL"),
+        ),
     )
 
 
 class ConversationParticipant(IdMixin, Base):
-    """One side of a conversation, holding that side's read state."""
+    """
+    One side of a conversation, holding that side's read state.
+
+    An `is_team` row holds one modmail holder's read state in a team conversation; it doesn't
+    make the conversation one of that user's own.
+    """
 
     __tablename__ = "conversation_participants"
 
@@ -73,11 +127,13 @@ class ConversationParticipant(IdMixin, Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     # when this participant last opened the conversation; NULL until then
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_team: Mapped[bool] = mapped_column(server_default=false())
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     user: Mapped[User] = relationship(lazy="raise")
 
-    __table_args__ = (UniqueConstraint("conversation_id", "user_id"),)
+    # a holder who wrote to the team from their own account has a row on each side
+    __table_args__ = (UniqueConstraint("conversation_id", "user_id", "is_team"),)
 
 
 class Message(IdMixin, SlugMixin, SoftDeleteMixin, Base):
@@ -94,6 +150,8 @@ class Message(IdMixin, SlugMixin, SoftDeleteMixin, Base):
     # `text` rendered when sent
     text_html: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # a `TeamKind` value for a message a holder sent for the team; NULL for one sent as oneself
+    team_kind: Mapped[str | None] = mapped_column(String)
 
     author: Mapped[User] = relationship(lazy="raise")
 
