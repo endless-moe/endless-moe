@@ -41,6 +41,13 @@ def test_conversation_started_action() -> None:
     assert AuditAction.CONVERSATION_STARTED in ROUTINE_ACTIONS
 
 
+def test_modmail_sent_action() -> None:
+    assert AuditAction.MODMAIL_SENT.value == "modmail_sent"
+    assert AuditAction.MODMAIL_SENT not in ROUTINE_ACTIONS
+    # it accompanies no `ModAction`
+    assert "MODMAIL_SENT" not in ModAction.__members__
+
+
 @pytest.mark.parametrize(
     "action",
     [

@@ -9,6 +9,7 @@ from endless_moe.config import Settings, get_settings
 from endless_moe.connectors.mail import Mailer
 from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
+from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.conversations import ConversationService
@@ -17,6 +18,7 @@ from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.moderation import ModerationService
+from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
@@ -138,19 +140,34 @@ def get_conversation_service(
 ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation_service)]
 
 
+def get_modmail_service(session: DbSession) -> ModmailService:
+    return ModmailService(session)
+
+
+ModmailServiceDep = Annotated[ModmailService, Depends(get_modmail_service)]
+
+
 async def load_user(
-    request: Request, auth: Auth, settings: AppSettings, conversations: ConversationServiceDep
+    request: Request,
+    auth: Auth,
+    settings: AppSettings,
+    conversations: ConversationServiceDep,
+    modmail: ModmailServiceDep,
 ) -> User | None:
     """
     Return the logged-in user, or `None`.
 
     Also stored on `request.state.user` for templates, with the user's unread conversation
-    count on `request.state.unread_messages` (0 when logged out). A session whose user no
-    longer exists or is deleted counts as logged out.
+    count on `request.state.unread_messages` (0 when logged out) and their unread team
+    conversation count on `request.state.unread_modmail` (0 without the modmail grant). A
+    session whose user no longer exists or is deleted counts as logged out.
     """
     user = await auth.current_user(read_login_token(request, settings))
     request.state.user = user
     request.state.unread_messages = await conversations.unread_count(user) if user else 0
+    request.state.unread_modmail = (
+        await modmail.unread_count(user) if user and user.may(Grant.MODMAIL) else 0
+    )
     return user
 
 

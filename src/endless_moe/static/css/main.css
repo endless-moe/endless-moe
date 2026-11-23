@@ -10,6 +10,7 @@
   --primary-foreground: #fff;
   --error: #c62828;
   --spoiler-background: #bbb;
+  --official-moderator: #2e7d32;
 
   --main-max-width: 50rem;
   --sidebar-width: 18rem;
@@ -754,6 +755,68 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   color: var(--foreground-secondary);
 }
 
+/* written in an official capacity: team messages here, distinguished posts and comments */
+.official {
+  outline: 2px solid var(--official-color);
+  outline-offset: 0.2rem;
+}
+
+.official-moderator {
+  --official-color: var(--official-moderator);
+}
+
+.official-label {
+  padding: 0 0.3rem;
+  border-radius: 0.2rem;
+  background: var(--official-color, var(--official-moderator));
+  color: var(--primary-foreground);
+  font-size: 0.8rem;
+  font-weight: bold;
+}
+
+/* team inbox and team conversations */
+.mail-states {
+  display: flex;
+  gap: 0.8rem;
+  margin-bottom: 0.8rem;
+}
+
+.mail-states [aria-current="page"] {
+  color: var(--foreground);
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.message-sent-by {
+  color: var(--foreground-secondary);
+}
+
+/* holders only; never rendered to the user */
+.private-note {
+  padding-inline: 0.4rem;
+  border-left: 3px dashed var(--foreground-secondary);
+  background: var(--background-secondary);
+}
+
+.private-note-label {
+  color: var(--foreground-secondary);
+  font-weight: bold;
+}
+
+.mail-tools {
+  margin-top: 0.8rem;
+}
+
+.mail-tools > h2 {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.mail-tools > p,
+.mail-tools > form {
+  margin: 0 0 0.4rem;
+}
+
 .reply-form {
   margin-top: 0.8rem;
 }
@@ -948,7 +1011,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   margin-top: 0.3rem;
 }
 
-.sidebar-submit {
+.sidebar-submit,
+.sidebar-modmail {
   display: block;
 }
 

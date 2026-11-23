@@ -27,6 +27,7 @@ class AuditAction(StrEnum):
     PASSWORD_RESET = "password_reset"
     PASSWORD_CHANGED = "password_changed"
     CONVERSATION_STARTED = "conversation_started"
+    MODMAIL_SENT = "modmail_sent"
     # the same strings as the `ModAction` each accompanies
     POST_TAGS_EDITED = "post_tags_edited"
     POST_TITLE_EDITED = "post_title_edited"

@@ -48,12 +48,17 @@
     {% if user.is_admin or user.grants %}
     <a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>
     {% endif %}
+    {% if user.may("modmail") %}
+    {# unread_modmail is set with user by load_user #}
+    <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count">{{ request.state.unread_modmail }}</span>{% endif %}</span>
+    {% endif %}
     {# POST so a link or prefetch can't log anyone out #}
     <form method="post" action="/logout">
       <button class="btn-link" type="submit">Log out</button>
     </form>
   </div>
   <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
+  <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>
   {% endif %}
   {{ sidebar }}
 </aside>

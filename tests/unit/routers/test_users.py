@@ -14,6 +14,7 @@ from endless_moe.deps import (
     get_grant_service,
     get_invite_service,
     get_mod_note_service,
+    get_modmail_service,
     get_post_service,
 )
 from endless_moe.errors import NotAllowed
@@ -26,6 +27,7 @@ from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
+from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
 
 # TestClient's request.client.host and default User-Agent
@@ -101,6 +103,14 @@ def conversation_service() -> MagicMock:
 
 
 @pytest.fixture
+def modmail_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ModmailService, instance=True)
+    # load_user renders the count in the header for holders
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -108,8 +118,10 @@ def client(
     grant_service: MagicMock,
     mod_note_service: MagicMock,
     conversation_service: MagicMock,
+    modmail_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
@@ -188,6 +200,37 @@ def test_user_page_own_no_send_message_link(
     post_service.user_page.return_value = (own, PostPage([], None))
 
     assert "user-send-message" not in client.get("/user/MyUser").text
+
+
+def _log_in_holder(client: TestClient, auth: MagicMock) -> User:
+    user = User(id=7, username="MyUser")
+    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.MODMAIL)])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+MODMAIL_LINK = '<a class="user-send-message" href="/mod/mail/to/SomeOne">Message as moderators</a>'
+
+
+def test_user_page_modmail_link_for_holder(client: TestClient, auth: MagicMock) -> None:
+    _log_in_holder(client, auth)
+
+    assert MODMAIL_LINK in client.get("/user/SomeOne").text
+
+
+def test_user_page_modmail_link_absent_on_own_page(
+    client: TestClient, auth: MagicMock, post_service: MagicMock
+) -> None:
+    own = _log_in_holder(client, auth)
+    own.created_at = datetime(2026, 10, 15, tzinfo=UTC)
+    post_service.user_page.return_value = (own, PostPage([], None))
+
+    assert "Message as moderators" not in client.get("/user/MyUser").text
+
+
+def test_user_page_modmail_link_absent_for_member(client: TestClient, logged_in: User) -> None:
+    assert "Message as moderators" not in client.get("/user/SomeOne").text
 
 
 def test_user_page_sidebar_join_date(client: TestClient, logged_in: User) -> None:

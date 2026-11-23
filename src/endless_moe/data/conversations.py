@@ -1,19 +1,32 @@
-"""Conversations and their messages: creating, reading, listing, unread state, deletion, purge."""
+"""
+Conversations and their messages: creating, reading, listing, unread state, deletion, purge.
+
+Team conversations (with the moderation team) are read from two sides: the user's, through the
+same functions as ordinary ones, and the team's, through the `team` functions.
+"""
 
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, CursorResult, and_, exists, func, or_, select, tuple_, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, joinedload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.util import AliasedClass
 
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
-from endless_moe.models.conversation import Conversation, ConversationParticipant, Message
+from endless_moe.models.conversation import (
+    PUBLIC_TEAM_KINDS,
+    Conversation,
+    ConversationParticipant,
+    Message,
+    TeamKind,
+    TeamState,
+)
 from endless_moe.models.user import User
 
 
@@ -31,23 +44,54 @@ class MessageNotFound(NotFound):
 
 @dataclass(frozen=True)
 class ConversationRow:
-    """A conversation in a user's list, with the other participant and the user's unread mark."""
+    """
+    A conversation in a user's list, with the other participant (`None` for a team
+    conversation) and the user's unread mark.
+    """
 
     conversation: Conversation
-    other: User
+    other: User | None
+    unread: bool
+
+
+@dataclass(frozen=True)
+class TeamInboxRow:
+    """A team conversation in the team inbox, with its user and one holder's unread mark."""
+
+    conversation: Conversation
+    user: User
     unread: bool
 
 
 def _unread(participant: type[ConversationParticipant] | AliasedClass[Any]) -> ColumnElement[bool]:
     """
-    Whether `participant`'s conversation holds a live message by someone else newer than
-    `participant` last read it.
+    Whether user-side `participant`'s conversation holds a live message newer than
+    `participant` last read it, sent either by someone else as themself or for the team in a
+    kind the user sees. A holder's team message counts on their own user-side thread too.
     """
     return exists().where(
         Message.conversation_id == participant.conversation_id,
-        Message.author_id != participant.user_id,
+        or_(
+            and_(Message.team_kind.is_(None), Message.author_id != participant.user_id),
+            Message.team_kind.in_(sorted(PUBLIC_TEAM_KINDS)),
+        ),
         Message.deleted_at.is_(None),
         or_(participant.last_read_at.is_(None), Message.created_at > participant.last_read_at),
+    )
+
+
+def _team_unread(
+    team_row: type[ConversationParticipant] | AliasedClass[Any], holder_id: int
+) -> ColumnElement[bool]:
+    """
+    Whether the conversation holds a live message of any kind by someone other than holder
+    `holder_id`, newer than `team_row` (the holder's `is_team` row, outer-joined) last read it.
+    """
+    return exists().where(
+        Message.conversation_id == Conversation.id,
+        Message.author_id != holder_id,
+        Message.deleted_at.is_(None),
+        or_(team_row.last_read_at.is_(None), Message.created_at > team_row.last_read_at),
     )
 
 
@@ -72,12 +116,44 @@ async def create_conversation(
     return conversation
 
 
+async def create_team_conversation(
+    session: AsyncSession,
+    *,
+    user: User,
+    creator: User,
+    subject: str,
+    state: TeamState,
+    at: datetime,
+) -> Conversation:
+    """
+    Insert a team conversation with `user` in `state`, created by `creator` (`user` or a
+    holder) and last active at `at`, and the user-side participant row.
+    """
+    conversation = await insert_with_slug(
+        session,
+        Conversation,
+        subject=subject,
+        creator_id=creator.id,
+        created_at=at,
+        last_activity_at=at,
+        team_state=state,
+    )
+    session.add(ConversationParticipant(conversation_id=conversation.id, user_id=user.id))
+    return conversation
+
+
 async def create_message(
-    session: AsyncSession, *, conversation: Conversation, author: User, text: str, at: datetime
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    author: User,
+    text: str,
+    at: datetime,
+    team_kind: TeamKind | None = None,
 ) -> Message:
     """
-    Insert a message created at `at` and make `at` the conversation's last activity; `author`
-    is set on it as already loaded.
+    Insert a message created at `at` and make `at` the conversation's last activity, except
+    for a private note; `author` is set on it as already loaded.
     """
     message = await insert_with_slug(
         session,
@@ -86,19 +162,24 @@ async def create_message(
         author_id=author.id,
         text=text,
         created_at=at,
+        team_kind=team_kind,
     )
-    conversation.last_activity_at = at
+    if team_kind != TeamKind.PRIVATE_NOTE:
+        conversation.last_activity_at = at
     set_committed_value(message, "author", author)
     return message
 
 
 async def get_conversation(
-    session: AsyncSession, *, slug: str, user_id: int
-) -> tuple[Conversation, ConversationParticipant, User] | None:
+    session: AsyncSession, *, slug: str, user_id: int, lock: bool = False
+) -> tuple[Conversation, ConversationParticipant, User | None] | None:
     """
-    Return the conversation with `slug`, case-insensitively, with user `user_id`'s participant
-    row and the other participant's user (grants not loaded); `None` when there is none or
-    user `user_id` isn't in it.
+    Return the conversation with `slug`, case-insensitively, with user `user_id`'s user-side
+    participant row and the other participant's user (grants not loaded; `None` for a team
+    conversation); `None` when there is none or user `user_id` isn't on its user side.
+
+    With `lock`, the conversation's row is locked until the transaction ends, and the returned
+    conversation has the row's current values even if the session already held it.
     """
     slug = slug.lower()
     # as in data.posts.get_post
@@ -108,11 +189,30 @@ async def get_conversation(
     other = aliased(ConversationParticipant)
     query = (
         select(Conversation, own, User)
-        .join(own, and_(own.conversation_id == Conversation.id, own.user_id == user_id))
-        .join(other, and_(other.conversation_id == Conversation.id, other.user_id != user_id))
-        .join(User, User.id == other.user_id)
+        .join(
+            own,
+            and_(
+                own.conversation_id == Conversation.id,
+                own.user_id == user_id,
+                own.is_team.is_(False),
+            ),
+        )
+        .outerjoin(
+            other,
+            and_(
+                other.conversation_id == Conversation.id,
+                other.user_id != user_id,
+                other.is_team.is_(False),
+            ),
+        )
+        .outerjoin(User, User.id == other.user_id)
         .where(Conversation.slug == slug)
     )
+    if lock:
+        # OF conversations: the joined rows stay unlocked, and Postgres can't lock the nullable
+        # side of an outer join. populate_existing reloads only the other user, never the
+        # caller, so grant_rows needs no load.
+        query = query.with_for_update(of=Conversation).execution_options(populate_existing=True)
     row = (await session.execute(query)).one_or_none()
     if row is None:
         return None
@@ -152,7 +252,8 @@ async def list_conversations(
 ) -> tuple[list[ConversationRow], str | None]:
     """
     Return up to `limit` of user `user_id`'s conversations, most recently active first, and the
-    slug to pass as `after` for the next page (`None` on the last page).
+    slug to pass as `after` for the next page (`None` on the last page). The user's `is_team`
+    rows don't count: a team conversation is listed only for its user side.
 
     `after` is the slug of a conversation the user is in, case-insensitive: the page starts with
     the conversation ordered right after it. Ties on `last_activity_at` break on `id`. Raises
@@ -163,9 +264,23 @@ async def list_conversations(
     # one extra row tells whether a next page exists
     query = (
         select(Conversation, User, _unread(own))
-        .join(own, and_(own.conversation_id == Conversation.id, own.user_id == user_id))
-        .join(other, and_(other.conversation_id == Conversation.id, other.user_id != user_id))
-        .join(User, User.id == other.user_id)
+        .join(
+            own,
+            and_(
+                own.conversation_id == Conversation.id,
+                own.user_id == user_id,
+                own.is_team.is_(False),
+            ),
+        )
+        .outerjoin(
+            other,
+            and_(
+                other.conversation_id == Conversation.id,
+                other.user_id != user_id,
+                other.is_team.is_(False),
+            ),
+        )
+        .outerjoin(User, User.id == other.user_id)
         .order_by(Conversation.last_activity_at.desc(), Conversation.id.desc())
         .limit(limit + 1)
     )
@@ -182,6 +297,7 @@ async def list_conversations(
                         and_(
                             ConversationParticipant.conversation_id == Conversation.id,
                             ConversationParticipant.user_id == user_id,
+                            ConversationParticipant.is_team.is_(False),
                         ),
                     )
                     .where(Conversation.slug == slug)
@@ -204,30 +320,53 @@ async def list_conversations(
 
 
 async def count_unread_conversations(session: AsyncSession, user_id: int) -> int:
-    """Return how many of user `user_id`'s conversations are unread for them."""
+    """Return how many of user `user_id`'s conversations are unread for them on their user side."""
     query = (
         select(func.count())
         .select_from(ConversationParticipant)
-        .where(ConversationParticipant.user_id == user_id, _unread(ConversationParticipant))
+        .where(
+            ConversationParticipant.user_id == user_id,
+            ConversationParticipant.is_team.is_(False),
+            _unread(ConversationParticipant),
+        )
     )
     return (await session.execute(query)).scalar_one()
 
 
 async def delete_user_messages(session: AsyncSession, *, user: User, at: datetime) -> None:
-    """Mark every message by `user` not already deleted as deleted at `at`."""
-    # modmail adds messages written on the moderation team's behalf; this must leave them alone
+    """
+    Mark every message `user` sent as themself and not already deleted as deleted at `at`.
+    Messages they sent for the moderation team stay.
+    """
     await session.execute(
         update(Message)
-        .where(Message.author_id == user.id, Message.deleted_at.is_(None))
+        .where(
+            Message.author_id == user.id,
+            Message.team_kind.is_(None),
+            Message.deleted_at.is_(None),
+        )
         .values(deleted_at=at)
     )
 
 
 async def delete_user_subjects(session: AsyncSession, *, user: User, at: datetime) -> None:
-    """Mark the subject of every conversation `user` started as deleted at `at`, once."""
+    """
+    Mark the subject of every conversation `user` started as deleted at `at`, once. A team
+    conversation's subject is marked only when `user` is on its user side: one they started
+    for the team stays.
+    """
+    user_side = exists().where(
+        ConversationParticipant.conversation_id == Conversation.id,
+        ConversationParticipant.user_id == user.id,
+        ConversationParticipant.is_team.is_(False),
+    )
     await session.execute(
         update(Conversation)
-        .where(Conversation.creator_id == user.id, Conversation.subject_deleted_at.is_(None))
+        .where(
+            Conversation.creator_id == user.id,
+            Conversation.subject_deleted_at.is_(None),
+            or_(Conversation.team_state.is_(None), user_side),
+        )
         .values(subject_deleted_at=at)
     )
 
@@ -256,3 +395,150 @@ async def purge_deleted_subjects(session: AsyncSession, *, before: datetime) -> 
         .execution_options(synchronize_session=False)
     )
     return cast(CursorResult[Any], result).rowcount
+
+
+async def get_team_conversation(
+    session: AsyncSession, slug: str, *, lock: bool = False
+) -> tuple[Conversation, User] | None:
+    """
+    Return the team conversation with `slug`, case-insensitively, with its user-side user
+    (grants not loaded); `None` when there is none or it is between two users.
+
+    With `lock`, the conversation's row is locked until the transaction ends, and the returned
+    conversation and user have the rows' current values even if the session already held
+    them; the user's grants are loaded too.
+    """
+    slug = slug.lower()
+    # as in data.posts.get_post
+    if not is_slug(slug):
+        return None
+    query = (
+        select(Conversation, User)
+        .join(
+            ConversationParticipant,
+            and_(
+                ConversationParticipant.conversation_id == Conversation.id,
+                ConversationParticipant.is_team.is_(False),
+            ),
+        )
+        .join(User, User.id == ConversationParticipant.user_id)
+        .where(Conversation.slug == slug, Conversation.team_state.is_not(None))
+    )
+    if lock:
+        # populate_existing reloads the user, who can be the acting holder writing to the team
+        # from their own account; a reload without grant_rows would leave them unloaded for the
+        # page rendered afterwards. OF conversations: the joined rows stay unlocked.
+        query = (
+            query.options(selectinload(User.grant_rows))
+            .with_for_update(of=Conversation)
+            .execution_options(populate_existing=True)
+        )
+    row = (await session.execute(query)).one_or_none()
+    if row is None:
+        return None
+    return row[0], row[1]
+
+
+async def mark_team_read(
+    session: AsyncSession, *, conversation_id: int, user_id: int, at: datetime
+) -> None:
+    """Record that holder `user_id` read team conversation `conversation_id` at `at`."""
+    await session.execute(
+        insert(ConversationParticipant)
+        .values(conversation_id=conversation_id, user_id=user_id, is_team=True, last_read_at=at)
+        .on_conflict_do_update(
+            index_elements=["conversation_id", "user_id", "is_team"],
+            set_={"last_read_at": at},
+        )
+    )
+
+
+async def list_team_conversations(
+    session: AsyncSession,
+    *,
+    holder_id: int,
+    state: TeamState,
+    limit: int,
+    after: str | None,
+) -> tuple[list[TeamInboxRow], str | None]:
+    """
+    Return up to `limit` team conversations in `state`, most recently active first, with
+    holder `holder_id`'s unread mark, and the slug to pass as `after` for the next page
+    (`None` on the last page).
+
+    `after` is the slug of a team conversation, case-insensitive, in any state: the page starts
+    with the conversation ordered right after it. Ties on `last_activity_at` break on `id`.
+    Raises `ConversationNotFound` for an unknown `after`.
+    """
+    team_row = aliased(ConversationParticipant)
+    # one extra row tells whether a next page exists
+    query = (
+        select(Conversation, User, _team_unread(team_row, holder_id))
+        .join(
+            ConversationParticipant,
+            and_(
+                ConversationParticipant.conversation_id == Conversation.id,
+                ConversationParticipant.is_team.is_(False),
+            ),
+        )
+        .join(User, User.id == ConversationParticipant.user_id)
+        .outerjoin(
+            team_row,
+            and_(
+                team_row.conversation_id == Conversation.id,
+                team_row.user_id == holder_id,
+                team_row.is_team.is_(True),
+            ),
+        )
+        .where(Conversation.team_state == state)
+        .order_by(Conversation.last_activity_at.desc(), Conversation.id.desc())
+        .limit(limit + 1)
+    )
+    if after is not None:
+        slug = after.lower()
+        cursor = None
+        # as in data.posts.get_post
+        if is_slug(slug):
+            cursor = (
+                await session.execute(
+                    select(Conversation.last_activity_at, Conversation.id).where(
+                        Conversation.slug == slug, Conversation.team_state.is_not(None)
+                    )
+                )
+            ).one_or_none()
+        if cursor is None:
+            raise ConversationNotFound(after)
+        query = query.where(
+            tuple_(Conversation.last_activity_at, Conversation.id)
+            < tuple_(cursor.last_activity_at, cursor.id)
+        )
+
+    rows = [
+        TeamInboxRow(conversation, user, unread)
+        for conversation, user, unread in (await session.execute(query)).all()
+    ]
+    if len(rows) > limit:
+        return rows[:limit], rows[limit - 1].conversation.slug
+    return rows, None
+
+
+async def count_unread_team_conversations(session: AsyncSession, holder_id: int) -> int:
+    """Return how many New and In progress team conversations are unread for holder `holder_id`."""
+    team_row = aliased(ConversationParticipant)
+    query = (
+        select(func.count())
+        .select_from(Conversation)
+        .outerjoin(
+            team_row,
+            and_(
+                team_row.conversation_id == Conversation.id,
+                team_row.user_id == holder_id,
+                team_row.is_team.is_(True),
+            ),
+        )
+        .where(
+            Conversation.team_state.in_([TeamState.NEW, TeamState.IN_PROGRESS]),
+            _team_unread(team_row, holder_id),
+        )
+    )
+    return (await session.execute(query)).scalar_one()

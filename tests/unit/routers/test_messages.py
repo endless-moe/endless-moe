@@ -10,6 +10,7 @@ from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import Conversation, Message, User
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.conversation import TeamState
 from endless_moe.services.conversations import (
     ConversationInvalid,
     ConversationPage,
@@ -67,6 +68,8 @@ def _view(viewer: User, *, can_reply: bool = True) -> ConversationView:
         ("get", "/messages"),
         ("get", "/messages/to/SomeOne"),
         ("post", "/messages/to/SomeOne"),
+        ("get", "/messages/mods"),
+        ("post", "/messages/mods"),
         ("get", "/messages/cv2abc34"),
         ("post", "/messages/cv2abc34/reply"),
         ("post", "/messages/cv2abc34/ms1abcde/delete"),
@@ -497,3 +500,188 @@ def test_header_unread_count(
 
 def test_header_logged_out_no_messages_link(client: TestClient) -> None:
     assert "logged-in-user-messages" not in client.get("/").text
+
+
+def test_compose_team_page(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    response = client.get("/messages/mods")
+
+    assert response.status_code == 200
+    text = response.text
+    assert '<h1 class="heading-main">Message the moderators</h1>' in text
+    assert 'action="/messages/mods"' in text
+    assert 'name="subject"' in text
+    assert 'name="text"' in text
+    conversation_service.compose_target.assert_not_called()
+
+
+def test_start_team_success(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.start_with_team.return_value = _conversation(team_state=TeamState.NEW)
+
+    response = client.post("/messages/mods", data={"subject": "Help", "text": "A question"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/messages/cv2abc34"
+    conversation_service.start_with_team.assert_awaited_once_with(
+        user=logged_in, subject="Help", text="A question", origin=ORIGIN
+    )
+
+
+def test_start_team_success_htmx(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.start_with_team.return_value = _conversation(team_state=TeamState.NEW)
+
+    response = client.post("/messages/mods", data={"subject": "s", "text": "t"}, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/messages/cv2abc34"
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_start_team_invalid(
+    client: TestClient,
+    logged_in: User,
+    conversation_service: MagicMock,
+    preview_service: MagicMock,
+    htmx: bool,
+) -> None:
+    conversation_service.start_with_team.side_effect = ConversationInvalid(
+        None,
+        {"subject": "", "text": "kept text"},
+        {"subject": "Subjects can't be blank.", "text": "Too long."},
+    )
+    preview_service.form_preview.return_value = "<p>kept preview</p>"
+
+    response = client.post(
+        "/messages/mods",
+        data={"subject": "  ", "text": "kept text"},
+        headers=HTMX if htmx else {},
+    )
+
+    assert response.status_code == 422
+    preview_service.form_preview.assert_awaited_once_with("kept text")
+    text = response.text
+    assert "Subjects can&#39;t be blank." in text
+    assert "Too long." in text
+    assert ">kept text</textarea>" in text
+    assert "<p>kept preview</p>" in text
+    assert 'action="/messages/mods"' in text
+    assert ("Message the moderators</h1>" in text) is not htmx
+    assert ("<html" in text) is not htmx
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_start_team_rate_limited(
+    client: TestClient, logged_in: User, conversation_service: MagicMock, htmx: bool
+) -> None:
+    conversation_service.start_with_team.side_effect = RateLimited(timedelta(minutes=30))
+
+    response = client.post(
+        "/messages/mods",
+        data={"subject": "A subject", "text": "kept text"},
+        headers=HTMX if htmx else {},
+    )
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1800"
+    text = response.text
+    assert "Too many attempts. Try again in 30 minutes." in text
+    assert 'value="A subject"' in text
+    assert ">kept text</textarea>" in text
+    assert 'action="/messages/mods"' in text
+    assert ("<html" in text) is not htmx
+
+
+def test_sidebar_modmail_link(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.inbox.return_value = ConversationPage([], None)
+
+    text = client.get("/messages").text
+
+    assert '<a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>' in text
+
+
+def test_sidebar_modmail_link_logged_out(client: TestClient) -> None:
+    assert "sidebar-modmail" not in client.get("/").text
+
+
+def test_list_team_row(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.inbox.return_value = ConversationPage(
+        [ConversationRow(_conversation(team_state=TeamState.IN_PROGRESS), None, False)], None
+    )
+
+    text = client.get("/messages").text
+
+    assert (
+        '<span class="message-author">Moderation team</span> '
+        '<span class="official-label">Moderator</span>'
+    ) in text
+    assert '<a class="message-author"' not in text
+
+
+def _team_view(viewer: User) -> ConversationView:
+    return ConversationView(
+        _conversation(team_state=TeamState.IN_PROGRESS),
+        None,
+        [
+            _message_view("ms1abcde", viewer),
+            _message_view("ms2abcde", None, team_label="Moderation team"),
+            _message_view("ms3abcde", None, team_label="Moderation team (SomeOne)"),
+        ],
+        can_reply=True,
+        team=True,
+    )
+
+
+def test_conversation_page_team(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.conversation.return_value = _team_view(logged_in)
+
+    text = client.get("/messages/cv2abc34").text
+
+    label = '<span class="official-label">Moderator</span>'
+    assert f'With <span class="message-author">Moderation team</span> {label}' in text
+    assert '<article id="message-ms1abcde" class="message">' in text
+    start = text.index(
+        '<article id="message-ms2abcde" class="message official official-moderator">'
+    )
+    article = text[start : text.index("</article>", start)]
+    assert f'<span class="message-author">Moderation team</span> {label}' in article
+    assert "/user/" not in article
+    assert (f'<span class="message-author">Moderation team (SomeOne)</span> {label}') in text
+    assert text.count('class="message official official-moderator">') == 2
+    assert 'action="/messages/cv2abc34/reply#reply-form"' in text
+
+
+def test_conversation_page_team_no_delete_control(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.conversation.return_value = _team_view(logged_in)
+
+    text = client.get("/messages/cv2abc34").text
+
+    assert "delete-control" not in text
+    assert "/delete" not in text
+
+
+def test_reply_kind_not_read(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.reply.return_value = Message(id=9, slug="ms3abcde")
+
+    response = client.post(
+        "/messages/cv2abc34/reply", data={"text": "Sure.", "kind": "private_note"}
+    )
+
+    assert response.status_code == 303
+    conversation_service.reply.assert_awaited_once_with(
+        user=logged_in, slug="cv2abc34", text="Sure."
+    )

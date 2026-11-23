@@ -17,6 +17,7 @@ class Grant(StrEnum):
     POST_LOCK = "post.lock"
     COMMENT_LOCK = "comment.lock"
     USER_MOD_NOTES = "user.mod_notes"
+    MODMAIL = "modmail"
 
 
 # in the admin form's checkbox order
@@ -29,6 +30,7 @@ GRANT_LABELS: dict[Grant, str] = {
     Grant.POST_LOCK: "Lock posts",
     Grant.COMMENT_LOCK: "Lock comments",
     Grant.USER_MOD_NOTES: "Mod notes",
+    Grant.MODMAIL: "Modmail",
 }
 
 

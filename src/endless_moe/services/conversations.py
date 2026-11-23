@@ -2,8 +2,11 @@
 Starting conversations, replying, reading one, listing them and deleting a message: the
 operations the message routes perform.
 
-Starting is rate limited per user; two concurrent starts can exceed the limit by one. Replies
-aren't limited.
+Starting is rate limited per user, conversations with the moderation team included; two
+concurrent starts can exceed the limit by one. Replies aren't limited.
+
+A team conversation reaches its user through these operations too: its team messages without
+their author, and without its private notes.
 """
 
 from dataclasses import dataclass
@@ -21,6 +24,7 @@ from endless_moe.data.conversations import (
     count_unread_conversations,
     create_conversation,
     create_message,
+    create_team_conversation,
     get_conversation,
     list_conversations,
     list_messages,
@@ -39,7 +43,14 @@ from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
-from endless_moe.models.conversation import Conversation, Message, validate_subject
+from endless_moe.models.conversation import (
+    TEAM_NAME,
+    Conversation,
+    Message,
+    TeamKind,
+    TeamState,
+    validate_subject,
+)
 from endless_moe.models.post import validate_text
 from endless_moe.models.user import User
 
@@ -52,10 +63,13 @@ class ConversationInvalid(Exception):
     """
     Start refused; `errors` maps form field names to messages.
 
-    `values` holds `subject` and `text` as normalized, for re-rendering the form to `recipient`.
+    `values` holds `subject` and `text` as normalized, for re-rendering the form to `recipient`,
+    `None` for a conversation with the moderation team.
     """
 
-    def __init__(self, recipient: User, values: dict[str, str], errors: dict[str, str]) -> None:
+    def __init__(
+        self, recipient: User | None, values: dict[str, str], errors: dict[str, str]
+    ) -> None:
         super().__init__(f"conversation invalid: {', '.join(errors)}")
         self.recipient = recipient
         self.values = values
@@ -77,22 +91,29 @@ class MessageView:
 
     slug: str
     created_at: datetime
+    # None for a message sent for the moderation team
     author: User | None
-    # the viewer wrote it
+    # the viewer wrote it as themself
     own: bool
     deleted: bool
     # None when deleted
     text_html: str | None
+    # the sender's name as the user sees it, for a message sent for the moderation team
+    team_label: str | None = None
 
 
 @dataclass(frozen=True)
 class ConversationView:
-    """A conversation as a participant sees it, oldest message first."""
+    """
+    A conversation as a participant sees it, oldest message first. `other` is `None` and `team`
+    True for a conversation with the moderation team.
+    """
 
     conversation: Conversation
-    other: User
+    other: User | None
     messages: list[MessageView]
     can_reply: bool
+    team: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +122,31 @@ class ConversationPage:
 
     rows: list[ConversationRow]
     next_after: str | None
+
+
+def _start_fields(recipient: User | None, subject: str, text: str) -> tuple[str, str]:
+    """
+    Return `subject` trimmed and `text` normalized, or raise `ConversationInvalid` for
+    `recipient` with every field error.
+    """
+    subject = subject.strip()
+    normalized_text = normalize_text(text)
+    errors = {}
+    try:
+        validate_subject(subject)
+    except ValueError as error:
+        errors["subject"] = str(error)
+    if normalized_text is None:
+        errors["text"] = BLANK_TEXT
+    else:
+        try:
+            validate_text(normalized_text)
+        except ValueError as error:
+            errors["text"] = str(error)
+    if normalized_text is None or errors:
+        values = {"subject": subject, "text": normalized_text or ""}
+        raise ConversationInvalid(recipient, values, errors)
+    return subject, normalized_text
 
 
 class ConversationService:
@@ -142,24 +188,7 @@ class ConversationService:
         limit_key = rate_limit_key("conversation", str(user.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
-
-        subject = subject.strip()
-        normalized_text = normalize_text(text)
-        errors = {}
-        try:
-            validate_subject(subject)
-        except ValueError as error:
-            errors["subject"] = str(error)
-        if normalized_text is None:
-            errors["text"] = BLANK_TEXT
-        else:
-            try:
-                validate_text(normalized_text)
-            except ValueError as error:
-                errors["text"] = str(error)
-        if normalized_text is None or errors:
-            values = {"subject": subject, "text": normalized_text or ""}
-            raise ConversationInvalid(recipient, values, errors)
+        subject, normalized_text = _start_fields(recipient, subject, text)
 
         now = datetime.now(UTC)
         conversation = await create_conversation(
@@ -185,20 +214,63 @@ class ConversationService:
         await count_attempt(self.redis, limit_key)
         return conversation
 
+    async def start_with_team(
+        self, *, user: User, subject: str, text: str, origin: Origin
+    ) -> Conversation:
+        """
+        Start a conversation from `user` to the moderation team with its first message, in the
+        New state.
+
+        Raises `RateLimited` as `start` does, counted with `start`; and `ConversationInvalid`
+        with every field error. Writes an audit event naming the conversation.
+        """
+        limit_key = rate_limit_key("conversation", str(user.id))
+        if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
+            raise RateLimited(await retry_after(self.redis, limit_key))
+        subject, normalized_text = _start_fields(None, subject, text)
+
+        now = datetime.now(UTC)
+        conversation = await create_team_conversation(
+            self.session, user=user, creator=user, subject=subject, state=TeamState.NEW, at=now
+        )
+        message = await create_message(
+            self.session, conversation=conversation, author=user, text=normalized_text, at=now
+        )
+        # as in start
+        message.text_html = render_markdown(
+            normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.CONVERSATION_STARTED,
+            origin=origin,
+            actor_id=user.id,
+            details={"conversation_id": conversation.id, "team": True},
+        )
+        await self.session.commit()
+        # as in start
+        await count_attempt(self.redis, limit_key)
+        return conversation
+
     async def reply(self, *, user: User, slug: str, text: str) -> Message:
         """
         Add a message by `user` to the conversation with `slug`.
 
-        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't in;
-        `NotAllowed` when `user` may not send to the other participant; `MessageInvalid` for
-        blank or invalid text.
+        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't on the
+        user side of; `NotAllowed` when `user` may not send to the other participant;
+        `MessageInvalid` for blank or invalid text. A reply to an archived team conversation
+        moves it to In progress.
         """
-        found = await get_conversation(self.session, slug=slug, user_id=user.id)
+        # locked so a holder's archive can't interleave with a reply to a team conversation
+        found = await get_conversation(self.session, slug=slug, user_id=user.id, lock=True)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, _, other = found
-        if not self.may_send(user, other):
-            raise NotAllowed(f"reply refused in conversation {conversation.slug}")
+        if conversation.team_state is None:
+            # every ordinary conversation has a user on each side
+            assert other is not None
+            if not self.may_send(user, other):
+                raise NotAllowed(f"reply refused in conversation {conversation.slug}")
 
         normalized_text = normalize_text(text)
         if normalized_text is None:
@@ -219,6 +291,8 @@ class ConversationService:
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
+        if conversation.team_state == TeamState.ARCHIVED:
+            conversation.team_state = TeamState.IN_PROGRESS
         await self.session.commit()
         return message
 
@@ -228,13 +302,15 @@ class ConversationService:
 
         Raises `ConversationNotFound` for an unknown conversation or one `user` isn't in;
         `MessageNotFound` for a message not in that conversation; `NotAllowed` when `user`
-        didn't write it. A message already deleted stays as it is. The conversation's
-        last-activity time doesn't change.
+        didn't write it or it is in a team conversation. A message already deleted stays as it
+        is. The conversation's last-activity time doesn't change.
         """
         found = await get_conversation(self.session, slug=slug, user_id=user.id)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, _, _ = found
+        if conversation.team_state is not None:
+            raise NotAllowed(f"delete refused in team conversation {conversation.slug}")
         message = await lock_message(
             self.session, conversation_id=conversation.id, slug=message_slug
         )
@@ -251,7 +327,11 @@ class ConversationService:
         """
         Return the conversation with `slug` as `user` sees it, and mark it read for `user`.
 
-        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't in.
+        In a team conversation, private notes are left out, and team messages carry the label
+        the user sees in place of their author.
+
+        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't on the
+        user side of.
         """
         found = await get_conversation(self.session, slug=slug, user_id=user.id)
         if found is None:
@@ -260,17 +340,43 @@ class ConversationService:
         messages = await list_messages(self.session, conversation.id)
         participant.last_read_at = datetime.now(UTC)
         await self.session.commit()
-        views = [
-            MessageView(
-                slug=message.slug,
-                created_at=message.created_at,
-                author=message.author,
-                own=message.author_id == user.id,
-                deleted=message.deleted_at is not None,
-                text_html=None if message.deleted_at is not None else message.text_html,
+        views = []
+        for message in messages:
+            if message.team_kind == TeamKind.PRIVATE_NOTE:
+                continue
+            deleted = message.deleted_at is not None
+            text_html = None if deleted else message.text_html
+            if message.team_kind is None:
+                views.append(
+                    MessageView(
+                        slug=message.slug,
+                        created_at=message.created_at,
+                        author=message.author,
+                        own=message.author_id == user.id,
+                        deleted=deleted,
+                        text_html=text_html,
+                    )
+                )
+                continue
+            team_label = TEAM_NAME
+            if message.team_kind == TeamKind.TEAM_NAMED:
+                team_label = f"{TEAM_NAME} ({message.author.username or '[deleted]'})"
+            # author left out: the label is all the user sees of the sender
+            views.append(
+                MessageView(
+                    slug=message.slug,
+                    created_at=message.created_at,
+                    author=None,
+                    own=False,
+                    deleted=deleted,
+                    text_html=text_html,
+                    team_label=team_label,
+                )
             )
-            for message in messages
-        ]
+        if conversation.team_state is not None:
+            return ConversationView(conversation, None, views, can_reply=True, team=True)
+        # as in reply
+        assert other is not None
         return ConversationView(conversation, other, views, self.may_send(user, other))
 
     async def inbox(self, user: User, after: str | None) -> ConversationPage:

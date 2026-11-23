@@ -1,0 +1,33 @@
+{# the team's compose page includes this; htmx requests get it alone -#}
+{% from "macros/htmx.html" import form_attrs -%}
+{% from "macros/markdown.html" import markdown_field -%}
+{% set action = "/mod/mail/to/" ~ username -%}
+{% set kind = values.kind or "team" -%}
+<form id="compose-form" method="post" action="{{ action }}" {{ form_attrs(action) }} novalidate>
+  <div class="form-group">
+    <label class="form-label" for="subject">Subject</label>
+    <input class="form-input" id="subject" name="subject" type="text" value="{{ values.subject }}"
+      required maxlength="{{ subject_max_length }}"
+      {% if errors.subject %}aria-invalid="true" aria-describedby="subject-error"{% endif %}>
+    {% if errors.subject %}<p class="form-error" id="subject-error">{{ errors.subject }}</p>{% endif %}
+  </div>
+
+  {{ markdown_field("text", "text-error", "Message", values.text, errors.text, text_max_length, 8, true,
+    preview_html) }}
+
+  <fieldset class="form-group form-choice">
+    <legend class="form-label">Send as</legend>
+    <div class="form-check">
+      <input id="kind-team" name="kind" type="radio" value="team"{% if kind == "team" %} checked{% endif %}>
+      <label for="kind-team">Moderation team</label>
+    </div>
+    <div class="form-check">
+      <input id="kind-team-named" name="kind" type="radio" value="team_named"{% if kind == "team_named" %} checked{% endif %}>
+      <label for="kind-team-named">Moderation team, with your name</label>
+    </div>
+  </fieldset>
+
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Send</button>
+  </div>
+</form>

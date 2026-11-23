@@ -14,29 +14,67 @@ from endless_moe.data.conversations import (
     ConversationNotFound,
     ConversationRow,
     MessageNotFound,
+    TeamInboxRow,
     count_unread_conversations,
+    count_unread_team_conversations,
     create_conversation,
     create_message,
+    create_team_conversation,
     delete_user_messages,
     delete_user_subjects,
     get_conversation,
+    get_team_conversation,
     list_conversations,
     list_messages,
+    list_team_conversations,
     lock_message,
+    mark_team_read,
     purge_deleted_messages,
     purge_deleted_subjects,
 )
 from endless_moe.errors import NotFound
 from endless_moe.models import Conversation, ConversationParticipant, Message, User
+from endless_moe.models.conversation import TeamKind, TeamState
 
 AT = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
 
 UNREAD = (
     "EXISTS (SELECT * FROM messages "
     "WHERE messages.conversation_id = {p}.conversation_id "
-    "AND messages.author_id != {p}.user_id "
+    "AND (messages.team_kind IS NULL AND messages.author_id != {p}.user_id "
+    "OR messages.team_kind IN (__[POSTCOMPILE_team_kind_1])) "
     "AND messages.deleted_at IS NULL "
     "AND ({p}.last_read_at IS NULL OR messages.created_at > {p}.last_read_at))"
+)
+
+# the user side of every conversation the caller is in; the other side outer-joined, so a team
+# conversation (no other user-side row) comes back with no other user
+USER_SIDE_JOINS = (
+    "JOIN conversation_participants AS conversation_participants_1 "
+    "ON conversation_participants_1.conversation_id = conversations.id "
+    "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT "
+    "AND conversation_participants_1.is_team IS false "
+    "LEFT OUTER JOIN conversation_participants AS conversation_participants_2 "
+    "ON conversation_participants_2.conversation_id = conversations.id "
+    "AND conversation_participants_2.user_id != %(user_id_2)s::BIGINT "
+    "AND conversation_participants_2.is_team IS false "
+    "LEFT OUTER JOIN users ON users.id = conversation_participants_2.user_id"
+)
+
+TEAM_UNREAD = (
+    "EXISTS (SELECT * FROM messages "
+    "WHERE messages.conversation_id = conversations.id "
+    "AND messages.author_id != %(author_id_1)s::BIGINT "
+    "AND messages.deleted_at IS NULL "
+    "AND (conversation_participants_1.last_read_at IS NULL "
+    "OR messages.created_at > conversation_participants_1.last_read_at))"
+)
+
+TEAM_ROW_JOIN = (
+    "LEFT OUTER JOIN conversation_participants AS conversation_participants_1 "
+    "ON conversation_participants_1.conversation_id = conversations.id "
+    "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT "
+    "AND conversation_participants_1.is_team IS true"
 )
 
 
@@ -60,6 +98,15 @@ def _result(*, one_or_none: object = None, rows: list[Any] | None = None) -> Mag
 
 def _executed(session: MagicMock, index: int = -1) -> Any:
     return session.execute.await_args_list[index].args[0]
+
+
+def _loads_grants(statement: Any) -> bool:
+    # selectinload runs its own query after the main one, so it shows only in the loader options
+    return any(
+        "User.grant_rows" in str(context.path) and context.strategy == (("lazy", "selectin"),)
+        for option in statement._with_options
+        for context in option.context
+    )
 
 
 @pytest.fixture
@@ -126,11 +173,59 @@ async def test_create_message_updates_last_activity(
 
     assert message is inserted
     insert_with_slug.assert_awaited_once_with(
-        session, Message, conversation_id=9, author_id=3, text="Hi", created_at=AT
+        session,
+        Message,
+        conversation_id=9,
+        author_id=3,
+        text="Hi",
+        created_at=AT,
+        team_kind=None,
     )
     assert conversation.last_activity_at == AT
     assert message.author is author
     session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", [TeamKind.TEAM, TeamKind.TEAM_NAMED])
+async def test_create_message_public_team_kind_updates_last_activity(
+    session: MagicMock, insert_with_slug: MagicMock, kind: TeamKind
+) -> None:
+    insert_with_slug.return_value = Message(id=12, slug="efgh6789")
+    conversation = Conversation(id=9, last_activity_at=datetime(2026, 11, 1, tzinfo=UTC))
+
+    await create_message(
+        cast(AsyncSession, session),
+        conversation=conversation,
+        author=User(id=4),
+        text="Hi",
+        at=AT,
+        team_kind=kind,
+    )
+
+    assert insert_with_slug.await_args is not None
+    assert insert_with_slug.await_args.kwargs["team_kind"] is kind
+    assert conversation.last_activity_at == AT
+
+
+async def test_create_message_private_note_keeps_last_activity(
+    session: MagicMock, insert_with_slug: MagicMock
+) -> None:
+    insert_with_slug.return_value = Message(id=12, slug="efgh6789")
+    before = datetime(2026, 11, 1, tzinfo=UTC)
+    conversation = Conversation(id=9, last_activity_at=before)
+
+    await create_message(
+        cast(AsyncSession, session),
+        conversation=conversation,
+        author=User(id=4),
+        text="Hi",
+        at=AT,
+        team_kind=TeamKind.PRIVATE_NOTE,
+    )
+
+    assert insert_with_slug.await_args is not None
+    assert insert_with_slug.await_args.kwargs["team_kind"] is TeamKind.PRIVATE_NOTE
+    assert conversation.last_activity_at == before
 
 
 async def test_get_conversation_participant(session: MagicMock) -> None:
@@ -146,22 +241,57 @@ async def test_get_conversation_participant(session: MagicMock) -> None:
     sql = _sql(statement)
     assert sql.startswith("SELECT conversations.subject, ")
     assert "conversation_participants_1.last_read_at" in sql.split(" FROM ", 1)[0]
-    assert (
-        "JOIN conversation_participants AS conversation_participants_1 "
-        "ON conversation_participants_1.conversation_id = conversations.id "
-        "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT" in sql
-    )
-    assert (
-        "JOIN conversation_participants AS conversation_participants_2 "
-        "ON conversation_participants_2.conversation_id = conversations.id "
-        "AND conversation_participants_2.user_id != %(user_id_2)s::BIGINT" in sql
-    )
-    assert "JOIN users ON users.id = conversation_participants_2.user_id" in sql
+    assert "FROM conversations " + USER_SIDE_JOINS + " WHERE" in sql
     assert sql.endswith("WHERE conversations.slug = %(slug_2)s::VARCHAR")
     assert "user_grants" not in sql
     params = _params(statement)
     assert params == {"user_id_1": 3, "user_id_2": 3, "slug_2": "abcd2345"}
     assert "populate_existing" not in statement.get_execution_options()
+
+
+async def test_get_conversation_team_for_user(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345", team_state=TeamState.NEW)
+    participant = ConversationParticipant(id=1, conversation_id=9, user_id=3)
+    session.execute.return_value = _result(one_or_none=(conversation, participant, None))
+
+    found = await get_conversation(cast(AsyncSession, session), slug="abcd2345", user_id=3)
+
+    assert found == (conversation, participant, None)
+    # the other side's join is outer, so a conversation with no other user-side row is found
+    assert "LEFT OUTER JOIN users" in _sql(_executed(session))
+
+
+async def test_get_conversation_holder_team_row_not_enough(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    assert await get_conversation(cast(AsyncSession, session), slug="abcd2345", user_id=4) is None
+
+    # the caller's own row must be a user-side one
+    assert (
+        "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT "
+        "AND conversation_participants_1.is_team IS false" in _sql(_executed(session))
+    )
+
+
+async def test_get_conversation_lock(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345")
+    participant = ConversationParticipant(id=1, conversation_id=9, user_id=3)
+    other = User(id=7)
+    session.execute.return_value = _result(one_or_none=(conversation, participant, other))
+
+    found = await get_conversation(
+        cast(AsyncSession, session), slug="abcd2345", user_id=3, lock=True
+    )
+
+    assert found == (conversation, participant, other)
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert sql.endswith(
+        "WHERE conversations.slug = %(slug_2)s::VARCHAR FOR UPDATE OF conversations"
+    )
+    assert statement.get_execution_options()["populate_existing"] is True
+    # the other user is never the caller
+    assert not _loads_grants(statement)
 
 
 async def test_get_conversation_non_participant(session: MagicMock) -> None:
@@ -242,17 +372,7 @@ async def test_list_conversations_order(session: MagicMock) -> None:
     sql = _sql(statement)
     assert sql.startswith("SELECT conversations.subject, ")
     assert UNREAD.format(p="conversation_participants_1") + " AS anon_1" in sql
-    assert (
-        "JOIN conversation_participants AS conversation_participants_1 "
-        "ON conversation_participants_1.conversation_id = conversations.id "
-        "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT" in sql
-    )
-    assert (
-        "JOIN conversation_participants AS conversation_participants_2 "
-        "ON conversation_participants_2.conversation_id = conversations.id "
-        "AND conversation_participants_2.user_id != %(user_id_2)s::BIGINT" in sql
-    )
-    assert "JOIN users ON users.id = conversation_participants_2.user_id" in sql
+    assert "AS anon_1 FROM conversations " + USER_SIDE_JOINS + " ORDER BY" in sql
     assert "WHERE" not in sql.split("AS anon_1", 1)[1]
     assert sql.endswith(
         "ORDER BY conversations.last_activity_at DESC, conversations.id DESC "
@@ -262,6 +382,27 @@ async def test_list_conversations_order(session: MagicMock) -> None:
     assert params["user_id_1"] == 3
     assert params["user_id_2"] == 3
     assert params["param_1"] == 26
+    assert params["team_kind_1"] == [TeamKind.TEAM, TeamKind.TEAM_NAMED]
+
+
+async def test_list_conversations_ignores_team_rows(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    # a holder's is_team row joins neither as their own row nor as the other side
+    sql = _sql(_executed(session))
+    assert "conversation_participants_1.is_team IS false" in sql
+    assert "conversation_participants_2.is_team IS false" in sql
+
+
+async def test_list_conversations_team_row_has_no_other(session: MagicMock) -> None:
+    team = Conversation(id=2, slug="abcd2345", team_state=TeamState.IN_PROGRESS)
+    session.execute.return_value = _result(rows=[(team, None, True)])
+
+    rows, _ = await _list(session)
+
+    assert rows == [ConversationRow(team, None, True)]
 
 
 async def test_list_conversations_same_activity_time_breaks_on_id(session: MagicMock) -> None:
@@ -296,6 +437,7 @@ async def test_list_conversations_after(session: MagicMock) -> None:
         "JOIN conversation_participants "
         "ON conversation_participants.conversation_id = conversations.id "
         "AND conversation_participants.user_id = %(user_id_1)s::BIGINT "
+        "AND conversation_participants.is_team IS false "
         "WHERE conversations.slug = %(slug_1)s::VARCHAR"
     )
     assert _params(cursor_statement) == {"user_id_1": 3, "slug_1": "abcd2345"}
@@ -356,7 +498,42 @@ async def test_unread_ignores_own_messages(session: MagicMock) -> None:
     await _list(session)
 
     # the subquery is correlated to the user's own participant row, not the other side's
-    assert "messages.author_id != conversation_participants_1.user_id" in _sql(_executed(session))
+    assert (
+        "messages.team_kind IS NULL AND messages.author_id != conversation_participants_1.user_id"
+        in _sql(_executed(session))
+    )
+
+
+async def test_unread_team_public_message_for_user(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    statement = _executed(session)
+    assert "OR messages.team_kind IN (__[POSTCOMPILE_team_kind_1])" in _sql(statement)
+    assert _params(statement)["team_kind_1"] == [TeamKind.TEAM, TeamKind.TEAM_NAMED]
+
+
+async def test_unread_ignores_private_notes_for_user(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    # a private note has a team_kind outside the IN list and so never matches
+    assert TeamKind.PRIVATE_NOTE not in _params(_executed(session))["team_kind_1"]
+
+
+async def test_unread_team_message_by_same_account(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list(session)
+
+    # a team-kind message counts whoever wrote it: the author check applies to team_kind NULL only
+    sql = _sql(_executed(session))
+    assert (
+        "(messages.team_kind IS NULL AND messages.author_id != conversation_participants_1.user_id "
+        "OR messages.team_kind IN (__[POSTCOMPILE_team_kind_1]))" in sql
+    )
 
 
 async def test_unread_ignores_deleted(session: MagicMock) -> None:
@@ -377,11 +554,25 @@ async def test_count_unread_conversations(session: MagicMock) -> None:
     statement = _executed(session)
     assert _sql(statement) == (
         "SELECT count(*) AS count_1 FROM conversation_participants "
-        "WHERE conversation_participants.user_id = %(user_id_1)s::BIGINT AND ("
+        "WHERE conversation_participants.user_id = %(user_id_1)s::BIGINT "
+        "AND conversation_participants.is_team IS false AND ("
         + UNREAD.format(p="conversation_participants")
         + ")"
     )
-    assert _params(statement) == {"user_id_1": 3}
+    assert _params(statement) == {
+        "user_id_1": 3,
+        "team_kind_1": [TeamKind.TEAM, TeamKind.TEAM_NAMED],
+    }
+
+
+async def test_count_unread_conversations_ignores_team_rows(session: MagicMock) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.scalar_one.return_value = 0
+    session.execute.return_value = result
+
+    await count_unread_conversations(cast(AsyncSession, session), 4)
+
+    assert "AND conversation_participants.is_team IS false AND" in _sql(_executed(session))
 
 
 async def test_delete_user_messages(session: MagicMock) -> None:
@@ -390,10 +581,17 @@ async def test_delete_user_messages(session: MagicMock) -> None:
     statement = _executed(session)
     assert _sql(statement) == (
         "UPDATE messages SET deleted_at=%(deleted_at)s::TIMESTAMP WITH TIME ZONE "
-        "WHERE messages.author_id = %(author_id_1)s::BIGINT AND messages.deleted_at IS NULL"
+        "WHERE messages.author_id = %(author_id_1)s::BIGINT AND messages.team_kind IS NULL "
+        "AND messages.deleted_at IS NULL"
     )
     assert _params(statement) == {"deleted_at": AT, "author_id_1": 7}
     session.commit.assert_not_awaited()
+
+
+async def test_delete_user_messages_skips_team_kinds(session: MagicMock) -> None:
+    await delete_user_messages(cast(AsyncSession, session), user=User(id=7), at=AT)
+
+    assert "AND messages.team_kind IS NULL AND" in _sql(_executed(session))
 
 
 async def test_delete_user_subjects(session: MagicMock) -> None:
@@ -403,10 +601,27 @@ async def test_delete_user_subjects(session: MagicMock) -> None:
     assert _sql(statement) == (
         "UPDATE conversations SET subject_deleted_at=%(subject_deleted_at)s::TIMESTAMP WITH TIME "
         "ZONE WHERE conversations.creator_id = %(creator_id_1)s::BIGINT "
-        "AND conversations.subject_deleted_at IS NULL"
+        "AND conversations.subject_deleted_at IS NULL "
+        "AND (conversations.team_state IS NULL OR (EXISTS (SELECT * FROM conversation_participants "
+        "WHERE conversation_participants.conversation_id = conversations.id "
+        "AND conversation_participants.user_id = %(user_id_1)s::BIGINT "
+        "AND conversation_participants.is_team IS false)))"
     )
-    assert _params(statement) == {"subject_deleted_at": AT, "creator_id_1": 7}
+    assert _params(statement) == {"subject_deleted_at": AT, "creator_id_1": 7, "user_id_1": 7}
     session.commit.assert_not_awaited()
+
+
+async def test_delete_user_subjects_skips_team_started(session: MagicMock) -> None:
+    await delete_user_subjects(cast(AsyncSession, session), user=User(id=4), at=AT)
+
+    # a team conversation qualifies only through the user's own user-side row; a holder who
+    # started one for the team isn't on its user side
+    sql = _sql(_executed(session))
+    assert (
+        "conversations.team_state IS NULL OR (EXISTS (SELECT * FROM conversation_participants"
+        in sql
+    )
+    assert "conversation_participants.is_team IS false" in sql
 
 
 async def test_purge_deleted_messages(session: MagicMock) -> None:
@@ -444,3 +659,291 @@ async def test_purge_deleted_subjects(session: MagicMock) -> None:
     assert _params(statement) == {"subject": None, "subject_deleted_at_1": AT}
     assert statement.get_execution_options()["synchronize_session"] is False
     session.commit.assert_not_awaited()
+
+
+async def test_create_team_conversation_one_participant(
+    session: MagicMock, insert_with_slug: MagicMock
+) -> None:
+    inserted = Conversation(id=9, slug="abcd2345")
+    insert_with_slug.return_value = inserted
+
+    conversation = await create_team_conversation(
+        cast(AsyncSession, session),
+        user=User(id=7),
+        creator=User(id=4),
+        subject="Hello",
+        state=TeamState.IN_PROGRESS,
+        at=AT,
+    )
+
+    assert conversation is inserted
+    insert_with_slug.assert_awaited_once_with(
+        session,
+        Conversation,
+        subject="Hello",
+        creator_id=4,
+        created_at=AT,
+        last_activity_at=AT,
+        team_state=TeamState.IN_PROGRESS,
+    )
+    session.add.assert_called_once()
+    participant = session.add.call_args.args[0]
+    assert isinstance(participant, ConversationParticipant)
+    assert (participant.conversation_id, participant.user_id, participant.last_read_at) == (
+        9,
+        7,
+        None,
+    )
+    # the column default false makes it the user-side row
+    assert participant.is_team is None
+    session.add_all.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_get_team_conversation(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345", team_state=TeamState.NEW)
+    user = User(id=7)
+    session.execute.return_value = _result(one_or_none=(conversation, user))
+
+    found = await get_team_conversation(cast(AsyncSession, session), "ABCD2345")
+
+    assert found == (conversation, user)
+    statement = _executed(session)
+    assert _sql(statement).endswith(
+        "FROM conversations JOIN conversation_participants "
+        "ON conversation_participants.conversation_id = conversations.id "
+        "AND conversation_participants.is_team IS false "
+        "JOIN users ON users.id = conversation_participants.user_id "
+        "WHERE conversations.slug = %(slug_2)s::VARCHAR AND conversations.team_state IS NOT NULL"
+    )
+    assert _params(statement) == {"slug_2": "abcd2345"}
+    assert "populate_existing" not in statement.get_execution_options()
+    assert not _loads_grants(statement)
+
+
+async def test_get_team_conversation_ignores_ordinary(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    assert await get_team_conversation(cast(AsyncSession, session), "abcd2345") is None
+
+    assert "AND conversations.team_state IS NOT NULL" in _sql(_executed(session))
+
+
+async def test_get_team_conversation_lock_loads_grants(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345", team_state=TeamState.NEW)
+    user = User(id=7)
+    session.execute.return_value = _result(one_or_none=(conversation, user))
+
+    found = await get_team_conversation(cast(AsyncSession, session), "abcd2345", lock=True)
+
+    assert found == (conversation, user)
+    statement = _executed(session)
+    assert _sql(statement).endswith("FOR UPDATE OF conversations")
+    assert statement.get_execution_options()["populate_existing"] is True
+    assert _loads_grants(statement)
+
+
+@pytest.mark.parametrize("slug", ["", "to", "ab\x00c"])
+async def test_get_team_conversation_not_slug(session: MagicMock, slug: str) -> None:
+    assert await get_team_conversation(cast(AsyncSession, session), slug) is None
+    session.execute.assert_not_awaited()
+
+
+async def test_mark_team_read_upserts(session: MagicMock) -> None:
+    await mark_team_read(cast(AsyncSession, session), conversation_id=9, user_id=4, at=AT)
+
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert sql.startswith(
+        "INSERT INTO conversation_participants (conversation_id, user_id, last_read_at, is_team) "
+        "VALUES (%(conversation_id)s::BIGINT, %(user_id)s::BIGINT, "
+        "%(last_read_at)s::TIMESTAMP WITH TIME ZONE, %(is_team)s) "
+        "ON CONFLICT (conversation_id, user_id, is_team) "
+        "DO UPDATE SET last_read_at = %(param_1)s::TIMESTAMP WITH TIME ZONE"
+    )
+    assert _params(statement) == {
+        "conversation_id": 9,
+        "user_id": 4,
+        "last_read_at": AT,
+        "is_team": True,
+        "param_1": AT,
+    }
+    session.commit.assert_not_awaited()
+
+
+async def _list_team(
+    session: MagicMock,
+    *,
+    state: TeamState = TeamState.NEW,
+    limit: int = 25,
+    after: str | None = None,
+) -> tuple[list[TeamInboxRow], str | None]:
+    return await list_team_conversations(
+        cast(AsyncSession, session), holder_id=4, state=state, limit=limit, after=after
+    )
+
+
+@pytest.mark.parametrize("state", list(TeamState))
+async def test_list_team_conversations_by_state(session: MagicMock, state: TeamState) -> None:
+    conversation = Conversation(id=2, slug="abcd2345", team_state=state)
+    user = User(id=7)
+    session.execute.return_value = _result(rows=[(conversation, user, True)])
+
+    rows, next_after = await _list_team(session, state=state)
+
+    assert rows == [TeamInboxRow(conversation, user, True)]
+    assert next_after is None
+    session.execute.assert_awaited_once()
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert sql.startswith("SELECT conversations.subject, ")
+    assert TEAM_UNREAD + " AS anon_1" in sql
+    assert (
+        "AS anon_1 FROM conversations "
+        "JOIN conversation_participants "
+        "ON conversation_participants.conversation_id = conversations.id "
+        "AND conversation_participants.is_team IS false "
+        "JOIN users ON users.id = conversation_participants.user_id "
+        + TEAM_ROW_JOIN + " WHERE conversations.team_state = %(team_state_1)s::VARCHAR ORDER BY"
+        in sql
+    )
+    params = _params(statement)
+    assert params["team_state_1"] is state
+    assert params["user_id_1"] == 4
+    assert params["author_id_1"] == 4
+
+
+async def test_list_team_conversations_order(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list_team(session)
+
+    statement = _executed(session)
+    assert _sql(statement).endswith(
+        "ORDER BY conversations.last_activity_at DESC, conversations.id DESC "
+        "LIMIT %(param_1)s::INTEGER"
+    )
+    assert _params(statement)["param_1"] == 26
+
+
+async def test_list_team_conversations_next_cursor(session: MagicMock) -> None:
+    found = [(Conversation(id=10 - i, slug=f"abcd234{i}"), User(id=7), False) for i in range(3)]
+    session.execute.return_value = _result(rows=found)
+
+    rows, next_after = await _list_team(session, limit=2)
+
+    assert [row.conversation.slug for row in rows] == ["abcd2340", "abcd2341"]
+    assert next_after == "abcd2341"
+
+
+async def test_list_team_conversations_after(session: MagicMock) -> None:
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=5)),
+        _result(rows=[]),
+    ]
+
+    assert await _list_team(session, after="ABCD2345") == ([], None)
+
+    cursor_statement = _executed(session, 0)
+    # any state: a thread that changed state since the last page still marks the position
+    assert _sql(cursor_statement) == (
+        "SELECT conversations.last_activity_at, conversations.id FROM conversations "
+        "WHERE conversations.slug = %(slug_1)s::VARCHAR AND conversations.team_state IS NOT NULL"
+    )
+    assert _params(cursor_statement) == {"slug_1": "abcd2345"}
+    statement = _executed(session)
+    assert (
+        "AND (conversations.last_activity_at, conversations.id) "
+        "< (%(param_1)s::TIMESTAMP WITH TIME ZONE, %(param_2)s::INTEGER)" in _sql(statement)
+    )
+    params = _params(statement)
+    assert params["param_1"] == AT
+    assert params["param_2"] == 5
+
+
+async def test_list_team_conversations_unknown_after(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    with pytest.raises(ConversationNotFound) as raised:
+        await _list_team(session, after="abcd2345")
+
+    assert raised.value.slug == "abcd2345"
+    session.execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize("after", ["", "to", "ab\x00c"])
+async def test_list_team_conversations_after_not_slug(session: MagicMock, after: str) -> None:
+    with pytest.raises(ConversationNotFound):
+        await _list_team(session, after=after)
+
+    session.execute.assert_not_awaited()
+
+
+async def test_team_unread_no_row(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list_team(session)
+
+    # outer join: with no row for the holder, last_read_at reads NULL and any message counts
+    sql = _sql(_executed(session))
+    assert TEAM_ROW_JOIN in sql
+    assert "(conversation_participants_1.last_read_at IS NULL OR " in sql
+
+
+async def test_team_unread_own_reply_not_unread(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list_team(session)
+
+    statement = _executed(session)
+    assert "messages.author_id != %(author_id_1)s::BIGINT" in _sql(statement)
+    assert _params(statement)["author_id_1"] == 4
+
+
+async def test_team_unread_others_private_note(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list_team(session)
+
+    # no team_kind condition: every kind by someone else counts, private notes included
+    assert "team_kind" not in _sql(_executed(session)).split("EXISTS", 1)[1].split("AS anon_1")[0]
+
+
+async def test_team_unread_user_message(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list_team(session)
+
+    assert "messages.created_at > conversation_participants_1.last_read_at" in _sql(
+        _executed(session)
+    )
+
+
+async def test_team_unread_ignores_deleted(session: MagicMock) -> None:
+    session.execute.return_value = _result(rows=[])
+
+    await _list_team(session)
+
+    assert "AND messages.deleted_at IS NULL AND" in _sql(_executed(session))
+
+
+async def test_count_unread_team_excludes_archived(session: MagicMock) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.scalar_one.return_value = 3
+    session.execute.return_value = result
+
+    assert await count_unread_team_conversations(cast(AsyncSession, session), 4) == 3
+
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "SELECT count(*) AS count_1 FROM conversations "
+        + TEAM_ROW_JOIN
+        + " WHERE conversations.team_state IN (__[POSTCOMPILE_team_state_1]) AND ("
+        + TEAM_UNREAD
+        + ")"
+    )
+    assert _params(statement) == {
+        "user_id_1": 4,
+        "team_state_1": [TeamState.NEW, TeamState.IN_PROGRESS],
+        "author_id_1": 4,
+    }

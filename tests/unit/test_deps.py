@@ -6,6 +6,7 @@ from unittest.mock import create_autospec
 from fastapi import Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer
@@ -19,6 +20,7 @@ from endless_moe.deps import (
     get_mod_log_service,
     get_mod_note_service,
     get_moderation_service,
+    get_modmail_service,
     get_post_service,
     get_preview_service,
     get_recovery_service,
@@ -28,9 +30,11 @@ from endless_moe.deps import (
     load_user,
 )
 from endless_moe.login_cookie import cookie_name
-from endless_moe.models import User
+from endless_moe.models import User, UserGrant
+from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.modmail import ModmailService
 
 
 class FakeSession:
@@ -169,6 +173,12 @@ def test_get_mod_note_service_wraps_session() -> None:
     assert get_mod_note_service(session).session is session
 
 
+def test_get_modmail_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    assert get_modmail_service(session).session is session
+
+
 def test_get_conversation_service_wraps_session_redis_and_settings() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
@@ -202,6 +212,12 @@ def _load_user_request(settings: Settings) -> Request:
     )
 
 
+def _holder() -> User:
+    user = User(id=7, username="MyUser")
+    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.MODMAIL)])
+    return user
+
+
 async def test_load_user_sets_unread_count() -> None:
     settings = Settings(database_url="", redis_url="")
     user = User(id=7, username="MyUser")
@@ -209,14 +225,35 @@ async def test_load_user_sets_unread_count() -> None:
     auth.current_user.return_value = user
     conversations = create_autospec(ConversationService, instance=True)
     conversations.unread_count.return_value = 3
+    modmail = create_autospec(ModmailService, instance=True)
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations) is user
+    assert await load_user(request, auth, settings, conversations, modmail) is user
 
     auth.current_user.assert_awaited_once_with("token")
     conversations.unread_count.assert_awaited_once_with(user)
     assert request.state.user is user
     assert request.state.unread_messages == 3
+    # a member without the modmail grant
+    modmail.unread_count.assert_not_called()
+    assert request.state.unread_modmail == 0
+
+
+async def test_load_user_sets_modmail_count_for_holder() -> None:
+    settings = Settings(database_url="", redis_url="")
+    user = _holder()
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = user
+    conversations = create_autospec(ConversationService, instance=True)
+    conversations.unread_count.return_value = 0
+    modmail = create_autospec(ModmailService, instance=True)
+    modmail.unread_count.return_value = 2
+    request = _load_user_request(settings)
+
+    assert await load_user(request, auth, settings, conversations, modmail) is user
+
+    modmail.unread_count.assert_awaited_once_with(user)
+    assert request.state.unread_modmail == 2
 
 
 async def test_load_user_logged_out_count_zero() -> None:
@@ -224,10 +261,13 @@ async def test_load_user_logged_out_count_zero() -> None:
     auth = create_autospec(AuthService, instance=True)
     auth.current_user.return_value = None
     conversations = create_autospec(ConversationService, instance=True)
+    modmail = create_autospec(ModmailService, instance=True)
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations) is None
+    assert await load_user(request, auth, settings, conversations, modmail) is None
 
     conversations.unread_count.assert_not_called()
+    modmail.unread_count.assert_not_called()
     assert request.state.user is None
     assert request.state.unread_messages == 0
+    assert request.state.unread_modmail == 0

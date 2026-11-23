@@ -1,7 +1,6 @@
-{# the compose page includes this; htmx requests get it alone -#}
+{# the compose pages include this; htmx requests get it alone -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}
-{% set action = "/messages/to/" ~ username -%}
 <form id="compose-form" method="post" action="{{ action }}" {{ form_attrs(action) }} novalidate>
   {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
 

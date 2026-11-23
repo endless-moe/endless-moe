@@ -19,6 +19,10 @@
 <a class="user-send-message" href="/messages/to/{{ profile_user.username }}">Send a message</a>
 {% endif %}
 
+{% if request.state.user.may("modmail") and request.state.user.id != profile_user.id %}
+<a class="user-send-message" href="/mod/mail/to/{{ profile_user.username }}">Message as moderators</a>
+{% endif %}
+
 {% if request.state.user.may("user.mod_notes") %}
 <section class="user-mod-notes">
   <h2>Mod notes</h2>

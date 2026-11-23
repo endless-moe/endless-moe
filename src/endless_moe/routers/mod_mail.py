@@ -1,0 +1,234 @@
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+
+from endless_moe.deps import CurrentUser, ModmailServiceDep, PreviewServiceDep, load_user
+from endless_moe.models.conversation import (
+    PUBLIC_TEAM_KINDS,
+    SUBJECT_MAX_LENGTH,
+    TeamKind,
+    TeamState,
+)
+from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.user import User
+from endless_moe.routers import FormStr, Router, is_htmx, request_origin, see_other
+from endless_moe.services.modmail import (
+    ModmailService,
+    TeamConversationInvalid,
+    TeamMessageInvalid,
+)
+from endless_moe.templating import templates
+
+router = Router(tags=["mod_mail"], include_in_schema=False, dependencies=[Depends(load_user)])
+
+
+def _to_login() -> RedirectResponse:
+    return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _compose_page(
+    request: Request,
+    username: str,
+    *,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    preview_html: str = "",
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    """Render the team's compose page to `username`; htmx requests get the form alone."""
+    return templates.TemplateResponse(
+        request,
+        "mod/_mail_compose_form.html" if is_htmx(request) else "mod/mail_compose.html",
+        {
+            "username": username,
+            "values": values or {},
+            "errors": errors or {},
+            "preview_html": preview_html,
+            "subject_max_length": SUBJECT_MAX_LENGTH,
+            "text_max_length": TEXT_MAX_LENGTH,
+        },
+        status_code=status_code,
+    )
+
+
+async def _conversation_page(
+    request: Request,
+    modmail: ModmailService,
+    user: User,
+    slug: str,
+    *,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    preview_html: str = "",
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    view = await modmail.conversation(user, slug)
+    # load_user counted before this view marked the conversation read
+    request.state.unread_modmail = await modmail.unread_count(user)
+    return templates.TemplateResponse(
+        request,
+        "mod/mail_conversation.html",
+        {
+            "view": view,
+            "values": values or {},
+            "errors": errors or {},
+            "preview_html": preview_html,
+            "text_max_length": TEXT_MAX_LENGTH,
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("/mod/mail")
+async def inbox(
+    request: Request,
+    user: CurrentUser,
+    modmail: ModmailServiceDep,
+    state: str = TeamState.NEW,
+    after: str | None = None,
+) -> Response:
+    if user is None:
+        return _to_login()
+    try:
+        team_state = TeamState(state)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND) from None
+    page = await modmail.inbox(user, team_state, after)
+    return templates.TemplateResponse(
+        request,
+        "mod/mail.html",
+        {"state": team_state, "rows": page.rows, "next_after": page.next_after},
+    )
+
+
+# before the /mod/mail/{slug} routes, so a username such as "reply" reaches these
+@router.get("/mod/mail/to/{username}")
+async def compose(
+    request: Request, user: CurrentUser, modmail: ModmailServiceDep, username: str
+) -> Response:
+    if user is None:
+        return _to_login()
+    recipient = await modmail.compose_target(user, username)
+    # compose_target never returns a deleted account, whose username is NULL
+    return _compose_page(request, recipient.username or username)
+
+
+@router.post("/mod/mail/to/{username}")
+async def start(
+    request: Request,
+    user: CurrentUser,
+    modmail: ModmailServiceDep,
+    preview_service: PreviewServiceDep,
+    username: str,
+    subject: FormStr = "",
+    text: FormStr = "",
+    kind: FormStr = TeamKind.TEAM,
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # the form offers only the kinds the user sees
+    if kind not in PUBLIC_TEAM_KINDS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT)
+    team_kind = TeamKind(kind)
+    try:
+        conversation = await modmail.start(
+            actor=user,
+            username=username,
+            subject=subject,
+            text=text,
+            kind=team_kind,
+            origin=request_origin(request),
+        )
+    except TeamConversationInvalid as error:
+        return _compose_page(
+            request,
+            # as in compose
+            error.recipient.username or username,
+            values=error.values,
+            errors=error.errors,
+            preview_html=await preview_service.form_preview(error.values["text"]),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    return see_other(request, f"/mod/mail/{conversation.slug}")
+
+
+@router.get("/mod/mail/{slug}")
+async def conversation_page(
+    request: Request, user: CurrentUser, modmail: ModmailServiceDep, slug: str
+) -> Response:
+    if user is None:
+        return _to_login()
+    return await _conversation_page(request, modmail, user, slug)
+
+
+@router.post("/mod/mail/{slug}/reply")
+async def reply(
+    request: Request,
+    user: CurrentUser,
+    modmail: ModmailServiceDep,
+    preview_service: PreviewServiceDep,
+    slug: str,
+    text: FormStr = "",
+    kind: FormStr = TeamKind.TEAM,
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        team_kind = TeamKind(kind)
+    except ValueError:
+        # the form offers only valid values
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT) from None
+    try:
+        message = await modmail.reply(
+            actor=user, slug=slug, text=text, kind=team_kind, origin=request_origin(request)
+        )
+    except TeamMessageInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
+        if is_htmx(request):
+            return templates.TemplateResponse(
+                request,
+                "mod/_mail_reply_form.html",
+                {
+                    # slugs are lowercase; TeamMessageInvalid is raised after the lookup by slug
+                    "slug": slug.lower(),
+                    "values": error.values,
+                    "errors": error.errors,
+                    "preview_html": preview_html,
+                    "text_max_length": TEXT_MAX_LENGTH,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return await _conversation_page(
+            request,
+            modmail,
+            user,
+            slug,
+            values=error.values,
+            errors=error.errors,
+            preview_html=preview_html,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    url = f"/mod/mail/{slug.lower()}"
+    # htmx: a redirect to the current URL plus a fragment only scrolls, without reloading
+    if is_htmx(request):
+        return see_other(request, url)
+    return RedirectResponse(f"{url}#message-{message.slug}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/mod/mail/{slug}/archive")
+async def archive(
+    request: Request, user: CurrentUser, modmail: ModmailServiceDep, slug: str
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    conversation = await modmail.set_archived(actor=user, slug=slug, archived=True)
+    return see_other(request, f"/mod/mail/{conversation.slug}")
+
+
+@router.post("/mod/mail/{slug}/unarchive")
+async def unarchive(
+    request: Request, user: CurrentUser, modmail: ModmailServiceDep, slug: str
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    conversation = await modmail.set_archived(actor=user, slug=slug, archived=False)
+    return see_other(request, f"/mod/mail/{conversation.slug}")
