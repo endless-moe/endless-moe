@@ -24,6 +24,7 @@ from endless_moe.data.rate_limits import (
     rate_limit_key,
     retry_after,
 )
+from endless_moe.data.reports import close_reports_on_user_content
 from endless_moe.data.user_grants import delete_user_grants
 from endless_moe.data.users import authenticate, lock_user
 from endless_moe.lib.usernames import username_hash
@@ -76,7 +77,8 @@ class UserService:
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
         email and its note, admin role, invites and unused invite codes go, and so do any
-        pending email confirmation and password reset. Records an `account_deleted` audit event
+        pending email confirmation and password reset. Deleting content closes its open reports
+        as `deleted`, with no closer. Records an `account_deleted` audit event
         only when the account is deleted. The caller ends the login session.
         """
         failures = rate_limit_key("reauth-failure", str(user.id))
@@ -120,6 +122,7 @@ class UserService:
         await delete_user_grants(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         if delete_content:
+            await close_reports_on_user_content(self.session, user=locked, at=now)
             await delete_user_posts(self.session, user=locked, at=now)
             await delete_user_comments(self.session, user=locked, at=now)
         if delete_messages:

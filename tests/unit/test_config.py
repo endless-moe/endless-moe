@@ -99,6 +99,10 @@ def test_conversation_user_limit_default() -> None:
     assert Settings().conversation_user_limit == 10
 
 
+def test_report_user_limit_default() -> None:
+    assert Settings().report_user_limit == 100
+
+
 def test_reauth_failure_limit_default() -> None:
     assert Settings().reauth_failure_limit == 6
 

@@ -16,6 +16,7 @@ from endless_moe.deps import (
     ModNoteServiceDep,
     PostServiceDep,
     PreviewServiceDep,
+    ReportServiceDep,
     load_user,
 )
 from endless_moe.models.group import Group
@@ -46,6 +47,7 @@ from endless_moe.services.posts import (
     PostService,
     SubmissionInvalid,
 )
+from endless_moe.services.reports import ReportInvalid, ReportService
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])
@@ -144,6 +146,7 @@ async def _post_page(
     comment_service: CommentService,
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
+    report_service: ReportService,
     settings: Settings,
     slug: str,
     requested_path: str,
@@ -155,7 +158,7 @@ async def _post_page(
     if post.url_path != requested_path:
         return _moved(post.url_path)
     return await _render_post(
-        request, comment_service, mod_log_service, mod_note_service, settings, post
+        request, comment_service, mod_log_service, mod_note_service, report_service, settings, post
     )
 
 
@@ -183,6 +186,12 @@ def _comments_context(post: Post, settings: Settings, user: User | None) -> dict
         # the refused edit form's target ("post" or a comment slug), values and errors; None
         # on a normal view
         "submitted_edit": None,
+        # None: no Report control; the htmx fragments go without one until the next page load
+        "report_reasons": None,
+        "submitted_report": None,
+        # the reports holders see on items, by "post" or comment slug; the htmx fragments go
+        # without them until the next page load
+        "item_reports": {},
     }
 
 
@@ -199,6 +208,10 @@ def _post_article_context(post: Post, settings: Settings) -> dict[str, object]:
         "submitted_edit": None,
         # the refused grant-holder form's values and errors; None on a normal view
         "submitted_grant_edit": None,
+        # None: no Report control; the htmx article goes without one until the next page load
+        "report_reasons": None,
+        "submitted_report": None,
+        "item_reports": {},
     }
 
 
@@ -207,12 +220,14 @@ async def _render_post(
     comment_service: CommentService,
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
+    report_service: ReportService,
     settings: Settings,
     post: Post,
     *,
     submitted_comment: dict[str, object] | None = None,
     submitted_edit: dict[str, object] | None = None,
     submitted_grant_edit: dict[str, object] | None = None,
+    submitted_report: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     user = request.state.user
@@ -233,6 +248,16 @@ async def _render_post(
         "submitted_grant_edit": submitted_grant_edit,
         "post_log": await mod_log_service.post_log(post, user),
         "mod_note_summaries": await mod_note_service.summaries(user, author_ids),
+        # the Report control shows for logged-in viewers only
+        "report_reasons": await report_service.form_reasons() if user is not None else [],
+        # the report form's target ("post" or a comment slug), and its values and errors or
+        # "sent"; None on a normal view
+        "submitted_report": submitted_report,
+        "item_reports": await report_service.item_reports(
+            user,
+            post,
+            [token.node.comment for token in thread.tokens if token.node is not None],
+        ),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
 
@@ -244,6 +269,7 @@ async def post_page(
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -254,6 +280,7 @@ async def post_page(
         comment_service,
         mod_log_service,
         mod_note_service,
+        report_service,
         settings,
         slug,
         f"/~{group_path}/{slug}",
@@ -305,6 +332,7 @@ async def post_page_titled(
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -316,6 +344,7 @@ async def post_page_titled(
         comment_service,
         mod_log_service,
         mod_note_service,
+        report_service,
         settings,
         slug,
         f"/~{group_path}/{slug}/{title_slug}",
@@ -331,6 +360,7 @@ async def comment(
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     settings: AppSettings,
     post_slug: str,
     text: FormStr = "",
@@ -368,6 +398,7 @@ async def comment(
             comment_service,
             mod_log_service,
             mod_note_service,
+            report_service,
             settings,
             post,
             submitted_comment={
@@ -396,6 +427,152 @@ async def comment(
             status_code=status.HTTP_201_CREATED,
         )
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
+
+
+async def _report(
+    request: Request,
+    user: User,
+    post_service: PostService,
+    comment_service: CommentService,
+    mod_log_service: ModLogService,
+    mod_note_service: ModNoteService,
+    report_service: ReportService,
+    settings: Settings,
+    *,
+    post_slug: str,
+    comment_slug: str | None,
+    reasons: list[str],
+    text: str,
+) -> Response:
+    """Report the post or the comment, answering both report routes."""
+    # slugs are lowercase; the service finds the item case-insensitively
+    target = comment_slug.lower() if comment_slug is not None else "post"
+    limited: RateLimited | None = None
+    try:
+        await report_service.submit(
+            user=user,
+            post_slug=post_slug,
+            comment_slug=comment_slug,
+            reason_slugs=reasons,
+            text=text,
+            origin=request_origin(request),
+        )
+    except ReportInvalid as error:
+        submitted: dict[str, object] = {"values": error.values, "errors": error.errors}
+        status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    except RateLimited as error:
+        limited = error
+        submitted = {
+            "values": {"text": text, "reasons": [reason.lower() for reason in reasons]},
+            "errors": {"form": too_many_attempts(error)},
+        }
+        status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    else:
+        submitted = {"sent": True}
+        status_code = status.HTTP_200_OK
+
+    response: HTMLResponse
+    if is_htmx(request):
+        if "sent" in submitted:
+            response = templates.TemplateResponse(
+                request, "reports/_report_sent.html", {"suffix": target}
+            )
+        else:
+            # the refused form alone, to swap in place; it posts back to this route
+            response = templates.TemplateResponse(
+                request,
+                "reports/_report_form.html",
+                {
+                    "action": request.url.path,
+                    "suffix": target,
+                    "reasons": await report_service.form_reasons(),
+                    **submitted,
+                },
+                status_code=status_code,
+            )
+    else:
+        post = await post_service.post(post_slug)
+        if post is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        response = await _render_post(
+            request,
+            comment_service,
+            mod_log_service,
+            mod_note_service,
+            report_service,
+            settings,
+            post,
+            submitted_report={"target": target, **submitted},
+            status_code=status_code,
+        )
+    return rate_limited(response, limited) if limited is not None else response
+
+
+@router.post("/~{group_path}/{post_slug}/report")
+async def report_post(
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    reasons: Annotated[list[str] | None, Form()] = None,
+    text: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    return await _report(
+        request,
+        user,
+        post_service,
+        comment_service,
+        mod_log_service,
+        mod_note_service,
+        report_service,
+        settings,
+        post_slug=post_slug,
+        comment_slug=None,
+        reasons=reasons or [],
+        text=text,
+    )
+
+
+@router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/report")
+async def report_comment(
+    request: Request,
+    user: CurrentUser,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    comment_slug: str,
+    reasons: Annotated[list[str] | None, Form()] = None,
+    text: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    return await _report(
+        request,
+        user,
+        post_service,
+        comment_service,
+        mod_log_service,
+        mod_note_service,
+        report_service,
+        settings,
+        post_slug=post_slug,
+        comment_slug=comment_slug,
+        reasons=reasons or [],
+        text=text,
+    )
 
 
 @router.post("/~{group_path}/{post_slug}/delete")
@@ -438,6 +615,7 @@ async def edit_post(
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no title field, so the title stays
@@ -477,6 +655,7 @@ async def edit_post(
             comment_service,
             mod_log_service,
             mod_note_service,
+            report_service,
             settings,
             refused,
             submitted_edit={
@@ -525,6 +704,7 @@ async def edit_post_by_grant(
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no such field, so it stays
@@ -564,6 +744,7 @@ async def edit_post_by_grant(
             comment_service,
             mod_log_service,
             mod_note_service,
+            report_service,
             settings,
             refused,
             submitted_grant_edit={"values": error.values, "errors": error.errors},
@@ -582,6 +763,7 @@ async def edit_comment(
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -621,6 +803,7 @@ async def edit_comment(
             comment_service,
             mod_log_service,
             mod_note_service,
+            report_service,
             settings,
             post,
             submitted_edit={
@@ -672,6 +855,8 @@ async def moderate_post(
     post_slug: str,
     action: str,
     reason: FormStr = "",
+    # "reports" when the form was in the report queue; else back to the post
+    back: FormStr = "",
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -695,6 +880,8 @@ async def moderate_post(
             )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    if back == "reports":
+        return see_other(request, "/mod/reports")
     # always a reload: removal and deletion change the page's URL, heading and <title>, a lock
     # the comment form
     return see_other(request, post.url_path)
@@ -712,6 +899,8 @@ async def moderate_comment(
     comment_slug: str,
     action: str,
     reason: FormStr = "",
+    # "reports" when the form was in the report queue; else back to the comment
+    back: FormStr = "",
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -743,6 +932,9 @@ async def moderate_comment(
             )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    # before the htmx branch: the queue page has no comment to swap the fragment into
+    if back == "reports":
+        return see_other(request, "/mod/reports")
     if is_htmx(request):
         # the comment without its replies, as after an edit; hidden when the actor can't see it
         text_html = comment.text_html or "" if comment.visible_to(user) else None

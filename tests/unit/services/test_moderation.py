@@ -14,6 +14,7 @@ from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
+from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
 from endless_moe.services import moderation as moderation_module
 from endless_moe.services.moderation import ModerationService
@@ -29,6 +30,7 @@ _PATCHED = (
     "record_post_log_entry",
     "record_mod_action",
     "record_audit_event",
+    "close_open_reports",
 )
 
 
@@ -41,6 +43,7 @@ class Calls:
     record_post_log_entry: MagicMock
     record_mod_action: MagicMock
     record_audit_event: MagicMock
+    close_open_reports: MagicMock
 
 
 @pytest.fixture
@@ -54,6 +57,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.record_post_log_entry.return_value = PostLogEntry(id=21)
     calls.record_mod_action.return_value = ModActionEntry(id=31)
     calls.record_audit_event.return_value = None
+    calls.close_open_reports.return_value = 0
     return calls
 
 
@@ -97,6 +101,7 @@ def _nothing_written(session: MagicMock, calls: Calls) -> None:
     calls.record_post_log_entry.assert_not_awaited()
     calls.record_mod_action.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
+    calls.close_open_reports.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
@@ -1008,3 +1013,124 @@ async def test_admin_delete_comment_long_reason(
 
     calls.get_comment.assert_not_awaited()
     _nothing_written(session, calls)
+
+
+# reports
+
+
+def _commit_order(session: MagicMock, calls: Calls) -> MagicMock:
+    order = MagicMock()
+    order.attach_mock(calls.close_open_reports, "close_open_reports")
+    order.attach_mock(session.commit, "commit")
+    return order
+
+
+async def test_set_post_removed_closes_reports(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post()
+    calls.get_post.return_value = post
+    order = _commit_order(session, calls)
+
+    await _remove_post(service, _holder(Grant.POST_REMOVE))
+
+    assert order.mock_calls == [
+        call.close_open_reports(
+            session,
+            post_id=3,
+            outcome=ReportOutcome.REMOVED,
+            closed_by_id=9,
+            at=post.removed_at,
+        ),
+        call.commit(),
+    ]
+
+
+async def test_set_comment_removed_closes_reports(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment()
+    calls.get_comment.return_value = comment
+    order = _commit_order(session, calls)
+
+    await _remove_comment(service, _holder(Grant.COMMENT_REMOVE))
+
+    assert order.mock_calls == [
+        call.close_open_reports(
+            session,
+            comment_id=11,
+            outcome=ReportOutcome.REMOVED,
+            closed_by_id=9,
+            at=comment.removed_at,
+        ),
+        call.commit(),
+    ]
+
+
+async def test_admin_delete_post_closes_reports(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post()
+    calls.get_post.return_value = post
+    order = _commit_order(session, calls)
+
+    await _delete_post(service, ADMIN)
+
+    # post_id only: reports on the post's comments stay open
+    assert order.mock_calls == [
+        call.close_open_reports(
+            session,
+            post_id=3,
+            outcome=ReportOutcome.REMOVED,
+            closed_by_id=1,
+            at=post.deleted_at,
+        ),
+        call.commit(),
+    ]
+
+
+async def test_admin_delete_comment_closes_reports(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment()
+    calls.get_comment.return_value = comment
+    order = _commit_order(session, calls)
+
+    await _delete_comment(service, ADMIN)
+
+    assert order.mock_calls == [
+        call.close_open_reports(
+            session,
+            comment_id=11,
+            outcome=ReportOutcome.REMOVED,
+            closed_by_id=1,
+            at=comment.deleted_at,
+        ),
+        call.commit(),
+    ]
+
+
+async def test_restore_does_not_touch_reports(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_post.return_value = _post(**_removed())
+    calls.get_comment.return_value = _comment(**_removed())
+
+    await _remove_post(service, _holder(Grant.POST_REMOVE), removed=False)
+    await _remove_comment(service, _holder(Grant.COMMENT_REMOVE), removed=False)
+
+    assert session.commit.await_count == 2
+    calls.close_open_reports.assert_not_awaited()
+
+
+async def test_lock_does_not_touch_reports(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_post.return_value = _post()
+    calls.get_comment.return_value = _comment()
+
+    await _lock_post(service, _holder(Grant.POST_LOCK))
+    await _lock_comment(service, _holder(Grant.COMMENT_LOCK))
+
+    assert session.commit.await_count == 2
+    calls.close_open_reports.assert_not_awaited()

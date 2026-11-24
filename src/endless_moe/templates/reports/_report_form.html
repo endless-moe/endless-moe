@@ -1,0 +1,3 @@
+{# htmx response to a refused report: the one submitted form, with its values and errors -#}
+{% from "reports/_report_macros.html" import report_form -%}
+{{ report_form(action, suffix, reasons, values, errors) }}

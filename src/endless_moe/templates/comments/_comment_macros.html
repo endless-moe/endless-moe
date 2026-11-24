@@ -3,12 +3,14 @@
   _comment_created.html, _comment_form.html, _comment_edited.html and _comment_edit_form.html
   in this folder reuse them.
   Import with context: they read request, comments_url, comments_open, post_slug,
-  mod_note_summaries, purge_retention, submitted_comment, submitted_edit and the field limits.
+  mod_note_summaries, purge_retention, submitted_comment, submitted_edit, report_reasons,
+  submitted_report, item_reports and the field limits.
 #}
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
 {% from "posts/_post_macros.html" import edited_marker, edit_versions, source_control %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
+{% from "reports/_report_macros.html" import report_control %}
 
 {#
   ids end in -post (the top-level form, replying to the post) or -<parent slug>: a page has
@@ -157,7 +159,12 @@
   {# an admin deletes their own comment with the author's control #}
   {% set can_delete = viewer and not comment.deleted_at and viewer.is_admin and viewer.id != comment.user_id %}
   {% set can_mod_note = viewer and not hidden and not comment.user.deleted_at and viewer.may("user.mod_notes") %}
-  {% if own or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note %}
+  {# report_reasons is None in the htmx comment fragments, which go without the control #}
+  {% set can_report = viewer and report_reasons is not none and viewer.id != comment.user_id
+    and not comment.deleted_at and not hidden %}
+  {# set only for holders of the reports grant, on a comment they can see that has reports #}
+  {% set report_history = item_reports.get(comment.slug) %}
+  {% if own or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note or can_report or report_history %}
   <div class="actions">
   {% if not hidden %}
   <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
@@ -193,6 +200,11 @@
   {{ source_control(comments_url ~ "/" ~ comment.slug ~ "/source", "actions-" ~ comment.slug) }}
   {% endif %}
   {{ edit_versions(edits, "actions-" ~ comment.slug, purge_retention) }}
+  {% if can_report or report_history %}
+  {{ report_control(comments_url ~ "/" ~ comment.slug ~ "/report", comment.slug, report_reasons, submitted_report,
+    report_history, can_report, "/mod/reports/item/" ~ post_slug ~ "/" ~ comment.slug ~ "/approve",
+    viewer and viewer.may("modmail")) }}
+  {% endif %}
   {% if can_remove %}
   {% if comment.removed_at %}{{ comment_mod_control(comment.slug, "restore", "Restore") }}{% else %}{{ comment_mod_control(comment.slug, "remove", "Remove") }}{% endif %}
   {% endif %}

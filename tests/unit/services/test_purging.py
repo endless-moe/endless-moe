@@ -11,6 +11,7 @@ from endless_moe.data import conversations as conversations_module
 from endless_moe.data import mod_notes as mod_notes_module
 from endless_moe.data import post_log as post_log_module
 from endless_moe.data import posts as posts_module
+from endless_moe.data import reports as reports_module
 from endless_moe.services import purging as purging_module
 from endless_moe.services.purging import (
     AuditPurgeCounts,
@@ -37,10 +38,13 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
     subjects = create_autospec(conversations_module.purge_deleted_subjects, return_value=1)
     monkeypatch.setattr(purging_module, "purge_deleted_messages", messages)
     monkeypatch.setattr(purging_module, "purge_deleted_subjects", subjects)
+    report_texts = create_autospec(reports_module.blank_purged_report_text, return_value=8)
+    monkeypatch.setattr(purging_module, "blank_purged_report_text", report_texts)
     order = MagicMock()
     order.attach_mock(posts, "purge_deleted_posts")
     order.attach_mock(post_log, "blank_purged_post_log")
     order.attach_mock(comments, "purge_deleted_comments")
+    order.attach_mock(report_texts, "blank_purged_report_text")
     order.attach_mock(post_edits, "purge_post_edits")
     order.attach_mock(comment_edits, "purge_comment_edits")
     order.attach_mock(mod_notes, "purge_deleted_mod_notes")
@@ -63,13 +67,16 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
         mod_notes=7,
         messages=9,
         conversation_subjects=1,
+        report_texts=8,
     )
-    # 30 days back for every purge; the post log after the posts it reads; one commit after them
+    # 30 days back for every purge; the post log and report texts after the items they read; one
+    # commit after them
     before = datetime(2026, 10, 31, tzinfo=UTC)
     assert order.mock_calls == [
         call.purge_deleted_posts(session, before=before),
         call.blank_purged_post_log(session),
         call.purge_deleted_comments(session, before=before),
+        call.blank_purged_report_text(session),
         call.purge_post_edits(session, before=before),
         call.purge_comment_edits(session, before=before),
         call.purge_deleted_mod_notes(session, before=before),

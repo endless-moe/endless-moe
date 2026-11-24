@@ -25,6 +25,7 @@ from endless_moe.deps import (
     get_preview_service,
     get_recovery_service,
     get_redis,
+    get_report_service,
     get_session,
     get_user_service,
     load_user,
@@ -35,6 +36,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.modmail import ModmailService
+from endless_moe.services.reports import ReportService
 
 
 class FakeSession:
@@ -191,6 +193,18 @@ def test_get_conversation_service_wraps_session_redis_and_settings() -> None:
     assert conversation_service.settings is settings
 
 
+def test_get_report_service_wraps_session_redis_and_settings() -> None:
+    session = cast(AsyncSession, object())
+    redis = cast(Redis, object())
+    settings = Settings(database_url="", redis_url="")
+
+    report_service = get_report_service(session, redis, settings)
+
+    assert report_service.session is session
+    assert report_service.redis is redis
+    assert report_service.settings is settings
+
+
 def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:
     session = cast(AsyncSession, object())
     redis = cast(Redis, object())
@@ -226,9 +240,10 @@ async def test_load_user_sets_unread_count() -> None:
     conversations = create_autospec(ConversationService, instance=True)
     conversations.unread_count.return_value = 3
     modmail = create_autospec(ModmailService, instance=True)
+    reports = create_autospec(ReportService, instance=True)
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail) is user
+    assert await load_user(request, auth, settings, conversations, modmail, reports) is user
 
     auth.current_user.assert_awaited_once_with("token")
     conversations.unread_count.assert_awaited_once_with(user)
@@ -237,6 +252,9 @@ async def test_load_user_sets_unread_count() -> None:
     # a member without the modmail grant
     modmail.unread_count.assert_not_called()
     assert request.state.unread_modmail == 0
+    # nor the reports grant
+    reports.open_count.assert_not_called()
+    assert request.state.open_reports == 0
 
 
 async def test_load_user_sets_modmail_count_for_holder() -> None:
@@ -247,10 +265,11 @@ async def test_load_user_sets_modmail_count_for_holder() -> None:
     conversations = create_autospec(ConversationService, instance=True)
     conversations.unread_count.return_value = 0
     modmail = create_autospec(ModmailService, instance=True)
+    reports = create_autospec(ReportService, instance=True)
     modmail.unread_count.return_value = 2
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail) is user
+    assert await load_user(request, auth, settings, conversations, modmail, reports) is user
 
     modmail.unread_count.assert_awaited_once_with(user)
     assert request.state.unread_modmail == 2
@@ -262,12 +281,35 @@ async def test_load_user_logged_out_count_zero() -> None:
     auth.current_user.return_value = None
     conversations = create_autospec(ConversationService, instance=True)
     modmail = create_autospec(ModmailService, instance=True)
+    reports = create_autospec(ReportService, instance=True)
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail) is None
+    assert await load_user(request, auth, settings, conversations, modmail, reports) is None
 
     conversations.unread_count.assert_not_called()
     modmail.unread_count.assert_not_called()
     assert request.state.user is None
     assert request.state.unread_messages == 0
     assert request.state.unread_modmail == 0
+    reports.open_count.assert_not_called()
+    assert request.state.open_reports == 0
+
+
+async def test_nav_count_excludes_unseen() -> None:
+    # the count is the service's, which applies the user's remove grants
+    settings = Settings(database_url="", redis_url="")
+    user = User(id=7, username="MyUser")
+    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.REPORTS)])
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = user
+    conversations = create_autospec(ConversationService, instance=True)
+    conversations.unread_count.return_value = 0
+    modmail = create_autospec(ModmailService, instance=True)
+    reports = create_autospec(ReportService, instance=True)
+    reports.open_count.return_value = 5
+    request = _load_user_request(settings)
+
+    assert await load_user(request, auth, settings, conversations, modmail, reports) is user
+
+    reports.open_count.assert_awaited_once_with(user)
+    assert request.state.open_reports == 5

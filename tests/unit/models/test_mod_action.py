@@ -33,6 +33,11 @@ def test_action_values() -> None:
         "comment_deleted",
         "mod_note_added",
         "mod_note_deleted",
+        "reports_approved",
+        "report_reason_added",
+        "report_reason_edited",
+        "report_reason_retired",
+        "report_reason_restored",
     ]
 
 
@@ -55,6 +60,11 @@ def test_mod_log_grant() -> None:
         ModAction.COMMENT_DELETED: Grant.ALL,
         ModAction.MOD_NOTE_ADDED: Grant.USER_MOD_NOTES,
         ModAction.MOD_NOTE_DELETED: Grant.USER_MOD_NOTES,
+        ModAction.REPORTS_APPROVED: Grant.REPORTS,
+        ModAction.REPORT_REASON_ADDED: Grant.REPORT_REASONS,
+        ModAction.REPORT_REASON_EDITED: Grant.REPORT_REASONS,
+        ModAction.REPORT_REASON_RETIRED: Grant.REPORT_REASONS,
+        ModAction.REPORT_REASON_RESTORED: Grant.REPORT_REASONS,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
 
@@ -63,6 +73,20 @@ def test_note_actions_stay_out_of_post_log() -> None:
     post_log_values = {action.value for action in PostLogAction}
     assert ModAction.MOD_NOTE_ADDED.value not in post_log_values
     assert ModAction.MOD_NOTE_DELETED.value not in post_log_values
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        ModAction.REPORTS_APPROVED,
+        ModAction.REPORT_REASON_ADDED,
+        ModAction.REPORT_REASON_EDITED,
+        ModAction.REPORT_REASON_RETIRED,
+        ModAction.REPORT_REASON_RESTORED,
+    ],
+)
+def test_report_actions_stay_out_of_post_log(action: ModAction) -> None:
+    assert action.value not in {post_log_action.value for post_log_action in PostLogAction}
 
 
 @pytest.mark.parametrize(

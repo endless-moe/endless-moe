@@ -459,7 +459,8 @@ def test_comment_forms_use_htmx(
 
     section = _section(client.get(post.url_path).text)
 
-    assert section.count("<form") == 3
+    # the others are the comments' Report forms
+    assert section.count('class="comment-form"') == 3
     assert section.count(f'hx-post="{COMMENTS_URL}" hx-target="this"') == 3
     assert section.count('hx-status:201="swap:none"') == 3
 
@@ -718,7 +719,8 @@ def test_deleted_post_has_no_reply_forms(
 
     section = _section(client.get(post.url_path).text)
 
-    assert "<form" not in section
+    # the comment's own Report form stays
+    assert "comment-form" not in section
     assert "comment-reply" not in section
 
 
@@ -1259,6 +1261,31 @@ def test_moderate_comment_htmx_hidden(
     assert "off topic" not in response.text
 
 
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_moderate_comment_back_to_reports(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    post: Post,
+    headers: dict[str, str],
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    moderation_service.set_comment_removed.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(
+        f"{COMMENTS_URL}/k3x9qa/mod/remove", data={"back": "reports"}, headers=headers
+    )
+
+    # checked before the htmx fragment, which targets a comment the queue page lacks
+    if headers:
+        assert response.status_code == 204
+        assert response.headers["hx-redirect"] == "/mod/reports"
+        assert "hx-retarget" not in response.headers
+    else:
+        assert response.status_code == 303
+        assert response.headers["location"] == "/mod/reports"
+
+
 def test_moderate_comment_unknown_action(
     client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
 ) -> None:
@@ -1374,7 +1401,8 @@ def test_locked_post_member(
     section = _section(client.get(post.url_path).text)
 
     assert '<p class="locked-label">Comments are locked.</p>' in section
-    assert "<form" not in section
+    # the comment's own Report form stays
+    assert "comment-form" not in section
     assert "comment-reply" not in section
 
 

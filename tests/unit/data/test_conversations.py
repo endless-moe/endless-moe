@@ -31,6 +31,7 @@ from endless_moe.data.conversations import (
     mark_team_read,
     purge_deleted_messages,
     purge_deleted_subjects,
+    team_conversation_slugs_for_reports,
 )
 from endless_moe.errors import NotFound
 from endless_moe.models import Conversation, ConversationParticipant, Message, User
@@ -685,6 +686,7 @@ async def test_create_team_conversation_one_participant(
         created_at=AT,
         last_activity_at=AT,
         team_state=TeamState.IN_PROGRESS,
+        report_id=None,
     )
     session.add.assert_called_once()
     participant = session.add.call_args.args[0]
@@ -698,6 +700,48 @@ async def test_create_team_conversation_one_participant(
     assert participant.is_team is None
     session.add_all.assert_not_called()
     session.commit.assert_not_awaited()
+
+
+async def test_create_team_conversation_with_report(
+    session: MagicMock, insert_with_slug: MagicMock
+) -> None:
+    insert_with_slug.return_value = Conversation(id=9, slug="abcd2345")
+
+    await create_team_conversation(
+        cast(AsyncSession, session),
+        user=User(id=7),
+        creator=User(id=4),
+        subject="About your report",
+        state=TeamState.IN_PROGRESS,
+        at=AT,
+        report_id=31,
+    )
+
+    assert insert_with_slug.await_args is not None
+    assert insert_with_slug.await_args.kwargs["report_id"] == 31
+
+
+async def test_team_conversation_slugs_for_reports(session: MagicMock) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.__iter__.return_value = iter([(31, "convaaaa"), (32, "convbbbb"), (31, "convcccc")])
+    session.execute.return_value = result
+
+    slugs = await team_conversation_slugs_for_reports(cast(AsyncSession, session), {32, 31})
+
+    assert slugs == {31: ["convaaaa", "convcccc"], 32: ["convbbbb"]}
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "SELECT conversations.report_id, conversations.slug FROM conversations "
+        "WHERE conversations.report_id IN (__[POSTCOMPILE_report_id_1]) "
+        "ORDER BY conversations.id"
+    )
+    assert _params(statement) == {"report_id_1": [31, 32]}
+
+
+async def test_team_conversation_slugs_for_no_reports(session: MagicMock) -> None:
+    assert await team_conversation_slugs_for_reports(cast(AsyncSession, session), set()) == {}
+
+    session.execute.assert_not_called()
 
 
 async def test_get_team_conversation(session: MagicMock) -> None:

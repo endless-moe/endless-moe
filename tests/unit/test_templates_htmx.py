@@ -4,11 +4,17 @@ from unittest.mock import create_autospec
 import pytest
 from fastapi.testclient import TestClient
 
-from endless_moe.deps import get_auth, get_conversation_service, get_modmail_service
+from endless_moe.deps import (
+    get_auth,
+    get_conversation_service,
+    get_modmail_service,
+    get_report_service,
+)
 from endless_moe.main import app
 from endless_moe.services.auth import AuthService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.modmail import ModmailService
+from endless_moe.services.reports import ReportService
 from endless_moe.templating import templates
 
 
@@ -22,6 +28,9 @@ def client() -> Iterator[TestClient]:
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_modmail_service] = lambda: create_autospec(
         ModmailService, instance=True
+    )
+    app.dependency_overrides[get_report_service] = lambda: create_autospec(
+        ReportService, instance=True
     )
     yield TestClient(app)
     app.dependency_overrides.clear()

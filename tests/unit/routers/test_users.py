@@ -16,6 +16,7 @@ from endless_moe.deps import (
     get_mod_note_service,
     get_modmail_service,
     get_post_service,
+    get_report_service,
 )
 from endless_moe.errors import NotAllowed
 from endless_moe.main import app
@@ -29,6 +30,7 @@ from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
+from endless_moe.services.reports import ReportService
 
 # TestClient's request.client.host and default User-Agent
 ORIGIN = Origin("testclient", "testclient")
@@ -122,6 +124,10 @@ def client(
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
+    report_service = create_autospec(ReportService, instance=True)
+    # load_user renders the count in the header for holders
+    report_service.open_count.return_value = 0
+    app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service

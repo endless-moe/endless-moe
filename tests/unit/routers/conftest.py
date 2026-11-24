@@ -16,6 +16,7 @@ from endless_moe.deps import (
     get_modmail_service,
     get_post_service,
     get_preview_service,
+    get_report_service,
 )
 from endless_moe.main import app
 from endless_moe.models import Group, Post, User
@@ -28,6 +29,7 @@ from endless_moe.services.moderation import ModerationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
+from endless_moe.services.reports import QueuePage, ReportService
 
 
 @pytest.fixture
@@ -131,6 +133,17 @@ def modmail_service() -> MagicMock:
 
 
 @pytest.fixture
+def report_service() -> MagicMock:
+    mock: MagicMock = create_autospec(ReportService, instance=True)
+    mock.form_reasons.return_value = []
+    mock.queue.return_value = QueuePage([], None)
+    mock.item_reports.return_value = {}
+    # load_user renders the count in the header for holders
+    mock.open_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -141,6 +154,7 @@ def client(
     mod_note_service: MagicMock,
     conversation_service: MagicMock,
     modmail_service: MagicMock,
+    report_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
@@ -151,6 +165,7 @@ def client(
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_comment_service] = lambda: comment_service
     app.dependency_overrides[get_preview_service] = lambda: preview_service
+    app.dependency_overrides[get_report_service] = lambda: report_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

@@ -94,6 +94,20 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             return "deleted the post"
         case ModAction.COMMENT_DELETED:
             return "deleted a comment"
+        case ModAction.REPORTS_APPROVED:
+            count = details.get("count", 0)
+            return f"approved; {count} report{'' if count == 1 else 's'} closed"
+        case ModAction.REPORT_REASON_ADDED:
+            return f'added the report reason "{details.get("label", "")}"'
+        case ModAction.REPORT_REASON_EDITED:
+            reason_label = details.get("label", "")
+            if "moved" in details:
+                return f'moved the report reason "{reason_label}" {details["moved"]}'
+            return f'edited the report reason "{reason_label}"'
+        case ModAction.REPORT_REASON_RETIRED:
+            return f'retired the report reason "{details.get("label", "")}"'
+        case ModAction.REPORT_REASON_RESTORED:
+            return f'restored the report reason "{details.get("label", "")}"'
         case _:
             return action
 

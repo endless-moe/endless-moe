@@ -52,6 +52,10 @@
     {# unread_modmail is set with user by load_user #}
     <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count">{{ request.state.unread_modmail }}</span>{% endif %}</span>
     {% endif %}
+    {% if user.may("reports") %}
+    {# open_reports is set with user by load_user #}
+    <span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>{% if request.state.open_reports %} <span class="unread-count">{{ request.state.open_reports }}</span>{% endif %}</span>
+    {% endif %}
     {# POST so a link or prefetch can't log anyone out #}
     <form method="post" action="/logout">
       <button class="btn-link" type="submit">Log out</button>

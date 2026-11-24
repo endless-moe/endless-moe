@@ -189,6 +189,37 @@ def test_describe_unknown_note_type() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("count", "description"),
+    [(3, "approved; 3 reports closed"), (1, "approved; 1 report closed")],
+)
+def test_describe_reports_approved(count: int, description: str) -> None:
+    assert describe("reports_approved", {"count": count}, redacted=False) == description
+
+
+@pytest.mark.parametrize(
+    ("action", "details", "description"),
+    [
+        ("report_reason_added", {"label": "Spam"}, 'added the report reason "Spam"'),
+        ("report_reason_edited", {"label": "Spam"}, 'edited the report reason "Spam"'),
+        (
+            "report_reason_edited",
+            {"label": "Spam", "moved": "up"},
+            'moved the report reason "Spam" up',
+        ),
+        (
+            "report_reason_edited",
+            {"label": "Spam", "moved": "down"},
+            'moved the report reason "Spam" down',
+        ),
+        ("report_reason_retired", {"label": "Spam"}, 'retired the report reason "Spam"'),
+        ("report_reason_restored", {"label": "Spam"}, 'restored the report reason "Spam"'),
+    ],
+)
+def test_describe_report_reasons(action: str, details: dict[str, object], description: str) -> None:
+    assert describe(action, details, redacted=False) == description
+
+
 def test_describe_log_redacted() -> None:
     assert describe("log_redacted", {}, redacted=False) == "removed the details of a log entry"
 

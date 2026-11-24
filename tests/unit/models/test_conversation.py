@@ -92,10 +92,11 @@ def test_conversation_columns() -> None:
         "last_activity_at",
         "subject_deleted_at",
         "team_state",
+        "report_id",
     }
     for name in ("slug", "creator_id", "created_at", "last_activity_at"):
         assert not columns[name].nullable
-    for name in ("subject", "subject_deleted_at", "team_state"):
+    for name in ("subject", "subject_deleted_at", "team_state", "report_id"):
         assert columns[name].nullable
     assert columns.slug.unique
 
@@ -114,10 +115,14 @@ def test_conversation_ddl() -> None:
 
 
 def test_conversation_foreign_keys_and_indexes() -> None:
-    assert _foreign_keys("conversations") == {"creator_id": "users.id"}
+    assert _foreign_keys("conversations") == {
+        "creator_id": "users.id",
+        "report_id": "reports.id",
+    }
     assert _indexes("conversations") == {
         "ix_conversations_slug": ["slug"],
         "ix_conversations_creator_id": ["creator_id"],
+        "ix_conversations_report_id": ["report_id"],
         "ix_conversations_team_state_last_activity_at_id": [
             "team_state",
             "last_activity_at",

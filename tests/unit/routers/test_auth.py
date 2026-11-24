@@ -18,6 +18,7 @@ from endless_moe.deps import (
     get_modmail_service,
     get_post_service,
     get_recovery_service,
+    get_report_service,
 )
 from endless_moe.main import app
 from endless_moe.models import User
@@ -39,6 +40,7 @@ from endless_moe.services.recovery import (
     PasswordResetInvalid,
     RecoveryService,
 )
+from endless_moe.services.reports import ReportService
 
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 PASSWORD = "mai waifu"
@@ -122,6 +124,10 @@ def client(
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
+    report_service = create_autospec(ReportService, instance=True)
+    # load_user renders the count in the header for holders
+    report_service.open_count.return_value = 0
+    app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     app.dependency_overrides[get_post_service] = lambda: post_service

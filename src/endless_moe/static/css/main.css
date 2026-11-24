@@ -892,6 +892,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 .comment-reply[open]::details-content,
 .edit-control[open]::details-content,
 .grant-edit-control[open]::details-content,
+.report-control[open]::details-content,
 .source-control[open]::details-content {
   margin-top: 0.4rem;
 }
@@ -1206,4 +1207,124 @@ textarea.form-input {
 .mod-note-text {
   margin: 0.2rem 0 0;
   overflow-wrap: anywhere;
+}
+
+/* the report queue, and reports in the Report control for holders */
+.report-entries {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.report-entry + .report-entry {
+  margin-top: 1.2rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--border);
+}
+
+.report-entry-heading {
+  margin: 0 0 0.2rem;
+  font-size: 1rem;
+}
+
+.report-entry-meta,
+.report-entry-link,
+.report-entry-count,
+.report-reason-counts {
+  font-size: 0.8rem;
+}
+
+.report-entry-meta time,
+.report-view time {
+  color: var(--foreground-secondary);
+}
+
+.report-entry-count {
+  margin: 0.4rem 0 0;
+  font-weight: 600;
+}
+
+.report-reason-counts,
+.report-list {
+  margin: 0.2rem 0 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 0.8rem;
+}
+
+.report-reason-counts li {
+  display: inline;
+}
+
+.report-reason-counts li + li::before {
+  content: " · ";
+}
+
+.report-view + .report-view {
+  margin-top: 0.4rem;
+}
+
+.report-outcome {
+  color: var(--foreground-secondary);
+}
+
+.report-text {
+  margin: 0.1rem 0 0;
+}
+
+.report-replies {
+  display: flex;
+  gap: 0.6rem;
+  margin: 0.1rem 0 0;
+}
+
+.earlier-reports {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.report-reasons-link {
+  margin: 0 0 1rem;
+  font-size: 0.8rem;
+}
+
+/* the report reasons page */
+.report-reason-rows {
+  margin: 0 0 1.5rem;
+  padding-left: 0;
+  list-style: none;
+}
+
+.report-reason-row + .report-reason-row {
+  margin-top: 1.2rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--border);
+}
+
+.retired-label {
+  margin: 0 0 0.2rem;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+.report-reason-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+  font-size: 0.8rem;
+}
+
+.report-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-start;
+  margin-top: 0.6rem;
+  font-size: 0.8rem;
+}
+
+.report-control > .report-list,
+.report-control > .item-approve {
+  margin-top: 0.4rem;
 }

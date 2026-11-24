@@ -1,7 +1,7 @@
 """
 The moderation team's side of team conversations, for holders of the modmail grant: the team
-inbox, reading a thread with its private notes, replying, archiving, and starting a
-conversation with a user.
+inbox, reading a thread with its private notes, replying, archiving, starting a conversation
+with a user, and replying to a reporter.
 """
 
 from dataclasses import dataclass
@@ -23,6 +23,7 @@ from endless_moe.data.conversations import (
 )
 from endless_moe.data.groups import list_group_paths
 from endless_moe.data.posts import normalize_text
+from endless_moe.data.reports import ReportNotFound, get_report
 from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
@@ -35,11 +36,14 @@ from endless_moe.models.conversation import (
     TeamState,
 )
 from endless_moe.models.post import validate_text
+from endless_moe.models.report import Report
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.conversations import BLANK_TEXT, ConversationInvalid, _start_fields
 
 TEAM_CONVERSATIONS_PER_PAGE = 25
+
+REPORT_REPLY_SUBJECT = "About your report"
 
 
 class TeamMessageInvalid(Exception):
@@ -327,6 +331,102 @@ class ModmailService:
             origin=origin,
             actor_id=actor.id,
             target_user_id=recipient.id,
+            details={"conversation_id": conversation.id, "kind": kind},
+        )
+        await self.session.commit()
+        return conversation
+
+    async def report_reply_target(
+        self, actor: User, report_slug: str, *, lock: bool = False
+    ) -> Report:
+        """
+        Return the report with `report_slug`, for the team to write to its reporter; with
+        `lock`, its row is locked until the transaction ends.
+
+        Raises `NotAllowed` unless `actor` holds both `Grant.MODMAIL` and `Grant.REPORTS`, or
+        when the reporter is deleted or is `actor`; `ReportNotFound` for an unknown slug or a
+        report on an item `actor` can't see.
+        """
+        if not (actor.may(Grant.MODMAIL) and actor.may(Grant.REPORTS)):
+            raise NotAllowed(f"reply refused to report {report_slug}")
+        report = await get_report(self.session, report_slug, lock=lock)
+        if report is None:
+            raise ReportNotFound(report_slug)
+        item = report.comment if report.comment is not None else report.post
+        assert item is not None  # a report has a post or a comment
+        if not item.visible_to(actor):
+            raise ReportNotFound(report_slug)
+        if report.reporter.deleted_at is not None or report.reporter_id == actor.id:
+            raise NotAllowed(f"reply refused to report {report.slug}")
+        return report
+
+    async def reply_to_report(
+        self, *, actor: User, report_slug: str, text: str, kind: TeamKind, origin: Origin
+    ) -> Conversation:
+        """
+        Start a team conversation from `actor` with the reporter of the report with
+        `report_slug`, In progress, with subject `REPORT_REPLY_SUBJECT` and a first message of
+        `kind`: a line linking the reported item, then `text`. Reveals the reporter's name to
+        holders from then on; the report stays open.
+
+        Raises what `report_reply_target` raises; `ValueError` for a `kind` the user doesn't
+        see; `TeamMessageInvalid` for blank or invalid text. Writes an audit event naming the
+        conversation and the kind.
+        """
+        report = await self.report_reply_target(actor, report_slug, lock=True)
+        if kind not in PUBLIC_TEAM_KINDS:
+            raise ValueError(f"report reply can't be a {kind}")
+        normalized_text = normalize_text(text)
+        if normalized_text is None:
+            raise TeamMessageInvalid({"text": "", "kind": kind}, {"text": BLANK_TEXT})
+        if report.comment is not None:
+            noun = "comment"
+            path = f"{report.comment.post.url_path}#comment-{report.comment.slug}"
+        else:
+            assert report.post is not None  # a report has a post or a comment
+            noun = "post"
+            path = report.post.url_path
+        message_text = f"About your report of [this {noun}]({path}):\n\n{normalized_text}"
+        try:
+            validate_text(message_text)
+        except ValueError as error:
+            raise TeamMessageInvalid(
+                {"text": normalized_text, "kind": kind}, {"text": str(error)}
+            ) from error
+
+        now = datetime.now(UTC)
+        conversation = await create_team_conversation(
+            self.session,
+            user=report.reporter,
+            creator=actor,
+            subject=REPORT_REPLY_SUBJECT,
+            state=TeamState.IN_PROGRESS,
+            at=now,
+            report_id=report.id,
+        )
+        message = await create_message(
+            self.session,
+            conversation=conversation,
+            author=actor,
+            text=message_text,
+            at=now,
+            team_kind=kind,
+        )
+        # as in reply
+        message.text_html = render_markdown(
+            message_text, message.markdown_id_prefix, await list_group_paths(self.session)
+        )
+        if report.reporter_revealed_at is None:
+            report.reporter_revealed_at = now
+        await mark_team_read(
+            self.session, conversation_id=conversation.id, user_id=actor.id, at=now
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.MODMAIL_SENT,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=report.reporter_id,
             details={"conversation_id": conversation.id, "kind": kind},
         )
         await self.session.commit()

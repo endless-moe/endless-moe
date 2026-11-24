@@ -19,6 +19,7 @@ from endless_moe.routers import (
     mod_log,
     mod_mail,
     mod_notes,
+    mod_reports,
     posts,
     previews,
     user_settings,
@@ -75,6 +76,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(mod_log.router)
     app.include_router(mod_notes.router)
     app.include_router(mod_mail.router)
+    app.include_router(mod_reports.router)
     app.include_router(messages.router)
     app.include_router(user_settings.router)
     app.include_router(auth.router)

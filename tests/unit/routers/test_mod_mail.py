@@ -231,6 +231,19 @@ def test_conversation_page(client: TestClient, holder: User, modmail_service: Ma
     assert "/unarchive" not in text
     assert "delete-control" not in text
     assert '<span class="unread-count">2</span>' in text
+    assert "About a report" not in text
+
+
+def test_conversation_page_about_report(
+    client: TestClient, holder: User, modmail_service: MagicMock
+) -> None:
+    modmail_service.conversation.return_value = _view(report_id=31)
+
+    text = client.get("/mod/mail/cv2abc34").text
+
+    assert (
+        '<p class="conversation-report">About a report. <a href="/mod/reports">Reports</a></p>'
+    ) in text
 
 
 def test_conversation_page_archived_deleted_user(
