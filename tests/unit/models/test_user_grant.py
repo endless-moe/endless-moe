@@ -21,6 +21,8 @@ def test_grant_values() -> None:
         "comment.lock",
         "user.mod_notes",
         "modmail",
+        "reports",
+        "report.reasons",
     ]
 
 
@@ -35,6 +37,8 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.COMMENT_LOCK, "Lock comments"),
         (Grant.USER_MOD_NOTES, "Mod notes"),
         (Grant.MODMAIL, "Modmail"),
+        (Grant.REPORTS, "Reports"),
+        (Grant.REPORT_REASONS, "Edit report reasons"),
     ]
 
 

@@ -46,6 +46,11 @@ class ModAction(StrEnum):
     COMMENT_DELETED = "comment_deleted"
     MOD_NOTE_ADDED = "mod_note_added"
     MOD_NOTE_DELETED = "mod_note_deleted"
+    REPORTS_APPROVED = "reports_approved"
+    REPORT_REASON_ADDED = "report_reason_added"
+    REPORT_REASON_EDITED = "report_reason_edited"
+    REPORT_REASON_RETIRED = "report_reason_retired"
+    REPORT_REASON_RESTORED = "report_reason_restored"
 
 
 # the grant that shows an action in the moderation log; admins see every action
@@ -67,6 +72,11 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.COMMENT_DELETED: Grant.ALL,
     ModAction.MOD_NOTE_ADDED: Grant.USER_MOD_NOTES,
     ModAction.MOD_NOTE_DELETED: Grant.USER_MOD_NOTES,
+    ModAction.REPORTS_APPROVED: Grant.REPORTS,
+    ModAction.REPORT_REASON_ADDED: Grant.REPORT_REASONS,
+    ModAction.REPORT_REASON_EDITED: Grant.REPORT_REASONS,
+    ModAction.REPORT_REASON_RETIRED: Grant.REPORT_REASONS,
+    ModAction.REPORT_REASON_RESTORED: Grant.REPORT_REASONS,
 }
 
 

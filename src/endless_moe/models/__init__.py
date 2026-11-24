@@ -24,6 +24,7 @@ from endless_moe.models.mod_note import ModNote
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.post_log import PostLogEntry
+from endless_moe.models.report import Report, ReportReason, ReportReasonChoice
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import UserGrant
@@ -46,6 +47,9 @@ __all__ = [
     "PostEdit",
     "PostLogEntry",
     "RemovableMixin",
+    "Report",
+    "ReportReason",
+    "ReportReasonChoice",
     "ReservedUsername",
     "SlugMixin",
     "SoftDeleteMixin",

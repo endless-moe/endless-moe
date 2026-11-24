@@ -11,6 +11,7 @@ from endless_moe.config import Settings
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.models import Comment, CommentEdit, Post, PostEdit, User, UserGrant
 from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
 from endless_moe.services import comments as comment_service_module
 from endless_moe.services.comment_tree import CommentNode, TreeToken
@@ -41,6 +42,7 @@ _PATCHED = (
     "build_tree",
     "prune_hidden",
     "flatten_tree",
+    "close_open_reports",
 )
 
 
@@ -59,6 +61,7 @@ class Calls:
     build_tree: MagicMock
     prune_hidden: MagicMock
     flatten_tree: MagicMock
+    close_open_reports: MagicMock
 
 
 @pytest.fixture
@@ -82,6 +85,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.build_tree.return_value = []
     calls.prune_hidden.return_value = []
     calls.flatten_tree.return_value = []
+    calls.close_open_reports.return_value = 0
     return calls
 
 
@@ -266,9 +270,42 @@ async def test_delete_comment(
 
     assert await service.delete_comment(user=USER, post=post, slug="K3X9QA") is comment
 
-    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA")
     assert comment.deleted_at is not None
     session.commit.assert_awaited_once_with()
+
+
+async def test_delete_comment_locks_row(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", user_id=USER.id)
+
+    await service.delete_comment(user=USER, post=post, slug="K3X9QA")
+
+    # a concurrent report waits for the delete, then sees the comment deleted
+    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True)
+
+
+async def test_delete_comment_closes_reports(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    comment = Comment(id=11, slug="k3x9qa", user_id=USER.id)
+    calls.get_comment.return_value = comment
+    order = MagicMock()
+    order.attach_mock(calls.close_open_reports, "close_open_reports")
+    order.attach_mock(session.commit, "commit")
+
+    await service.delete_comment(user=USER, post=post, slug="K3X9QA")
+
+    assert order.mock_calls == [
+        call.close_open_reports(
+            session,
+            comment_id=11,
+            outcome=ReportOutcome.DELETED,
+            closed_by_id=None,
+            at=comment.deleted_at,
+        ),
+        call.commit(),
+    ]
 
 
 async def test_delete_comment_unknown(
@@ -292,6 +329,7 @@ async def test_delete_comment_not_author(
         await service.delete_comment(user=USER, post=post, slug="k3x9qa")
 
     assert comment.deleted_at is None
+    calls.close_open_reports.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
@@ -304,6 +342,7 @@ async def test_delete_comment_already_deleted_is_noop(
     assert await service.delete_comment(user=USER, post=post, slug="k3x9qa") is comment
 
     assert comment.deleted_at == DELETED_AT
+    calls.close_open_reports.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 

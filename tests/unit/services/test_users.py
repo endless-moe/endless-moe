@@ -31,6 +31,7 @@ _PATCHED = (
     "lock_user",
     "delete_unused_invite_codes",
     "delete_user_grants",
+    "close_reports_on_user_content",
     "delete_user_posts",
     "delete_user_comments",
     "delete_user_messages",
@@ -52,6 +53,7 @@ class Calls:
     lock_user: MagicMock
     delete_unused_invite_codes: MagicMock
     delete_user_grants: MagicMock
+    close_reports_on_user_content: MagicMock
     delete_user_posts: MagicMock
     delete_user_comments: MagicMock
     delete_user_messages: MagicMock
@@ -96,6 +98,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
     calls.record_audit_event.return_value = None
     calls.cancel_email_confirmation.return_value = None
     calls.cancel_password_reset.return_value = None
+    calls.close_reports_on_user_content.return_value = None
     return calls
 
 
@@ -243,6 +246,36 @@ async def test_delete_all_content(
 
     calls.delete_user_posts.assert_awaited_once_with(session, user=locked, at=locked.deleted_at)
     calls.delete_user_comments.assert_awaited_once_with(session, user=locked, at=locked.deleted_at)
+    session.commit.assert_awaited_once()
+
+
+async def test_delete_account_closes_reports(
+    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.close_reports_on_user_content, "close_reports_on_user_content")
+    order.attach_mock(calls.delete_user_posts, "delete_user_posts")
+    order.attach_mock(calls.delete_user_comments, "delete_user_comments")
+    order.attach_mock(session.commit, "commit")
+
+    await _delete(service, user, delete_content=True)
+
+    # before the content is marked deleted: it closes reports only on content not yet deleted
+    at = locked.deleted_at
+    assert order.mock_calls == [
+        call.close_reports_on_user_content(session, user=locked, at=at),
+        call.delete_user_posts(session, user=locked, at=at),
+        call.delete_user_comments(session, user=locked, at=at),
+        call.commit(),
+    ]
+
+
+async def test_delete_account_keep_content_leaves_reports(
+    service: UserService, session: MagicMock, calls: Calls, user: User
+) -> None:
+    await _delete(service, user)
+
+    calls.close_reports_on_user_content.assert_not_awaited()
     session.commit.assert_awaited_once()
 
 

@@ -1,0 +1,86 @@
+{#
+  The Report control on posts and comments, and its form. posts/_post_article.html and
+  comments/_comment_macros.html call report_control; the htmx partials _report_form.html and
+  _report_sent.html in this folder reuse the others.
+  ids end in -post (the post's form) or -<comment slug>; comment slugs are 6+ characters, so
+  "post" can't be one.
+  The action's fragment scrolls a re-rendered page to the form or to "Report sent.".
+#}
+{% from "macros/htmx.html" import form_attrs %}
+{% from "mod/_report_macros.html" import report_list %}
+
+{% macro report_form(action, suffix, reasons, values, errors) -%}
+{% set chosen = values.get("reasons", []) %}
+<form id="report-form-{{ suffix }}" method="post" action="{{ action }}#report-form-{{ suffix }}" class="report-form"
+  {{ form_attrs(action) }} novalidate>
+  {% if errors.form %}<p class="form-error" role="alert">{{ errors.form }}</p>{% endif %}
+  {% if reasons %}
+  <fieldset class="form-group form-choice">
+    <legend class="form-label">Reasons</legend>
+    {% for reason in reasons %}
+    {% set id = "report-reason-" ~ suffix ~ "-" ~ reason.slug %}
+    <div class="form-check">
+      <input id="{{ id }}" name="reasons" type="checkbox" value="{{ reason.slug }}"
+        {%- if reason.description %} aria-describedby="{{ id }}-hint"{% endif %}
+        {%- if reason.slug in chosen %} checked{% endif %}>
+      <label for="{{ id }}">{{ reason.label }}</label>
+      {% if reason.description %}<p class="form-hint" id="{{ id }}-hint">{{ reason.description }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
+  <div class="form-group">
+    <label class="form-label" for="report-text-{{ suffix }}">Details <span class="form-optional">(optional)</span></label>
+    <input class="form-input" id="report-text-{{ suffix }}" name="text" type="text" maxlength="500"
+      value="{{ values.get('text', '') }}"
+      {%- if errors.text %} aria-describedby="report-text-error-{{ suffix }}" aria-invalid="true"{% endif %}>
+    {% if errors.text %}<p class="form-error" id="report-text-error-{{ suffix }}">{{ errors.text }}</p>{% endif %}
+  </div>
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Report</button>
+  </div>
+</form>
+{%- endmacro %}
+
+{# the form's id, so htmx's outerHTML swap replaces the form and the action's fragment lands here #}
+{% macro report_sent(suffix) -%}
+<p id="report-form-{{ suffix }}" class="report-sent" role="status">Report sent.</p>
+{%- endmacro %}
+
+{#
+  submitted: the post page's submitted_report, whatever its target; this control opens only
+  when the target is this item.
+  history: the item's services.reports.ItemReports for a holder of the reports grant, else
+  none; shown above the form, with Approve posting to approve_action while any are open.
+  can_report: whether the form shows; false on the holder's own or a deleted item.
+  modmail: whether the viewer holds the modmail grant, for the history's Reply links.
+#}
+{% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false) -%}
+{% set mine = submitted if submitted and submitted["target"] == suffix else none %}
+<details class="report-control" name="actions-{{ suffix }}"{% if mine %} open{% endif %}>
+  <summary>Report{% if history %} ({{ history.total }}{% if history.open_count %}, {{ history.open_count }} open{% endif %}){% endif %}</summary>
+  {% if history %}
+  {% if history.open %}
+  {{ report_list(history.open, modmail) }}
+  <form id="item-approve-{{ suffix }}" class="item-approve" method="post" action="{{ approve_action }}">
+    <input type="hidden" name="back" value="item">
+    <button class="btn btn-primary" type="submit">Approve</button>
+  </form>
+  {% endif %}
+  {% if history.closed %}
+  <details class="earlier-reports">
+    <summary>Earlier reports ({{ history.closed | length }})</summary>
+    {{ report_list(history.closed, modmail) }}
+  </details>
+  {% endif %}
+  {% endif %}
+  {% if can_report %}
+  {% if mine and mine.get("sent") %}
+  {{ report_sent(suffix) }}
+  {% else %}
+  {# subscripts: mine.values would be the dict method #}
+  {{ report_form(action, suffix, reasons, mine["values"] if mine else {}, mine["errors"] if mine else {}) }}
+  {% endif %}
+  {% endif %}
+</details>
+{%- endmacro %}

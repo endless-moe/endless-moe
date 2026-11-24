@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "macros/markdown.html" import markdown_field %}
+
+{% block title %}Reply to a report{% endblock %}
+
+{% block main_heading %}Reply to a report{% endblock %}
+
+{% block content %}
+{% if report.comment %}
+{% set noun, item_path = "comment", report.comment.post.url_path ~ "#comment-" ~ report.comment.slug %}
+{% else %}
+{% set noun, item_path = "post", report.post.url_path %}
+{% endif %}
+<p class="report-reply-item">Report of <a href="{{ item_path }}">this {{ noun }}</a>. The message starts with a link to it, and the reporter's name is shown to moderators from then on.</p>
+{% if report.reasons %}<p class="report-reasons">{{ report.reasons | map(attribute="label") | join(", ") }}</p>{% endif %}
+{% if report.text %}<p class="report-text">{{ report.text }}</p>{% endif %}
+
+{% set action = "/mod/reports/reply/" ~ report.slug %}
+{% set kind = values.kind or "team" %}
+<form id="report-reply-form" method="post" action="{{ action }}" novalidate>
+  {{ markdown_field("text", "text-error", "Message", values.text, errors.text, text_max_length, 8, true,
+    preview_html) }}
+
+  <fieldset class="form-group form-choice">
+    <legend class="form-label">Send as</legend>
+    <div class="form-check">
+      <input id="kind-team" name="kind" type="radio" value="team"{% if kind == "team" %} checked{% endif %}>
+      <label for="kind-team">Moderation team</label>
+    </div>
+    <div class="form-check">
+      <input id="kind-team-named" name="kind" type="radio" value="team_named"{% if kind == "team_named" %} checked{% endif %}>
+      <label for="kind-team-named">Moderation team, with your name</label>
+    </div>
+  </fieldset>
+
+  <div class="form-buttons">
+    <button class="btn btn-primary" type="submit">Send</button>
+  </div>
+</form>
+{% endblock %}

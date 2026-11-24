@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     post_user_limit: int = 10
     # conversations started per user; refused starts don't count, replies aren't limited
     conversation_user_limit: int = 10
+    # reports submitted per user; refused reports don't count. High on purpose: it stops scripted
+    # floods, never a person reporting by hand
+    report_user_limit: int = 100
     # Markdown previews per user per minute, not per hour; see services/previews.py
     preview_user_limit: int = 60
     # recovery email confirm links sent per user

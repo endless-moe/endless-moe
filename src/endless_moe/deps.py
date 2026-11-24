@@ -22,6 +22,7 @@ from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
+from endless_moe.services.reports import ReportService
 from endless_moe.services.users import UserService
 
 
@@ -147,26 +148,42 @@ def get_modmail_service(session: DbSession) -> ModmailService:
 ModmailServiceDep = Annotated[ModmailService, Depends(get_modmail_service)]
 
 
+def get_report_service(
+    session: DbSession, redis: RedisClient, settings: AppSettings
+) -> ReportService:
+    return ReportService(session, redis, settings)
+
+
+ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]
+
+
 async def load_user(
     request: Request,
     auth: Auth,
     settings: AppSettings,
     conversations: ConversationServiceDep,
     modmail: ModmailServiceDep,
+    reports: ReportServiceDep,
 ) -> User | None:
     """
     Return the logged-in user, or `None`.
 
-    Also stored on `request.state.user` for templates, with the user's unread conversation
-    count on `request.state.unread_messages` (0 when logged out) and their unread team
-    conversation count on `request.state.unread_modmail` (0 without the modmail grant). A
-    session whose user no longer exists or is deleted counts as logged out.
+    A session whose user no longer exists or is deleted counts as logged out. For templates,
+    also sets on `request.state`:
+
+    - `user`: the user, or `None`
+    - `unread_messages`: their unread conversation count; 0 when logged out
+    - `unread_modmail`: their unread team conversation count; 0 without the modmail grant
+    - `open_reports`: their report queue's entry count; 0 without the reports grant
     """
     user = await auth.current_user(read_login_token(request, settings))
     request.state.user = user
     request.state.unread_messages = await conversations.unread_count(user) if user else 0
     request.state.unread_modmail = (
         await modmail.unread_count(user) if user and user.may(Grant.MODMAIL) else 0
+    )
+    request.state.open_reports = (
+        await reports.open_count(user) if user and user.may(Grant.REPORTS) else 0
     )
     return user
 

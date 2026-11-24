@@ -48,6 +48,12 @@ def test_modmail_sent_action() -> None:
     assert "MODMAIL_SENT" not in ModAction.__members__
 
 
+def test_report_submitted_action() -> None:
+    assert AuditAction.REPORT_SUBMITTED.value == "report_submitted"
+    assert AuditAction.REPORT_SUBMITTED not in ROUTINE_ACTIONS
+    assert "REPORT_SUBMITTED" not in ModAction.__members__
+
+
 @pytest.mark.parametrize(
     "action",
     [
@@ -68,6 +74,11 @@ def test_modmail_sent_action() -> None:
         AuditAction.COMMENT_DELETED,
         AuditAction.MOD_NOTE_ADDED,
         AuditAction.MOD_NOTE_DELETED,
+        AuditAction.REPORTS_APPROVED,
+        AuditAction.REPORT_REASON_ADDED,
+        AuditAction.REPORT_REASON_EDITED,
+        AuditAction.REPORT_REASON_RETIRED,
+        AuditAction.REPORT_REASON_RESTORED,
     ],
 )
 def test_mod_actions(action: AuditAction) -> None:

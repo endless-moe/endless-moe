@@ -95,6 +95,10 @@ class Conversation(IdMixin, SlugMixin, Base):
     subject_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # a `TeamState` value; NULL for a conversation between two users
     team_state: Mapped[str | None] = mapped_column(String)
+    # the report a holder answered by starting this team conversation with its reporter
+    report_id: Mapped[int | None] = mapped_column(
+        ForeignKey("reports.id", ondelete="RESTRICT"), index=True
+    )
 
     __table_args__ = (
         CheckConstraint(

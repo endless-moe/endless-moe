@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block title %}Report reasons{% endblock %}
+
+{% block main_heading %}Report reasons{% endblock %}
+
+{#
+  label and description fields; suffix keeps ids unique on the page; field_errors maps a field
+  to its message, empty unless this form was refused
+#}
+{% macro reason_fields(suffix, label, description, field_errors) %}
+<div class="form-group">
+  <label class="form-label" for="label-{{ suffix }}">Label</label>
+  <input class="form-input" id="label-{{ suffix }}" name="label" type="text" value="{{ label }}"
+    required maxlength="{{ label_max_length }}"
+    {% if field_errors.label %}aria-invalid="true" aria-describedby="label-error-{{ suffix }}"{% endif %}>
+  {% if field_errors.label %}<p class="form-error" id="label-error-{{ suffix }}">{{ field_errors.label }}</p>{% endif %}
+</div>
+<div class="form-group">
+  <label class="form-label" for="description-{{ suffix }}">Description <span class="form-optional">(optional)</span></label>
+  <input class="form-input" id="description-{{ suffix }}" name="description" type="text"
+    value="{{ description or '' }}" maxlength="{{ description_max_length }}"
+    {% if field_errors.description %}aria-invalid="true" aria-describedby="description-error-{{ suffix }}"{% endif %}>
+  {% if field_errors.description %}<p class="form-error" id="description-error-{{ suffix }}">{{ field_errors.description }}</p>{% endif %}
+</div>
+{% endmacro %}
+
+{% block content %}
+<p>The report form offers these reasons in this order. Retired reasons are hidden from the form;
+reports that chose them keep showing them.</p>
+
+<ol class="report-reason-rows">
+  {% for reason in reasons %}
+  {% set path = "/mod/reports/reasons/" ~ reason.slug %}
+  <li class="report-reason-row" id="reason-{{ reason.slug }}">
+    {% if reason.retired_at %}<p class="retired-label">Retired</p>{% endif %}
+    <form method="post" action="{{ path }}" novalidate>
+      {% if refused_slug == reason.slug %}
+      {{ reason_fields(reason.slug, values.label, values.description, errors) }}
+      {% else %}
+      {{ reason_fields(reason.slug, reason.label, reason.description, {}) }}
+      {% endif %}
+      <button class="btn btn-primary" type="submit">Save</button>
+    </form>
+    <div class="report-reason-actions">
+      {% if not loop.first %}
+      <form method="post" action="{{ path }}/up"><button class="btn" type="submit">Up</button></form>
+      {% endif %}
+      {% if not loop.last %}
+      <form method="post" action="{{ path }}/down"><button class="btn" type="submit">Down</button></form>
+      {% endif %}
+      {% if reason.retired_at %}
+      <form method="post" action="{{ path }}/restore"><button class="btn" type="submit">Restore</button></form>
+      {% else %}
+      <form method="post" action="{{ path }}/retire"><button class="btn" type="submit">Retire</button></form>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+
+<h2>Add a reason</h2>
+<form method="post" action="/mod/reports/reasons" novalidate>
+  {% if refused_slug is none %}
+  {{ reason_fields("new", values.label, values.description, errors) }}
+  {% else %}
+  {{ reason_fields("new", "", "", {}) }}
+  {% endif %}
+  <button class="btn btn-primary" type="submit">Add</button>
+</form>
+{% endblock %}

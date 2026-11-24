@@ -9,9 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.conversations import ConversationNotFound, TeamInboxRow
+from endless_moe.data.reports import ReportNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Conversation, Message, User, UserGrant
+from endless_moe.models import Comment, Conversation, Group, Message, Post, Report, User, UserGrant
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.post import TEXT_MAX_LENGTH
@@ -19,6 +20,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.services import modmail as modmail_service_module
 from endless_moe.services.conversations import BLANK_TEXT
 from endless_moe.services.modmail import (
+    REPORT_REPLY_SUBJECT,
     TEAM_CONVERSATIONS_PER_PAGE,
     ModmailService,
     TeamConversationInvalid,
@@ -54,6 +56,7 @@ _PATCHED = (
     "list_group_paths",
     "render_markdown",
     "record_audit_event",
+    "get_report",
 )
 
 
@@ -72,6 +75,7 @@ class Calls:
     list_group_paths: MagicMock
     render_markdown: MagicMock
     record_audit_event: MagicMock
+    get_report: MagicMock
 
 
 def _conversation(team_state: TeamState = TeamState.IN_PROGRESS) -> Conversation:
@@ -116,6 +120,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.list_group_paths.return_value = {"anime"}
     calls.render_markdown.return_value = "<p>html</p>"
     calls.record_audit_event.return_value = None
+    calls.get_report.return_value = _report()
     return calls
 
 
@@ -148,6 +153,57 @@ async def _start(
     )
 
 
+REPORTER = User(id=21, username="Reporter")
+REPORT_HOLDER = _holder(Grant.MODMAIL, Grant.REPORTS)
+
+
+def _reported_post(**values: object) -> Post:
+    post = Post(**{"id": 3, "slug": "abc12", "user_id": 7, "title": "Title", "text": "x", **values})
+    set_committed_value(post, "group", Group(id=1, path="anime"))
+    return post
+
+
+def _report(
+    *,
+    post: Post | None = None,
+    comment: Comment | None = None,
+    reporter: User = REPORTER,
+    **values: object,
+) -> Report:
+    if post is None and comment is None:
+        post = _reported_post()
+    report = Report(
+        id=31,
+        slug="rep12345",
+        reporter_id=reporter.id,
+        post_id=post.id if post is not None else None,
+        comment_id=comment.id if comment is not None else None,
+        **{"reporter_revealed_at": None, **values},
+    )
+    set_committed_value(report, "reporter", reporter)
+    set_committed_value(report, "post", post)
+    set_committed_value(report, "comment", comment)
+    return report
+
+
+def _reported_comment(**values: object) -> Comment:
+    comment = Comment(id=11, slug="k3x9qa", post_id=3, user_id=7, text="x", **values)
+    set_committed_value(comment, "post", _reported_post())
+    return comment
+
+
+async def _reply_to_report(
+    service: ModmailService,
+    *,
+    actor: User = REPORT_HOLDER,
+    text: str = "Thanks",
+    kind: TeamKind = TeamKind.TEAM,
+) -> Conversation:
+    return await service.reply_to_report(
+        actor=actor, report_slug="rep12345", text=text, kind=kind, origin=ORIGIN
+    )
+
+
 def _operations(service: ModmailService, actor: User) -> list[Callable[[], Awaitable[object]]]:
     return [
         lambda: service.inbox(actor, TeamState.NEW, None),
@@ -157,6 +213,8 @@ def _operations(service: ModmailService, actor: User) -> list[Callable[[], Await
         lambda: service.set_archived(actor=actor, slug="convslug", archived=True),
         lambda: service.compose_target(actor, "MyUser"),
         lambda: _start(service, actor=actor),
+        lambda: service.report_reply_target(actor, "rep12345"),
+        lambda: _reply_to_report(service, actor=actor),
     ]
 
 
@@ -550,3 +608,200 @@ async def test_unread_count_passthrough(
 
     assert await service.unread_count(HOLDER) == 2
     calls.count_unread_team_conversations.assert_awaited_once_with(session, HOLDER.id)
+
+
+# replying to a reporter
+
+
+@pytest.mark.parametrize("kind", [TeamKind.TEAM, TeamKind.TEAM_NAMED])
+async def test_reply_to_report(
+    service: ModmailService, session: MagicMock, calls: Calls, kind: TeamKind
+) -> None:
+    report = _report(text="spam")
+    calls.get_report.return_value = report
+    order = MagicMock()
+    for name in (
+        "get_report",
+        "create_team_conversation",
+        "create_message",
+        "mark_team_read",
+        "record_audit_event",
+    ):
+        order.attach_mock(getattr(calls, name), name)
+    order.attach_mock(session.commit, "commit")
+
+    conversation = await _reply_to_report(service, text="Thanks\r\n", kind=kind)
+
+    assert conversation is calls.create_team_conversation.return_value
+    lead_in = "About your report of [this post](/~anime/abc12/title):\n\nThanks"
+    assert order.mock_calls == [
+        call.get_report(session, "rep12345", lock=True),
+        call.create_team_conversation(
+            session,
+            user=REPORTER,
+            creator=REPORT_HOLDER,
+            subject=REPORT_REPLY_SUBJECT,
+            state=TeamState.IN_PROGRESS,
+            at=ANY,
+            report_id=31,
+        ),
+        call.create_message(
+            session,
+            conversation=conversation,
+            author=REPORT_HOLDER,
+            text=lead_in,
+            at=ANY,
+            team_kind=kind,
+        ),
+        call.mark_team_read(session, conversation_id=3, user_id=REPORT_HOLDER.id, at=ANY),
+        call.record_audit_event(
+            session,
+            action=AuditAction.MODMAIL_SENT,
+            origin=ORIGIN,
+            actor_id=REPORT_HOLDER.id,
+            target_user_id=REPORTER.id,
+            details={"conversation_id": 3, "kind": kind},
+        ),
+        call.commit(),
+    ]
+    assert REPORT_REPLY_SUBJECT == "About your report"
+    at = calls.create_team_conversation.call_args.kwargs["at"]
+    assert at.tzinfo is not None
+    assert report.reporter_revealed_at == at
+    # the report stays open
+    assert report.closed_at is None and report.outcome is None
+    calls.render_markdown.assert_called_once_with(lead_in, "message-msgslug1", {"anime"})
+    assert calls.create_message.return_value.text_html == "<p>html</p>"
+
+
+async def test_reply_comment_report_lead_in(service: ModmailService, calls: Calls) -> None:
+    calls.get_report.return_value = _report(comment=_reported_comment())
+
+    await _reply_to_report(service)
+
+    assert calls.create_message.call_args.kwargs["text"] == (
+        "About your report of [this comment](/~anime/abc12/title#comment-k3x9qa):\n\nThanks"
+    )
+
+
+async def test_reply_twice_keeps_revealed_at(service: ModmailService, calls: Calls) -> None:
+    report = _report(reporter_revealed_at=AT)
+    calls.get_report.return_value = report
+
+    await _reply_to_report(service)
+
+    assert report.reporter_revealed_at == AT
+    calls.create_team_conversation.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "actor", [_holder(Grant.MODMAIL), _holder(Grant.REPORTS), _holder(Grant.POST_REMOVE)]
+)
+async def test_reply_needs_both_grants(
+    service: ModmailService, session: MagicMock, calls: Calls, actor: User
+) -> None:
+    with pytest.raises(NotAllowed):
+        await service.report_reply_target(actor, "rep12345")
+    with pytest.raises(NotAllowed):
+        await _reply_to_report(service, actor=actor)
+
+    calls.get_report.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_deleted_reporter(
+    service: ModmailService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_report.return_value = _report(reporter=DELETED)
+
+    with pytest.raises(NotAllowed):
+        await _reply_to_report(service)
+
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_own_report(service: ModmailService, session: MagicMock, calls: Calls) -> None:
+    calls.get_report.return_value = _report(reporter=REPORT_HOLDER)
+
+    with pytest.raises(NotAllowed):
+        await _reply_to_report(service)
+
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_own_item_allowed(service: ModmailService, calls: Calls) -> None:
+    report = _report(post=_reported_post(user_id=REPORT_HOLDER.id))
+    calls.get_report.return_value = report
+
+    assert await service.report_reply_target(REPORT_HOLDER, "rep12345") is report
+    calls.get_report.assert_awaited_once_with(ANY, "rep12345", lock=False)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        None,
+        _report(post=_reported_post(removed_at=AT)),
+        _report(comment=_reported_comment(removed_at=AT)),
+        _report(post=_reported_post(deleted_at=AT)),
+    ],
+)
+async def test_reply_unseen_item(
+    service: ModmailService, session: MagicMock, calls: Calls, report: Report | None
+) -> None:
+    calls.get_report.return_value = report
+
+    with pytest.raises(ReportNotFound):
+        await service.report_reply_target(REPORT_HOLDER, "rep12345")
+    with pytest.raises(ReportNotFound):
+        await _reply_to_report(service)
+
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_removed_item_seen_with_grant(service: ModmailService, calls: Calls) -> None:
+    report = _report(comment=_reported_comment(removed_at=AT))
+    calls.get_report.return_value = report
+    actor = _holder(Grant.MODMAIL, Grant.REPORTS, Grant.COMMENT_REMOVE)
+
+    assert await service.report_reply_target(actor, "rep12345") is report
+
+
+async def test_reply_note_kind_refused(
+    service: ModmailService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ValueError, match="private_note"):
+        await _reply_to_report(service, kind=TeamKind.PRIVATE_NOTE)
+
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_blank(service: ModmailService, session: MagicMock, calls: Calls) -> None:
+    report = _report()
+    calls.get_report.return_value = report
+
+    with pytest.raises(TeamMessageInvalid) as info:
+        await _reply_to_report(service, text=" \n ", kind=TeamKind.TEAM_NAMED)
+
+    assert info.value.values == {"text": "", "kind": "team_named"}
+    assert info.value.errors == {"text": BLANK_TEXT}
+    assert report.reporter_revealed_at is None
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_too_long(service: ModmailService, session: MagicMock, calls: Calls) -> None:
+    # the lead-in counts toward the limit
+    text = "x" * (TEXT_MAX_LENGTH - 10)
+
+    with pytest.raises(TeamMessageInvalid) as info:
+        await _reply_to_report(service, text=text)
+
+    assert info.value.values == {"text": text, "kind": "team"}
+    assert "text" in info.value.errors
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()

@@ -21,6 +21,7 @@ from endless_moe.data.conversations import purge_deleted_messages, purge_deleted
 from endless_moe.data.mod_notes import purge_deleted_mod_notes
 from endless_moe.data.post_log import blank_purged_post_log
 from endless_moe.data.posts import purge_deleted_posts, purge_post_edits
+from endless_moe.data.reports import blank_purged_report_text
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class PurgeCounts:
     mod_notes: int
     messages: int
     conversation_subjects: int
+    report_texts: int
 
 
 @dataclass(frozen=True)
@@ -47,14 +49,16 @@ async def purge_deleted_content(
 ) -> PurgeCounts:
     """
     Erase posts and comments deleted more than `retention` before `now`, removal reasons
-    included, blank the post log values of purged posts, delete versions replaced that long
-    before `now` and mod notes about accounts deleted that long before `now`, erase the text of
-    messages and the conversation subjects deleted that long before `now`, and commit.
+    included, blank the post log values and report text of purged items, delete versions
+    replaced that long before `now` and mod notes about accounts deleted that long before `now`,
+    erase the text of messages and the conversation subjects deleted that long before `now`, and
+    commit.
     """
     before = now - retention
     posts = await purge_deleted_posts(session, before=before)
     post_log_entries = await blank_purged_post_log(session)
     comments = await purge_deleted_comments(session, before=before)
+    report_texts = await blank_purged_report_text(session)
     post_edits = await purge_post_edits(session, before=before)
     comment_edits = await purge_comment_edits(session, before=before)
     mod_notes = await purge_deleted_mod_notes(session, before=before)
@@ -70,6 +74,7 @@ async def purge_deleted_content(
         mod_notes=mod_notes,
         messages=messages,
         conversation_subjects=conversation_subjects,
+        report_texts=report_texts,
     )
 
 

@@ -1769,6 +1769,30 @@ def test_moderate_post_htmx(
     assert response.headers["hx-redirect"] == post.url_path
 
 
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_moderate_post_back_to_reports(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    headers: dict[str, str],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    moderation_service.set_post_locked.return_value = make_post()
+
+    response = client.post(
+        "/~anime/abc123/mod/lock", data={"reason": "", "back": "reports"}, headers=headers
+    )
+
+    # see_other: a 303, or an htmx redirect; never the post
+    if headers:
+        assert response.status_code == 204
+        assert response.headers["hx-redirect"] == "/mod/reports"
+    else:
+        assert response.status_code == 303
+        assert response.headers["location"] == "/mod/reports"
+
+
 def test_moderate_post_unknown_action(
     client: TestClient, auth: MagicMock, moderation_service: MagicMock
 ) -> None:

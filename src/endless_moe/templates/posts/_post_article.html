@@ -1,9 +1,11 @@
 {#
   The post's article when the viewer may see its content: posts/post.html includes it, and with htmx a
   saved edit gets it alone, to swap in place. Reads post, text_html, post_edits, title_editable,
-  purge_retention, submitted_edit, submitted_grant_edit and the field limits.
+  purge_retention, submitted_edit, submitted_grant_edit, report_reasons, submitted_report,
+  item_reports and the field limits.
 -#}
 {% from "posts/_post_macros.html" import post_meta, post_edit_form, post_grant_form, edit_versions, source_control with context -%}
+{% from "reports/_report_macros.html" import report_control -%}
 {# deleted but visible: an admin inside the retention window #}
 <article id="post" class="post{% if post.deleted_at %} deleted-visible{% endif %}">
   {% if post.removed_at %}
@@ -25,7 +27,11 @@
   {% set others = viewer and viewer.id != post.user_id and not post.deleted_at %}
   {% set grant_tags = others and viewer.may("post.edit_tags") %}
   {% set grant_title = others and viewer.may("post.edit_title") %}
-  {% if own or grant_tags or grant_title or post.text or post_edits %}
+  {# report_reasons is None in the htmx article, which goes without the control #}
+  {% set can_report = others and report_reasons is not none and post.visible_to(viewer) %}
+  {# set only for holders of the reports grant, on a post they can see that has reports #}
+  {% set report_history = item_reports.get("post") %}
+  {% if own or grant_tags or grant_title or post.text or post_edits or can_report or report_history %}
   <div class="actions">
   {% if own %}
   {% set path = "/~" ~ post.group.path ~ "/" ~ post.slug %}
@@ -65,6 +71,11 @@
   {% endif %}
   {# only admins get versions #}
   {{ edit_versions(post_edits, "actions-post", purge_retention) }}
+  {% if can_report or report_history %}
+  {{ report_control("/~" ~ post.group.path ~ "/" ~ post.slug ~ "/report", "post", report_reasons, submitted_report,
+    report_history, can_report, "/mod/reports/item/" ~ post.slug ~ "/approve",
+    viewer and viewer.may("modmail")) }}
+  {% endif %}
   </div>
   {% endif %}
 </article>

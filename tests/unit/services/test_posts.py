@@ -18,6 +18,7 @@ from endless_moe.models import Group, ModActionEntry, Post, PostLogEntry, User, 
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
+from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
@@ -56,6 +57,7 @@ _PATCHED = (
     "record_post_log_entry",
     "record_mod_action",
     "record_audit_event",
+    "close_open_reports",
 )
 
 
@@ -78,6 +80,7 @@ class Calls:
     record_post_log_entry: MagicMock
     record_mod_action: MagicMock
     record_audit_event: MagicMock
+    close_open_reports: MagicMock
 
 
 @pytest.fixture
@@ -105,6 +108,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.record_post_log_entry.side_effect = [PostLogEntry(id=21), PostLogEntry(id=22)]
     calls.record_mod_action.side_effect = [ModActionEntry(id=31), ModActionEntry(id=32)]
     calls.record_audit_event.return_value = None
+    calls.close_open_reports.return_value = 0
     return calls
 
 
@@ -364,9 +368,49 @@ async def test_delete_post(
 
     assert await service.delete_post(user=USER, slug="ABC12") is post
 
-    calls.get_post.assert_awaited_once_with(session, "ABC12")
     assert post.deleted_at is not None
     session.commit.assert_awaited_once_with()
+
+
+async def test_delete_post_locks_row(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
+
+    await service.delete_post(user=USER, slug="ABC12")
+
+    # a concurrent report waits for the delete, then sees the post deleted
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+
+
+async def test_delete_post_closes_reports(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
+    calls.get_post.return_value = post
+    order = MagicMock()
+    order.attach_mock(calls.close_open_reports, "close_open_reports")
+    order.attach_mock(session.commit, "commit")
+
+    await service.delete_post(user=USER, slug="ABC12")
+
+    assert order.mock_calls == [
+        call.close_open_reports(
+            session, post_id=3, outcome=ReportOutcome.DELETED, closed_by_id=None, at=post.deleted_at
+        ),
+        call.commit(),
+    ]
+
+
+async def test_delete_post_leaves_comment_reports(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
+
+    await service.delete_post(user=USER, slug="ABC12")
+
+    assert calls.close_open_reports.await_args is not None
+    assert "comment_id" not in calls.close_open_reports.await_args.kwargs
 
 
 async def test_delete_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
@@ -386,6 +430,7 @@ async def test_delete_post_not_author(
         await service.delete_post(user=USER, slug="abc12")
 
     assert post.deleted_at is None
+    calls.close_open_reports.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
@@ -398,6 +443,7 @@ async def test_delete_post_already_deleted_is_noop(
     assert await service.delete_post(user=USER, slug="abc12") is post
 
     assert post.deleted_at == DELETED_AT
+    calls.close_open_reports.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 

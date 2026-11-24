@@ -14,6 +14,7 @@ from endless_moe.deps import (
     get_invite_service,
     get_modmail_service,
     get_recovery_service,
+    get_report_service,
     get_user_service,
 )
 from endless_moe.main import app
@@ -37,6 +38,7 @@ from endless_moe.services.recovery import (
     EmailStatus,
     RecoveryService,
 )
+from endless_moe.services.reports import ReportService
 from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
     NO_MESSAGES_CHOICE,
@@ -113,6 +115,10 @@ def client(
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
+    report_service = create_autospec(ReportService, instance=True)
+    # load_user renders the count in the header for holders
+    report_service.open_count.return_value = 0
+    app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_user_service] = lambda: user_service

@@ -36,6 +36,7 @@ from endless_moe.data.rate_limits import (
     rate_limit_key,
     retry_after,
 )
+from endless_moe.data.reports import close_open_reports
 from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
@@ -49,6 +50,7 @@ from endless_moe.models.post import (
     validate_title,
 )
 from endless_moe.models.post_log import PostLogAction
+from endless_moe.models.report import ReportOutcome
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
@@ -199,16 +201,26 @@ class PostService:
 
         Deleting a deleted post changes nothing for its author. Raises `PostNotFound` for an
         unknown `slug`, or a deleted post `user` didn't write; `NotPostAuthor` when `user` didn't
-        write a live one.
+        write a live one. Deleting closes the post's open reports as `deleted`, with no closer;
+        reports on its comments stay. The row stays locked until the commit, so a concurrent
+        report waits and then sees the post deleted.
         """
-        post = await get_post(self.session, slug)
+        post = await get_post(self.session, slug, lock=True)
         # to anyone but its author, a deleted post is the same as one that never existed
         if post is None or (post.deleted_at is not None and post.user_id != user.id):
             raise PostNotFound(slug)
         if post.user_id != user.id:
             raise NotPostAuthor(post.slug)
         if post.deleted_at is None:
-            post.deleted_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            post.deleted_at = now
+            await close_open_reports(
+                self.session,
+                post_id=post.id,
+                outcome=ReportOutcome.DELETED,
+                closed_by_id=None,
+                at=now,
+            )
             await self.session.commit()
         return post
 

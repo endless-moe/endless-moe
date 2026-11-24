@@ -124,10 +124,12 @@ async def create_team_conversation(
     subject: str,
     state: TeamState,
     at: datetime,
+    report_id: int | None = None,
 ) -> Conversation:
     """
     Insert a team conversation with `user` in `state`, created by `creator` (`user` or a
-    holder) and last active at `at`, and the user-side participant row.
+    holder) and last active at `at`, about report `report_id` if given, and the user-side
+    participant row.
     """
     conversation = await insert_with_slug(
         session,
@@ -137,6 +139,7 @@ async def create_team_conversation(
         created_at=at,
         last_activity_at=at,
         team_state=state,
+        report_id=report_id,
     )
     session.add(ConversationParticipant(conversation_id=conversation.id, user_id=user.id))
     return conversation
@@ -437,6 +440,27 @@ async def get_team_conversation(
     if row is None:
         return None
     return row[0], row[1]
+
+
+async def team_conversation_slugs_for_reports(
+    session: AsyncSession, report_ids: set[int]
+) -> dict[int, list[str]]:
+    """
+    Return the slugs of the team conversations about each of `report_ids`, oldest first;
+    reports without one are left out.
+    """
+    if not report_ids:
+        return {}
+    rows = await session.execute(
+        select(Conversation.report_id, Conversation.slug)
+        .where(Conversation.report_id.in_(sorted(report_ids)))
+        .order_by(Conversation.id)
+    )
+    slugs: dict[int, list[str]] = {}
+    for report_id, slug in rows:
+        # IN leaves out NULL report ids
+        slugs.setdefault(cast(int, report_id), []).append(slug)
+    return slugs
 
 
 async def mark_team_read(

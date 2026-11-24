@@ -13,12 +13,14 @@ from endless_moe.data.comments import CommentNotFound, get_comment
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.posts import PostNotFound, get_post
+from endless_moe.data.reports import close_open_reports
 from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
 from endless_moe.models.mod_action import ModAction, validate_reason
 from endless_moe.models.post import Post
 from endless_moe.models.post_log import PostLogAction
+from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 
@@ -37,7 +39,8 @@ class ModerationService:
         `reason`, both before anything is read, and `PostNotFound` for an unknown or deleted
         post. A post already in the wanted state is returned as it is, with nothing written.
         Otherwise writes a post log entry, a `mod_actions` row linked to it holding `reason`,
-        and an audit event naming that row.
+        and an audit event naming that row; removing closes the post's open reports as
+        `removed` by `actor`, and restoring leaves reports as they are.
         """
         if not actor.may(Grant.POST_REMOVE):
             raise NotAllowed(f"remove refused on post {slug}")
@@ -48,10 +51,18 @@ class ModerationService:
         if (post.removed_at is not None) == removed:
             return post
         if removed:
-            post.removed_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            post.removed_at = now
             post.removed_by_id = actor.id
             post.removal_reason = normalized_reason
             set_committed_value(post, "removed_by", actor)
+            await close_open_reports(
+                self.session,
+                post_id=post.id,
+                outcome=ReportOutcome.REMOVED,
+                closed_by_id=actor.id,
+                at=now,
+            )
         else:
             post.removed_at = None
             post.removed_by_id = None
@@ -94,7 +105,8 @@ class ModerationService:
         `reason`, both before anything is read, and `CommentNotFound` for an unknown or
         deleted comment. A comment already in the wanted state is returned as it is, with
         nothing written. Otherwise writes a `mod_actions` row holding `reason` and an audit
-        event naming that row; comment actions aren't in the post log.
+        event naming that row; comment actions aren't in the post log. Removing closes the
+        comment's open reports as `removed` by `actor`, and restoring leaves reports as they are.
         """
         if not actor.may(Grant.COMMENT_REMOVE):
             raise NotAllowed(f"remove refused on comment {slug}")
@@ -105,10 +117,18 @@ class ModerationService:
         if (comment.removed_at is not None) == removed:
             return comment
         if removed:
-            comment.removed_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            comment.removed_at = now
             comment.removed_by_id = actor.id
             comment.removal_reason = normalized_reason
             set_committed_value(comment, "removed_by", actor)
+            await close_open_reports(
+                self.session,
+                comment_id=comment.id,
+                outcome=ReportOutcome.REMOVED,
+                closed_by_id=actor.id,
+                at=now,
+            )
         else:
             comment.removed_at = None
             comment.removed_by_id = None
@@ -241,7 +261,8 @@ class ModerationService:
         both before anything is read; `PostNotFound` for an unknown post; `NotAllowed` when
         `actor` wrote the post, whose own delete is the way. A deleted post is returned as it
         is, with nothing written. Otherwise sets `deleted_at` as an author's delete does,
-        leaving any removal as it is, and writes a `mod_actions` row holding `reason` and an
+        leaving any removal as it is, closes the post's open reports as `removed` by `actor`
+        (reports on its comments stay), and writes a `mod_actions` row holding `reason` and an
         audit event naming that row; admin deletions aren't in the post log.
         """
         if not actor.is_admin:
@@ -254,7 +275,15 @@ class ModerationService:
             raise NotAllowed(f"delete refused on own post {slug}")
         if post.deleted_at is not None:
             return post
-        post.deleted_at = datetime.now(UTC)
+        now = datetime.now(UTC)
+        post.deleted_at = now
+        await close_open_reports(
+            self.session,
+            post_id=post.id,
+            outcome=ReportOutcome.REMOVED,
+            closed_by_id=actor.id,
+            at=now,
+        )
 
         action = await record_mod_action(
             self.session,
@@ -285,8 +314,8 @@ class ModerationService:
         both before anything is read; `CommentNotFound` for an unknown comment; `NotAllowed`
         when `actor` wrote the comment. A deleted comment is returned as it is, with nothing
         written. Otherwise sets `deleted_at` as an author's delete does, leaving any removal as
-        it is, and writes a `mod_actions` row holding `reason` and an audit event naming that
-        row.
+        it is, closes the comment's open reports as `removed` by `actor`, and writes a
+        `mod_actions` row holding `reason` and an audit event naming that row.
         """
         if not actor.is_admin:
             raise NotAllowed(f"delete refused on comment {slug}")
@@ -298,7 +327,15 @@ class ModerationService:
             raise NotAllowed(f"delete refused on own comment {slug}")
         if comment.deleted_at is not None:
             return comment
-        comment.deleted_at = datetime.now(UTC)
+        now = datetime.now(UTC)
+        comment.deleted_at = now
+        await close_open_reports(
+            self.session,
+            comment_id=comment.id,
+            outcome=ReportOutcome.REMOVED,
+            closed_by_id=actor.id,
+            at=now,
+        )
 
         action = await record_mod_action(
             self.session,

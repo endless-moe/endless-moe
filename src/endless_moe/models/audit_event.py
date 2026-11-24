@@ -28,6 +28,7 @@ class AuditAction(StrEnum):
     PASSWORD_CHANGED = "password_changed"
     CONVERSATION_STARTED = "conversation_started"
     MODMAIL_SENT = "modmail_sent"
+    REPORT_SUBMITTED = "report_submitted"
     # the same strings as the `ModAction` each accompanies
     POST_TAGS_EDITED = "post_tags_edited"
     POST_TITLE_EDITED = "post_title_edited"
@@ -46,6 +47,11 @@ class AuditAction(StrEnum):
     COMMENT_DELETED = "comment_deleted"
     MOD_NOTE_ADDED = "mod_note_added"
     MOD_NOTE_DELETED = "mod_note_deleted"
+    REPORTS_APPROVED = "reports_approved"
+    REPORT_REASON_ADDED = "report_reason_added"
+    REPORT_REASON_EDITED = "report_reason_edited"
+    REPORT_REASON_RETIRED = "report_reason_retired"
+    REPORT_REASON_RESTORED = "report_reason_restored"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

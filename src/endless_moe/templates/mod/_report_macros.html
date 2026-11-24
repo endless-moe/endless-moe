@@ -1,0 +1,55 @@
+{#
+  Reports as holders of the reports grant see them: the queue (mod/reports.html) and, from the
+  item page, the Report control.
+#}
+
+{#
+  services.reports.ReportView items, newest first; closed ones show their outcome.
+  modmail: whether the viewer holds the modmail grant; then open reports get Reply, and every
+  report links the conversations started in reply.
+#}
+{% macro report_list(views, modmail=false) %}
+<ol class="report-list">
+  {% for view in views %}
+  <li class="report-view">
+    <div class="report-view-line">
+      <time datetime="{{ view.created_at.isoformat() }}"
+        title="{{ view.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ view.created_at | age }}</time>
+      {% if view.reporter_linked -%}
+      <a class="report-reporter" href="/user/{{ view.reporter_name }}">{{ view.reporter_name }}</a>
+      {%- else -%}
+      <span class="report-reporter">{{ view.reporter_name }}</span>
+      {%- endif %}
+      {% if view.reasons %}<span class="report-reasons">{{ view.reasons | join(", ") }}</span>{% endif %}
+      {% if view.outcome %}<span class="report-outcome">{{ view.outcome }}</span>{% endif %}
+    </div>
+    {% if view.text %}<p class="report-text">{{ view.text }}</p>{% endif %}
+    {% if modmail and (view.reply_slugs or not view.outcome) %}
+    <p class="report-replies">
+      {% if not view.outcome %}<a href="/mod/reports/reply/{{ view.slug }}">Reply</a>{% endif %}
+      {% for slug in view.reply_slugs %}<a href="/mod/mail/{{ slug }}">Conversation</a>{% endfor %}
+    </p>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% endmacro %}
+
+{#
+  Remove or Lock in a queue entry: a plain form to the item's own moderation route, which
+  redirects back to the queue for back=reports. path ends in "/mod/"; entry_id is post-<slug>
+  or comment-<slug>, unique on the page.
+#}
+{% macro queue_mod_control(path, action, word, entry_id) %}
+<details class="mod-control">
+  <summary>{{ word }}</summary>
+  <form method="post" action="{{ path }}{{ action }}">
+    <div class="form-group">
+      <label class="form-label" for="queue-{{ action }}-reason-{{ entry_id }}">Reason <span class="form-optional">(optional)</span></label>
+      <input class="form-input" id="queue-{{ action }}-reason-{{ entry_id }}" name="reason" type="text" maxlength="500">
+    </div>
+    <input type="hidden" name="back" value="reports">
+    <button class="btn btn-primary" type="submit">{{ word }}</button>
+  </form>
+</details>
+{% endmacro %}

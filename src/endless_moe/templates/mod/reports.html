@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "mod/_report_macros.html" import report_list, queue_mod_control %}
+{% from "posts/_post_macros.html" import post_meta with context %}
+
+{% block title %}Reports{% endblock %}
+
+{% block main_heading %}Reports{% endblock %}
+
+{% block content %}
+{% set viewer = request.state.user %}
+{% if viewer.may("report.reasons") %}
+<p class="report-reasons-link"><a href="/mod/reports/reasons">Report reasons</a></p>
+{% endif %}
+{% if entries %}
+<ol class="report-entries">
+  {% for entry in entries %}
+  {% set post = entry.post %}
+  {% set comment = entry.comment %}
+  {% set post_path = "/~" ~ post.group.path ~ "/" ~ post.slug %}
+  <li class="report-entry">
+    {% if comment %}
+    {% set entry_id = "comment-" ~ comment.slug %}
+    {% set item_url = post.url_path ~ "#comment-" ~ comment.slug %}
+    {% set mod_path = post_path ~ "/comments/" ~ comment.slug ~ "/mod/" %}
+    {% set approve_path = "/mod/reports/item/" ~ post.slug ~ "/" ~ comment.slug ~ "/approve" %}
+    {% set remove_grant, lock_grant = "comment.remove", "comment.lock" %}
+    {# a removed or deleted post's title stays hidden from those who can't see the post #}
+    <p class="report-entry-heading">Comment on {% if entry.post_visible %}<a href="{{ post.url_path }}">{{ post.title }}</a>{% elif post.deleted_at %}[deleted]{% else %}[removed]{% endif %}</p>
+    <div class="report-entry-meta">
+      {% if comment.user.deleted_at %}
+      <span class="comment-author">{% if viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
+      {% else %}
+      <a class="comment-author" href="/user/{{ comment.user.username }}">{{ comment.user.username }}</a>
+      {% endif %}
+      <time datetime="{{ comment.created_at.isoformat() }}"
+        title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
+    </div>
+    {% if comment.removed_at %}<p class="removed-label">Removed</p>{% endif %}
+    {% if comment.locked_at %}<p class="locked-label">Locked</p>{% endif %}
+    {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+    <div class="comment-text" hx-ignore>{{ entry.content_html | safe }}</div>
+    {% set removed, locked = comment.removed_at, comment.locked_at %}
+    {% else %}
+    {% set entry_id = "post-" ~ post.slug %}
+    {% set item_url = post.url_path %}
+    {% set mod_path = post_path ~ "/mod/" %}
+    {% set approve_path = "/mod/reports/item/" ~ post.slug ~ "/approve" %}
+    {% set remove_grant, lock_grant = "post.remove", "post.lock" %}
+    <h2 class="report-entry-heading"><a href="{{ post.url_path }}">{{ post.title }}</a></h2>
+    {% if post.link %}
+    <p class="post-link"><a href="{{ post.link }}" rel="nofollow ugc">{{ post.link }}</a></p>
+    {% endif %}
+    {{ post_meta(post) }}
+    {% if post.removed_at %}<p class="removed-label">Removed</p>{% endif %}
+    {% if post.locked_at %}<p class="locked-label">Locked</p>{% endif %}
+    {% if entry.content_html %}<div class="post-text" hx-ignore>{{ entry.content_html | safe }}</div>{% endif %}
+    {% set removed, locked = post.removed_at, post.locked_at %}
+    {% endif %}
+    <p class="report-entry-link"><a href="{{ item_url }}">View in place</a></p>
+    <p class="report-entry-count">{{ entry.open | length }} report{% if entry.open | length != 1 %}s{% endif %}</p>
+    <ul class="report-reason-counts">
+      {% for label, count in entry.reason_counts %}<li>{{ label }}: {{ count }}</li>{% endfor %}
+    </ul>
+    {{ report_list(entry.open, viewer.may("modmail")) }}
+    {% if entry.closed %}
+    <details class="earlier-reports">
+      <summary>Earlier reports ({{ entry.closed | length }})</summary>
+      {{ report_list(entry.closed, viewer.may("modmail")) }}
+    </details>
+    {% endif %}
+    <div class="report-entry-actions">
+      {% if viewer.may(remove_grant) and not removed %}
+      {{ queue_mod_control(mod_path, "remove", "Remove", entry_id) }}
+      {% endif %}
+      {% if viewer.may(lock_grant) %}
+      {% if locked %}{{ queue_mod_control(mod_path, "unlock", "Unlock", entry_id) }}{% else %}{{ queue_mod_control(mod_path, "lock", "Lock", entry_id) }}{% endif %}
+      {% endif %}
+      <form method="post" action="{{ approve_path }}">
+        <button class="btn btn-primary" type="submit">Approve</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>No open reports.</p>
+{% endif %}
+
+{% if next_after %}
+<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
+{% endif %}
+{% endblock %}

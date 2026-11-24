@@ -22,12 +22,14 @@ from endless_moe.data.comments import (
 )
 from endless_moe.data.groups import list_group_paths
 from endless_moe.data.posts import list_post_edits, normalize_text
+from endless_moe.data.reports import close_open_reports
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.post import Post, validate_text
 from endless_moe.models.post_edit import PostEdit
+from endless_moe.models.report import ReportOutcome
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
@@ -169,16 +171,26 @@ class CommentService:
 
         Deleting a deleted comment changes nothing for its author. Raises `CommentNotFound` for
         an unknown `slug`, or a deleted comment `user` didn't write; `NotCommentAuthor` when
-        `user` didn't write a live one.
+        `user` didn't write a live one. Deleting closes the comment's open reports as `deleted`,
+        with no closer. The row stays locked until the commit, so a concurrent report waits and
+        then sees the comment deleted.
         """
-        comment = await get_comment(self.session, post, slug)
+        comment = await get_comment(self.session, post, slug, lock=True)
         # to anyone but its author, a deleted comment is the same as one that never existed
         if comment is None or (comment.deleted_at is not None and comment.user_id != user.id):
             raise CommentNotFound(slug)
         if comment.user_id != user.id:
             raise NotCommentAuthor(comment.slug)
         if comment.deleted_at is None:
-            comment.deleted_at = datetime.now(UTC)
+            now = datetime.now(UTC)
+            comment.deleted_at = now
+            await close_open_reports(
+                self.session,
+                comment_id=comment.id,
+                outcome=ReportOutcome.DELETED,
+                closed_by_id=None,
+                at=now,
+            )
             await self.session.commit()
         return comment
 
