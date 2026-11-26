@@ -922,6 +922,7 @@ async def moderate_comment(
     request: Request,
     user: CurrentUser,
     post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
     moderation_service: ModerationServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
@@ -980,8 +981,10 @@ async def moderate_comment(
         return see_other(request, back_url)
     if is_htmx(request):
         # the comment without its replies, as after an edit; hidden when the actor can't see it
-        text_html = comment.text_html or "" if comment.visible_to(user) else None
-        token = TreeToken(kind="comment_start", node=CommentNode(comment, text_html))
+        token = TreeToken(
+            kind="comment_start",
+            node=CommentNode(comment, await comment_service.comment_html(comment, user)),
+        )
         headers = {
             "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
             "hx-reswap": "outerHTML",

@@ -86,6 +86,7 @@ def post_service() -> MagicMock:
 def comment_service() -> MagicMock:
     mock: MagicMock = create_autospec(CommentService, instance=True)
     mock.thread.return_value = Thread(None, [], 0)
+    mock.comment_html.return_value = ""
     return mock
 
 

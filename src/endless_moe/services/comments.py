@@ -316,3 +316,18 @@ class CommentService:
         )
         count = sum(c.deleted_at is None and c.removed_at is None for c in comments)
         return Thread(text_html, tokens, count, post_hidden=not post_visible, post_edits=post_edits)
+
+    async def comment_html(self, comment: Comment, viewer: User) -> str | None:
+        """
+        Return `comment`'s HTML as `viewer` may see it, `None` when hidden from them.
+
+        Stored HTML is used where present; otherwise the text is rendered now and not saved,
+        as in `thread`.
+        """
+        if not comment.visible_to(viewer):
+            return None
+        if comment.text_html is not None:
+            return comment.text_html
+        return render_markdown(
+            comment.text or "", comment.markdown_id_prefix, await list_group_paths(self.session)
+        )

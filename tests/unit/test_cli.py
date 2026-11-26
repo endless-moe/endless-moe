@@ -243,7 +243,7 @@ def test_purge_deleted(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None
     assert calls.purge_deleted_content.await_args.kwargs["retention"] == timedelta(days=30)
     assert capsys.readouterr().out == (
         "Purged posts: 2, comments: 5, post versions: 3, comment versions: 4, "
-        "post log entries: 6, user notes: 7, messages: 9, message subjects: 1, report texts: 8.\n"
+        "post log entries: 6, mod notes: 7, messages: 9, message subjects: 1, report texts: 8.\n"
     )
 
 

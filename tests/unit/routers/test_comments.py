@@ -1432,15 +1432,20 @@ def test_moderate_comment(
 
 
 def test_moderate_comment_htmx_visible(
-    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
 ) -> None:
-    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
-    moderation_service.set_comment_removed.return_value = _removed(
-        _comment(1, "k3x9qa", text_html="<p>words</p>"), reason=None
-    )
+    holder = _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    comment = _removed(_comment(1, "k3x9qa"), reason=None)
+    moderation_service.set_comment_removed.return_value = comment
+    comment_service.comment_html.return_value = "<p>words</p>"
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers=HTMX)
 
+    comment_service.comment_html.assert_awaited_once_with(comment, holder)
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     assert response.headers["hx-reswap"] == "outerHTML"
@@ -1452,7 +1457,11 @@ def test_moderate_comment_htmx_visible(
 
 
 def test_moderate_comment_htmx_hidden_admin_deleted(
-    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
 ) -> None:
     # the service is mocked: a remove-grant holder restoring a removed comment that an admin
     # deleted since gets the placeholder with the notice
@@ -1461,6 +1470,7 @@ def test_moderate_comment_htmx_hidden_admin_deleted(
     gone.deleted_at = DELETED_AT
     gone.admin_deleted = True
     moderation_service.set_comment_removed.return_value = gone
+    comment_service.comment_html.return_value = None
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/restore", headers=HTMX)
 
@@ -1471,13 +1481,18 @@ def test_moderate_comment_htmx_hidden_admin_deleted(
 
 
 def test_moderate_comment_htmx_hidden(
-    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+    client: TestClient,
+    logged_in: User,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
 ) -> None:
-    # the service is mocked: an actor who can't see the removed comment it returns, as a
-    # lock-holder without the remove grant will be, gets the placeholder
+    # the services are mocked: an actor who can't see the removed comment, as a lock-holder
+    # without the remove grant will be, gets the placeholder
     moderation_service.set_comment_removed.return_value = _removed(
         _comment(1, "k3x9qa", text_html="<p>words</p>")
     )
+    comment_service.comment_html.return_value = None
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers=HTMX)
 
@@ -1786,12 +1801,15 @@ def test_moderate_comment_lock(
 
 
 def test_moderate_comment_lock_htmx(
-    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
 ) -> None:
     _log_in_holder(client, auth, Grant.COMMENT_LOCK)
-    moderation_service.set_comment_locked.return_value = _locked(
-        _comment(1, "k3x9qa", text_html="<p>words</p>")
-    )
+    moderation_service.set_comment_locked.return_value = _locked(_comment(1, "k3x9qa"))
+    comment_service.comment_html.return_value = "<p>words</p>"
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX)
 
@@ -1803,13 +1821,18 @@ def test_moderate_comment_lock_htmx(
 
 
 def test_moderate_comment_lock_htmx_hidden(
-    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
 ) -> None:
     # a lock-holder without the remove grant locks a removed comment they can't see
     _log_in_holder(client, auth, Grant.COMMENT_LOCK)
     moderation_service.set_comment_locked.return_value = _locked(
         _removed(_comment(1, "k3x9qa", text_html="<p>words</p>"))
     )
+    comment_service.comment_html.return_value = None
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX)
 
@@ -1941,13 +1964,18 @@ def test_moderate_comment_delete(
 
 
 def test_moderate_comment_delete_htmx(
-    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
 ) -> None:
     _admin(client, auth)
     gone = _theirs(_comment(1, "k3x9qa", text_html="<p>words</p>"))
     gone.deleted_at = DELETED_AT
     gone.admin_deleted = True
     moderation_service.admin_delete_comment.return_value = gone
+    comment_service.comment_html.return_value = "<p>words</p>"
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/delete", headers=HTMX)
 

@@ -252,6 +252,33 @@ async def test_thread_post_without_text(service: CommentService, calls: Calls, p
     calls.list_group_paths.assert_not_awaited()
 
 
+async def test_comment_html_stored(service: CommentService, calls: Calls) -> None:
+    comment = Comment(id=1, slug="k3x9qa", text="x", text_html="<p>stored</p>")
+
+    assert await service.comment_html(comment, USER) == "<p>stored</p>"
+    calls.list_group_paths.assert_not_awaited()
+    calls.render_markdown.assert_not_called()
+
+
+async def test_comment_html_live(service: CommentService, session: MagicMock, calls: Calls) -> None:
+    comment = Comment(id=1, slug="k3x9qa", text="words")
+
+    assert await service.comment_html(comment, USER) == "<p>html</p>"
+    calls.list_group_paths.assert_awaited_once_with(session)
+    calls.render_markdown.assert_called_once_with("words", "comment-k3x9qa", {"anime"})
+    # rendered for this view only
+    assert comment.text_html is None
+    session.commit.assert_not_awaited()
+
+
+async def test_comment_html_hidden(service: CommentService, calls: Calls) -> None:
+    comment = _removed_comment()
+
+    assert await service.comment_html(comment, User(id=99, username="Other")) is None
+    calls.list_group_paths.assert_not_awaited()
+    calls.render_markdown.assert_not_called()
+
+
 async def test_thread_tokens_and_count(
     service: CommentService, session: MagicMock, calls: Calls, post: Post
 ) -> None:

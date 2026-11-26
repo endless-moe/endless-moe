@@ -1217,13 +1217,16 @@ async def test_appeal_existing_refuses_text(
     session.commit.assert_not_called()
 
 
-async def test_appeal_unique_violation_returns_existing(
+async def test_appeal_unique_violation_refuses_text(
     service: ConversationService, session: MagicMock, calls: Calls
 ) -> None:
     calls.create_team_conversation.side_effect = _unique_violation("uq_conversations_post_id")
     calls.appeal_conversation_slug.side_effect = [None, "winner12"]
 
-    assert await _appeal(service) == "winner12"
+    with pytest.raises(AppealExists) as raised:
+        await _appeal(service)
+
+    assert raised.value.slug == "winner12"
 
     assert calls.appeal_conversation_slug.await_args_list[1] == call(
         session, post_id=30, comment_id=None

@@ -141,7 +141,7 @@ async def _purge_deleted(session: AsyncSession) -> str:
     return (
         f"Purged posts: {counts.posts}, comments: {counts.comments}, "
         f"post versions: {counts.post_edits}, comment versions: {counts.comment_edits}, "
-        f"post log entries: {counts.post_log_entries}, user notes: {counts.mod_notes}, "
+        f"post log entries: {counts.post_log_entries}, mod notes: {counts.mod_notes}, "
         f"messages: {counts.messages}, message subjects: {counts.conversation_subjects}, "
         f"report texts: {counts.report_texts}."
     )

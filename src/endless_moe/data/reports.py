@@ -45,11 +45,18 @@ class OpenItem:
     latest_slug: str
 
 
-async def list_reasons(session: AsyncSession, *, include_retired: bool) -> list[ReportReason]:
-    """Return the reasons by `position`; retired ones only with `include_retired`."""
+async def list_reasons(
+    session: AsyncSession, *, include_retired: bool, lock: bool = False
+) -> list[ReportReason]:
+    """
+    Return the reasons by `position`; retired ones only with `include_retired`. With `lock`,
+    their rows are locked until the transaction ends and reloaded.
+    """
     query = select(ReportReason).order_by(ReportReason.position, ReportReason.id)
     if not include_retired:
         query = query.where(ReportReason.retired_at.is_(None))
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
     return list(await session.scalars(query))
 
 
@@ -73,7 +80,13 @@ async def get_reason(
 async def create_reason(
     session: AsyncSession, *, label: str, description: str | None
 ) -> ReportReason:
-    """Insert a reason after the last one; `id` and `slug` are set on the returned row."""
+    """
+    Insert a reason after the last one; `id` and `slug` are set on the returned row.
+
+    Every reason's row is locked first, until the transaction ends, so that concurrent adds
+    and moves read the last position one at a time.
+    """
+    await session.execute(select(ReportReason.id).with_for_update())
     next_position = select(func.coalesce(func.max(ReportReason.position), 0) + 1).scalar_subquery()
     return await insert_with_slug(
         session, ReportReason, label=label, description=description, position=next_position

@@ -1378,7 +1378,7 @@ async def test_move_reason_up(service: ReportService, session: MagicMock, calls:
 
     # the retired neighbour counts
     assert [reason.position for reason in reasons] == [1, 3, 2]
-    calls.list_reasons.assert_awaited_once_with(session, include_retired=True)
+    calls.list_reasons.assert_awaited_once_with(session, include_retired=True, lock=True)
     _reason_logged(
         session,
         calls,
