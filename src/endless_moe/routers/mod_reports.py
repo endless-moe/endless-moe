@@ -16,7 +16,7 @@ from endless_moe.models.report import (
     Report,
 )
 from endless_moe.models.user import User
-from endless_moe.routers import FormStr, Router, request_origin, see_other
+from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
 from endless_moe.services.modmail import TeamMessageInvalid
 from endless_moe.services.reports import ReasonInvalid, ReportService
 from endless_moe.templating import templates
@@ -44,7 +44,7 @@ async def approve_post_reports(
     user: CurrentUser,
     report_service: ReportServiceDep,
     post_slug: str,
-    # "item" when the form was on the post; else back to the queue
+    # "item" when the form was on the post; else see mod_back_url, then back to the queue
     back: FormStr = "",
 ) -> Response:
     if user is None:
@@ -52,7 +52,9 @@ async def approve_post_reports(
     post, _ = await report_service.approve(
         actor=user, post_slug=post_slug, comment_slug=None, origin=request_origin(request)
     )
-    return see_other(request, post.url_path if back == "item" else "/mod/reports")
+    if back == "item":
+        return see_other(request, post.url_path)
+    return see_other(request, mod_back_url(back) or "/mod/reports")
 
 
 @router.post("/mod/reports/item/{post_slug}/{comment_slug}/approve")
@@ -62,7 +64,7 @@ async def approve_comment_reports(
     report_service: ReportServiceDep,
     post_slug: str,
     comment_slug: str,
-    # "item" when the form was on the comment; else back to the queue
+    # "item" when the form was on the comment; else see mod_back_url, then back to the queue
     back: FormStr = "",
 ) -> Response:
     if user is None:
@@ -72,7 +74,7 @@ async def approve_comment_reports(
     )
     if back == "item" and comment is not None:
         return see_other(request, f"{post.url_path}#comment-{comment.slug}")
-    return see_other(request, "/mod/reports")
+    return see_other(request, mod_back_url(back) or "/mod/reports")
 
 
 def _reply_page(

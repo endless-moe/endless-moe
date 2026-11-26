@@ -11,6 +11,11 @@
 {% block content %}
 {% if thread.post_hidden %}
 <article class="post">
+  {% set viewer = request.state.user %}
+  {# an admin deletion is shown only to the author and those who could have removed the post #}
+  {% if post.admin_deleted and viewer and (viewer.id == post.user_id or viewer.may("post.remove")) %}
+  <p class="deleted-label">Deleted by an admin{% if viewer.id == post.user_id %} <a class="appeal-link" href="/messages/appeal/{{ post.slug }}">Appeal</a>{% endif %}</p>
+  {% endif %}
   {{ post_meta(post, hidden=true) }}
 </article>
 {% else %}

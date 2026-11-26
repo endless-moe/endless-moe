@@ -34,6 +34,7 @@ from endless_moe.routers import (
     FormStr,
     Router,
     is_htmx,
+    mod_back_url,
     rate_limited,
     request_origin,
     see_other,
@@ -859,7 +860,7 @@ async def moderate_post(
     post_slug: str,
     action: str,
     reason: FormStr = "",
-    # "reports" when the form was in the report queue; else back to the post
+    # see mod_back_url; else back to the post
     back: FormStr = "",
 ) -> Response:
     if user is None:
@@ -884,8 +885,9 @@ async def moderate_post(
             )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    if back == "reports":
-        return see_other(request, "/mod/reports")
+    back_url = mod_back_url(back)
+    if back_url is not None:
+        return see_other(request, back_url)
     # always a reload: removal and deletion change the page's URL, heading and <title>, a lock
     # the comment form
     return see_other(request, post.url_path)
@@ -903,7 +905,7 @@ async def moderate_comment(
     comment_slug: str,
     action: str,
     reason: FormStr = "",
-    # "reports" when the form was in the report queue; else back to the comment
+    # see mod_back_url; else back to the comment
     back: FormStr = "",
 ) -> Response:
     if user is None:
@@ -936,9 +938,11 @@ async def moderate_comment(
             )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    # before the htmx branch: the queue page has no comment to swap the fragment into
-    if back == "reports":
-        return see_other(request, "/mod/reports")
+    # before the htmx branch: the queue and conversation pages have no comment to swap the
+    # fragment into
+    back_url = mod_back_url(back)
+    if back_url is not None:
+        return see_other(request, back_url)
     if is_htmx(request):
         # the comment without its replies, as after an edit; hidden when the actor can't see it
         text_html = comment.text_html or "" if comment.visible_to(user) else None

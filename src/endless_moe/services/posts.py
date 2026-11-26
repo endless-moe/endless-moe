@@ -466,20 +466,22 @@ class PostService:
     ) -> tuple[User, PostPage]:
         """
         Return the user named `username`, case-insensitively, with their grants and open ban
-        loaded, and a page of their posts. Removed posts are included when `viewer` is that user
-        or holds `Grant.POST_REMOVE`.
+        loaded, and a page of their posts. Removed posts, and posts an admin deleted, are
+        included when `viewer` is that user or holds `Grant.POST_REMOVE`.
 
         Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
         """
         user = await get_user_by_username(self.session, username, with_grants=True)
         if user is None:
             raise UserNotFound(username)
+        moderated = viewer.id == user.id or viewer.may(Grant.POST_REMOVE)
         page = await list_posts(
             self.session,
             limit=POSTS_PER_PAGE,
             user=user,
             after=after,
-            include_removed=viewer.id == user.id or viewer.may(Grant.POST_REMOVE),
+            include_removed=moderated,
+            include_admin_deleted=moderated,
         )
         return user, page
 

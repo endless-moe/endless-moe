@@ -16,6 +16,8 @@ from endless_moe.routers import (
     too_many_attempts,
 )
 from endless_moe.services.conversations import (
+    AppealExists,
+    AppealTarget,
     ConversationInvalid,
     ConversationService,
     MessageInvalid,
@@ -60,6 +62,42 @@ def _compose_page(
             "form_error": form_error,
             "preview_html": preview_html,
             "subject_max_length": SUBJECT_MAX_LENGTH,
+            "text_max_length": TEXT_MAX_LENGTH,
+        },
+        status_code=status_code,
+    )
+
+
+def _appeal_page(
+    request: Request,
+    target: AppealTarget,
+    *,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    form_error: str | None = None,
+    existing_slug: str | None = None,
+    preview_html: str = "",
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    """
+    Render the appeal page for `target`. htmx requests get the form alone, as on compose.
+    `existing_slug` names the item's appeal conversation the text wasn't sent to.
+    """
+    action = f"/messages/appeal/{target.post.slug}"
+    if target.comment is not None:
+        action = f"{action}/{target.comment.slug}"
+    return templates.TemplateResponse(
+        request,
+        "messages/_compose_form.html" if is_htmx(request) else "messages/appeal.html",
+        {
+            "action": action,
+            "target": target,
+            "fixed_subject": target.subject,
+            "values": values or {},
+            "errors": errors or {},
+            "form_error": form_error,
+            "existing_slug": existing_slug,
+            "preview_html": preview_html,
             "text_max_length": TEXT_MAX_LENGTH,
         },
         status_code=status_code,
@@ -150,6 +188,78 @@ async def start_team(
         )
         return rate_limited(page, error)
     return see_other(request, f"/messages/{conversation.slug}")
+
+
+@router.get("/messages/appeal/{post_slug}")
+@router.get("/messages/appeal/{post_slug}/{comment_slug}")
+async def compose_appeal(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    post_slug: str,
+    comment_slug: str | None = None,
+) -> Response:
+    if user is None:
+        return _to_login()
+    target = await conversations.appeal_target(user, post_slug, comment_slug)
+    if target.existing_slug is not None:
+        return RedirectResponse(
+            f"/messages/{target.existing_slug}", status_code=status.HTTP_303_SEE_OTHER
+        )
+    return _appeal_page(request, target)
+
+
+@router.post("/messages/appeal/{post_slug}")
+@router.post("/messages/appeal/{post_slug}/{comment_slug}")
+async def start_appeal(
+    request: Request,
+    user: CurrentUser,
+    conversations: ConversationServiceDep,
+    preview_service: PreviewServiceDep,
+    post_slug: str,
+    comment_slug: str | None = None,
+    text: FormStr = "",
+) -> Response:
+    if user is None:
+        return see_other(request, "/login")
+    try:
+        slug = await conversations.appeal(
+            user=user,
+            post_slug=post_slug,
+            comment_slug=comment_slug,
+            text=text,
+            origin=request_origin(request),
+        )
+    except ConversationInvalid as error:
+        # the page names the item; appeal raises ConversationInvalid only after finding it
+        return _appeal_page(
+            request,
+            await conversations.appeal_target(user, post_slug, comment_slug),
+            values=error.values,
+            errors=error.errors,
+            preview_html=await preview_service.form_preview(error.values["text"]),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except AppealExists as error:
+        # a second form (another tab) sent after the first created the conversation
+        return _appeal_page(
+            request,
+            await conversations.appeal_target(user, post_slug, comment_slug),
+            values={"text": text},
+            existing_slug=error.slug,
+            preview_html=await preview_service.form_preview(text),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        page = _appeal_page(
+            request,
+            await conversations.appeal_target(user, post_slug, comment_slug),
+            values={"text": text},
+            form_error=too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    return see_other(request, f"/messages/{slug}")
 
 
 @router.get("/messages/to/{username}")

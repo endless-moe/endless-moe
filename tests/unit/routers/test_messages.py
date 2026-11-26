@@ -4,14 +4,18 @@ from unittest.mock import MagicMock, call
 import pytest
 from fastapi.testclient import TestClient
 
+from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.conversations import ConversationNotFound, ConversationRow, MessageNotFound
+from endless_moe.data.posts import PostNotFound
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
-from endless_moe.models import Conversation, Message, User
+from endless_moe.models import Comment, Conversation, Group, Message, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.conversation import TeamState
 from endless_moe.services.conversations import (
+    AppealExists,
+    AppealTarget,
     ConversationInvalid,
     ConversationPage,
     ConversationView,
@@ -70,6 +74,10 @@ def _view(viewer: User, *, can_reply: bool = True) -> ConversationView:
         ("post", "/messages/to/SomeOne"),
         ("get", "/messages/mods"),
         ("post", "/messages/mods"),
+        ("get", "/messages/appeal/pst12"),
+        ("post", "/messages/appeal/pst12"),
+        ("get", "/messages/appeal/pst12/cmt123"),
+        ("post", "/messages/appeal/pst12/cmt123"),
         ("get", "/messages/cv2abc34"),
         ("post", "/messages/cv2abc34/reply"),
         ("post", "/messages/cv2abc34/ms1abcde/delete"),
@@ -720,3 +728,280 @@ def test_reply_kind_not_read(
     conversation_service.reply.assert_awaited_once_with(
         user=logged_in, slug="cv2abc34", text="Sure."
     )
+
+
+def _appeal_target(*, comment: bool = False, existing: str | None = None) -> AppealTarget:
+    post = Post(id=30, slug="pst12", user_id=7, title="Title", removed_at=AT)
+    post.group = Group(id=1, path="anime")
+    item = None
+    if comment:
+        item = Comment(id=40, slug="cmt123", post_id=30, user_id=7, text="x", removed_at=AT)
+    return AppealTarget(post, item, existing)
+
+
+def test_compose_appeal_page(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.appeal_target.return_value = _appeal_target()
+
+    response = client.get("/messages/appeal/PST12")
+
+    assert response.status_code == 200
+    conversation_service.appeal_target.assert_awaited_once_with(logged_in, "PST12", None)
+    text = response.text
+    assert '<h1 class="heading-main">Appeal</h1>' in text
+    assert '<p class="appeal-item">About <a href="/~anime/pst12">the removed post</a></p>' in text
+    assert '<p class="compose-subject">Subject: Appeal: removed post</p>' in text
+    assert 'name="subject"' not in text
+    assert 'name="text"' in text
+    assert 'action="/messages/appeal/pst12"' in text
+
+
+def test_compose_appeal_page_comment(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.appeal_target.return_value = _appeal_target(comment=True)
+
+    text = client.get("/messages/appeal/pst12/CMT123").text
+
+    conversation_service.appeal_target.assert_awaited_once_with(logged_in, "pst12", "CMT123")
+    assert (
+        '<p class="appeal-item">About <a href="/~anime/pst12#comment-cmt123">'
+        "the removed comment</a></p>"
+    ) in text
+    assert '<p class="compose-subject">Subject: Appeal: removed comment</p>' in text
+    assert 'action="/messages/appeal/pst12/cmt123"' in text
+
+
+def test_compose_appeal_page_admin_deleted(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    target = _appeal_target()
+    target.post.deleted_at = AT
+    target.post.admin_deleted = True
+    conversation_service.appeal_target.return_value = target
+
+    text = client.get("/messages/appeal/pst12").text
+
+    assert '<p class="appeal-item">About <a href="/~anime/pst12">the deleted post</a></p>' in text
+    assert '<p class="compose-subject">Subject: Appeal: deleted post</p>' in text
+
+    target = _appeal_target(comment=True)
+    assert target.comment is not None
+    target.comment.deleted_at = AT
+    target.comment.admin_deleted = True
+    conversation_service.appeal_target.return_value = target
+
+    text = client.get("/messages/appeal/pst12/cmt123").text
+
+    assert "the deleted comment</a></p>" in text
+    assert '<p class="compose-subject">Subject: Appeal: deleted comment</p>' in text
+
+
+@pytest.mark.parametrize("path", ["/messages/appeal/pst12", "/messages/appeal/pst12/cmt123"])
+def test_compose_appeal_existing_redirects(
+    client: TestClient, logged_in: User, conversation_service: MagicMock, path: str
+) -> None:
+    conversation_service.appeal_target.return_value = _appeal_target(existing="cv2abc34")
+
+    response = client.get(path)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/messages/cv2abc34"
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(PostNotFound("pst12"), 404), (CommentNotFound("cmt123"), 404), (NotAllowed("x"), 403)],
+)
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_appeal_refused(
+    client: TestClient,
+    logged_in: User,
+    conversation_service: MagicMock,
+    error: Exception,
+    status: int,
+    method: str,
+) -> None:
+    conversation_service.appeal_target.side_effect = error
+    conversation_service.appeal.side_effect = error
+
+    response = client.request(method, "/messages/appeal/pst12/cmt123", data={"text": "x"})
+
+    assert response.status_code == status
+
+
+def test_start_appeal_success(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.appeal.return_value = "cv2abc34"
+
+    response = client.post("/messages/appeal/pst12/cmt123", data={"text": "Please"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/messages/cv2abc34"
+    conversation_service.appeal.assert_awaited_once_with(
+        user=logged_in, post_slug="pst12", comment_slug="cmt123", text="Please", origin=ORIGIN
+    )
+
+
+def test_start_appeal_post_success_htmx(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.appeal.return_value = "cv2abc34"
+
+    response = client.post("/messages/appeal/pst12", data={"text": "Please"}, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == "/messages/cv2abc34"
+    conversation_service.appeal.assert_awaited_once_with(
+        user=logged_in, post_slug="pst12", comment_slug=None, text="Please", origin=ORIGIN
+    )
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_start_appeal_invalid(
+    client: TestClient,
+    logged_in: User,
+    conversation_service: MagicMock,
+    preview_service: MagicMock,
+    htmx: bool,
+) -> None:
+    conversation_service.appeal.side_effect = ConversationInvalid(
+        None, {"text": ""}, {"text": "Messages can't be blank."}
+    )
+    conversation_service.appeal_target.return_value = _appeal_target()
+    preview_service.form_preview.return_value = ""
+
+    response = client.post(
+        "/messages/appeal/pst12", data={"text": " "}, headers=HTMX if htmx else {}
+    )
+
+    assert response.status_code == 422
+    conversation_service.appeal_target.assert_awaited_once_with(logged_in, "pst12", None)
+    preview_service.form_preview.assert_awaited_once_with("")
+    text = response.text
+    assert "Messages can&#39;t be blank." in text
+    assert "Subject: Appeal: removed post" in text
+    assert 'action="/messages/appeal/pst12"' in text
+    assert ("<html" in text) is not htmx
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_start_appeal_exists(
+    client: TestClient,
+    logged_in: User,
+    conversation_service: MagicMock,
+    preview_service: MagicMock,
+    htmx: bool,
+) -> None:
+    conversation_service.appeal.side_effect = AppealExists("cv2abc34")
+    conversation_service.appeal_target.return_value = _appeal_target(existing="cv2abc34")
+    preview_service.form_preview.return_value = "<p>preview</p>"
+
+    response = client.post(
+        "/messages/appeal/pst12", data={"text": "kept <text>"}, headers=HTMX if htmx else {}
+    )
+
+    assert response.status_code == 422
+    preview_service.form_preview.assert_awaited_once_with("kept <text>")
+    text = response.text
+    assert (
+        '<p class="form-error" role="alert">This item already has an appeal conversation,'
+        " so your text wasn't sent."
+        ' <a href="/messages/cv2abc34">Reply there</a> with it.</p>'
+    ) in text
+    assert ">kept &lt;text&gt;</textarea>" in text
+    assert "<p>preview</p>" in text
+    assert 'action="/messages/appeal/pst12"' in text
+    assert ("<html" in text) is not htmx
+
+
+def test_start_appeal_invalid_no_exists_error(
+    client: TestClient,
+    logged_in: User,
+    conversation_service: MagicMock,
+    preview_service: MagicMock,
+) -> None:
+    conversation_service.appeal.side_effect = ConversationInvalid(
+        None, {"text": ""}, {"text": "Messages can't be blank."}
+    )
+    conversation_service.appeal_target.return_value = _appeal_target()
+    preview_service.form_preview.return_value = ""
+
+    assert "already has an appeal" not in client.post("/messages/appeal/pst12").text
+
+
+@pytest.mark.parametrize("htmx", [False, True])
+def test_start_appeal_rate_limited(
+    client: TestClient, logged_in: User, conversation_service: MagicMock, htmx: bool
+) -> None:
+    conversation_service.appeal.side_effect = RateLimited(timedelta(minutes=30))
+    conversation_service.appeal_target.return_value = _appeal_target(comment=True)
+
+    response = client.post(
+        "/messages/appeal/pst12/cmt123", data={"text": "kept text"}, headers=HTMX if htmx else {}
+    )
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1800"
+    text = response.text
+    assert "Too many attempts. Try again in 30 minutes." in text
+    assert ">kept text</textarea>" in text
+    assert 'action="/messages/appeal/pst12/cmt123"' in text
+    assert ("<html" in text) is not htmx
+
+
+def test_conversation_page_appeal_about_link(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    view = _team_view(logged_in)
+    conversation_service.conversation.return_value = ConversationView(
+        _conversation(team_state=TeamState.NEW, comment_id=40),
+        None,
+        view.messages,
+        can_reply=True,
+        team=True,
+        item_url="/~anime/pst12#comment-cmt123",
+    )
+
+    text = client.get("/messages/cv2abc34").text
+
+    assert (
+        '<p class="conversation-about">About: <a href="/~anime/pst12#comment-cmt123">'
+        "this comment</a></p>"
+    ) in text
+
+
+def test_conversation_page_appeal_about_deleted(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    view = _team_view(logged_in)
+    conversation_service.conversation.return_value = ConversationView(
+        _conversation(team_state=TeamState.NEW, post_id=30),
+        None,
+        view.messages,
+        can_reply=True,
+        team=True,
+        item_deleted=True,
+    )
+
+    text = client.get("/messages/cv2abc34").text
+
+    assert '<p class="conversation-about">About: a deleted post</p>' in text
+
+
+def test_conversation_page_no_about_line(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    conversation_service.conversation.return_value = _team_view(logged_in)
+
+    assert "conversation-about" not in client.get("/messages/cv2abc34").text
+
+
+def test_compose_team_page_has_subject_field(
+    client: TestClient, logged_in: User, conversation_service: MagicMock
+) -> None:
+    text = client.get("/messages/mods").text
+
+    assert "compose-subject" not in text

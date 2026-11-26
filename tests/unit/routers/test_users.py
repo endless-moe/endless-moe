@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, create_autospec
 
@@ -27,7 +27,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
-from endless_moe.services.invites import InviteService
+from endless_moe.services.invites import InviteService, InviteTree
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
@@ -80,6 +80,8 @@ def invite_service() -> MagicMock:
     mock: MagicMock = create_autospec(InviteService, instance=True)
     mock.set_invites_available.return_value = _profile_user()
     mock.invite_target.return_value = _profile_user()
+    mock.invitee_count.return_value = 3
+    mock.invite_tree.return_value = InviteTree(_profile_user(), None, [])
     return mock
 
 
@@ -190,6 +192,48 @@ def test_user_page_removed_marker(
     assert '<span class="removed-label">Removed</span>' in text
     # a removed post's path has no title slug
     assert 'href="/~anime/abc123"' in text
+
+
+def _admin_deleted(post: Post) -> Post:
+    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    post.admin_deleted = True
+    return post
+
+
+def test_user_page_admin_deleted_for_author(
+    client: TestClient, post_service: MagicMock, logged_in: User
+) -> None:
+    # the listing serves the post as the post page does: no title or author
+    older = _post()
+    older.slug = "def456"
+    older.title = "Older post"
+    deleted = _admin_deleted(_post())
+    deleted.link = "https://example.com/x"
+    deleted.removed_at = datetime(2026, 10, 19, tzinfo=UTC)
+    post_service.user_page.return_value = (_profile_user(), PostPage([deleted, older], None))
+
+    text = client.get("/user/SomeOne").text
+
+    assert '<a href="/~anime/abc123">[deleted]</a>' in text
+    assert '<span class="deleted-label">Deleted by an admin</span>' in text
+    assert "Houseki" not in text
+    assert "example.com" not in text
+    assert 'class="post-author"' not in text.split("Older post")[0]
+    assert "removed-label" not in text
+    assert text.index("[deleted]") < text.index("Older post")
+
+
+def test_user_page_admin_deleted_for_admin(
+    client: TestClient, post_service: MagicMock, admin: User
+) -> None:
+    post = _admin_deleted(_post())
+    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+
+    text = client.get("/user/SomeOne").text
+
+    assert '<a href="/~anime/abc123">Houseki no Kuni season 2 announced</a>' in text
+    assert '<span class="deleted-label">Deleted by an admin</span>' in text
+    assert '<a class="post-author" href="/user/SomeOne">SomeOne</a>' in text
 
 
 def test_user_page_empty(client: TestClient, logged_in: User) -> None:
@@ -315,7 +359,10 @@ def test_admin_sidebar_for_admin_target(
 
 
 def test_sidebar_never_shows_inviter(client: TestClient, admin: User) -> None:
-    assert "invited" not in client.get("/user/SomeOne").text.lower()
+    text = client.get("/user/SomeOne").text
+
+    # the inviter and invitees are on the tree page alone
+    assert "Invited by" not in text
 
 
 def test_set_invites_redirects(client: TestClient, invite_service: MagicMock, admin: User) -> None:
@@ -775,3 +822,251 @@ def test_set_invites_rerender_has_ban_markers(
     client.post("/user/someone/invites", data={"invites_available": "x"})
 
     ban_service.markers.assert_awaited_once_with(admin, {3})
+
+
+def _invite_count(text: str) -> str | None:
+    start = text.find('<p class="invite-count">')
+    if start == -1:
+        return None
+    return text[start : text.index("</p>", start) + 4]
+
+
+@pytest.mark.parametrize(
+    ("count", "label"),
+    [(3, "Invited 3 accounts"), (1, "Invited 1 account"), (0, "Invited 0 accounts")],
+)
+def test_user_page_invite_count_for_admin(
+    client: TestClient, invite_service: MagicMock, admin: User, count: int, label: str
+) -> None:
+    invite_service.invitee_count.return_value = count
+
+    text = client.get("/user/SomeOne").text
+
+    assert _invite_count(text) == (
+        f'<p class="invite-count"><a href="/user/SomeOne/invite-tree">{label}</a></p>'
+    )
+    # outside the admin tools, so the htmx responses don't need it
+    assert text.index('class="invite-count"') < text.index('id="admin-tools"')
+    invite_service.invitee_count.assert_awaited_once()
+    assert invite_service.invitee_count.await_args is not None
+    actor, target = invite_service.invitee_count.await_args.args
+    assert actor is admin
+    assert target.id == 3
+
+
+def test_user_page_invite_count_on_admin_account(
+    client: TestClient, post_service: MagicMock, admin: User
+) -> None:
+    post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
+
+    text = client.get("/user/SomeOne").text
+
+    assert 'href="/user/SomeOne/invite-tree">Invited 3 accounts</a>' in text
+
+
+def _log_in_as(client: TestClient, auth: MagicMock, user: User) -> User:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+def _member_viewer() -> User:
+    return User(id=7, username="MyUser", is_admin=False)
+
+
+def _all_holder() -> User:
+    user = User(id=7, username="MyUser", is_admin=False)
+    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.ALL)])
+    return user
+
+
+def _themself() -> User:
+    return User(id=3, username="SomeOne", is_admin=False)
+
+
+@pytest.mark.parametrize("viewer", [_member_viewer, _all_holder, _themself])
+def test_user_page_no_invite_count_for_non_admin(
+    client: TestClient,
+    auth: MagicMock,
+    invite_service: MagicMock,
+    viewer: Callable[[], User],
+) -> None:
+    # _themself has the profile user's id, 3
+    _log_in_as(client, auth, viewer())
+
+    text = client.get("/user/SomeOne").text
+
+    assert "invite-count" not in text
+    assert "invite-tree" not in text
+    invite_service.invitee_count.assert_not_awaited()
+
+
+def test_set_invites_rerender_has_invite_count(
+    client: TestClient, invite_service: MagicMock, admin: User
+) -> None:
+    response = client.post("/user/someone/invites", data={"invites_available": "x"})
+
+    assert response.status_code == 422
+    assert 'href="/user/SomeOne/invite-tree">Invited 3 accounts</a>' in response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "data"),
+    [
+        ("/user/someone/invites", {"invites_available": "x"}),
+        ("/user/someone/invites", {"invites_available": "5"}),
+        ("/user/someone/grants", {"grants": "all"}),
+    ],
+)
+def test_admin_tools_htmx_has_no_invite_count(
+    client: TestClient, invite_service: MagicMock, admin: User, path: str, data: dict[str, str]
+) -> None:
+    response = client.post(path, data=data, headers=HTMX)
+
+    assert response.text.startswith('<section class="admin-tools" id="admin-tools"')
+    assert "invite-count" not in response.text
+    invite_service.invitee_count.assert_not_awaited()
+
+
+DELETED_AT = datetime(2026, 11, 1, tzinfo=UTC)
+
+
+def _tree_user(user_id: int, username: str | None, slug: str) -> User:
+    return User(
+        id=user_id,
+        username=username,
+        slug=slug,
+        deleted_at=None if username else DELETED_AT,
+    )
+
+
+def _tree(*, inviter: bool = True, deleted: bool = False) -> InviteTree:
+    invitees = [
+        (_tree_user(4, "Newer", "newer"), datetime(2026, 11, 5, 9, 0, tzinfo=UTC)),
+        (_tree_user(5, None if deleted else "Older", "older"), datetime(2026, 10, 1, tzinfo=UTC)),
+    ]
+    parent = _tree_user(2, None if deleted else "Inviter", "invtr") if inviter else None
+    return InviteTree(_profile_user(), parent, invitees)
+
+
+def test_invite_tree_page(
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: User
+) -> None:
+    invite_service.invite_tree.return_value = _tree()
+
+    response = client.get("/user/SomeOne/invite-tree")
+
+    assert response.status_code == 200
+    text = response.text
+    assert '<h1 class="heading-main">Invite tree: SomeOne</h1>' in text
+    assert '<a class="invite-tree-back" href="/user/SomeOne">Back to SomeOne</a>' in text
+    assert '<dl class="invite-tree">' in text
+    assert "<dt>Invited by</dt>" in text
+    assert '<a href="/user/Inviter">Inviter</a>' in text
+    assert "<dt>Invited</dt>" in text
+    assert '<a href="/user/Newer">Newer</a>' in text
+    assert '<time datetime="2026-11-05T09:00:00+00:00">2026-11-05</time>' in text
+    assert '<a href="/user/Older">Older</a>' in text
+    assert text.index("Newer") < text.index("Older")
+    assert "[deleted user]" not in text
+    invite_service.invite_tree.assert_awaited_once_with(admin, "SomeOne")
+    mod_note_service.summaries.assert_awaited_once_with(admin, {2, 4, 5})
+
+
+def test_invite_tree_page_admin_account(
+    client: TestClient, invite_service: MagicMock, admin: User
+) -> None:
+    invite_service.invite_tree.return_value = InviteTree(_profile_user(is_admin=True), None, [])
+
+    response = client.get("/user/SomeOne/invite-tree")
+
+    assert response.status_code == 200
+    assert "Invite tree: SomeOne" in response.text
+
+
+def test_invite_tree_page_empty(
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: User
+) -> None:
+    text = client.get("/user/SomeOne/invite-tree").text
+
+    assert "<dt>Invited by</dt>\n  <dd>None</dd>" in text
+    assert "<dt>Invited</dt>\n  <dd>Nobody</dd>" in text
+    assert "<ol" not in text.split('<dl class="invite-tree">')[1]
+    mod_note_service.summaries.assert_awaited_once_with(admin, set())
+
+
+def test_invite_tree_page_deleted_accounts(
+    client: TestClient, invite_service: MagicMock, admin: User
+) -> None:
+    invite_service.invite_tree.return_value = _tree(deleted=True)
+
+    text = client.get("/user/SomeOne/invite-tree").text
+
+    assert text.count("[deleted user]") == 2
+    assert 'href="/user/None"' not in text
+    assert '<a href="/user/Newer">Newer</a>' in text
+
+
+def test_invite_tree_logged_out_not_found(client: TestClient, invite_service: MagicMock) -> None:
+    response = client.get("/user/SomeOne/invite-tree")
+
+    assert response.status_code == 404
+    invite_service.invite_tree.assert_not_awaited()
+
+
+@pytest.mark.parametrize("viewer", [_member_viewer, _all_holder, _themself])
+def test_invite_tree_non_admin_forbidden(
+    client: TestClient,
+    auth: MagicMock,
+    invite_service: MagicMock,
+    mod_note_service: MagicMock,
+    viewer: Callable[[], User],
+) -> None:
+    viewing = _log_in_as(client, auth, viewer())
+    invite_service.invite_tree.side_effect = NotAllowed
+
+    response = client.get("/user/SomeOne/invite-tree")
+
+    assert response.status_code == 403
+    assert "Invited" not in response.text
+    invite_service.invite_tree.assert_awaited_once_with(viewing, "SomeOne")
+    mod_note_service.summaries.assert_not_awaited()
+
+
+def test_invite_tree_unknown_not_found(
+    client: TestClient, invite_service: MagicMock, admin: User
+) -> None:
+    invite_service.invite_tree.side_effect = UserNotFound("nobody")
+
+    assert client.get("/user/nobody/invite-tree").status_code == 404
+
+
+def test_invite_tree_redirects_to_canonical_case(
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: User
+) -> None:
+    response = client.get("/user/someone/invite-tree")
+
+    assert response.status_code == 301
+    assert response.headers["location"] == "/user/SomeOne/invite-tree"
+    mod_note_service.summaries.assert_not_awaited()
+
+
+def test_invite_tree_badges(
+    client: TestClient, auth: MagicMock, invite_service: MagicMock, mod_note_service: MagicMock
+) -> None:
+    viewer = User(id=7, username="MyUser", is_admin=True)
+    _log_in_as(client, auth, viewer)
+    invite_service.invite_tree.return_value = _tree(deleted=True)
+    summary = ModNoteSummary(1, "ban", "Ban", None, datetime.now(UTC))
+    mod_note_service.summaries.return_value = {2: summary, 4: summary, 5: summary}
+
+    text = client.get("/user/SomeOne/invite-tree").text
+
+    assert '<span id="mod-note-badge-tree-invtr" class="mod-note-badge-slot">' in text
+    assert '<span id="mod-note-badge-tree-newer" class="mod-note-badge-slot">' in text
+    assert '<span id="mod-note-badge-tree-older" class="mod-note-badge-slot">' in text
+    # linked for the live account, a plain span for the deleted ones
+    assert text.count('<a class="mod-note-badge mod-note-ban" href="/mod/notes/Newer"') == 1
+    assert text.count('<span class="mod-note-badge mod-note-ban"') == 2
+    assert "/mod/notes/None" not in text
+    mod_note_service.summaries.assert_awaited_once_with(viewer, {2, 4, 5})

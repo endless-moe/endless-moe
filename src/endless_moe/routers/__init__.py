@@ -14,6 +14,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
+from endless_moe.lib.slug import is_slug
 from endless_moe.models.audit_event import Origin
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
@@ -71,3 +72,17 @@ def see_other(request: Request, url: str) -> Response:
     if is_htmx(request):
         return Response(status_code=204, headers={"hx-redirect": url})
     return RedirectResponse(url, status_code=303)
+
+
+def mod_back_url(back: str) -> str | None:
+    """
+    Return where a moderation form's `back` field sends the holder after the action: "reports"
+    is the report queue, "mail-<slug>" that team conversation; `None` for anything else.
+    """
+    if back == "reports":
+        return "/mod/reports"
+    if back.startswith("mail-"):
+        slug = back.removeprefix("mail-").lower()
+        if is_slug(slug):
+            return f"/mod/mail/{slug}"
+    return None

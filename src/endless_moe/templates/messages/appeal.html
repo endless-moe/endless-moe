@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+
+{% block title %}Appeal{% endblock %}
+
+{% block main_heading %}Appeal{% endblock %}
+
+{% block content %}
+{% set item = target.post if target.comment is none else target.comment %}
+<p class="appeal-item">About <a href="{{ target.item_url }}">the {{ "deleted" if item.admin_deleted else "removed" }} {{ "post" if target.comment is none else "comment" }}</a></p>
+{% include "messages/_compose_form.html" %}
+{% endblock %}

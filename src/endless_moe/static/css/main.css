@@ -464,7 +464,8 @@ main {
   font-size: 0.8rem;
 }
 
-.post-listing-title .removed-label {
+.post-listing-title .removed-label,
+.post-listing-title .deleted-label {
   margin-left: 0.4rem;
   font-weight: normal;
 }
@@ -745,9 +746,70 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   font-weight: bold;
 }
 
+/* the kind of item, ban or report a team inbox row refers to */
+.reference-label {
+  padding: 0 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-size: 0.75rem;
+}
+
 .conversation-with {
   margin: 0 0 0.8rem;
   color: var(--foreground-secondary);
+}
+
+/* what a team conversation refers to, above its messages */
+.mail-reference {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.mail-reference-heading {
+  margin: 0 0 0.4rem;
+  font-size: 0.8rem;
+  color: var(--foreground-secondary);
+  text-transform: uppercase;
+}
+
+.mail-reference-title {
+  margin: 0 0 0.2rem;
+  font-weight: 600;
+}
+
+.mail-reference-meta,
+.mail-reference-link {
+  font-size: 0.8rem;
+}
+
+.mail-reference-meta time {
+  color: var(--foreground-secondary);
+}
+
+.mail-reference-hidden {
+  margin: 0;
+  color: var(--foreground-secondary);
+}
+
+.mail-reference-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-start;
+  font-size: 0.8rem;
+}
+
+/* the appealed item on an appeal conversation's user side and on the appeal page */
+.conversation-about,
+.appeal-item {
+  margin: 0 0 0.8rem;
+  color: var(--foreground-secondary);
+}
+
+.compose-subject {
+  margin: 0 0 0.8rem;
 }
 
 .message {

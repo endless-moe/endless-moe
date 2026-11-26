@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec
 
@@ -11,10 +11,13 @@ from sqlalchemy.sql import functions
 from endless_moe.data import invites
 from endless_moe.data.invites import (
     MAX_INVITE_CODE_ATTEMPTS,
+    count_invitees,
     count_live_invite_codes,
     create_invite_code,
     delete_unused_invite_codes,
+    get_inviter,
     invite_code_is_live,
+    list_invitees,
     list_live_invite_codes,
     lock_live_invite_code,
     mark_invite_code_used,
@@ -219,3 +222,53 @@ def test_mark_used(user: User) -> None:
 
     assert invite.used_by_id == 7
     assert isinstance(invite.used_at, functions.now)
+
+
+@pytest.mark.parametrize("inviter", [User(id=3, username="Inviter"), None])
+async def test_get_inviter(session: MagicMock, inviter: User | None) -> None:
+    session.scalar.return_value = inviter
+
+    assert await get_inviter(cast(AsyncSession, session), 7) is inviter
+
+    statement = _statement(session.scalar)
+    assert " ".join(_sql(statement).split()).endswith(
+        "FROM users JOIN invite_codes ON invite_codes.user_id = users.id "
+        "WHERE invite_codes.used_by_id = %(used_by_id_1)s::BIGINT"
+    )
+    assert _params(statement)["used_by_id_1"] == 7
+
+
+async def test_list_invitees(session: MagicMock) -> None:
+    newer = (User(id=4, username="Newer"), datetime(2026, 11, 5, tzinfo=UTC))
+    older = (User(id=5, username="Older"), datetime(2026, 10, 1, tzinfo=UTC))
+    result = create_autospec(Result, instance=True)
+    result.all.return_value = [newer, older]
+    session.execute.return_value = result
+
+    assert await list_invitees(cast(AsyncSession, session), 7) == [newer, older]
+
+    statement = _statement(session.execute)
+    sql = " ".join(_sql(statement).split())
+    assert sql.startswith("SELECT users.")
+    # the join on used_by_id leaves unused codes out
+    assert sql.endswith(
+        ", invite_codes.used_at "
+        "FROM users JOIN invite_codes ON invite_codes.used_by_id = users.id "
+        "WHERE invite_codes.user_id = %(user_id_1)s::BIGINT "
+        "ORDER BY invite_codes.used_at DESC, invite_codes.id DESC"
+    )
+    assert _params(statement)["user_id_1"] == 7
+
+
+async def test_count_invitees(session: MagicMock) -> None:
+    session.scalar.return_value = 2
+
+    assert await count_invitees(cast(AsyncSession, session), 7) == 2
+
+    statement = _statement(session.scalar)
+    assert " ".join(_sql(statement).split()) == (
+        "SELECT count(*) AS count_1 FROM invite_codes "
+        "WHERE invite_codes.user_id = %(user_id_1)s::BIGINT "
+        "AND invite_codes.used_by_id IS NOT NULL"
+    )
+    assert _params(statement)["user_id_1"] == 7

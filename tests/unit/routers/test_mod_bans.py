@@ -391,6 +391,23 @@ def test_unban(client: TestClient, holder: User, ban_service: MagicMock) -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [
+        ("mail-cv2abc34", "/mod/mail/cv2abc34"),
+        ("//evil.example", "/mod/bans/SomeOne"),
+        ("mail-a/b", "/mod/bans/SomeOne"),
+    ],
+)
+def test_unban_back(
+    client: TestClient, holder: User, ban_service: MagicMock, back: str, location: str
+) -> None:
+    response = client.post("/mod/bans/SomeOne/unban", data={"back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
 def test_unban_no_reason(client: TestClient, holder: User, ban_service: MagicMock) -> None:
     client.post("/mod/bans/SomeOne/unban")
 

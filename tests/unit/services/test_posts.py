@@ -334,7 +334,12 @@ async def test_user_page(service: PostService, session: MagicMock, calls: Calls)
     )
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser", with_grants=True)
     calls.list_posts.assert_awaited_once_with(
-        session, limit=POSTS_PER_PAGE, user=USER, after="p2", include_removed=False
+        session,
+        limit=POSTS_PER_PAGE,
+        user=USER,
+        after="p2",
+        include_removed=False,
+        include_admin_deleted=False,
     )
 
 
@@ -393,6 +398,7 @@ async def test_delete_post(
     assert await service.delete_post(user=USER, slug="ABC12") is post
 
     assert post.deleted_at is not None
+    assert not post.admin_deleted
     session.commit.assert_awaited_once_with()
 
 

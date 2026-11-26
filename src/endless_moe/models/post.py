@@ -4,7 +4,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from pydantic import AnyUrl, TypeAdapter, UrlConstraints, ValidationError
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, false
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -104,6 +104,8 @@ class Post(
     # only holders of `post.lock` and admins may comment while set; the reason is on the
     # `mod_actions` row
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # set with `deleted_at` when an admin deleted the post; the `mod_actions` row names the admin
+    admin_deleted: Mapped[bool] = mapped_column(server_default=false())
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     group: Mapped[Group] = relationship(lazy="raise")
@@ -122,6 +124,10 @@ class Post(
         ),
         CheckConstraint(
             sql_text("title IS NOT NULL OR deleted_at IS NOT NULL"), name="content_until_deleted"
+        ),
+        CheckConstraint(
+            sql_text("NOT admin_deleted OR deleted_at IS NOT NULL"),
+            name="admin_deleted_needs_deleted",
         ),
         CheckConstraint(sql_text(f"length(text) <= {TEXT_MAX_LENGTH}"), name="text_length"),
         CheckConstraint(sql_text(f"cardinality(tags) <= {TAGS_MAX_COUNT}"), name="tags_count"),

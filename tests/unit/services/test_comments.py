@@ -270,7 +270,7 @@ async def test_thread_tokens_and_count(
     thread = await service.thread(post, None)
 
     calls.list_comments.assert_awaited_once_with(session, post)
-    calls.prune_hidden.assert_called_once_with(roots)
+    calls.prune_hidden.assert_called_once_with(roots, set())
     calls.flatten_tree.assert_called_once_with(pruned)
     assert thread == Thread(None, tokens, 2)
 
@@ -287,6 +287,7 @@ async def test_delete_comment(
     assert await service.delete_comment(user=USER, post=post, slug="K3X9QA") is comment
 
     assert comment.deleted_at is not None
+    assert not comment.admin_deleted
     session.commit.assert_awaited_once_with()
 
 
@@ -415,7 +416,7 @@ async def test_thread_hides_deleted_comment_with_replies(
 
     # None is the placeholder; prune_hidden keeps it, as it has a visible reply
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: "<p>reply</p>"}, {})
-    calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value)
+    calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, set())
 
 
 async def test_thread_prunes_fully_deleted_branch(
@@ -430,12 +431,47 @@ async def test_thread_prunes_fully_deleted_branch(
     thread = await service.thread(post, None)
 
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: None}, {})
-    calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value)
+    calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, set())
     calls.flatten_tree.assert_called_once_with(calls.prune_hidden.return_value)
     # nothing visible is rendered, so group paths aren't looked up either
     calls.render_markdown.assert_not_called()
     calls.list_group_paths.assert_not_awaited()
     assert thread.count == 0
+
+
+async def test_thread_keeps_noticed_admin_deleted(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    comments = [
+        Comment(id=1, slug="k3x9qa", user_id=USER.id, text="a", deleted_at=DELETED_AT),
+        Comment(
+            id=2,
+            slug="m4y8rb",
+            user_id=USER.id,
+            text="b",
+            deleted_at=DELETED_AT,
+            admin_deleted=True,
+        ),
+        Comment(
+            id=3, slug="n5z7sc", user_id=9, text="c", deleted_at=DELETED_AT, admin_deleted=True
+        ),
+    ]
+    calls.list_comments.return_value = comments
+
+    # the author: their own admin-deleted comment only
+    await service.thread(post, USER)
+    calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, {2})
+
+    # a holder of the remove grant: every admin-deleted comment
+    calls.prune_hidden.reset_mock()
+    await service.thread(post, _holder(Grant.COMMENT_REMOVE))
+    calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, {2, 3})
+
+    # another member, a holder of another grant, logged out: none
+    for viewer in (User(id=8, username="Other"), _holder(Grant.COMMENT_LOCK), None):
+        calls.prune_hidden.reset_mock()
+        await service.thread(post, viewer)
+        calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, set())
 
 
 async def test_thread_admin_sees_deleted_branch(

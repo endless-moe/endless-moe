@@ -10,6 +10,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -52,6 +53,9 @@ class Comment(
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # shown on the comment's "Locked" marker; set only with `locked_at`
     lock_reason: Mapped[str | None] = mapped_column(String(REASON_MAX_LENGTH))
+    # set with `deleted_at` when an admin deleted the comment; the `mod_actions` row names the
+    # admin
+    admin_deleted: Mapped[bool] = mapped_column(server_default=false())
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     post: Mapped[Post] = relationship(lazy="raise")
@@ -82,6 +86,10 @@ class Comment(
         ),
         CheckConstraint(
             sql_text("text IS NOT NULL OR deleted_at IS NOT NULL"), name="content_until_deleted"
+        ),
+        CheckConstraint(
+            sql_text("NOT admin_deleted OR deleted_at IS NOT NULL"),
+            name="admin_deleted_needs_deleted",
         ),
         CheckConstraint(sql_text(f"length(text) <= {TEXT_MAX_LENGTH}"), name="text_length"),
         CheckConstraint(sql_text(f"cardinality(tags) <= {TAGS_MAX_COUNT}"), name="tags_count"),

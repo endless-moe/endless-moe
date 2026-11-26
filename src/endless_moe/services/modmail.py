@@ -1,7 +1,7 @@
 """
 The moderation team's side of team conversations, for holders of the modmail grant: the team
-inbox, reading a thread with its private notes, replying, archiving, starting a conversation
-with a user, and replying to a reporter.
+inbox, reading a thread with its private notes and the item, ban or report it refers to,
+replying, archiving, starting a conversation with a user, and replying to a reporter.
 """
 
 from dataclasses import dataclass
@@ -28,6 +28,8 @@ from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.ban import Ban
+from endless_moe.models.comment import Comment
 from endless_moe.models.conversation import (
     PUBLIC_TEAM_KINDS,
     Conversation,
@@ -35,7 +37,7 @@ from endless_moe.models.conversation import (
     TeamKind,
     TeamState,
 )
-from endless_moe.models.post import validate_text
+from endless_moe.models.post import Post, validate_text
 from endless_moe.models.report import Report
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
@@ -86,16 +88,41 @@ class TeamMessageView:
 
 
 @dataclass(frozen=True)
+class Reference:
+    """
+    The post, comment, ban or report a team conversation refers to, as one holder may see it.
+
+    `kind` is "post", "comment", "ban" or "report". For a comment, `post` is the comment's
+    post; for a report, `post` and `comment` are its item as for a post or comment reference.
+    """
+
+    kind: str
+    post: Post | None = None
+    comment: Comment | None = None
+    # whether the holder may see the item's content (the comment for a comment)
+    item_visible: bool = False
+    # whether the holder may see `post`; for a comment, gates its post's title
+    post_visible: bool = False
+    # the item's rendered text; None unless `item_visible`, and for a post without text
+    content_html: str | None = None
+    ban: Ban | None = None
+    ban_active: bool = False
+    report: Report | None = None
+
+
+@dataclass(frozen=True)
 class TeamConversationView:
     """
     A team conversation as holders see it, oldest message first, private notes included.
-    `can_send` is False when the user is deleted.
+    `can_send` is False when the user is deleted; `reference` is None for a conversation that
+    refers to nothing.
     """
 
     conversation: Conversation
     user: User
     messages: list[TeamMessageView]
     can_send: bool
+    reference: Reference | None = None
 
 
 @dataclass(frozen=True)
@@ -142,20 +169,22 @@ class ModmailService:
     async def conversation(self, actor: User, slug: str) -> TeamConversationView:
         """
         Return the team conversation with `slug` with every message, private notes included,
-        and mark it read for `actor`.
+        and what it refers to as `actor` may see it, and mark it read for `actor`.
 
         Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`; `ConversationNotFound` for an
         unknown slug or a conversation between two users.
         """
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed(f"team conversation {slug} refused")
-        found = await get_team_conversation(self.session, slug)
+        found = await get_team_conversation(self.session, slug, with_reference=True)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, user = found
         messages = await list_messages(self.session, conversation.id)
+        now = datetime.now(UTC)
+        reference = await self._reference(actor, conversation, now)
         await mark_team_read(
-            self.session, conversation_id=conversation.id, user_id=actor.id, at=datetime.now(UTC)
+            self.session, conversation_id=conversation.id, user_id=actor.id, at=now
         )
         await self.session.commit()
         views = []
@@ -171,7 +200,47 @@ class ModmailService:
                     text_html=None if deleted else message.text_html,
                 )
             )
-        return TeamConversationView(conversation, user, views, can_send=user.deleted_at is None)
+        return TeamConversationView(
+            conversation, user, views, can_send=user.deleted_at is None, reference=reference
+        )
+
+    async def _reference(
+        self, actor: User, conversation: Conversation, now: datetime
+    ) -> Reference | None:
+        if conversation.ban is not None:
+            ban = conversation.ban
+            return Reference("ban", ban=ban, ban_active=ban.active_at(now))
+        report = conversation.report
+        if report is not None:
+            kind, post, comment = "report", report.post, report.comment
+        elif conversation.post is not None:
+            kind, post, comment = "post", conversation.post, None
+        elif conversation.comment is not None:
+            kind, post, comment = "comment", None, conversation.comment
+        else:
+            return None
+        if comment is not None:
+            post = comment.post
+        assert post is not None  # a report has a post or a comment
+        item: Post | Comment = comment if comment is not None else post
+        item_visible = item.visible_to(actor)
+        content_html = None
+        if item_visible:
+            content_html = item.text_html
+            # NULL text_html renders live on view; a post may have no text
+            if content_html is None and item.text is not None:
+                content_html = render_markdown(
+                    item.text, item.markdown_id_prefix, await list_group_paths(self.session)
+                )
+        return Reference(
+            kind,
+            post=post,
+            comment=comment,
+            item_visible=item_visible,
+            post_visible=post.visible_to(actor),
+            content_html=content_html,
+            report=report,
+        )
 
     async def reply(
         self, *, actor: User, slug: str, text: str, kind: TeamKind, origin: Origin

@@ -806,6 +806,7 @@ async def test_admin_delete_post(
     calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
     assert post.deleted_at is not None
     assert abs(datetime.now(UTC) - post.deleted_at) < timedelta(minutes=1)
+    assert post.admin_deleted
     assert post.removed_at is None
     assert order.mock_calls == [
         call.record_mod_action(
@@ -883,6 +884,8 @@ async def test_admin_delete_post_already_deleted(
     assert await _delete_post(service, ADMIN) is post
 
     assert post.deleted_at == EARLIER
+    # an author's deletion stays one
+    assert not post.admin_deleted
     _nothing_written(session, calls)
 
 
@@ -920,6 +923,7 @@ async def test_admin_delete_comment(
     assert calls.get_comment.await_args.kwargs == {"lock": True, "with_users": True}
     assert comment.deleted_at is not None
     assert abs(datetime.now(UTC) - comment.deleted_at) < timedelta(minutes=1)
+    assert comment.admin_deleted
     assert order.mock_calls == [
         call.record_mod_action(
             session,
@@ -992,6 +996,8 @@ async def test_admin_delete_comment_already_deleted(
     assert await _delete_comment(service, ADMIN) is comment
 
     assert comment.deleted_at == EARLIER
+    # an author's deletion stays one
+    assert not comment.admin_deleted
     _nothing_written(session, calls)
 
 

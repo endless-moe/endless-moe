@@ -1,21 +1,24 @@
 """
 Invite operations: the settings page lists, generates, and revokes a user's codes; admins set
-other users' allowances from the user page.
+other users' allowances from the user page and see who invited whom.
 
-Every method but `overview` commits its own work; the invite and user primitives they call
-don't.
+Every method but the reads (`overview`, `invite_target`, `invite_tree`, `invitee_count`)
+commits its own work; the invite and user primitives they call don't.
 """
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.invites import (
+    count_invitees,
     count_live_invite_codes,
     create_invite_code,
+    get_inviter,
+    list_invitees,
     list_live_invite_codes,
     revoke_invite_code,
 )
@@ -43,6 +46,16 @@ class InviteOverview:
     codes: list[InviteCode]
     # None for admins, who have no limit
     remaining: int | None
+
+
+@dataclass(frozen=True)
+class InviteTree:
+    """Who invited `user` (`None` for an account made with the CLI) and whom they invited."""
+
+    user: User
+    inviter: User | None
+    # with each one's registration time, newest first
+    invitees: list[tuple[User, datetime]]
 
 
 class InviteService:
@@ -115,6 +128,33 @@ class InviteService:
         if target is None:
             raise UserNotFound(username)
         return target
+
+    async def invite_tree(self, actor: User, username: str) -> InviteTree:
+        """
+        Return the invite tree of the user named `username` (case-insensitive); writes nothing.
+
+        Raises `NotAllowed` unless `actor` is an admin, before the lookup, so a refusal doesn't
+        confirm the user exists; then `UserNotFound` for an unknown or deleted user.
+        """
+        if not actor.is_admin:
+            raise NotAllowed
+        target = await get_user_by_username(self.session, username)
+        if target is None:
+            raise UserNotFound(username)
+        return InviteTree(
+            target,
+            await get_inviter(self.session, target.id),
+            await list_invitees(self.session, target.id),
+        )
+
+    async def invitee_count(self, actor: User, user: User) -> int:
+        """
+        Return how many accounts registered with `user`'s codes; writes nothing. Raises
+        `NotAllowed` unless `actor` is an admin.
+        """
+        if not actor.is_admin:
+            raise NotAllowed
+        return await count_invitees(self.session, user.id)
 
     async def set_invites_available(
         self, *, actor: User, username: str, value: int, origin: Origin

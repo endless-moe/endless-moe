@@ -249,6 +249,15 @@ def test_removal_checks_in_db() -> None:
     )
 
 
+def test_admin_deleted_column() -> None:
+    ddl = _ddl(CreateTable(_posts()))
+    assert "admin_deleted BOOLEAN DEFAULT false NOT NULL" in ddl
+    assert (
+        "CONSTRAINT ck_posts_admin_deleted_needs_deleted"
+        " CHECK (NOT admin_deleted OR deleted_at IS NOT NULL)" in ddl
+    )
+
+
 AUTHOR_ID = 7
 VIEWERS = [
     "logged_out",

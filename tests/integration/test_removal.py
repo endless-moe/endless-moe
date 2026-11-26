@@ -103,7 +103,11 @@ def test_removed_post_matrix(cast: Cast, client: httpx2.Client) -> None:
     author_view = cast.a.client.get(page).text
     assert title in author_view
     assert "Body words" in author_view
-    assert '<p class="removed-label">Removed by a moderator</p>' in author_view
+    post_slug = page.rpartition("/")[2]
+    assert (
+        '<p class="removed-label">Removed by a moderator '
+        f'<a class="appeal-link" href="/messages/appeal/{post_slug}">Appeal</a></p>'
+    ) in author_view
     assert cast.b.username not in author_view
     assert "spam" not in author_view
     user_page = _flat(cast.a.client.get(f"/user/{cast.a.username}").text)
@@ -133,7 +137,11 @@ def test_removed_comment_matrix(cast: Cast) -> None:
 
     author_article = _comment_article(cast.a.client.get(post_path).text, parent)
     assert "parent words" in author_article
-    assert '<p class="removed-label">Removed by a moderator</p>' in author_article
+    post_slug = _slugless(post_path).rpartition("/")[2]
+    assert (
+        '<p class="removed-label">Removed by a moderator <a class="appeal-link" '
+        f'href="/messages/appeal/{post_slug}/{parent}">Appeal</a></p>'
+    ) in author_article
     assert "off topic" not in author_article
 
     assert _comment(cast.c.client, post_path, "to a removed comment", parent).status_code == 404
@@ -245,7 +253,7 @@ def test_comment_removal_not_in_post_log(cast: Cast) -> None:
     assert f'#comment-{slug}">a comment</a>' in cast.d.client.get("/mod/log").text
 
 
-def test_admin_delete_looks_like_author_delete(
+def test_admin_delete_comment_hides_content(
     cast: Cast, admin_client: httpx2.Client, client: httpx2.Client
 ) -> None:
     post_path = _new_post(cast.a.client, f"Admin delete {secrets.token_hex(4)}")
@@ -267,7 +275,7 @@ def test_admin_delete_looks_like_author_delete(
         assert secret not in view
     admin_article = _comment_article(admin_client.get(post_path).text, slug)
     assert secret in admin_article
-    assert "Deleted · purges" in admin_article
+    assert "Deleted by an admin · purges" in admin_article
     assert _post_log(cast.a.client.get(post_path).text) == log_before
 
     admin_log = _flat(admin_client.get("/mod/log").text)
@@ -293,7 +301,7 @@ def test_remove_then_admin_delete(cast: Cast, admin_client: httpx2.Client) -> No
         assert "Removed by" not in view
     admin_view = admin_client.get(page).text
     assert title in admin_view
-    assert "Deleted · purges" in admin_view
+    assert "Deleted by an admin · purges" in admin_view
     assert f"Removed by {cast.b.username}: spam" in admin_view
 
 
