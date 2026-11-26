@@ -49,6 +49,6 @@
 {% block sidebar %}
 {% include "posts/_post_mod_tools.html" %}
 {# left out on a hidden deleted post; on a hidden removed post the log holds only the
-   removal and lock entries #}
+   removal, lock and comment distinguish entries #}
 {% if not (thread.post_hidden and post.deleted_at) %}{% include "posts/_post_log.html" %}{% endif %}
 {% endblock %}

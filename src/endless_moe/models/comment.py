@@ -56,6 +56,9 @@ class Comment(
     # set with `deleted_at` when an admin deleted the comment; the `mod_actions` row names the
     # admin
     admin_deleted: Mapped[bool] = mapped_column(server_default=false())
+    # a `DistinguishedAs` value, or NULL when not distinguished; no check constraint, so adding a
+    # value only needs enum update
+    distinguished_as: Mapped[str | None] = mapped_column(String)
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     post: Mapped[Post] = relationship(lazy="raise")

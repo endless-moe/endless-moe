@@ -54,6 +54,10 @@ class AuditAction(StrEnum):
     REPORT_REASON_RESTORED = "report_reason_restored"
     USER_BANNED = "user_banned"
     USER_UNBANNED = "user_unbanned"
+    POST_DISTINGUISHED = "post_distinguished"
+    POST_UNDISTINGUISHED = "post_undistinguished"
+    COMMENT_DISTINGUISHED = "comment_distinguished"
+    COMMENT_UNDISTINGUISHED = "comment_undistinguished"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

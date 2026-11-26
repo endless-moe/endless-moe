@@ -10,6 +10,7 @@ from endless_moe.lib.invite_codes import format_invite_code
 from endless_moe.lib.time import describe_age
 from endless_moe.models.conversation import TEAM_NAME, TEAM_STATE_LABELS
 from endless_moe.models.mod_note import MOD_NOTE_LABELS, MOD_NOTE_TEXT_MAX_LENGTH
+from endless_moe.models.post import DISTINGUISHED_AS_LABELS
 
 PACKAGE_DIR = Path(__file__).parent
 STATIC_DIR = PACKAGE_DIR / "static"
@@ -39,3 +40,5 @@ templates.env.globals["mod_note_text_max_length"] = MOD_NOTE_TEXT_MAX_LENGTH
 # the messages and team inbox pages name the moderation team
 templates.env.globals["team_name"] = TEAM_NAME
 templates.env.globals["team_state_labels"] = TEAM_STATE_LABELS
+# distinguished posts and comments show in post pages, listings and moderation pages
+templates.env.globals["distinguished_as_labels"] = DISTINGUISHED_AS_LABELS

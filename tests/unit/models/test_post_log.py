@@ -5,7 +5,9 @@ from sqlalchemy.schema import CreateTable
 from endless_moe.models import Base, PostLogEntry
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import (
+    COMMENT_DISTINGUISH_LOG_ACTIONS,
     NAMED_POST_LOG_ACTIONS,
+    POST_DISTINGUISH_LOG_ACTIONS,
     REDACTABLE_POST_LOG_ACTIONS,
     PostLogAction,
 )
@@ -23,6 +25,10 @@ def test_action_values() -> None:
         "post_unremoved",
         "post_locked",
         "post_unlocked",
+        "post_distinguished",
+        "post_undistinguished",
+        "comment_distinguished",
+        "comment_undistinguished",
     ]
 
 
@@ -38,6 +44,17 @@ def test_named_actions() -> None:
         PostLogAction.POST_TAGS_EDITED,
         PostLogAction.POST_TITLE_EDITED,
     } == NAMED_POST_LOG_ACTIONS
+
+
+def test_distinguish_actions() -> None:
+    assert {
+        PostLogAction.POST_DISTINGUISHED,
+        PostLogAction.POST_UNDISTINGUISHED,
+    } == POST_DISTINGUISH_LOG_ACTIONS
+    assert {
+        PostLogAction.COMMENT_DISTINGUISHED,
+        PostLogAction.COMMENT_UNDISTINGUISHED,
+    } == COMMENT_DISTINGUISH_LOG_ACTIONS
 
 
 def test_actions_share_mod_action_strings() -> None:
@@ -58,6 +75,7 @@ def test_columns() -> None:
         "created_at",
         "post_id",
         "actor_id",
+        "comment_id",
         "action",
         "details",
         "redacted_at",
@@ -65,7 +83,7 @@ def test_columns() -> None:
     }
     for name in ("slug", "post_id", "actor_id", "action", "details"):
         assert not columns[name].nullable
-    for name in ("redacted_at", "redacted_by_id"):
+    for name in ("comment_id", "redacted_at", "redacted_by_id"):
         assert columns[name].nullable
     assert columns.slug.unique
 
@@ -83,6 +101,7 @@ def test_foreign_keys_restrict() -> None:
     assert {name: key.target_fullname for name, key in keys.items()} == {
         "post_id": "posts.id",
         "actor_id": "users.id",
+        "comment_id": "comments.id",
         "redacted_by_id": "users.id",
     }
     for key in keys.values():
@@ -91,11 +110,12 @@ def test_foreign_keys_restrict() -> None:
 
 def test_relationships_never_lazy_load() -> None:
     relationships = PostLogEntry.__mapper__.relationships
-    assert set(relationships.keys()) == {"actor", "post"}
+    assert set(relationships.keys()) == {"actor", "post", "comment"}
     for relationship in relationships:
         assert relationship.lazy == "raise"
     assert [c.name for c in relationships["actor"].local_columns] == ["actor_id"]
     assert [c.name for c in relationships["post"].local_columns] == ["post_id"]
+    assert [c.name for c in relationships["comment"].local_columns] == ["comment_id"]
 
 
 def test_indexes() -> None:

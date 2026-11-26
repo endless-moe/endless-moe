@@ -26,6 +26,7 @@ async def record_post_log_entry(
     action: PostLogAction,
     actor_id: int,
     post_id: int,
+    comment_id: int | None = None,
     details: dict[str, object] | None = None,
 ) -> PostLogEntry:
     """Insert a post log entry; `id` and `slug` are set on the returned row."""
@@ -35,6 +36,7 @@ async def record_post_log_entry(
         action=action,
         actor_id=actor_id,
         post_id=post_id,
+        comment_id=comment_id,
         details={} if details is None else details,
     )
 
@@ -68,11 +70,11 @@ async def lock_post_log_entry(session: AsyncSession, slug: str) -> PostLogEntry 
 
 
 async def list_post_log(session: AsyncSession, post_id: int) -> list[PostLogEntry]:
-    """Return the entries of post `post_id`, newest first, with `actor` loaded."""
+    """Return the entries of post `post_id`, newest first, with `actor` and `comment` loaded."""
     query = (
         select(PostLogEntry)
         .where(PostLogEntry.post_id == post_id)
-        .options(joinedload(PostLogEntry.actor, innerjoin=True))
+        .options(joinedload(PostLogEntry.actor, innerjoin=True), joinedload(PostLogEntry.comment))
         .order_by(PostLogEntry.created_at.desc(), PostLogEntry.id.desc())
     )
     return list(await session.scalars(query))

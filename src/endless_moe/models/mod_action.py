@@ -53,6 +53,10 @@ class ModAction(StrEnum):
     REPORT_REASON_RESTORED = "report_reason_restored"
     USER_BANNED = "user_banned"
     USER_UNBANNED = "user_unbanned"
+    POST_DISTINGUISHED = "post_distinguished"
+    POST_UNDISTINGUISHED = "post_undistinguished"
+    COMMENT_DISTINGUISHED = "comment_distinguished"
+    COMMENT_UNDISTINGUISHED = "comment_undistinguished"
 
 
 # the grant that shows an action in the moderation log; admins see every action
@@ -81,6 +85,10 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.REPORT_REASON_RESTORED: Grant.REPORT_REASONS,
     ModAction.USER_BANNED: Grant.USER_BAN,
     ModAction.USER_UNBANNED: Grant.USER_BAN,
+    ModAction.POST_DISTINGUISHED: Grant.DISTINGUISH,
+    ModAction.POST_UNDISTINGUISHED: Grant.DISTINGUISH,
+    ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
+    ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
 }
 
 

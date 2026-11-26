@@ -412,3 +412,16 @@ def test_bare_url_is_one_link() -> None:
     assert "<sup" not in html
     assert "<span" not in html
     assert 'href="/~' not in html
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        '<span class="official-label">Moderator</span>',
+        '<div class="official official-admin">x</div>',
+        '<p class="official-label official-moderator">Admin</p>',
+    ],
+)
+def test_markdown_cannot_produce_mark(source: str) -> None:
+    # raw HTML is escaped to text: no element carries a class
+    assert all(not attrs for _, attrs in _structure(_render(source)))

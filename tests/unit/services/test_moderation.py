@@ -10,9 +10,10 @@ from sqlalchemy.orm.attributes import set_committed_value
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.models import Ban, Comment, ModActionEntry, Post, PostLogEntry, User, UserGrant
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
+from endless_moe.models.post import DistinguishedAs
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
@@ -1140,3 +1141,426 @@ async def test_lock_does_not_touch_reports(
 
     assert session.commit.await_count == 2
     calls.close_open_reports.assert_not_awaited()
+
+
+# distinguishing
+
+KINDS = ["post", "comment"]
+
+
+def _author(*grants: Grant, is_admin: bool = False) -> User:
+    return _holder(*grants, user_id=AUTHOR_ID, is_admin=is_admin)
+
+
+def _banned(user: User) -> User:
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    return user
+
+
+def _set_item(calls: Calls, kind: str, **values: object) -> Post | Comment:
+    if kind == "post":
+        post = _post(**values)
+        calls.get_post.return_value = post
+        return post
+    comment = _comment(**values)
+    calls.get_comment.return_value = comment
+    return comment
+
+
+async def _distinguish(
+    service: ModerationService,
+    kind: str,
+    actor: User,
+    distinguished_as: DistinguishedAs | None = DistinguishedAs.MODERATOR,
+) -> Post | Comment:
+    if kind == "post":
+        return await service.set_post_distinguished(
+            actor=actor, slug="ABC12", distinguished_as=distinguished_as, origin=ORIGIN
+        )
+    return await service.set_comment_distinguished(
+        actor=actor,
+        post=_post(),
+        slug="K3X9QA",
+        distinguished_as=distinguished_as,
+        origin=ORIGIN,
+    )
+
+
+def _read(calls: Calls, kind: str) -> MagicMock:
+    return calls.get_post if kind == "post" else calls.get_comment
+
+
+async def test_distinguish_post_moderator(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post()
+    calls.get_post.return_value = post
+    order = _order(session, calls)
+
+    assert await _distinguish(service, "post", _author(Grant.DISTINGUISH)) is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert post.distinguished_as == "moderator"
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_DISTINGUISHED,
+            actor_id=AUTHOR_ID,
+            post_id=3,
+            details={"as": "moderator"},
+        ),
+        call.record_mod_action(
+            session,
+            action=ModAction.POST_DISTINGUISHED,
+            actor_id=AUTHOR_ID,
+            post_id=3,
+            post_log_entry_id=21,
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.POST_DISTINGUISHED,
+            origin=ORIGIN,
+            actor_id=AUTHOR_ID,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+    calls.close_open_reports.assert_not_awaited()
+
+
+async def test_distinguish_comment_moderator(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    comment = _comment()
+    calls.get_comment.return_value = comment
+    order = _order(session, calls)
+
+    assert await _distinguish(service, "comment", _author(Grant.DISTINGUISH)) is comment
+
+    assert calls.get_comment.await_args is not None
+    assert calls.get_comment.await_args.args[2] == "K3X9QA"
+    assert calls.get_comment.await_args.kwargs == {"lock": True, "with_users": True}
+    assert comment.distinguished_as == "moderator"
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.COMMENT_DISTINGUISHED,
+            actor_id=AUTHOR_ID,
+            post_id=3,
+            comment_id=11,
+            details={"as": "moderator"},
+        ),
+        call.record_mod_action(
+            session,
+            action=ModAction.COMMENT_DISTINGUISHED,
+            actor_id=AUTHOR_ID,
+            post_id=3,
+            comment_id=11,
+            post_log_entry_id=21,
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.COMMENT_DISTINGUISHED,
+            origin=ORIGIN,
+            actor_id=AUTHOR_ID,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+    calls.close_open_reports.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguish_admin(service: ModerationService, calls: Calls, kind: str) -> None:
+    item = _set_item(calls, kind)
+
+    await _distinguish(service, kind, _author(is_admin=True), DistinguishedAs.ADMIN)
+
+    assert item.distinguished_as == "admin"
+    assert calls.record_post_log_entry.await_args is not None
+    assert calls.record_post_log_entry.await_args.kwargs["details"] == {"as": "admin"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_admin_distinguishes_as_moderator(
+    service: ModerationService, calls: Calls, kind: str
+) -> None:
+    # an admin who also moderates picks the capacity
+    item = _set_item(calls, kind)
+
+    await _distinguish(service, kind, _author(is_admin=True), DistinguishedAs.MODERATOR)
+
+    assert item.distinguished_as == "moderator"
+    assert calls.record_post_log_entry.await_args is not None
+    assert calls.record_post_log_entry.await_args.kwargs["details"] == {"as": "moderator"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguished_as_recorded_at_action(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind)
+    actor = _author(Grant.ALL)
+
+    await _distinguish(service, kind, actor)
+    assert item.distinguished_as == "moderator"
+
+    # made an admin afterwards: the recorded capacity stays
+    actor.is_admin = True
+    await _distinguish(service, kind, actor, DistinguishedAs.ADMIN)
+
+    assert item.distinguished_as == "moderator"
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("actor", "distinguished_as"),
+    [
+        (_author(Grant.POST_REMOVE, Grant.COMMENT_REMOVE), DistinguishedAs.MODERATOR),
+        (_banned(_author(Grant.DISTINGUISH)), DistinguishedAs.MODERATOR),
+        (_author(Grant.ALL), DistinguishedAs.ADMIN),
+        (_banned(_author(is_admin=True)), DistinguishedAs.ADMIN),
+    ],
+    ids=["no-grant", "banned", "admin-label-by-holder", "banned-admin"],
+)
+async def test_distinguish_refused_before_read(
+    service: ModerationService,
+    session: MagicMock,
+    calls: Calls,
+    kind: str,
+    actor: User,
+    distinguished_as: DistinguishedAs,
+) -> None:
+    _set_item(calls, kind)
+
+    with pytest.raises(NotAllowed):
+        await _distinguish(service, kind, actor, distinguished_as)
+
+    _read(calls, kind).assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "actor",
+    [_holder(Grant.DISTINGUISH), _holder(user_id=1, is_admin=True)],
+    ids=["holder", "admin"],
+)
+async def test_distinguish_refusals(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str, actor: User
+) -> None:
+    # someone else's item, even for an admin
+    item = _set_item(calls, kind)
+
+    with pytest.raises(NotAllowed):
+        await _distinguish(service, kind, actor)
+
+    assert item.distinguished_as is None
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguish_deleted(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    _set_item(calls, kind, deleted_at=EARLIER)
+    error: type[PostNotFound] | type[CommentNotFound] = (
+        PostNotFound if kind == "post" else CommentNotFound
+    )
+
+    with pytest.raises(error) as caught:
+        await _distinguish(service, kind, _author(Grant.DISTINGUISH))
+
+    assert isinstance(caught.value, (PostNotFound, CommentNotFound))
+    assert caught.value.slug == ("ABC12" if kind == "post" else "K3X9QA")
+    _nothing_written(session, calls)
+
+
+async def test_distinguish_comment_on_deleted_post(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_comment.return_value = _comment()
+
+    with pytest.raises(CommentNotFound) as caught:
+        await service.set_comment_distinguished(
+            actor=_author(Grant.DISTINGUISH),
+            post=_post(deleted_at=EARLIER),
+            slug="K3X9QA",
+            distinguished_as=DistinguishedAs.MODERATOR,
+            origin=ORIGIN,
+        )
+
+    assert caught.value.slug == "K3X9QA"
+    calls.get_comment.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_distinguish_unknown(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(PostNotFound):
+        await _distinguish(service, "post", _author(Grant.DISTINGUISH))
+    with pytest.raises(CommentNotFound):
+        await _distinguish(service, "comment", _author(Grant.DISTINGUISH))
+
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguish_removed_allowed(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, **_removed())
+
+    await _distinguish(service, kind, _author(Grant.DISTINGUISH))
+
+    assert item.distinguished_as == "moderator"
+    assert item.removed_at == EARLIER
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguish_locked_allowed(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, locked_at=EARLIER)
+
+    await _distinguish(service, kind, _author(Grant.DISTINGUISH))
+
+    assert item.distinguished_as == "moderator"
+    assert item.locked_at == EARLIER
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguish_twice(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, distinguished_as="moderator")
+    actor = _author(is_admin=True)
+
+    assert await _distinguish(service, kind, actor, DistinguishedAs.MODERATOR) is item
+    # already distinguished as the other value: unchanged; undistinguish first
+    assert await _distinguish(service, kind, actor, DistinguishedAs.ADMIN) is item
+
+    assert item.distinguished_as == "moderator"
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_distinguish_no_edit_marker(
+    service: ModerationService, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind)
+
+    await _distinguish(service, kind, _author(Grant.DISTINGUISH))
+
+    assert item.edited_at is None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_own(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, distinguished_as="moderator")
+
+    assert await _distinguish(service, kind, _author(Grant.DISTINGUISH), None) is item
+
+    assert item.distinguished_as is None
+    assert calls.record_post_log_entry.await_args is not None
+    entry_kwargs = calls.record_post_log_entry.await_args.kwargs
+    assert entry_kwargs["action"] == f"{kind}_undistinguished"
+    assert entry_kwargs["details"] == {"as": "moderator"}
+    assert entry_kwargs.get("comment_id") == (11 if kind == "comment" else None)
+    assert calls.record_mod_action.await_args is not None
+    mod_kwargs = calls.record_mod_action.await_args.kwargs
+    assert mod_kwargs["action"] == f"{kind}_undistinguished"
+    assert mod_kwargs["post_log_entry_id"] == 21
+    assert mod_kwargs.get("comment_id") == (11 if kind == "comment" else None)
+    assert calls.record_audit_event.call_args is not None
+    assert calls.record_audit_event.call_args.kwargs["action"] == f"{kind}_undistinguished"
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_by_admin(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, distinguished_as="moderator")
+
+    await _distinguish(service, kind, _holder(user_id=1, is_admin=True), None)
+
+    assert item.distinguished_as is None
+    assert calls.record_audit_event.call_args is not None
+    kwargs = calls.record_audit_event.call_args.kwargs
+    assert (kwargs["actor_id"], kwargs["target_user_id"]) == (1, AUTHOR_ID)
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_details_hold_cleared_value(
+    service: ModerationService, calls: Calls, kind: str
+) -> None:
+    _set_item(calls, kind, distinguished_as="admin")
+
+    await _distinguish(service, kind, _author(is_admin=True), None)
+
+    assert calls.record_post_log_entry.await_args is not None
+    assert calls.record_post_log_entry.await_args.kwargs["details"] == {"as": "admin"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_banned_admin_refused(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, distinguished_as="moderator")
+
+    with pytest.raises(NotAllowed):
+        await _distinguish(service, kind, _banned(_holder(user_id=1, is_admin=True)), None)
+
+    assert item.distinguished_as == "moderator"
+    _read(calls, kind).assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_author_without_grant(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    # the grant was taken away after distinguishing
+    item = _set_item(calls, kind, distinguished_as="moderator")
+
+    with pytest.raises(NotAllowed):
+        await _distinguish(service, kind, _author(), None)
+
+    assert item.distinguished_as == "moderator"
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_others_by_holder_refused(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind, distinguished_as="moderator")
+
+    with pytest.raises(NotAllowed):
+        await _distinguish(service, kind, _holder(Grant.ALL), None)
+
+    assert item.distinguished_as == "moderator"
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_undistinguish_unmarked(
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str
+) -> None:
+    item = _set_item(calls, kind)
+
+    result = await _distinguish(service, kind, _author(Grant.DISTINGUISH), None)
+
+    assert result is item
+    assert item.distinguished_as is None
+    _nothing_written(session, calls)

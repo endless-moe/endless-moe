@@ -126,6 +126,14 @@
 </form>
 {%- endmacro %}
 
+{#
+  the "Moderator" or "Admin" label beside the author of a distinguished post or comment; a value
+  no longer in DistinguishedAs shows as stored
+#}
+{% macro official_label(item) -%}
+{% if item.distinguished_as %}<span class="official-label official-{{ item.distinguished_as }}">{{ distinguished_as_labels.get(item.distinguished_as, item.distinguished_as) }}</span>{% endif %}
+{%- endmacro %}
+
 {# hidden: the post is deleted and the viewer may not see it; only group and time show #}
 {% macro post_meta(post, hidden=false) %}
 <div class="post-meta">
@@ -140,6 +148,7 @@
   {% else %}
   <span class="post-author">{{ post.user.username }}</span>
   {% endif %}
+  {% if not hidden %}{{ official_label(post) }}{% endif %}
   <time datetime="{{ post.created_at.isoformat() }}"
     title="{{ post.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ post.created_at | age }}</time>
   {% if not hidden %}{{ edited_marker(post) }}{% endif %}

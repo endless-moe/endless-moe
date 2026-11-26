@@ -1,5 +1,6 @@
 import unicodedata
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -79,6 +80,20 @@ def validate_text(value: str) -> None:
         raise ValueError("Text can't contain control characters other than tabs and line breaks.")
 
 
+class DistinguishedAs(StrEnum):
+    """The capacity a post or comment was distinguished in, recorded at the action."""
+
+    MODERATOR = "moderator"
+    ADMIN = "admin"
+
+
+# the label beside the author's name on a distinguished item, and in log lines
+DISTINGUISHED_AS_LABELS: dict[DistinguishedAs, str] = {
+    DistinguishedAs.MODERATOR: "Moderator",
+    DistinguishedAs.ADMIN: "Admin",
+}
+
+
 class Post(
     IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, RemovableMixin, EditableMixin, Base
 ):
@@ -106,6 +121,9 @@ class Post(
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # set with `deleted_at` when an admin deleted the post; the `mod_actions` row names the admin
     admin_deleted: Mapped[bool] = mapped_column(server_default=false())
+    # a `DistinguishedAs` value, or NULL when not distinguished; no check constraint, so adding a
+    # value only needs enum update
+    distinguished_as: Mapped[str | None] = mapped_column(String)
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     group: Mapped[Group] = relationship(lazy="raise")

@@ -24,6 +24,7 @@ def test_grant_values() -> None:
         "reports",
         "report.reasons",
         "user.ban",
+        "distinguish",
     ]
 
 
@@ -41,6 +42,7 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.REPORTS, "Reports"),
         (Grant.REPORT_REASONS, "Edit report reasons"),
         (Grant.USER_BAN, "Ban users"),
+        (Grant.DISTINGUISH, "Distinguish"),
     ]
 
 

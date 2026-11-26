@@ -30,10 +30,11 @@
   {%- else -%}
   <a class="log-user" href="/mod/bans/{{ entry.target_user.username }}">{{ entry.target_user.username }}</a>
   {%- endif %}{{ parts[1] }}</span>
-  {% elif entry.comment and entry.post and not is_note and not is_ban %}
-  {# comment descriptions read "<verb> a comment"; the words link to the comment #}
+  {% elif entry.comment and not is_note and not is_ban %}
+  {# comment descriptions read "<verb> a comment"; the words link to the comment, on the same
+     page in the post log, where entry.post is none #}
   {% set parts = entry.description.split("a comment", 1) %}
-  <span class="log-description">{{ parts[0] }}<a href="{{ entry.post.url_path }}#comment-{{ entry.comment.slug }}">a comment</a>{{ parts[1] }}</span>
+  <span class="log-description">{{ parts[0] }}<a href="{{ entry.post.url_path if entry.post else '' }}#comment-{{ entry.comment.slug }}">a comment</a>{{ parts[1] }}</span>
   {% else %}
   <span class="log-description">{{ entry.description }}</span>
   {% endif %}

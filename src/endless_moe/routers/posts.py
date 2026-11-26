@@ -25,6 +25,7 @@ from endless_moe.models.post import (
     LINK_MAX_LENGTH,
     TEXT_MAX_LENGTH,
     TITLE_MAX_LENGTH,
+    DistinguishedAs,
     Post,
 )
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
@@ -841,15 +842,29 @@ async def edit_comment(
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
-# the moderation actions a route accepts: each one's state ("removed", "locked" or "deleted")
-# and the value it sets; deletion can't be undone, so its value is always True
+# the moderation actions a route accepts: each one's state ("removed", "locked", "deleted" or
+# "distinguished") and the value it sets; deletion can't be undone, so its value is always True
 _MOD_ACTIONS = {
     "remove": ("removed", True),
     "restore": ("removed", False),
     "lock": ("locked", True),
     "unlock": ("locked", False),
     "delete": ("deleted", True),
+    "distinguish": ("distinguished", True),
+    "undistinguish": ("distinguished", False),
 }
+
+
+def _distinguished_as(value: bool, as_: str) -> DistinguishedAs | None:
+    """
+    Return the `distinguished_as` a distinguish action sets: the form's `as` for `distinguish`,
+    `None` for `undistinguish`. Raises a 422 for an `as` outside `DistinguishedAs`.
+    """
+    if not value:
+        return None
+    if as_ not in DistinguishedAs:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unknown capacity.")
+    return DistinguishedAs(as_)
 
 
 @router.post("/~{group_path}/{post_slug}/mod/{action}")
@@ -860,6 +875,8 @@ async def moderate_post(
     post_slug: str,
     action: str,
     reason: FormStr = "",
+    # the capacity `distinguish` marks the post in; ignored by other actions
+    as_: Annotated[str, Form(alias="as")] = DistinguishedAs.MODERATOR,
     # see mod_back_url; else back to the post
     back: FormStr = "",
 ) -> Response:
@@ -879,6 +896,13 @@ async def moderate_post(
             post = await moderation_service.set_post_locked(
                 actor=user, slug=post_slug, locked=value, reason=reason, origin=origin
             )
+        elif state == "distinguished":
+            post = await moderation_service.set_post_distinguished(
+                actor=user,
+                slug=post_slug,
+                distinguished_as=_distinguished_as(value, as_),
+                origin=origin,
+            )
         else:
             post = await moderation_service.admin_delete_post(
                 actor=user, slug=post_slug, reason=reason, origin=origin
@@ -889,7 +913,7 @@ async def moderate_post(
     if back_url is not None:
         return see_other(request, back_url)
     # always a reload: removal and deletion change the page's URL, heading and <title>, a lock
-    # the comment form
+    # the comment form, distinguishing the article and the post log
     return see_other(request, post.url_path)
 
 
@@ -899,12 +923,15 @@ async def moderate_comment(
     user: CurrentUser,
     post_service: PostServiceDep,
     moderation_service: ModerationServiceDep,
+    mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
     action: str,
     reason: FormStr = "",
+    # the capacity `distinguish` marks the comment in; ignored by other actions
+    as_: Annotated[str, Form(alias="as")] = DistinguishedAs.MODERATOR,
     # see mod_back_url; else back to the comment
     back: FormStr = "",
 ) -> Response:
@@ -932,6 +959,14 @@ async def moderate_comment(
             comment = await moderation_service.set_comment_locked(
                 actor=user, post=post, slug=comment_slug, locked=value, reason=reason, origin=origin
             )
+        elif state == "distinguished":
+            comment = await moderation_service.set_comment_distinguished(
+                actor=user,
+                post=post,
+                slug=comment_slug,
+                distinguished_as=_distinguished_as(value, as_),
+                origin=origin,
+            )
         else:
             comment = await moderation_service.admin_delete_comment(
                 actor=user, post=post, slug=comment_slug, reason=reason, origin=origin
@@ -947,20 +982,31 @@ async def moderate_comment(
         # the comment without its replies, as after an edit; hidden when the actor can't see it
         text_html = comment.text_html or "" if comment.visible_to(user) else None
         token = TreeToken(kind="comment_start", node=CommentNode(comment, text_html))
-        return templates.TemplateResponse(
-            request,
-            "comments/_comment_edited.html",
+        headers = {
+            "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
+            "hx-reswap": "outerHTML",
+        }
+        context = {
+            **_comments_context(post, settings, user),
+            "request": request,
+            "submitted_comment": None,
+            "token": token,
+            "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
+        }
+        if state != "distinguished":
+            return templates.TemplateResponse(
+                request, "comments/_comment_edited.html", context, headers=headers
+            )
+        # distinguishing added a post log entry: the post log follows, swapped out of band
+        fragment = templates.get_template("comments/_comment_edited.html").render(context)
+        post_log = templates.get_template("posts/_post_log.html").render(
             {
-                **_comments_context(post, settings, user),
-                "submitted_comment": None,
-                "token": token,
-                "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
-            },
-            headers={
-                "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
-                "hx-reswap": "outerHTML",
-            },
+                "request": request,
+                "post_log": await mod_log_service.post_log(post, user),
+                "oob": True,
+            }
         )
+        return HTMLResponse(fragment + post_log, headers=headers)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
