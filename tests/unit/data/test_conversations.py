@@ -11,10 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe import db
 from endless_moe.data import conversations
 from endless_moe.data.conversations import (
+    APPEAL_UNIQUE_INDEXES,
     ConversationNotFound,
     ConversationRow,
     MessageNotFound,
     TeamInboxRow,
+    appeal_conversation_slug,
     count_unread_conversations,
     count_unread_team_conversations,
     create_conversation,
@@ -693,6 +695,8 @@ async def test_create_team_conversation_one_participant(
         team_state=TeamState.IN_PROGRESS,
         report_id=None,
         ban_id=None,
+        post_id=None,
+        comment_id=None,
     )
     session.add.assert_called_once()
     participant = session.add.call_args.args[0]
@@ -839,6 +843,48 @@ async def test_get_team_conversation_lock_loads_grants(session: MagicMock) -> No
 async def test_get_team_conversation_not_slug(session: MagicMock, slug: str) -> None:
     assert await get_team_conversation(cast(AsyncSession, session), slug) is None
     session.execute.assert_not_awaited()
+
+
+async def test_get_team_conversation_with_reference(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345", team_state=TeamState.NEW)
+    user = User(id=7)
+    session.execute.return_value = _result(one_or_none=(conversation, user))
+
+    found = await get_team_conversation(
+        cast(AsyncSession, session), "abcd2345", with_reference=True
+    )
+
+    assert found == (conversation, user)
+    statement = _executed(session)
+    # "ORM Path[Mapper[A] -> A.b -> Mapper[B] -> B.c -> ...]" as "A.b B.c"
+    paths = {" ".join(path.split(" -> ")[1::2]) for path in _loader_paths(statement)}
+    for prefix in ("Conversation.post", "Conversation.report Report.post"):
+        for attribute in ("Post.group", "Post.user", "Post.removed_by"):
+            assert f"{prefix} {attribute}" in paths
+    for prefix in ("Conversation.comment", "Conversation.report Report.comment"):
+        for attribute in ("Comment.user", "Comment.removed_by", "Comment.post Post.group"):
+            assert f"{prefix} {attribute}" in paths
+    assert "Conversation.ban" in paths
+    assert "Conversation.report Report.reporter" in paths
+    assert "Conversation.report Report.reasons" in paths
+    # no user's grants
+    assert not any("grant_rows" in path or "open_ban" in path for path in paths)
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+async def test_get_team_conversation_without_reference_loads_none(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    await get_team_conversation(cast(AsyncSession, session), "abcd2345")
+
+    assert not _loader_paths(_executed(session))
+
+
+async def test_get_team_conversation_with_reference_never_locked(session: MagicMock) -> None:
+    with pytest.raises(AssertionError):
+        await get_team_conversation(
+            cast(AsyncSession, session), "abcd2345", lock=True, with_reference=True
+        )
 
 
 async def test_mark_team_read_upserts(session: MagicMock) -> None:
@@ -1039,3 +1085,108 @@ async def test_count_unread_team_excludes_archived(session: MagicMock) -> None:
         "team_state_1": [TeamState.NEW, TeamState.IN_PROGRESS],
         "author_id_1": 4,
     }
+
+
+def test_appeal_unique_indexes() -> None:
+    assert frozenset({"uq_conversations_post_id", "uq_conversations_comment_id"}) == (
+        APPEAL_UNIQUE_INDEXES
+    )
+
+
+@pytest.mark.parametrize("column", ["post_id", "comment_id"])
+async def test_create_team_conversation_with_item(
+    session: MagicMock, insert_with_slug: MagicMock, column: str
+) -> None:
+    insert_with_slug.return_value = Conversation(id=9, slug="abcd2345")
+
+    await create_team_conversation(
+        cast(AsyncSession, session),
+        user=User(id=7),
+        creator=User(id=7),
+        subject="Appeal: removed post",
+        state=TeamState.NEW,
+        at=AT,
+        **{column: 61},
+    )
+
+    assert insert_with_slug.await_args is not None
+    kwargs = insert_with_slug.await_args.kwargs
+    assert kwargs[column] == 61
+    others = {"post_id", "comment_id", "report_id", "ban_id"} - {column}
+    assert all(kwargs[name] is None for name in others)
+
+
+async def test_appeal_conversation_slug_post(session: MagicMock) -> None:
+    session.scalar.return_value = "convaaaa"
+
+    slug = await appeal_conversation_slug(cast(AsyncSession, session), post_id=61, comment_id=None)
+
+    assert slug == "convaaaa"
+    statement = session.scalar.await_args.args[0]
+    assert _sql(statement) == (
+        "SELECT conversations.slug FROM conversations "
+        "WHERE conversations.post_id = %(post_id_1)s::BIGINT"
+    )
+    assert _params(statement) == {"post_id_1": 61}
+
+
+async def test_appeal_conversation_slug_comment(session: MagicMock) -> None:
+    session.scalar.return_value = None
+
+    slug = await appeal_conversation_slug(cast(AsyncSession, session), post_id=None, comment_id=62)
+
+    assert slug is None
+    statement = session.scalar.await_args.args[0]
+    assert _sql(statement) == (
+        "SELECT conversations.slug FROM conversations "
+        "WHERE conversations.comment_id = %(comment_id_1)s::BIGINT"
+    )
+    assert _params(statement) == {"comment_id_1": 62}
+
+
+async def test_appeal_conversation_slug_needs_one(session: MagicMock) -> None:
+    with pytest.raises(AssertionError):
+        await appeal_conversation_slug(cast(AsyncSession, session), post_id=1, comment_id=2)
+    with pytest.raises(AssertionError):
+        await appeal_conversation_slug(cast(AsyncSession, session), post_id=None, comment_id=None)
+
+
+def _loader_paths(statement: Any) -> set[str]:
+    return {str(context.path) for option in statement._with_options for context in option.context}
+
+
+async def test_get_conversation_with_item(session: MagicMock) -> None:
+    conversation = Conversation(id=9, slug="abcd2345", team_state=TeamState.NEW)
+    participant = ConversationParticipant(id=1, conversation_id=9, user_id=3)
+    session.execute.return_value = _result(one_or_none=(conversation, participant, None))
+
+    found = await get_conversation(
+        cast(AsyncSession, session), slug="abcd2345", user_id=3, with_item=True
+    )
+
+    assert found == (conversation, participant, None)
+    statement = _executed(session)
+    paths = _loader_paths(statement)
+    assert any("Conversation.post" in path and "Post.group" in path for path in paths)
+    assert any(
+        "Conversation.comment" in path and "Comment.post" in path and "Post.group" in path
+        for path in paths
+    )
+    # the item's users aren't loaded
+    assert not any("Post.user" in path or "Comment.user" in path for path in paths)
+    assert "populate_existing" not in statement.get_execution_options()
+
+
+async def test_get_conversation_without_item_loads_none(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    await get_conversation(cast(AsyncSession, session), slug="abcd2345", user_id=3)
+
+    assert not _loader_paths(_executed(session))
+
+
+async def test_get_conversation_with_item_never_locked(session: MagicMock) -> None:
+    with pytest.raises(AssertionError):
+        await get_conversation(
+            cast(AsyncSession, session), slug="abcd2345", user_id=3, lock=True, with_item=True
+        )

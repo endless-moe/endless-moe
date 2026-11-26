@@ -1,9 +1,14 @@
-{# the compose pages include this; htmx requests get it alone -#}
+{# the compose and appeal pages include this; htmx requests get it alone. An appeal's subject is fixed_subject, shown as text -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}
 <form id="compose-form" method="post" action="{{ action }}" {{ form_attrs(action) }} novalidate>
   {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
+  {# appeal only: the item's appeal conversation was started after this form was loaded #}
+  {% if existing_slug %}<p class="form-error" role="alert">This item already has an appeal conversation, so your text wasn't sent. <a href="/messages/{{ existing_slug }}">Reply there</a> with it.</p>{% endif %}
 
+  {% if fixed_subject %}
+  <p class="compose-subject">Subject: {{ fixed_subject }}</p>
+  {% else %}
   <div class="form-group">
     <label class="form-label" for="subject">Subject</label>
     <input class="form-input" id="subject" name="subject" type="text" value="{{ values.subject }}"
@@ -11,6 +16,7 @@
       {% if errors.subject %}aria-invalid="true" aria-describedby="subject-error"{% endif %}>
     {% if errors.subject %}<p class="form-error" id="subject-error">{{ errors.subject }}</p>{% endif %}
   </div>
+  {% endif %}
 
   {{ markdown_field("text", "text-error", "Message", values.text, errors.text, text_max_length, 8, true,
     preview_html) }}

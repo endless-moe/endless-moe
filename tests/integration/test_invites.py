@@ -182,3 +182,51 @@ def test_htmx_set_invites_saved(
     assert "Saved." in response.text
     assert 'value="3"' in response.text
     assert "You can generate 3 more invite codes." in client.get("/settings").text
+
+
+def test_invite_tree_shown_to_admin(
+    client: httpx2.Client,
+    admin_client: httpx2.Client,
+    admin_username: str,
+    new_invite_code: Callable[[], str],
+) -> None:
+    # a fresh inviter: the admin's own count grows with every test that registers a user
+    b = _register(client, new_invite_code())
+    _log_in(client, b)
+    admin_client.post(f"/user/{b}/invites", data={"invites_available": "1"})
+    client.post("/settings/invites")
+    (code,) = _codes(client.get("/settings").text)
+    with httpx2.Client(base_url=BASE_URL) as stranger:
+        c = _register(stranger, code)
+
+    page = admin_client.get(f"/user/{b}").text
+    assert f'<a href="/user/{b}/invite-tree">Invited 1 account</a>' in page
+
+    tree = admin_client.get(f"/user/{b}/invite-tree")
+    assert tree.status_code == 200
+    assert f"Invite tree: {b}" in tree.text
+    assert f'<a href="/user/{admin_username}">{admin_username}</a>' in tree.text
+    assert f'<a href="/user/{c}">{c}</a>' in tree.text
+
+    c_tree = admin_client.get(f"/user/{c}/invite-tree").text
+    assert f'<a href="/user/{b}">{b}</a>' in c_tree
+    assert "Nobody" in c_tree
+
+
+def test_invite_tree_hidden(
+    client: httpx2.Client, admin_username: str, new_invite_code: Callable[[], str]
+) -> None:
+    b = _register(client, new_invite_code())
+
+    assert client.get(f"/user/{b}/invite-tree").status_code == 404
+
+    _log_in(client, b)
+    # 403 whether or not the username exists
+    assert client.get("/user/it-nobody-0/invite-tree").status_code == 403
+    for username in (b, admin_username):
+        response = client.get(f"/user/{username}/invite-tree")
+        assert response.status_code == 403
+        assert "Invited by" not in response.text
+        page = client.get(f"/user/{username}").text
+        assert "invite-count" not in page
+        assert "invite-tree" not in page

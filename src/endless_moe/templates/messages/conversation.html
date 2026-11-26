@@ -10,6 +10,11 @@
 
 {% block content %}
 <p class="conversation-with">With {% if view.team %}{{ team_author(team_name) }}{% else %}{{ message_author(view.other) }}{% endif %}</p>
+{% if view.item_url %}
+<p class="conversation-about">About: <a href="{{ view.item_url }}">this {{ "comment" if conversation.comment_id else "post" }}</a></p>
+{% elif view.item_deleted %}
+<p class="conversation-about">About: a deleted {{ "comment" if conversation.comment_id else "post" }}</p>
+{% endif %}
 
 <ol class="message-list">
   {% for message in view.messages %}<li>{{ message_item(message, conversation.slug, view.team) }}</li>{% endfor %}

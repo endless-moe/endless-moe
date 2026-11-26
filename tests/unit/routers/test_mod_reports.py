@@ -435,6 +435,40 @@ def test_approve_comment_back_to_item(
 
 
 @pytest.mark.parametrize(
+    ("url", "comment"),
+    [
+        ("/mod/reports/item/abc123/approve", False),
+        ("/mod/reports/item/abc123/k3x9qa/approve", True),
+    ],
+)
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [
+        ("mail-cv2abc34", "/mod/mail/cv2abc34"),
+        ("//evil.example", "/mod/reports"),
+        ("mail-a/b", "/mod/reports"),
+    ],
+)
+def test_approve_back(
+    client: TestClient,
+    auth: MagicMock,
+    report_service: MagicMock,
+    url: str,
+    comment: bool,
+    back: str,
+    location: str,
+) -> None:
+    _log_in(client, auth, Grant.REPORTS)
+    post = _post()
+    report_service.approve.return_value = (post, _comment(post) if comment else None)
+
+    response = client.post(url, data={"back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
     "url", ["/mod/reports/item/abc123/approve", "/mod/reports/item/abc123/k3x9qa/approve"]
 )
 def test_approve_logged_out(client: TestClient, report_service: MagicMock, url: str) -> None:

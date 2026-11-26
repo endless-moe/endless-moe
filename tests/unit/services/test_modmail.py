@@ -12,7 +12,17 @@ from endless_moe.data.conversations import ConversationNotFound, TeamInboxRow
 from endless_moe.data.reports import ReportNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, Conversation, Group, Message, Post, Report, User, UserGrant
+from endless_moe.models import (
+    Ban,
+    Comment,
+    Conversation,
+    Group,
+    Message,
+    Post,
+    Report,
+    User,
+    UserGrant,
+)
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.post import TEXT_MAX_LENGTH
@@ -23,6 +33,7 @@ from endless_moe.services.modmail import (
     REPORT_REPLY_SUBJECT,
     TEAM_CONVERSATIONS_PER_PAGE,
     ModmailService,
+    Reference,
     TeamConversationInvalid,
     TeamInboxPage,
     TeamMessageInvalid,
@@ -255,7 +266,7 @@ async def test_conversation_marks_read_and_shows_private_notes(
 
     view = await service.conversation(HOLDER, "convslug")
 
-    calls.get_team_conversation.assert_awaited_once_with(session, "convslug")
+    calls.get_team_conversation.assert_awaited_once_with(session, "convslug", with_reference=True)
     calls.list_messages.assert_awaited_once_with(session, 3)
     assert order.mock_calls == [
         call.mark_team_read(session, conversation_id=3, user_id=HOLDER.id, at=ANY),
@@ -295,6 +306,184 @@ async def test_conversation_can_send_false_for_deleted_user(
     view = await service.conversation(HOLDER, "convslug")
 
     assert not view.can_send
+
+
+def _referring(**relationships: object) -> Conversation:
+    conversation = _conversation()
+    for name in ("post", "comment", "ban", "report"):
+        set_committed_value(conversation, name, relationships.get(name))
+    return conversation
+
+
+async def test_reference_none(service: ModmailService, calls: Calls) -> None:
+    calls.get_team_conversation.return_value = (_referring(), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference is None
+
+
+async def test_reference_post(service: ModmailService, calls: Calls) -> None:
+    post = _reported_post(text_html="<p>x</p>")
+    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference == Reference(
+        "post", post=post, item_visible=True, post_visible=True, content_html="<p>x</p>"
+    )
+    calls.render_markdown.assert_not_called()
+
+
+async def test_reference_post_renders_live(
+    service: ModmailService, calls: Calls, session: MagicMock
+) -> None:
+    post = _reported_post(text_html=None)
+    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    calls.render_markdown.assert_called_once_with("x", "post-abc12", {"anime"})
+    calls.list_group_paths.assert_awaited_once_with(session)
+    assert view.reference is not None
+    assert view.reference.content_html == "<p>html</p>"
+
+
+async def test_reference_post_without_text(service: ModmailService, calls: Calls) -> None:
+    post = _reported_post(text=None, text_html=None)
+    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference is not None
+    assert view.reference.item_visible
+    assert view.reference.content_html is None
+    calls.render_markdown.assert_not_called()
+
+
+async def test_reference_comment(service: ModmailService, calls: Calls) -> None:
+    comment = _reported_comment(text_html="<p>c</p>", removed_at=AT, removed_by_id=2)
+    calls.get_team_conversation.return_value = (_referring(comment=comment), USER)
+    holder = _holder(Grant.MODMAIL, Grant.COMMENT_REMOVE)
+
+    view = await service.conversation(holder, "convslug")
+
+    assert view.reference == Reference(
+        "comment",
+        post=comment.post,
+        comment=comment,
+        item_visible=True,
+        post_visible=True,
+        content_html="<p>c</p>",
+    )
+
+
+async def test_reference_comment_on_hidden_post(service: ModmailService, calls: Calls) -> None:
+    comment = _reported_comment(text_html="<p>c</p>")
+    comment.post.removed_at = AT
+    calls.get_team_conversation.return_value = (_referring(comment=comment), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference is not None
+    assert view.reference.item_visible
+    assert not view.reference.post_visible
+
+
+@pytest.mark.parametrize(
+    ("values", "active"),
+    [
+        ({"expires_at": None}, True),
+        ({"expires_at": datetime(2999, 1, 1, tzinfo=UTC)}, True),
+        ({"expires_at": datetime(2026, 1, 1, tzinfo=UTC)}, False),
+        ({"expires_at": None, "lifted_at": datetime(2026, 1, 1, tzinfo=UTC)}, False),
+    ],
+)
+async def test_reference_ban(
+    service: ModmailService, calls: Calls, values: dict[str, object], active: bool
+) -> None:
+    ban = Ban(id=4, user_id=7, banned_by_id=9, created_at=AT, **values)
+    calls.get_team_conversation.return_value = (_referring(ban=ban), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference == Reference("ban", ban=ban, ban_active=active)
+    calls.render_markdown.assert_not_called()
+
+
+async def test_reference_report_post(service: ModmailService, calls: Calls) -> None:
+    post = _reported_post(text_html="<p>x</p>")
+    report = _report(post=post)
+    calls.get_team_conversation.return_value = (_referring(report=report), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference == Reference(
+        "report",
+        post=post,
+        item_visible=True,
+        post_visible=True,
+        content_html="<p>x</p>",
+        report=report,
+    )
+
+
+async def test_reference_report_comment(service: ModmailService, calls: Calls) -> None:
+    comment = _reported_comment(text_html="<p>c</p>")
+    report = _report(comment=comment)
+    calls.get_team_conversation.return_value = (_referring(report=report), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference == Reference(
+        "report",
+        post=comment.post,
+        comment=comment,
+        item_visible=True,
+        post_visible=True,
+        content_html="<p>c</p>",
+        report=report,
+    )
+
+
+async def test_reference_item_not_visible(service: ModmailService, calls: Calls) -> None:
+    post = _reported_post(text_html="<p>x</p>", removed_at=AT, removed_by_id=2)
+    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+
+    view = await service.conversation(HOLDER, "convslug")
+
+    assert view.reference == Reference("post", post=post)
+    calls.render_markdown.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("holder", "visible"),
+    [
+        (_holder(Grant.MODMAIL, Grant.POST_REMOVE), False),
+        (_holder(is_admin=True), True),
+    ],
+)
+async def test_reference_item_deleted(
+    service: ModmailService, calls: Calls, holder: User, visible: bool
+) -> None:
+    post = _reported_post(text_html="<p>x</p>", deleted_at=AT, admin_deleted=True)
+    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+
+    view = await service.conversation(holder, "convslug")
+
+    assert view.reference is not None
+    assert view.reference.item_visible is visible
+    assert view.reference.post_visible is visible
+    assert view.reference.content_html == ("<p>x</p>" if visible else None)
+
+
+async def test_reference_item_purged(service: ModmailService, calls: Calls) -> None:
+    post = _reported_post(title=None, text=None, text_html=None, deleted_at=AT)
+    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+
+    view = await service.conversation(_holder(is_admin=True), "convslug")
+
+    assert view.reference == Reference("post", post=post)
 
 
 @pytest.mark.parametrize("kind", list(TeamKind))

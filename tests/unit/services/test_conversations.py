@@ -4,21 +4,40 @@ from typing import cast
 from unittest.mock import ANY, MagicMock, call, create_autospec
 
 import pytest
+from asyncpg.exceptions import UniqueViolationError  # type: ignore[import-untyped]
 from redis.asyncio import Redis
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
+from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.conversations import ConversationNotFound, ConversationRow, MessageNotFound
+from endless_moe.data.posts import PostNotFound
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
-from endless_moe.models import Ban, Conversation, ConversationParticipant, Message, User
+from endless_moe.models import (
+    Ban,
+    Comment,
+    Conversation,
+    ConversationParticipant,
+    Group,
+    Message,
+    Post,
+    User,
+    UserGrant,
+)
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
+from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.user_grant import Grant
 from endless_moe.services import conversations as conversation_service_module
 from endless_moe.services.conversations import (
+    APPEAL_SUBJECTS,
     CONVERSATIONS_PER_PAGE,
+    AppealExists,
+    AppealTarget,
     ConversationInvalid,
     ConversationPage,
     ConversationService,
@@ -56,6 +75,9 @@ _PATCHED = (
     "list_group_paths",
     "render_markdown",
     "record_audit_event",
+    "get_post",
+    "get_comment",
+    "appeal_conversation_slug",
 )
 
 
@@ -78,6 +100,9 @@ class Calls:
     list_group_paths: MagicMock
     render_markdown: MagicMock
     record_audit_event: MagicMock
+    get_post: MagicMock
+    get_comment: MagicMock
+    appeal_conversation_slug: MagicMock
 
 
 def _conversation(team_state: TeamState | None = None) -> Conversation:
@@ -94,6 +119,25 @@ def _message(slug: str = "msgslug1", author: User = USER, **values: object) -> M
     )
     set_committed_value(message, "author", author)
     return message
+
+
+def _post(**values: object) -> Post:
+    post = Post(id=30, slug="pst12", user_id=USER.id, title="Title")
+    set_committed_value(post, "group", Group(id=1, path="anime"))
+    for name, value in values.items():
+        setattr(post, name, value)
+    return post
+
+
+def _removed_post(**values: object) -> Post:
+    return _post(removed_at=AT, **values)
+
+
+def _removed_comment(**values: object) -> Comment:
+    comment = Comment(id=40, slug="cmt123", post_id=30, user_id=USER.id, text="x", removed_at=AT)
+    for name, value in values.items():
+        setattr(comment, name, value)
+    return comment
 
 
 @pytest.fixture
@@ -117,6 +161,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.list_group_paths.return_value = {"anime"}
     calls.render_markdown.return_value = "<p>html</p>"
     calls.record_audit_event.return_value = None
+    calls.get_post.return_value = _removed_post()
+    calls.get_comment.return_value = _removed_comment()
+    calls.appeal_conversation_slug.return_value = None
     return calls
 
 
@@ -478,7 +525,9 @@ async def test_conversation_marks_read(
 
     view = await service.conversation(USER, "ConvSlug")
 
-    calls.get_conversation.assert_awaited_once_with(session, slug="ConvSlug", user_id=USER.id)
+    calls.get_conversation.assert_awaited_once_with(
+        session, slug="ConvSlug", user_id=USER.id, with_item=True
+    )
     assert order.mock_calls == [call.list_messages(session, 3), call.commit()]
     assert participant.last_read_at is not None
     assert participant.last_read_at.tzinfo is not None
@@ -819,3 +868,487 @@ async def test_reply_locks_conversation(
     calls.get_conversation.assert_awaited_once_with(
         session, slug="convslug", user_id=USER.id, lock=True
     )
+
+
+def _unique_violation(constraint: str) -> IntegrityError:
+    # matches the asyncpg dialect: driver exception at .orig.__cause__, not .orig
+    cause = UniqueViolationError("duplicate key value violates unique constraint")
+    cause.constraint_name = constraint
+    wrapper = Exception("wrapped by the asyncpg dialect")
+    wrapper.__cause__ = cause
+    return IntegrityError("INSERT ...", {}, wrapper)
+
+
+def test_appeal_subjects() -> None:
+    assert APPEAL_SUBJECTS == {
+        "post": "Appeal: removed post",
+        "comment": "Appeal: removed comment",
+        "deleted_post": "Appeal: deleted post",
+        "deleted_comment": "Appeal: deleted comment",
+    }
+
+
+def test_appeal_target_properties() -> None:
+    post = _removed_post()
+    comment = _removed_comment()
+
+    assert AppealTarget(post, None, None).subject == "Appeal: removed post"
+    assert AppealTarget(post, None, None).item_url == "/~anime/pst12"
+    assert AppealTarget(post, comment, None).subject == "Appeal: removed comment"
+    assert AppealTarget(post, comment, None).item_url == "/~anime/pst12#comment-cmt123"
+
+
+def test_appeal_target_subject_admin_deleted() -> None:
+    deleted_post = _post(deleted_at=AT, admin_deleted=True)
+    deleted_comment = _removed_comment(deleted_at=AT, admin_deleted=True)
+
+    assert AppealTarget(deleted_post, None, None).subject == "Appeal: deleted post"
+    assert AppealTarget(_post(), deleted_comment, None).subject == "Appeal: deleted comment"
+    # removed and admin-deleted: appealed as deleted
+    both = _removed_post(deleted_at=AT, admin_deleted=True)
+    assert AppealTarget(both, None, None).subject == "Appeal: deleted post"
+    # the comment's own state picks the subject, not its post's
+    assert AppealTarget(deleted_post, _removed_comment(), None).subject == (
+        "Appeal: removed comment"
+    )
+
+
+async def test_appeal_target_post(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    target = await service.appeal_target(USER, "PST12", None)
+
+    assert target == AppealTarget(calls.get_post.return_value, None, None)
+    calls.get_post.assert_awaited_once_with(session, "PST12")
+    calls.appeal_conversation_slug.assert_awaited_once_with(session, post_id=30, comment_id=None)
+    calls.get_comment.assert_not_called()
+
+
+async def test_appeal_target_comment(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    # the comment's post needn't be removed, only visible to its author
+    post = _post()
+    calls.get_post.return_value = post
+
+    target = await service.appeal_target(USER, "pst12", "CMT123")
+
+    assert target == AppealTarget(post, calls.get_comment.return_value, None)
+    calls.get_comment.assert_awaited_once_with(session, post, "CMT123")
+    calls.appeal_conversation_slug.assert_awaited_once_with(session, post_id=None, comment_id=40)
+
+
+async def test_appeal_target_existing(service: ConversationService, calls: Calls) -> None:
+    calls.appeal_conversation_slug.return_value = "convslug"
+
+    target = await service.appeal_target(USER, "pst12", None)
+
+    assert target.existing_slug == "convslug"
+
+
+async def test_appeal_target_not_author(service: ConversationService, calls: Calls) -> None:
+    calls.get_post.return_value = _removed_post(user_id=OTHER.id)
+    calls.get_comment.return_value = _removed_comment(user_id=OTHER.id)
+
+    with pytest.raises(NotAllowed):
+        await service.appeal_target(USER, "pst12", None)
+    # OTHER wrote the post, so it is visible only to remove-grant holders: a holder's appeal of
+    # someone else's comment on it is refused too
+    holder = User(id=USER.id, username=USER.username)
+    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.POST_REMOVE)])
+    with pytest.raises(NotAllowed):
+        await service.appeal_target(holder, "pst12", "cmt123")
+    calls.appeal_conversation_slug.assert_not_called()
+
+
+async def test_appeal_target_unknown(service: ConversationService, calls: Calls) -> None:
+    calls.get_post.return_value = None
+
+    with pytest.raises(PostNotFound):
+        await service.appeal_target(USER, "pst12", None)
+    with pytest.raises(PostNotFound):
+        await service.appeal_target(USER, "pst12", "cmt123")
+
+
+async def test_appeal_target_unknown_comment(service: ConversationService, calls: Calls) -> None:
+    calls.get_comment.return_value = None
+
+    with pytest.raises(CommentNotFound):
+        await service.appeal_target(USER, "pst12", "cmt123")
+
+
+async def test_appeal_target_not_removed(service: ConversationService, calls: Calls) -> None:
+    calls.get_post.return_value = _post()
+    calls.get_comment.return_value = _removed_comment(removed_at=None)
+
+    with pytest.raises(PostNotFound):
+        await service.appeal_target(USER, "pst12", None)
+    with pytest.raises(CommentNotFound):
+        await service.appeal_target(USER, "pst12", "cmt123")
+
+
+async def test_appeal_target_not_removed_checked_before_author(
+    service: ConversationService, calls: Calls
+) -> None:
+    calls.get_post.return_value = _post(user_id=OTHER.id)
+
+    with pytest.raises(PostNotFound):
+        await service.appeal_target(USER, "pst12", None)
+
+
+async def test_appeal_target_deleted(service: ConversationService, calls: Calls) -> None:
+    calls.get_post.return_value = _removed_post(deleted_at=AT)
+
+    with pytest.raises(PostNotFound):
+        await service.appeal_target(USER, "pst12", None)
+
+    calls.get_post.return_value = _post()
+    calls.get_comment.return_value = _removed_comment(deleted_at=AT)
+    with pytest.raises(CommentNotFound):
+        await service.appeal_target(USER, "pst12", "cmt123")
+
+
+async def test_appeal_target_comment_post_hidden(
+    service: ConversationService, calls: Calls
+) -> None:
+    # the post page serves the comment tree whatever the post's state; the target exposes
+    # only the post's slugless path
+    for post in (_removed_post(user_id=OTHER.id), _post(user_id=OTHER.id, deleted_at=AT)):
+        calls.get_post.return_value = post
+
+        target = await service.appeal_target(USER, "pst12", "cmt123")
+
+        assert target.comment is calls.get_comment.return_value
+        assert target.item_url == "/~anime/pst12#comment-cmt123"
+
+
+async def test_appeal_target_admin_deleted(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post(deleted_at=AT, admin_deleted=True)
+    calls.get_post.return_value = post
+
+    target = await service.appeal_target(USER, "pst12", None)
+
+    assert target == AppealTarget(post, None, None)
+    calls.appeal_conversation_slug.assert_awaited_once_with(session, post_id=30, comment_id=None)
+
+    calls.get_post.return_value = _post()
+    comment = _removed_comment(removed_at=None, deleted_at=AT, admin_deleted=True)
+    calls.get_comment.return_value = comment
+
+    target = await service.appeal_target(USER, "pst12", "cmt123")
+
+    assert target.comment is comment
+
+
+async def test_appeal_target_admin_deleted_purged(
+    service: ConversationService, calls: Calls
+) -> None:
+    post = _post(title=None, deleted_at=AT, admin_deleted=True)
+    calls.get_post.return_value = post
+
+    assert (await service.appeal_target(USER, "pst12", None)).post is post
+
+    comment = _removed_comment(text=None, deleted_at=AT, admin_deleted=True)
+    calls.get_comment.return_value = comment
+
+    assert (await service.appeal_target(USER, "pst12", "cmt123")).comment is comment
+
+
+async def test_appeal_target_admin_deleted_comment_post_not_visible(
+    service: ConversationService, calls: Calls
+) -> None:
+    # the post page shows the comment's notice on a hidden post too
+    calls.get_post.return_value = _removed_post(user_id=OTHER.id, deleted_at=AT)
+    comment = _removed_comment(deleted_at=AT, admin_deleted=True)
+    calls.get_comment.return_value = comment
+
+    assert (await service.appeal_target(USER, "pst12", "cmt123")).comment is comment
+
+
+async def test_appeal_target_admin_deleted_not_author(
+    service: ConversationService, calls: Calls
+) -> None:
+    calls.get_post.return_value = _post(user_id=OTHER.id, deleted_at=AT, admin_deleted=True)
+    calls.get_comment.return_value = _removed_comment(
+        user_id=OTHER.id, deleted_at=AT, admin_deleted=True
+    )
+
+    with pytest.raises(NotAllowed):
+        await service.appeal_target(USER, "pst12", None)
+    with pytest.raises(NotAllowed):
+        await service.appeal_target(USER, "pst12", "cmt123")
+
+
+async def test_appeal_target_author_deleted(service: ConversationService, calls: Calls) -> None:
+    # an author's deletion, removed or not, is no target
+    for post in (_post(deleted_at=AT), _removed_post(deleted_at=AT, title=None)):
+        calls.get_post.return_value = post
+        with pytest.raises(PostNotFound):
+            await service.appeal_target(USER, "pst12", None)
+
+    calls.get_post.return_value = _post()
+    calls.get_comment.return_value = _removed_comment(removed_at=None, deleted_at=AT)
+    with pytest.raises(CommentNotFound):
+        await service.appeal_target(USER, "pst12", "cmt123")
+
+
+async def test_appeal_target_banned_author_allowed(
+    service: ConversationService, calls: Calls
+) -> None:
+    target = await service.appeal_target(_banned(), "pst12", None)
+
+    assert target.post is calls.get_post.return_value
+
+
+async def _appeal(
+    service: ConversationService,
+    *,
+    user: User = USER,
+    comment_slug: str | None = None,
+    text: str = "Please reconsider\r\n",
+) -> str:
+    return await service.appeal(
+        user=user, post_slug="pst12", comment_slug=comment_slug, text=text, origin=ORIGIN
+    )
+
+
+async def test_appeal_creates_with_reference(
+    service: ConversationService, session: MagicMock, redis: MagicMock, calls: Calls
+) -> None:
+    order = MagicMock()
+    for name in (
+        "attempt_count",
+        "create_team_conversation",
+        "create_message",
+        "record_audit_event",
+    ):
+        order.attach_mock(getattr(calls, name), name)
+    order.attach_mock(session.begin_nested, "begin_nested")
+    order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.count_attempt, "count_attempt")
+
+    slug = await _appeal(service)
+
+    conversation = calls.create_team_conversation.return_value
+    assert slug == conversation.slug
+    # the savepoint's own __aenter__ and __aexit__ left out
+    assert [c for c in order.mock_calls if "()." not in c[0]] == [
+        call.attempt_count(redis, LIMIT_KEY),
+        call.begin_nested(),
+        call.create_team_conversation(
+            session,
+            user=USER,
+            creator=USER,
+            subject="Appeal: removed post",
+            state=TeamState.NEW,
+            at=ANY,
+            post_id=30,
+            comment_id=None,
+        ),
+        call.create_message(
+            session, conversation=conversation, author=USER, text="Please reconsider", at=ANY
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.CONVERSATION_STARTED,
+            origin=ORIGIN,
+            actor_id=USER.id,
+            details={"conversation_id": 3, "team": True},
+        ),
+        call.commit(),
+        call.count_attempt(redis, LIMIT_KEY),
+    ]
+    calls.render_markdown.assert_called_once_with(
+        "Please reconsider", "message-msgslug1", {"anime"}
+    )
+    assert calls.create_message.return_value.text_html == "<p>html</p>"
+
+
+async def test_appeal_comment_stores_comment_only(
+    service: ConversationService, calls: Calls
+) -> None:
+    calls.get_post.return_value = _post()
+
+    await _appeal(service, comment_slug="cmt123")
+
+    kwargs = calls.create_team_conversation.call_args.kwargs
+    assert (kwargs["subject"], kwargs["post_id"], kwargs["comment_id"]) == (
+        "Appeal: removed comment",
+        None,
+        40,
+    )
+
+
+async def test_appeal_admin_deleted_subject(service: ConversationService, calls: Calls) -> None:
+    calls.get_post.return_value = _post(deleted_at=AT, admin_deleted=True)
+
+    await _appeal(service)
+
+    kwargs = calls.create_team_conversation.call_args.kwargs
+    assert (kwargs["subject"], kwargs["post_id"]) == ("Appeal: deleted post", 30)
+
+
+async def test_appeal_existing_writes_nothing(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.appeal_conversation_slug.return_value = "convslug"
+
+    assert await _appeal(service, text=" \r\n") == "convslug"
+
+    calls.attempt_count.assert_not_called()
+    calls.create_team_conversation.assert_not_called()
+    calls.count_attempt.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_appeal_existing_refuses_text(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.appeal_conversation_slug.return_value = "convslug"
+
+    with pytest.raises(AppealExists) as raised:
+        await _appeal(service, text="Once more")
+
+    assert raised.value.slug == "convslug"
+    calls.attempt_count.assert_not_called()
+    calls.create_team_conversation.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_appeal_unique_violation_returns_existing(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.create_team_conversation.side_effect = _unique_violation("uq_conversations_post_id")
+    calls.appeal_conversation_slug.side_effect = [None, "winner12"]
+
+    assert await _appeal(service) == "winner12"
+
+    assert calls.appeal_conversation_slug.await_args_list[1] == call(
+        session, post_id=30, comment_id=None
+    )
+    # inside a savepoint, rolled back alone
+    session.begin_nested.assert_called_once_with()
+    session.rollback.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+    calls.count_attempt.assert_not_awaited()
+
+
+async def test_appeal_other_integrity_error_raises(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.create_team_conversation.side_effect = _unique_violation("conversations_pkey")
+
+    with pytest.raises(IntegrityError):
+        await _appeal(service)
+
+    session.commit.assert_not_awaited()
+
+
+async def test_appeal_banned_author_allowed(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    user = _banned()
+
+    await _appeal(service, user=user)
+
+    assert calls.create_team_conversation.call_args.kwargs["user"] is user
+    session.commit.assert_awaited_once_with()
+
+
+async def test_appeal_blank_text(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ConversationInvalid) as info:
+        await _appeal(service, text="  \r\n")
+
+    assert info.value.recipient is None
+    assert info.value.values == {"text": ""}
+    assert info.value.errors == {"text": "Messages can't be blank."}
+    calls.create_team_conversation.assert_not_called()
+    calls.count_attempt.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_appeal_invalid_text(service: ConversationService, calls: Calls) -> None:
+    with pytest.raises(ConversationInvalid) as info:
+        await _appeal(service, text="a" * (TEXT_MAX_LENGTH + 1))
+
+    assert info.value.values == {"text": "a" * (TEXT_MAX_LENGTH + 1)}
+    assert set(info.value.errors) == {"text"}
+    calls.create_team_conversation.assert_not_called()
+
+
+async def test_appeal_rate_limited(
+    service: ConversationService, settings: Settings, redis: MagicMock, calls: Calls
+) -> None:
+    calls.attempt_count.return_value = settings.conversation_user_limit
+
+    with pytest.raises(RateLimited) as info:
+        await _appeal(service, text="")
+
+    assert info.value.retry_after == timedelta(minutes=20)
+    calls.retry_after.assert_awaited_once_with(redis, LIMIT_KEY)
+    calls.create_team_conversation.assert_not_called()
+
+
+def _appeal_found(**values: object) -> tuple[Conversation, ConversationParticipant, None]:
+    conversation = _conversation(TeamState.NEW)
+    set_committed_value(conversation, "post", values.get("post"))
+    set_committed_value(conversation, "comment", values.get("comment"))
+    return (conversation, _participant(), None)
+
+
+async def test_conversation_item_url(service: ConversationService, calls: Calls) -> None:
+    calls.get_conversation.return_value = _appeal_found(post=_removed_post())
+
+    view = await service.conversation(USER, "convslug")
+
+    assert (view.item_url, view.item_deleted) == ("/~anime/pst12", False)
+
+
+async def test_conversation_item_url_comment(service: ConversationService, calls: Calls) -> None:
+    comment = _removed_comment()
+    set_committed_value(comment, "post", _post())
+    calls.get_conversation.return_value = _appeal_found(comment=comment)
+
+    view = await service.conversation(USER, "convslug")
+
+    assert view.item_url == "/~anime/pst12/title#comment-cmt123"
+    assert not view.item_deleted
+
+
+async def test_conversation_item_deleted(service: ConversationService, calls: Calls) -> None:
+    calls.get_conversation.return_value = _appeal_found(post=_removed_post(deleted_at=AT))
+
+    view = await service.conversation(USER, "convslug")
+
+    assert (view.item_url, view.item_deleted) == (None, True)
+
+    comment = _removed_comment(deleted_at=AT)
+    set_committed_value(comment, "post", _post())
+    calls.get_conversation.return_value = _appeal_found(comment=comment)
+
+    view = await service.conversation(USER, "convslug")
+
+    assert (view.item_url, view.item_deleted) == (None, True)
+
+
+async def test_conversation_item_admin_deleted(service: ConversationService, calls: Calls) -> None:
+    calls.get_conversation.return_value = _appeal_found(
+        post=_post(title=None, deleted_at=AT, admin_deleted=True)
+    )
+
+    view = await service.conversation(USER, "convslug")
+
+    assert (view.item_url, view.item_deleted) == (None, True)
+
+
+async def test_conversation_no_item(service: ConversationService, calls: Calls) -> None:
+    calls.get_conversation.return_value = _appeal_found()
+
+    view = await service.conversation(USER, "convslug")
+
+    assert (view.item_url, view.item_deleted) == (None, False)

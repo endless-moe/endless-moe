@@ -19,6 +19,7 @@ from sqlalchemy.orm.util import AliasedClass
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
+from endless_moe.models.comment import Comment
 from endless_moe.models.conversation import (
     PUBLIC_TEAM_KINDS,
     Conversation,
@@ -27,7 +28,12 @@ from endless_moe.models.conversation import (
     TeamKind,
     TeamState,
 )
+from endless_moe.models.post import Post
+from endless_moe.models.report import Report
 from endless_moe.models.user import User
+
+# the indexes that allow one appeal conversation per post and per comment
+APPEAL_UNIQUE_INDEXES = frozenset({"uq_conversations_post_id", "uq_conversations_comment_id"})
 
 
 class ConversationNotFound(NotFound):
@@ -126,11 +132,13 @@ async def create_team_conversation(
     at: datetime,
     report_id: int | None = None,
     ban_id: int | None = None,
+    post_id: int | None = None,
+    comment_id: int | None = None,
 ) -> Conversation:
     """
     Insert a team conversation with `user` in `state`, created by `creator` (`user` or a
-    holder) and last active at `at`, about report `report_id` or ban `ban_id` if given, and
-    the user-side participant row.
+    holder) and last active at `at`, about report `report_id`, ban `ban_id`, post `post_id` or
+    comment `comment_id` if given, and the user-side participant row.
     """
     conversation = await insert_with_slug(
         session,
@@ -142,6 +150,8 @@ async def create_team_conversation(
         team_state=state,
         report_id=report_id,
         ban_id=ban_id,
+        post_id=post_id,
+        comment_id=comment_id,
     )
     session.add(ConversationParticipant(conversation_id=conversation.id, user_id=user.id))
     return conversation
@@ -176,7 +186,12 @@ async def create_message(
 
 
 async def get_conversation(
-    session: AsyncSession, *, slug: str, user_id: int, lock: bool = False
+    session: AsyncSession,
+    *,
+    slug: str,
+    user_id: int,
+    lock: bool = False,
+    with_item: bool = False,
 ) -> tuple[Conversation, ConversationParticipant, User | None] | None:
     """
     Return the conversation with `slug`, case-insensitively, with user `user_id`'s user-side
@@ -185,7 +200,11 @@ async def get_conversation(
 
     With `lock`, the conversation's row is locked until the transaction ends, and the returned
     conversation has the row's current values even if the session already held it.
+
+    With `with_item` (never with `lock`), the conversation's `post` (with group) and `comment`
+    (with post and group) are loaded; their users aren't.
     """
+    assert not (lock and with_item)
     slug = slug.lower()
     # as in data.posts.get_post
     if not is_slug(slug):
@@ -218,10 +237,32 @@ async def get_conversation(
         # side of an outer join. populate_existing reloads only the other user, never the
         # caller, so grant_rows and open_ban need no load.
         query = query.with_for_update(of=Conversation).execution_options(populate_existing=True)
+    if with_item:
+        query = query.options(
+            selectinload(Conversation.post).joinedload(Post.group, innerjoin=True),
+            selectinload(Conversation.comment)
+            .joinedload(Comment.post, innerjoin=True)
+            .joinedload(Post.group, innerjoin=True),
+        )
     row = (await session.execute(query)).one_or_none()
     if row is None:
         return None
     return row[0], row[1], row[2]
+
+
+async def appeal_conversation_slug(
+    session: AsyncSession, *, post_id: int | None, comment_id: int | None
+) -> str | None:
+    """
+    Return the slug of the team conversation about post `post_id` or comment `comment_id`
+    (exactly one given); `None` when there is none.
+    """
+    assert (post_id is None) != (comment_id is None)
+    if post_id is not None:
+        query = select(Conversation.slug).where(Conversation.post_id == post_id)
+    else:
+        query = select(Conversation.slug).where(Conversation.comment_id == comment_id)
+    return await session.scalar(query)
 
 
 async def list_messages(session: AsyncSession, conversation_id: int) -> list[Message]:
@@ -403,7 +444,7 @@ async def purge_deleted_subjects(session: AsyncSession, *, before: datetime) -> 
 
 
 async def get_team_conversation(
-    session: AsyncSession, slug: str, *, lock: bool = False
+    session: AsyncSession, slug: str, *, lock: bool = False, with_reference: bool = False
 ) -> tuple[Conversation, User] | None:
     """
     Return the team conversation with `slug`, case-insensitively, with its user-side user
@@ -412,7 +453,13 @@ async def get_team_conversation(
     With `lock`, the conversation's row is locked until the transaction ends, and the returned
     conversation and user have the rows' current values even if the session already held
     them; the user's grants are loaded too.
+
+    With `with_reference` (never with `lock`), the conversation's `post` (with group, user and
+    remover), `comment` (with user, remover, and post with group), `ban`, and `report` (with
+    reporter, reasons, and its post or comment loaded as above) are loaded; no user's grants
+    are.
     """
+    assert not (lock and with_reference)
     slug = slug.lower()
     # as in data.posts.get_post
     if not is_slug(slug):
@@ -438,6 +485,28 @@ async def get_team_conversation(
             query.options(selectinload(User.grant_rows), selectinload(User.open_ban))
             .with_for_update(of=Conversation)
             .execution_options(populate_existing=True)
+        )
+    if with_reference:
+        post_loads = (
+            joinedload(Post.group, innerjoin=True),
+            joinedload(Post.user, innerjoin=True),
+            joinedload(Post.removed_by),
+        )
+        comment_loads = (
+            joinedload(Comment.user, innerjoin=True),
+            joinedload(Comment.removed_by),
+            joinedload(Comment.post, innerjoin=True).joinedload(Post.group, innerjoin=True),
+        )
+        query = query.options(
+            selectinload(Conversation.post).options(*post_loads),
+            selectinload(Conversation.comment).options(*comment_loads),
+            selectinload(Conversation.ban),
+            selectinload(Conversation.report).options(
+                joinedload(Report.reporter, innerjoin=True),
+                selectinload(Report.reasons),
+                selectinload(Report.post).options(*post_loads),
+                selectinload(Report.comment).options(*comment_loads),
+            ),
         )
     row = (await session.execute(query)).one_or_none()
     if row is None:

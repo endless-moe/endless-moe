@@ -606,6 +606,171 @@ def test_deleted_post_admin_sees_content(
     assert "/delete" not in text
 
 
+def _admin_deleted_post(make_post: Callable[..., Post], *, admin: bool = True) -> Post:
+    post = make_post(title="Secret title", text="x", tags=["secret-tag"])
+    post.user_id = 7
+    post.deleted_at = DELETED_AT
+    post.admin_deleted = admin
+    return post
+
+
+ADMIN_DELETED_NOTICE = '<p class="deleted-label">Deleted by an admin'
+
+
+def test_admin_deleted_notice_author(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert (
+        '<p class="deleted-label">Deleted by an admin '
+        '<a class="appeal-link" href="/messages/appeal/abc123">Appeal</a></p>'
+    ) in text
+    # the author's content stays hidden
+    assert '<h1 class="heading-main">[deleted]</h1>' in text
+    assert "Secret title" not in text
+    assert "secret" not in text
+
+
+def test_admin_deleted_notice_banned_author(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    banned: User,
+) -> None:
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    assert 'class="appeal-link"' in client.get("/~anime/abc123").text
+
+
+def test_admin_deleted_notice_admin(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_admin(client, auth)
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert '<p class="deleted-label">Deleted by an admin · purges Nov 19</p>' in text
+    assert "<p>secret text</p>" in text
+    assert "appeal-link" not in text
+
+
+def test_admin_deleted_notice_admin_purged(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_admin(client, auth)
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert f"{ADMIN_DELETED_NOTICE}</p>" in text
+    assert "appeal-link" not in text
+
+
+def test_admin_deleted_notice_remove_holder(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert f"{ADMIN_DELETED_NOTICE}</p>" in text
+    assert "appeal-link" not in text
+    assert "Secret title" not in text
+
+
+@pytest.mark.parametrize(
+    "grants",
+    [(), (Grant.POST_LOCK,), (Grant.COMMENT_REMOVE, Grant.EDIT_TAGS)],
+    ids=["member", "lock", "other_remove"],
+)
+def test_admin_deleted_notice_other_viewer(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...],
+) -> None:
+    _log_in_holder(client, auth, *grants)
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert '<h1 class="heading-main">[deleted]</h1>' in text
+    assert "deleted-label" not in text
+    assert "appeal-link" not in text
+
+
+def test_admin_deleted_notice_logged_out_and_banned_holder(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post_service.post.return_value = _admin_deleted_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    assert "deleted-label" not in client.get("/~anime/abc123").text
+
+    holder = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    set_committed_value(holder, "open_ban", Ban(expires_at=None))
+
+    assert "deleted-label" not in client.get("/~anime/abc123").text
+
+
+def test_admin_deleted_notice_author_deletion(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post_service.post.return_value = _admin_deleted_post(make_post, admin=False)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert "deleted-label" not in text
+    assert "appeal-link" not in text
+
+    _log_in_admin(client, auth)
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    assert (
+        '<p class="deleted-label">Deleted · purges Nov 19</p>' in client.get("/~anime/abc123").text
+    )
+
+
 REMOVER = User(id=5, username="ModName")
 
 
@@ -667,15 +832,74 @@ def test_removed_post_author_sees_notice(
     make_post: Callable[..., Post],
     logged_in: User,
 ) -> None:
-    post_service.post.return_value = _removed_post(make_post)
+    post = _removed_post(make_post)
+    post.user_id = logged_in.id
+    post_service.post.return_value = post
     comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
 
     text = client.get("/~anime/abc123").text
 
     assert '<h1 class="heading-main">Secret title</h1>' in text
-    assert '<p class="removed-label">Removed by a moderator</p>' in text
+    assert (
+        '<p class="removed-label">Removed by a moderator '
+        '<a class="appeal-link" href="/messages/appeal/abc123">Appeal</a></p>'
+    ) in text
     assert "ModName" not in text
     assert "spam" not in text
+
+
+def test_removed_post_holder_no_appeal_link(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = _removed_post(make_post)
+    post.user_id = 7
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert "removed-label" in text
+    assert "appeal-link" not in text
+
+
+def test_post_author_no_appeal_link_when_not_removed(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = make_post()
+    post.user_id = logged_in.id
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0)
+
+    assert "appeal-link" not in client.get("/~anime/abc123").text
+
+
+def test_removed_deleted_post_admin_author_no_appeal_link(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    admin = _log_in_admin(client, auth)
+    post = _removed_post(make_post)
+    post.user_id = admin.id
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get("/~anime/abc123").text
+
+    assert "removed-label" in text
+    assert "appeal-link" not in text
 
 
 def test_removed_post_holder_sees_remover(
@@ -1856,6 +2080,47 @@ def test_moderate_post_back_to_reports(
     else:
         assert response.status_code == 303
         assert response.headers["location"] == "/mod/reports"
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_moderate_post_back_to_conversation(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    headers: dict[str, str],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    moderation_service.set_post_removed.return_value = make_post()
+
+    response = client.post(
+        "/~anime/abc123/mod/restore", data={"back": "mail-cv2abc34"}, headers=headers
+    )
+
+    if headers:
+        assert response.status_code == 204
+        assert response.headers["hx-redirect"] == "/mod/mail/cv2abc34"
+    else:
+        assert response.status_code == 303
+        assert response.headers["location"] == "/mod/mail/cv2abc34"
+
+
+@pytest.mark.parametrize("back", ["item", "//evil.example", "mail-a/b"])
+def test_moderate_post_back_ignored(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    back: str,
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    moderation_service.set_post_removed.return_value = post
+
+    response = client.post("/~anime/abc123/mod/remove", data={"back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
 
 
 def test_moderate_post_unknown_action(

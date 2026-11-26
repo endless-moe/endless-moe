@@ -375,7 +375,10 @@ def test_ban_message_and_reply(admin_client: httpx2.Client, cast: Cast) -> None:
     log = b.client.get("/mod/log").text
     assert f'<a class="log-ban-message" href="/mod/mail/{slug}">Ban message</a>' in log
     thread = _flat(b.client.get(f"/mod/mail/{slug}").text)
-    assert f'About a ban. <a href="/mod/bans/{a.username}">Bans</a>' in thread
+    assert '<h2 class="mail-reference-heading">Ban</h2>' in thread
+    assert f"<dd>{reason}</dd>" in thread
+    assert '<dd class="ban-state">Active</dd>' in thread
+    assert f'<a href="/mod/bans/{a.username}">Bans</a>' in thread
     assert "Can I appeal?" in thread
     history = b.client.get(f"/mod/bans/{a.username}").text
     assert f'<a class="ban-conversation" href="/mod/mail/{slug}">Ban message</a>' in history

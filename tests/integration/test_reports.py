@@ -232,8 +232,10 @@ def test_reply_reveals_reporter(
     assert '<p class="report-entry-count">1 report</p>' in entry
     assert f'<a class="report-reporter" href="/user/{cast.c.username}">' in entry
     assert f'<a href="/mod/mail/{conversation}">Conversation</a>' in entry
-    team_page = cast.b.client.get(f"/mod/mail/{conversation}").text
-    assert "About a report." in team_page
+    team_page = " ".join(cast.b.client.get(f"/mod/mail/{conversation}").text.split())
+    assert '<h2 class="mail-reference-heading">Reported comment</h2>' in team_page
+    assert '<p class="report-text">Rude</p>' in team_page
+    assert f'action="/mod/reports/item/{post_path.split("/")[2]}/{slug}/approve"' in team_page
 
 
 def test_approve_and_rereport(

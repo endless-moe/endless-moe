@@ -151,19 +151,27 @@
 {% endif %}
 {% endmacro %}
 
+{#
+  A deleted post is listed only when an admin deleted it, and only to its author and holders of
+  post.remove (admins included); it shows as the post page shows it to that viewer.
+#}
 {% macro post_listing_item(post) %}
+{% set hidden = post.deleted_at and not post.visible_to(request.state.user) %}
 <article class="post-listing-item">
   <h2 class="post-listing-title">
-    {% if post.link %}
+    {% if hidden %}
+    <a href="{{ post.url_path }}">[deleted]</a>
+    {% elif post.link %}
     <a href="{{ post.link }}" rel="nofollow ugc">{{ post.title }}</a>
     <span class="post-domain">({{ post.link_domain }})</span>
     {% else %}
     <a href="{{ post.url_path }}">{{ post.title }}</a>
     {% endif %}
     {# listed only to its author and holders of post.remove #}
-    {% if post.removed_at %}<span class="removed-label">Removed</span>{% endif %}
+    {% if post.deleted_at %}<span class="deleted-label">Deleted by an admin</span>
+    {% elif post.removed_at %}<span class="removed-label">Removed</span>{% endif %}
   </h2>
-  {{ post_meta(post) }}
+  {{ post_meta(post, hidden=hidden) }}
   <a class="post-permalink" href="{{ post.url_path }}">View post</a>
 </article>
 {% endmacro %}

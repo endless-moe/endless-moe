@@ -617,6 +617,111 @@ def test_deleted_comment_admin_outline(
     assert 'name="parent" value="a"' not in section
 
 
+def _admin_deleted_comment(*, admin: bool = True) -> Comment:
+    comment = _comment(1, "a", text_html="<p>secret</p>")
+    comment.user_id = AUTHOR.id
+    comment.tags = ["secret-tag"]
+    comment.deleted_at = DELETED_AT
+    comment.admin_deleted = admin
+    return comment
+
+
+def _hidden_thread(comment: Comment) -> Thread:
+    # the service keeps a hidden comment whose notice the viewer sees
+    return Thread(None, flatten_tree(build_tree([comment], {comment.id: None})), 0)
+
+
+def _log_in(client: TestClient, auth: MagicMock, user: User) -> User:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+def test_admin_deleted_comment_notice_author(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in(client, auth, AUTHOR)
+    comment_service.thread.return_value = _hidden_thread(_admin_deleted_comment())
+
+    section = _section(client.get(post.url_path).text)
+
+    assert (
+        '<p class="deleted-label">Deleted by an admin '
+        '<a class="appeal-link" href="/messages/appeal/abc123/a">Appeal</a></p>'
+    ) in section
+    assert '<div class="comment-text">[deleted]</div>' in section
+    assert "secret" not in section
+
+
+def test_admin_deleted_comment_notice_admin(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    comment_service.thread.return_value = _thread([_admin_deleted_comment()])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<p class="deleted-label">Deleted by an admin · purges Nov 19</p>' in section
+    assert "<p>secret</p>" in section
+    assert "appeal-link" not in section
+
+
+def test_admin_deleted_comment_notice_remove_holder(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    holder = User(id=9, username="Helper")
+    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.COMMENT_REMOVE)])
+    _log_in(client, auth, holder)
+    comment_service.thread.return_value = _hidden_thread(_admin_deleted_comment())
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<p class="deleted-label">Deleted by an admin</p>' in section
+    assert "appeal-link" not in section
+    assert "secret" not in section
+
+
+@pytest.mark.parametrize(
+    "grants",
+    [(), (Grant.COMMENT_LOCK,), (Grant.POST_REMOVE,)],
+    ids=["member", "lock", "other_remove"],
+)
+def test_admin_deleted_comment_notice_other_viewer(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    grants: tuple[Grant, ...],
+) -> None:
+    viewer = User(id=9, username="Helper")
+    set_committed_value(viewer, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    _log_in(client, auth, viewer)
+    # a reply keeps the placeholder in the tree for this viewer
+    gone = _admin_deleted_comment()
+    reply = _comment(2, "a1", 1)
+    comment_service.thread.return_value = Thread(
+        None, flatten_tree(build_tree([gone, reply], {1: None, 2: "<p>x</p>"})), 1
+    )
+
+    section = _section(client.get(post.url_path).text)
+
+    assert '<div class="comment-text">[deleted]</div>' in section
+    assert "deleted-label" not in section
+    assert "appeal-link" not in section
+
+
+def test_admin_deleted_comment_notice_author_deletion(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in(client, auth, AUTHOR)
+    comment_service.thread.return_value = _hidden_thread(_admin_deleted_comment(admin=False))
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "deleted-label" not in section
+    assert "appeal-link" not in section
+
+
 REMOVER = User(id=5, username="ModName")
 
 
@@ -673,15 +778,67 @@ def test_removed_comment_author_sees_notice(
 ) -> None:
     client.cookies.set("session", "token")
     auth.current_user.return_value = AUTHOR
-    comment_service.thread.return_value = _thread([_removed(_comment(1, "a"))])
+    comment = _removed(_comment(1, "a"))
+    comment.user_id = AUTHOR.id
+    comment_service.thread.return_value = _thread([comment])
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<p class="removed-label">Removed by a moderator</p>' in section
+    assert (
+        '<p class="removed-label">Removed by a moderator '
+        '<a class="appeal-link" href="/messages/appeal/abc123/a">Appeal</a></p>'
+    ) in section
     assert "ModName" not in section
     assert "off topic" not in section
     # the author can still reply to their removed comment
     assert 'name="parent" value="a"' in section
+
+
+def test_removed_comment_holder_no_appeal_link(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    holder = User(id=9, username="Helper")
+    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.COMMENT_REMOVE)])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = holder
+    comment = _removed(_comment(1, "a"))
+    comment.user_id = AUTHOR.id
+    comment_service.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "removed-label" in section
+    assert "appeal-link" not in section
+
+
+def test_comment_author_no_appeal_link_when_not_removed(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = AUTHOR
+    comment = _comment(1, "a")
+    comment.user_id = AUTHOR.id
+    comment_service.thread.return_value = _thread([comment])
+
+    assert "appeal-link" not in _section(client.get(post.url_path).text)
+
+
+def test_removed_deleted_comment_admin_author_no_appeal_link(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    admin = User(id=1, username="Admin", is_admin=True)
+    set_committed_value(admin, "grant_rows", [])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = admin
+    comment = _removed(_comment(1, "a"))
+    comment.user_id = admin.id
+    comment.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    comment_service.thread.return_value = _thread([comment])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "removed-label" in section
+    assert "appeal-link" not in section
 
 
 def test_removed_comment_holder_sees_remover(
@@ -850,6 +1007,21 @@ def test_edit_comment_htmx_swaps_comment(
     assert "<article" not in response.text
     assert "comment-tree-item" not in response.text
     comment_service.thread.assert_not_awaited()
+
+
+def test_edit_removed_comment_htmx_has_appeal_link(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+) -> None:
+    comment = _removed(_own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in))
+    comment_service.edit_comment.return_value = comment
+
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert (
+        '<p class="removed-label">Removed by a moderator '
+        '<a class="appeal-link" href="/messages/appeal/abc123/k3x9qa">Appeal</a></p>'
+    ) in response.text
 
 
 def test_edit_comment_unknown_post(
@@ -1276,6 +1448,25 @@ def test_moderate_comment_htmx_visible(
     assert "post-log" not in response.text
 
 
+def test_moderate_comment_htmx_hidden_admin_deleted(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    # the service is mocked: a remove-grant holder restoring a removed comment that an admin
+    # deleted since gets the placeholder with the notice
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    gone = _theirs(_comment(1, "k3x9qa", text_html="<p>words</p>"))
+    gone.deleted_at = DELETED_AT
+    gone.admin_deleted = True
+    moderation_service.set_comment_removed.return_value = gone
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/restore", headers=HTMX)
+
+    assert '<p class="deleted-label">Deleted by an admin</p>' in response.text
+    assert '<div class="comment-text">[deleted]</div>' in response.text
+    assert "words" not in response.text
+    assert "appeal-link" not in response.text
+
+
 def test_moderate_comment_htmx_hidden(
     client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
 ) -> None:
@@ -1315,6 +1506,31 @@ def test_moderate_comment_back_to_reports(
     else:
         assert response.status_code == 303
         assert response.headers["location"] == "/mod/reports"
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_moderate_comment_back_to_conversation(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    post: Post,
+    headers: dict[str, str],
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    moderation_service.set_comment_removed.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(
+        f"{COMMENTS_URL}/k3x9qa/mod/restore", data={"back": "mail-cv2abc34"}, headers=headers
+    )
+
+    # checked before the htmx fragment, which targets a comment the conversation page lacks
+    if headers:
+        assert response.status_code == 204
+        assert response.headers["hx-redirect"] == "/mod/mail/cv2abc34"
+        assert "hx-retarget" not in response.headers
+    else:
+        assert response.status_code == 303
+        assert response.headers["location"] == "/mod/mail/cv2abc34"
 
 
 def test_moderate_comment_unknown_action(
@@ -1727,6 +1943,7 @@ def test_moderate_comment_delete_htmx(
     _admin(client, auth)
     gone = _theirs(_comment(1, "k3x9qa", text_html="<p>words</p>"))
     gone.deleted_at = DELETED_AT
+    gone.admin_deleted = True
     moderation_service.admin_delete_comment.return_value = gone
 
     response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/delete", headers=HTMX)
@@ -1734,7 +1951,7 @@ def test_moderate_comment_delete_htmx(
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     # the admin still sees it, with the deleted label and no controls left to act on it
-    assert '<p class="deleted-label">Deleted · purges' in response.text
+    assert '<p class="deleted-label">Deleted by an admin · purges' in response.text
     assert "<p>words</p>" in response.text
     assert "mod/delete" not in response.text
 

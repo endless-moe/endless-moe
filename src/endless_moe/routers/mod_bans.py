@@ -3,7 +3,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.deps import BanServiceDep, CurrentUser, load_user
 from endless_moe.models.ban import BAN_MESSAGE_MAX_LENGTH
-from endless_moe.routers import FormStr, Router, request_origin, see_other
+from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
 from endless_moe.services.bans import BAN_DAYS_MAX, BanHistory, BanInvalid
 from endless_moe.templating import templates
 
@@ -129,6 +129,8 @@ async def unban(
     ban_service: BanServiceDep,
     username: str,
     reason: FormStr = "",
+    # the reference block on a team conversation sends mail-<slug>; see mod_back_url
+    back: FormStr = "",
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -144,4 +146,4 @@ async def unban(
             errors={"unban_reason": str(error)},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    return see_other(request, f"/mod/bans/{username}")
+    return see_other(request, mod_back_url(back) or f"/mod/bans/{username}")

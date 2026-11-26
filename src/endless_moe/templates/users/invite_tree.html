@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "mod/_mod_note_macros.html" import mod_note_badge with context %}
+
+{% macro tree_account(account) -%}
+{% if account.deleted_at %}<span class="invite-tree-deleted">[deleted user]</span>{% else %}<a href="/user/{{ account.username }}">{{ account.username }}</a>{% endif %}
+{{ mod_note_badge(account.id, account.username, "mod-note-badge-tree-" ~ account.slug) }}
+{%- endmacro %}
+
+{% block title %}Invite tree: {{ tree.user.username }}{% endblock %}
+
+{% block main_heading %}Invite tree: {{ tree.user.username }}{% endblock %}
+
+{% block content %}
+<a class="invite-tree-back" href="/user/{{ tree.user.username }}">Back to {{ tree.user.username }}</a>
+<dl class="invite-tree">
+  <dt>Invited by</dt>
+  <dd>{% if tree.inviter %}{{ tree_account(tree.inviter) }}{% else %}None{% endif %}</dd>
+  <dt>Invited</dt>
+  <dd>
+    {%- if tree.invitees %}
+    <ol class="invite-tree-invitees">
+      {% for invitee, used_at in tree.invitees %}
+      <li>{{ tree_account(invitee) }} <time datetime="{{ used_at.isoformat() }}">{{ used_at.strftime('%Y-%m-%d') }}</time></li>
+      {% endfor %}
+    </ol>
+    {%- else %}Nobody{% endif -%}
+  </dd>
+</dl>
+{% endblock %}

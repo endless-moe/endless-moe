@@ -234,6 +234,15 @@ def test_prune_hidden_drops_hidden_leaf() -> None:
     assert pruned[0].replies == []
 
 
+def test_prune_hidden_keeps_listed_hidden_leaf() -> None:
+    roots = _tree({1: None, 2: None, 3: None}, {1: None, 2: 1, 3: None})
+
+    pruned = prune_hidden(roots, {2})
+
+    assert [n.comment.id for n in pruned] == [1]
+    assert [n.comment.id for n in pruned[0].replies] == [2]
+
+
 def test_prune_hidden_drops_hidden_chain() -> None:
     roots = _tree({1: None, 2: None, 3: None}, {1: None, 2: 1, 3: 2})
 

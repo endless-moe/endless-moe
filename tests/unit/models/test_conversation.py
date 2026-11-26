@@ -94,10 +94,20 @@ def test_conversation_columns() -> None:
         "team_state",
         "report_id",
         "ban_id",
+        "post_id",
+        "comment_id",
     }
     for name in ("slug", "creator_id", "created_at", "last_activity_at"):
         assert not columns[name].nullable
-    for name in ("subject", "subject_deleted_at", "team_state", "report_id", "ban_id"):
+    for name in (
+        "subject",
+        "subject_deleted_at",
+        "team_state",
+        "report_id",
+        "ban_id",
+        "post_id",
+        "comment_id",
+    ):
         assert columns[name].nullable
     assert columns.slug.unique
 
@@ -113,6 +123,10 @@ def test_conversation_ddl() -> None:
         "CONSTRAINT ck_conversations_subject_until_deleted"
         " CHECK (subject IS NOT NULL OR subject_deleted_at IS NOT NULL)" in ddl
     )
+    assert (
+        "CONSTRAINT ck_conversations_one_reference"
+        " CHECK (num_nonnulls(post_id, comment_id, ban_id, report_id) <= 1)" in ddl
+    )
 
 
 def test_conversation_foreign_keys_and_indexes() -> None:
@@ -120,6 +134,8 @@ def test_conversation_foreign_keys_and_indexes() -> None:
         "creator_id": "users.id",
         "report_id": "reports.id",
         "ban_id": "bans.id",
+        "post_id": "posts.id",
+        "comment_id": "comments.id",
     }
     assert _indexes("conversations") == {
         "ix_conversations_slug": ["slug"],
@@ -131,6 +147,8 @@ def test_conversation_foreign_keys_and_indexes() -> None:
             "id",
         ],
         "uq_conversations_ban_id": ["ban_id"],
+        "uq_conversations_post_id": ["post_id"],
+        "uq_conversations_comment_id": ["comment_id"],
     }
     (team_index,) = (
         i
@@ -144,6 +162,19 @@ def test_conversation_foreign_keys_and_indexes() -> None:
     )
     assert ban_index.unique
     assert str(ban_index.dialect_options["postgresql"]["where"]) == "ban_id IS NOT NULL"
+    for column in ("post_id", "comment_id"):
+        (item_index,) = (
+            i for i in _table("conversations").indexes if i.name == f"uq_conversations_{column}"
+        )
+        assert item_index.unique
+        assert str(item_index.dialect_options["postgresql"]["where"]) == f"{column} IS NOT NULL"
+
+
+def test_conversation_reference_relationships() -> None:
+    for name in ("post", "comment"):
+        relationship = Conversation.__mapper__.relationships[name]
+        assert relationship.lazy == "raise"
+        assert [c.name for c in relationship.local_columns] == [f"{name}_id"]
 
 
 def test_participant_columns() -> None:

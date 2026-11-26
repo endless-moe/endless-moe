@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from endless_moe import routers
-from endless_moe.routers import Router, is_htmx, see_other
+from endless_moe.routers import Router, is_htmx, mod_back_url, see_other
 
 
 @pytest.fixture
@@ -117,3 +117,24 @@ def test_see_other_htmx() -> None:
     assert response.headers["hx-redirect"] == "/x"
     assert "location" not in response.headers
     assert response.body == b""
+
+
+@pytest.mark.parametrize(
+    ("back", "expected"),
+    [
+        ("reports", "/mod/reports"),
+        ("mail-cv2abc34", "/mod/mail/cv2abc34"),
+        ("mail-CV2ABC34", "/mod/mail/cv2abc34"),
+        ("", None),
+        ("item", None),
+        ("https://evil.example/", None),
+        ("//evil.example", None),
+        ("mail-", None),
+        ("mail-/evil", None),
+        ("mail-ab/cd", None),
+        ("mail-ab\x00cd", None),
+        ("/mod/mail/cv2abc34", None),
+    ],
+)
+def test_mod_back_url(back: str, expected: str | None) -> None:
+    assert mod_back_url(back) == expected

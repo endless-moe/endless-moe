@@ -260,10 +260,11 @@ class ModerationService:
         Raises `NotAllowed` unless `actor` is an admin and `ValueError` for an invalid `reason`,
         both before anything is read; `PostNotFound` for an unknown post; `NotAllowed` when
         `actor` wrote the post, whose own delete is the way. A deleted post is returned as it
-        is, with nothing written. Otherwise sets `deleted_at` as an author's delete does,
-        leaving any removal as it is, closes the post's open reports as `removed` by `actor`
-        (reports on its comments stay), and writes a `mod_actions` row holding `reason` and an
-        audit event naming that row; admin deletions aren't in the post log.
+        is, with nothing written. Otherwise sets `deleted_at` as an author's delete does, and
+        `admin_deleted`, leaving any removal as it is, closes the post's open reports as
+        `removed` by `actor` (reports on its comments stay), and writes a `mod_actions` row
+        holding `reason` and an audit event naming that row; admin deletions aren't in the post
+        log.
         """
         if not actor.is_admin:
             raise NotAllowed(f"delete refused on post {slug}")
@@ -277,6 +278,7 @@ class ModerationService:
             return post
         now = datetime.now(UTC)
         post.deleted_at = now
+        post.admin_deleted = True
         await close_open_reports(
             self.session,
             post_id=post.id,
@@ -313,9 +315,10 @@ class ModerationService:
         Raises `NotAllowed` unless `actor` is an admin and `ValueError` for an invalid `reason`,
         both before anything is read; `CommentNotFound` for an unknown comment; `NotAllowed`
         when `actor` wrote the comment. A deleted comment is returned as it is, with nothing
-        written. Otherwise sets `deleted_at` as an author's delete does, leaving any removal as
-        it is, closes the comment's open reports as `removed` by `actor`, and writes a
-        `mod_actions` row holding `reason` and an audit event naming that row.
+        written. Otherwise sets `deleted_at` as an author's delete does, and `admin_deleted`,
+        leaving any removal as it is, closes the comment's open reports as `removed` by
+        `actor`, and writes a `mod_actions` row holding `reason` and an audit event naming that
+        row.
         """
         if not actor.is_admin:
             raise NotAllowed(f"delete refused on comment {slug}")
@@ -329,6 +332,7 @@ class ModerationService:
             return comment
         now = datetime.now(UTC)
         comment.deleted_at = now
+        comment.admin_deleted = True
         await close_open_reports(
             self.session,
             comment_id=comment.id,

@@ -1,0 +1,126 @@
+{#
+  What a team conversation refers to, at the top of its page for holders of "modmail": a post or
+  comment its author appealed, the ban that started it, or the report a holder answered.
+  reference: services.modmail.Reference; conversation and view as in mod/mail_conversation.html.
+  Each control and each internal detail needs its own grant. Forms post to the existing
+  moderation routes with back=mail-<slug>, which redirect back here (routers.mod_back_url).
+#}
+{% from "mod/_report_macros.html" import queue_mod_control %}
+{% from "posts/_post_macros.html" import post_meta with context %}
+
+{% macro when(at) -%}
+<time datetime="{{ at.isoformat() }}">{{ at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
+{%- endmacro %}
+
+{% set viewer = request.state.user %}
+{% set back = "mail-" ~ conversation.slug %}
+<section class="mail-reference">
+{% if reference.kind == "ban" %}
+  {% set ban = reference.ban %}
+  {% set may_ban = viewer.may("user.ban") %}
+  <h2 class="mail-reference-heading">Ban</h2>
+  <dl class="ban-details">
+    <dt>Issued</dt>
+    <dd>{{ when(ban.created_at) }}</dd>
+    <dt>Until</dt>
+    <dd>{% if ban.expires_at %}{{ when(ban.expires_at) }}{% else %}Permanent{% endif %}</dd>
+    {% if may_ban and ban.reason %}
+    <dt>Internal reason</dt>
+    <dd>{{ ban.reason }}</dd>
+    {% endif %}
+    <dt>State</dt>
+    <dd class="ban-state">{% if reference.ban_active %}Active{% elif ban.lifted_at %}Lifted {{ when(ban.lifted_at) }}{% else %}Expired {{ when(ban.expires_at) }}{% endif %}</dd>
+  </dl>
+  {# a deleted account has no username to address #}
+  {% if may_ban and not view.user.deleted_at %}
+  {% if reference.ban_active %}
+  <form class="unban-form" method="post" action="/mod/bans/{{ view.user.username }}/unban">
+    <div class="form-group">
+      <label class="form-label" for="reference-unban-reason">Internal reason <span class="form-optional">(optional)</span></label>
+      <input class="form-input" id="reference-unban-reason" name="reason" type="text" maxlength="500">
+    </div>
+    <input type="hidden" name="back" value="{{ back }}">
+    <button class="btn btn-primary" type="submit">Unban</button>
+  </form>
+  {% endif %}
+  <p class="mail-reference-link"><a href="/mod/bans/{{ view.user.username }}">Bans</a></p>
+  {% endif %}
+{% else %}
+  {% set post, comment = reference.post, reference.comment %}
+  {% set item = comment or post %}
+  {% set noun = "comment" if comment else "post" %}
+  {% set may_remove = viewer.may(noun ~ ".remove") %}
+  {% set entry_id = noun ~ "-" ~ item.slug %}
+  {% set post_path = "/~" ~ post.group.path ~ "/" ~ post.slug %}
+  {% if comment %}
+  {% set mod_path = post_path ~ "/comments/" ~ comment.slug ~ "/mod/" %}
+  {% set item_url = post.url_path ~ "#comment-" ~ comment.slug %}
+  {% else %}
+  {% set mod_path = post_path ~ "/mod/" %}
+  {% set item_url = post.url_path %}
+  {% endif %}
+  <h2 class="mail-reference-heading">{% if reference.kind == "report" %}Reported {{ noun }}{% else %}Appealed {{ noun }}{% endif %}</h2>
+  {% if reference.item_visible %}
+  {% if comment %}
+  {# a removed or deleted post's title stays hidden from those who can't see the post #}
+  <p class="mail-reference-title">Comment on {% if reference.post_visible %}<a href="{{ post.url_path }}">{{ post.title }}</a>{% elif post.deleted_at %}[deleted]{% else %}[removed]{% endif %}</p>
+  <div class="mail-reference-meta">
+    {% if comment.user.deleted_at %}
+    <span class="comment-author">{% if viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
+    {% else %}
+    <a class="comment-author" href="/user/{{ comment.user.username }}">{{ comment.user.username }}</a>
+    {% endif %}
+    <time datetime="{{ comment.created_at.isoformat() }}"
+      title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
+  </div>
+  {% else %}
+  <p class="mail-reference-title"><a href="{{ post.url_path }}">{{ post.title }}</a></p>
+  {% if post.link %}
+  <p class="post-link"><a href="{{ post.link }}" rel="nofollow ugc">{{ post.link }}</a></p>
+  {% endif %}
+  {{ post_meta(post) }}
+  {% endif %}
+  {% if item.removed_at %}
+  {# the remover and reason are shown only to those who could have removed it #}
+  <p class="removed-label">Removed{% if may_remove %} by {{ item.removed_by.username or "[deleted]" }}{% if item.removal_reason %}: {{ item.removal_reason }}{% endif %}{% endif %}</p>
+  {% endif %}
+  {% if item.deleted_at %}<p class="deleted-label">Deleted{% if item.admin_deleted %} by an admin{% endif %}</p>{% endif %}
+  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  {% if reference.content_html %}<div class="{{ noun }}-text" hx-ignore>{{ reference.content_html | safe }}</div>{% endif %}
+  <p class="mail-reference-link"><a href="{{ item_url }}">View in place</a></p>
+  {% elif item.deleted_at %}
+  <p class="mail-reference-hidden">[deleted]</p>
+  {% if item.admin_deleted and may_remove %}<p class="deleted-label">Deleted by an admin</p>{% endif %}
+  {% else %}
+  <p class="mail-reference-hidden">A removed {{ noun }}</p>
+  {% endif %}
+
+  {% set report = reference.report %}
+  {% if report and viewer.may("reports") %}
+  <div class="report-view-line">
+    <time datetime="{{ report.created_at.isoformat() }}"
+      title="{{ report.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ report.created_at | age }}</time>
+    {% if report.reasons %}<span class="report-reasons">{{ report.reasons | map(attribute="label") | join(", ") }}</span>{% endif %}
+    {% if report.outcome %}<span class="report-outcome">{{ report.outcome }}</span>{% endif %}
+  </div>
+  {% if report.text %}<p class="report-text">{{ report.text }}</p>{% endif %}
+  <p class="mail-reference-link"><a href="/mod/reports">Reports</a></p>
+  {% endif %}
+
+  <div class="mail-reference-actions">
+    {% if may_remove and not item.deleted_at %}
+    {% if not item.removed_at %}
+    {{ queue_mod_control(mod_path, "remove", "Remove", entry_id, back) }}
+    {% elif not report %}
+    {{ queue_mod_control(mod_path, "restore", "Restore", entry_id, back) }}
+    {% endif %}
+    {% endif %}
+    {% if report and viewer.may("reports") and not report.closed_at %}
+    <form method="post" action="/mod/reports/item/{{ post.slug }}{% if comment %}/{{ comment.slug }}{% endif %}/approve">
+      <input type="hidden" name="back" value="{{ back }}">
+      <button class="btn btn-primary" type="submit">Approve</button>
+    </form>
+    {% endif %}
+  </div>
+{% endif %}
+</section>

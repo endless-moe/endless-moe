@@ -112,10 +112,14 @@
 <div class="comment-itself">
   {% if comment.removed_at and not hidden %}
   {# the remover and reason are shown only to those who could have removed it #}
-  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}{% else %}a moderator{% endif %}</p>
+  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if viewer and viewer.id == comment.user_id and not comment.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
   {% endif %}
   {% if comment.deleted_at and not hidden %}
-  <p class="deleted-label">Deleted · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
+  <p class="deleted-label">Deleted{% if comment.admin_deleted %} by an admin{% endif %} · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
+  {% endif %}
+  {# an admin deletion is shown only to the author and those who could have removed the comment #}
+  {% if hidden and comment.admin_deleted and viewer and (viewer.id == comment.user_id or viewer.may("comment.remove")) %}
+  <p class="deleted-label">Deleted by an admin{% if viewer.id == comment.user_id %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
   {% endif %}
   <div class="comment-header">
     {% if hidden %}

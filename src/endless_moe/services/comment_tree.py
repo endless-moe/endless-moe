@@ -6,6 +6,7 @@ recursion limit.
 """
 
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -62,9 +63,12 @@ def build_tree(
     return roots
 
 
-def prune_hidden(roots: list[CommentNode]) -> list[CommentNode]:
+def prune_hidden(
+    roots: list[CommentNode], keep: AbstractSet[int] = frozenset()
+) -> list[CommentNode]:
     """
-    Remove every hidden node with no visible node below it; return the remaining roots.
+    Remove every hidden node with no visible node below it, except those whose comment id is
+    in `keep`; return the remaining roots.
 
     Hidden means `text_html is None`. Order is kept. Changes the nodes' `replies` in place.
     """
@@ -78,7 +82,7 @@ def prune_hidden(roots: list[CommentNode]) -> list[CommentNode]:
     kept: set[CommentNode] = set()
     for node in reversed(order):
         node.replies = [r for r in node.replies if r in kept]
-        if node.text_html is not None or node.replies:
+        if node.text_html is not None or node.replies or node.comment.id in keep:
             kept.add(node)
     return [r for r in roots if r in kept]
 

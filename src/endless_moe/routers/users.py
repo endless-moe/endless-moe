@@ -34,6 +34,7 @@ async def _user_page(
     profile_user: User,
     page: PostPage,
     *,
+    invite_count: int | None,
     invites_value: str | None = None,
     invites_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
@@ -43,6 +44,7 @@ async def _user_page(
         "users/user.html",
         {
             "profile_user": profile_user,
+            "invite_count": invite_count,
             "posts": page.posts,
             "next_after": page.next_after,
             "invites_value": invites_value,
@@ -113,6 +115,8 @@ async def _invites_invalid_page(
         ban_service,
         profile_user,
         page,
+        # the caller checked the viewer is an admin
+        invite_count=await invite_service.invitee_count(request.state.user, profile_user),
         invites_value=submitted.strip(),
         invites_error=INVITES_INVALID,
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -124,6 +128,7 @@ async def user_page(
     request: Request,
     user: CurrentUser,
     post_service: PostServiceDep,
+    invite_service: InviteServiceDep,
     mod_note_service: ModNoteServiceDep,
     ban_service: BanServiceDep,
     username: str,
@@ -137,7 +142,37 @@ async def user_page(
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
-    return await _user_page(request, mod_note_service, ban_service, profile_user, page)
+    invite_count = await invite_service.invitee_count(user, profile_user) if user.is_admin else None
+    return await _user_page(
+        request, mod_note_service, ban_service, profile_user, page, invite_count=invite_count
+    )
+
+
+@router.get("/user/{username}/invite-tree")
+async def invite_tree(
+    request: Request,
+    user: CurrentUser,
+    invite_service: InviteServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    username: str,
+) -> Response:
+    # logged out, as on the user page, so the response can't confirm a username exists
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    tree = await invite_service.invite_tree(user, username)
+    if tree.user.username != username:
+        return RedirectResponse(
+            f"/user/{tree.user.username}/invite-tree",
+            status_code=status.HTTP_301_MOVED_PERMANENTLY,
+        )
+    user_ids = {invitee.id for invitee, _ in tree.invitees}
+    if tree.inviter is not None:
+        user_ids.add(tree.inviter.id)
+    return templates.TemplateResponse(
+        request,
+        "users/invite_tree.html",
+        {"tree": tree, "mod_note_summaries": await mod_note_service.summaries(user, user_ids)},
+    )
 
 
 @router.post("/user/{username}/invites")

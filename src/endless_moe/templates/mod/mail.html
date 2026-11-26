@@ -22,6 +22,9 @@
     </a>
     <div class="conversation-meta">
       {% if row.unread %}<span class="unread-label">Unread</span>{% endif %}
+      {% if conversation.post_id or conversation.comment_id %}<span class="reference-label">Appeal</span>
+      {%- elif conversation.ban_id %}<span class="reference-label">Ban</span>
+      {%- elif conversation.report_id %}<span class="reference-label">Report</span>{% endif %}
       {{ message_author(row.user) }}
       <time datetime="{{ conversation.last_activity_at.isoformat() }}"
         title="{{ conversation.last_activity_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ conversation.last_activity_at | age }}</time>

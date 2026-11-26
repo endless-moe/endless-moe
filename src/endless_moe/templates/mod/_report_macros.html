@@ -37,10 +37,11 @@
 
 {#
   Remove or Lock in a queue entry: a plain form to the item's own moderation route, which
-  redirects back to the queue for back=reports. path ends in "/mod/"; entry_id is post-<slug>
-  or comment-<slug>, unique on the page.
+  redirects back to the queue for back=reports, or to a team conversation for back=mail-<slug>
+  (routers.mod_back_url). path ends in "/mod/"; entry_id is post-<slug> or comment-<slug>,
+  unique on the page.
 #}
-{% macro queue_mod_control(path, action, word, entry_id) %}
+{% macro queue_mod_control(path, action, word, entry_id, back="reports") %}
 <details class="mod-control">
   <summary>{{ word }}</summary>
   <form method="post" action="{{ path }}{{ action }}">
@@ -48,7 +49,7 @@
       <label class="form-label" for="queue-{{ action }}-reason-{{ entry_id }}">Reason <span class="form-optional">(optional)</span></label>
       <input class="form-input" id="queue-{{ action }}-reason-{{ entry_id }}" name="reason" type="text" maxlength="500">
     </div>
-    <input type="hidden" name="back" value="reports">
+    <input type="hidden" name="back" value="{{ back }}">
     <button class="btn btn-primary" type="submit">{{ word }}</button>
   </form>
 </details>

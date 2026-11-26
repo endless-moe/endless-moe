@@ -188,10 +188,13 @@ async def list_posts(
     user: User | None = None,
     after: str | None = None,
     include_removed: bool = False,
+    include_admin_deleted: bool = False,
 ) -> PostPage:
     """
-    Return up to `limit` posts, newest first, with group, author and remover loaded; deleted
-    posts are left out for every viewer, and removed posts unless `include_removed`.
+    Return up to `limit` posts, newest first, with group, author and remover loaded; removed
+    posts are left out unless `include_removed`, and deleted posts unless
+    `include_admin_deleted` and an admin deleted them (purged or not). Posts their author
+    deleted are left out for every viewer.
 
     With `group`, only posts in that group or a group under it (`anime` covers
     `anime.episodes`). With `user`, only that user's posts. `after` is a post slug,
@@ -203,7 +206,11 @@ async def list_posts(
     # one extra row tells whether a next page exists
     query = (
         select(Post)
-        .where(Post.deleted_at.is_(None))
+        .where(
+            or_(Post.deleted_at.is_(None), Post.admin_deleted)
+            if include_admin_deleted
+            else Post.deleted_at.is_(None)
+        )
         .options(*_RELATIONS)
         .order_by(Post.created_at.desc(), Post.id.desc())
         .limit(limit + 1)

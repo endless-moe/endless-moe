@@ -271,9 +271,11 @@ class CommentService:
 
         What `viewer` sees follows `Post.visible_to` and `Comment.visible_to`. Hidden
         content has `None` for its HTML; a hidden comment with no visible reply below it is
-        pruned from the tree. Stored HTML is used where present; the rest is rendered now and
-        not saved. Group paths load once, and only when something visible renders now.
-        Saved earlier versions of the post and its comments load for admins only.
+        pruned from the tree, unless it is admin-deleted and `viewer` wrote it or holds
+        `Grant.COMMENT_REMOVE`, who see its "Deleted by an admin" notice. Stored HTML is
+        used where present; the rest is rendered now and not saved. Group paths load once,
+        and only when something visible renders now. Saved earlier versions of the post and
+        its comments load for admins only.
         """
         comments = await list_comments(self.session, post)
         post_visible = post.visible_to(viewer)
@@ -302,6 +304,15 @@ class CommentService:
         if viewer is not None and viewer.is_admin:
             post_edits = await list_post_edits(self.session, post)
             comment_edits = await list_comment_edits(self.session, post)
-        tokens = flatten_tree(prune_hidden(build_tree(comments, comments_html, comment_edits)))
+        noticed = {
+            c.id
+            for c in comments
+            if c.admin_deleted
+            and viewer is not None
+            and (viewer.id == c.user_id or viewer.may(Grant.COMMENT_REMOVE))
+        }
+        tokens = flatten_tree(
+            prune_hidden(build_tree(comments, comments_html, comment_edits), noticed)
+        )
         count = sum(c.deleted_at is None and c.removed_at is None for c in comments)
         return Thread(text_html, tokens, count, post_hidden=not post_visible, post_edits=post_edits)

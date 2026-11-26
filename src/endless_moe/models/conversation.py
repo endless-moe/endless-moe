@@ -16,8 +16,11 @@ from sqlalchemy import (
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from endless_moe.models.ban import Ban
 from endless_moe.models.base import Base, IdMixin, SlugMixin, SoftDeleteMixin
-from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.comment import Comment
+from endless_moe.models.post import TEXT_MAX_LENGTH, Post
+from endless_moe.models.report import Report
 from endless_moe.models.user import User
 
 SUBJECT_MAX_LENGTH = 200
@@ -76,7 +79,8 @@ class Conversation(IdMixin, SlugMixin, Base):
     empties `subject`.
 
     A team conversation has a `team_state`, one user-side participant row, and one `is_team`
-    participant row per holder who has opened it.
+    participant row per holder who has opened it. It may carry one reference: a post, a
+    comment, a ban, or a report.
     """
 
     __tablename__ = "conversations"
@@ -101,11 +105,23 @@ class Conversation(IdMixin, SlugMixin, Base):
     )
     # the ban that started this team conversation with the banned user
     ban_id: Mapped[int | None] = mapped_column(ForeignKey("bans.id", ondelete="RESTRICT"))
+    # the post or comment its author appealed in this team conversation
+    post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
+    comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
+
+    post: Mapped[Post | None] = relationship(lazy="raise", foreign_keys=[post_id])
+    comment: Mapped[Comment | None] = relationship(lazy="raise", foreign_keys=[comment_id])
+    ban: Mapped[Ban | None] = relationship(lazy="raise", foreign_keys=[ban_id])
+    report: Mapped[Report | None] = relationship(lazy="raise", foreign_keys=[report_id])
 
     __table_args__ = (
         CheckConstraint(
             sql_text("subject IS NOT NULL OR subject_deleted_at IS NOT NULL"),
             name="subject_until_deleted",
+        ),
+        CheckConstraint(
+            sql_text("num_nonnulls(post_id, comment_id, ban_id, report_id) <= 1"),
+            name="one_reference",
         ),
         Index(
             "ix_conversations_team_state_last_activity_at_id",
@@ -120,6 +136,19 @@ class Conversation(IdMixin, SlugMixin, Base):
             "ban_id",
             unique=True,
             postgresql_where=sql_text("ban_id IS NOT NULL"),
+        ),
+        # one appeal conversation per item; only its author can appeal
+        Index(
+            "uq_conversations_post_id",
+            "post_id",
+            unique=True,
+            postgresql_where=sql_text("post_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_conversations_comment_id",
+            "comment_id",
+            unique=True,
+            postgresql_where=sql_text("comment_id IS NOT NULL"),
         ),
     )
 

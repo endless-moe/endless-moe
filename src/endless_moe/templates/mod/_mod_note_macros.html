@@ -43,19 +43,21 @@
 
 {#
   The latest note and the number of others; the slot is always there for a holder, as the target
-  of an add's out-of-band swap. badge_id: mod-note-badge-post-<slug>, mod-note-badge-comment-<slug> or
-  mod-note-badge-user.
+  of an add's out-of-band swap. badge_id: mod-note-badge-post-<slug>, mod-note-badge-comment-<slug>,
+  mod-note-badge-tree-<user slug> or mod-note-badge-user. username none (a deleted account, whose
+  notes have no page) renders the badge as a span, unlinked.
 #}
 {% macro mod_note_badge(user_id, username, badge_id, oob=false) %}
 {% if request.state.user and request.state.user.may("user.mod_notes") %}
 {% set summary = (mod_note_summaries or {}).get(user_id) %}
 <span id="{{ badge_id }}" class="mod-note-badge-slot"{% if oob %} hx-swap-oob="true"{% endif %}>
 {%- if summary -%}
-<a class="mod-note-badge mod-note-{{ summary.latest_type }}" href="/mod/notes/{{ username }}"
+{%- set tag = "a" if username else "span" -%}
+<{{ tag }} class="mod-note-badge mod-note-{{ summary.latest_type }}"{% if username %} href="/mod/notes/{{ username }}"{% endif %}
   title="{{ summary.latest_label }}{% if summary.latest_text %}: {{ summary.latest_text }}{% endif %} · {{ summary.latest_at | age }}">
   {{- summary.latest_text | truncate(40, true, "…", 0) if summary.latest_text else summary.latest_label -}}
   {%- if summary.total > 1 %} <span class="mod-note-badge-more">+{{ summary.total - 1 }}</span>{% endif -%}
-</a>
+</{{ tag }}>
 {%- endif -%}
 </span>
 {% endif %}

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import MagicMock, call, create_autospec
 
@@ -16,6 +16,7 @@ from endless_moe.services import invites as invite_service_module
 from endless_moe.services.invites import (
     InviteOverview,
     InviteService,
+    InviteTree,
     NoInvitesLeft,
 )
 
@@ -31,6 +32,9 @@ _PATCHED = (
     "create_invite_code",
     "revoke_invite_code",
     "record_audit_event",
+    "get_inviter",
+    "list_invitees",
+    "count_invitees",
 )
 
 
@@ -46,6 +50,9 @@ class Calls:
     create_invite_code: MagicMock
     revoke_invite_code: MagicMock
     record_audit_event: MagicMock
+    get_inviter: MagicMock
+    list_invitees: MagicMock
+    count_invitees: MagicMock
 
 
 def _member(invites_available: int) -> User:
@@ -84,6 +91,11 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.create_invite_code.return_value = InviteCode(id=1, code="ABCDEFGHJKMNPQR")
     calls.revoke_invite_code.return_value = True
     calls.record_audit_event.return_value = None
+    calls.get_inviter.return_value = User(id=2, username="Inviter")
+    calls.list_invitees.return_value = [
+        (User(id=4, username="Invitee"), datetime(2026, 11, 5, tzinfo=UTC))
+    ]
+    calls.count_invitees.return_value = 1
     return calls
 
 
@@ -301,3 +313,64 @@ async def test_set_invites_unknown_or_admin_target(
 
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
+
+
+async def test_invite_tree(service: InviteService, session: MagicMock, calls: Calls) -> None:
+    tree = await service.invite_tree(_admin(), "someone")
+
+    target = calls.get_user_by_username.return_value
+    assert tree == InviteTree(
+        target, calls.get_inviter.return_value, calls.list_invitees.return_value
+    )
+    calls.get_user_by_username.assert_awaited_once_with(session, "someone")
+    calls.get_inviter.assert_awaited_once_with(session, 3)
+    calls.list_invitees.assert_awaited_once_with(session, 3)
+    session.commit.assert_not_awaited()
+
+
+async def test_invite_tree_admin_only(service: InviteService, calls: Calls) -> None:
+    with pytest.raises(NotAllowed):
+        await service.invite_tree(_member(1), "someone")
+
+    calls.get_user_by_username.assert_not_awaited()
+    calls.get_inviter.assert_not_awaited()
+    calls.list_invitees.assert_not_awaited()
+
+
+async def test_invite_tree_unknown(service: InviteService, calls: Calls) -> None:
+    # deleted accounts have no username, so the lookup misses them as well
+    calls.get_user_by_username.return_value = None
+
+    with pytest.raises(UserNotFound):
+        await service.invite_tree(_admin(), "someone")
+
+    calls.get_inviter.assert_not_awaited()
+
+
+async def test_invite_tree_deleted_user(service: InviteService, calls: Calls) -> None:
+    deleted_at = datetime(2026, 11, 1, tzinfo=UTC)
+    inviter = User(id=2, username=None, deleted_at=deleted_at)
+    invitee = (User(id=4, username=None, deleted_at=deleted_at), deleted_at)
+    calls.get_inviter.return_value = inviter
+    calls.list_invitees.return_value = [invitee]
+
+    tree = await service.invite_tree(_admin(), "someone")
+
+    assert tree.inviter is inviter
+    assert tree.invitees == [invitee]
+
+
+async def test_invitee_count(service: InviteService, session: MagicMock, calls: Calls) -> None:
+    target = User(id=3, username="SomeOne")
+
+    assert await service.invitee_count(_admin(), target) == 1
+
+    calls.count_invitees.assert_awaited_once_with(session, 3)
+    session.commit.assert_not_awaited()
+
+
+async def test_invitee_count_admin_only(service: InviteService, calls: Calls) -> None:
+    with pytest.raises(NotAllowed):
+        await service.invitee_count(_member(1), User(id=3, username="SomeOne"))
+
+    calls.count_invitees.assert_not_awaited()

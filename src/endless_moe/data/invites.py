@@ -6,7 +6,7 @@ Invite code primitives. None of these commit.
 """
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, and_, delete, func, select
@@ -102,3 +102,34 @@ def mark_invite_code_used(invite: InviteCode, *, user: User) -> None:
     """Record that `user` registered with `invite`; written on the next flush."""
     invite.used_by_id = user.id
     invite.used_at = func.now()
+
+
+async def get_inviter(session: AsyncSession, user_id: int) -> User | None:
+    """Return the creator of the code user `user_id` registered with, or `None`; no grants."""
+    query = (
+        select(User)
+        .join(InviteCode, InviteCode.user_id == User.id)
+        .where(InviteCode.used_by_id == user_id)
+    )
+    return await session.scalar(query)
+
+
+async def list_invitees(session: AsyncSession, user_id: int) -> list[tuple[User, datetime]]:
+    """Return the users who registered with user `user_id`'s codes, and when, newest first."""
+    query = (
+        select(User, InviteCode.used_at)
+        .join(InviteCode, InviteCode.used_by_id == User.id)
+        .where(InviteCode.user_id == user_id)
+        .order_by(InviteCode.used_at.desc(), InviteCode.id.desc())
+    )
+    result = await session.execute(query)
+    # used_at is set whenever used_by_id is (check used_together)
+    return [(user, cast(datetime, used_at)) for user, used_at in result.all()]
+
+
+async def count_invitees(session: AsyncSession, user_id: int) -> int:
+    """Return how many users registered with a code user `user_id` created."""
+    query = select(func.count()).where(
+        InviteCode.user_id == user_id, InviteCode.used_by_id.is_not(None)
+    )
+    return await session.scalar(query) or 0

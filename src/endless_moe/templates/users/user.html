@@ -42,6 +42,9 @@
 {% endif %}
 
 {% if request.state.user.is_admin %}
+<p class="invite-count"><a href="/user/{{ profile_user.username }}/invite-tree">
+  {{- "Invited %d account%s" | format(invite_count, "" if invite_count == 1 else "s") -}}
+</a></p>
 {% include "users/_admin_tools.html" %}
 {% endif %}
 {% endblock %}
