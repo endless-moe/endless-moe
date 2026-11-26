@@ -11,6 +11,7 @@
 {% block content %}
 <p class="conversation-with">With {{ message_author(view.user) }}</p>
 {% if conversation.report_id %}<p class="conversation-report">About a report. <a href="/mod/reports">Reports</a></p>{% endif %}
+{% if conversation.ban_id %}<p class="conversation-ban">About a ban.{% if not view.user.deleted_at %} <a href="/mod/bans/{{ view.user.username }}">Bans</a>{% endif %}</p>{% endif %}
 
 <ol class="message-list">
   {% for message in view.messages %}

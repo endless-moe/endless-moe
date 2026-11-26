@@ -23,7 +23,7 @@ from endless_moe.data.comments import (
 from endless_moe.data.groups import list_group_paths
 from endless_moe.data.posts import list_post_edits, normalize_text
 from endless_moe.data.reports import close_open_reports
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
@@ -117,12 +117,15 @@ class CommentService:
         """
         Create and commit a comment, raising `CommentInvalid` with every field error.
 
-        Raises `CommentNotFound` without checking the fields when `parent_slug` isn't the slug
+        Raises `Banned` for a banned user; then `CommentNotFound` without checking the fields
+        when `parent_slug` isn't the slug
         of a comment on `post` that is live, or removed and visible to `user`; then
         `CommentsClosed` when `post` is deleted; then `CommentsLocked` when `post` is locked
         and `user` may not lock posts, or the parent is locked and `user` may not lock
         comments.
         """
+        if user.banned:
+            raise Banned
         parent = None
         if parent_slug is not None:
             parent = await get_comment(self.session, post, parent_slug)

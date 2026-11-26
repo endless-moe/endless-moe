@@ -1,5 +1,6 @@
 {% extends "posts/listing.html" %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
+{% from "macros/ban.html" import ban_marker with context %}
 
 {% block title_full %}{{ profile_user.username }} - {{ site_name }}{% endblock %}
 
@@ -15,7 +16,7 @@
   {% endif %}
 </dl>
 
-{% if request.state.user and request.state.user.id != profile_user.id %}
+{% if request.state.user and request.state.user.id != profile_user.id and not request.state.user.banned %}
 <a class="user-send-message" href="/messages/to/{{ profile_user.username }}">Send a message</a>
 {% endif %}
 
@@ -29,6 +30,14 @@
   {{ mod_note_badge(profile_user.id, profile_user.username, "mod-note-badge-user") }}
   <a class="mod-note-history-link" href="/mod/notes/{{ profile_user.username }}">Mod note history</a>
   {{ mod_note_control(profile_user.username, {}, {}, none, none) }}
+</section>
+{% endif %}
+
+{% if request.state.user.may("user.ban") %}
+<section class="user-bans">
+  <h2>Bans</h2>
+  {{ ban_marker(profile_user.id) }}
+  <a class="ban-link" href="/mod/bans/{{ profile_user.username }}">Bans and ban form</a>
 </section>
 {% endif %}
 

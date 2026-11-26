@@ -99,6 +99,8 @@ class Conversation(IdMixin, SlugMixin, Base):
     report_id: Mapped[int | None] = mapped_column(
         ForeignKey("reports.id", ondelete="RESTRICT"), index=True
     )
+    # the ban that started this team conversation with the banned user
+    ban_id: Mapped[int | None] = mapped_column(ForeignKey("bans.id", ondelete="RESTRICT"))
 
     __table_args__ = (
         CheckConstraint(
@@ -111,6 +113,13 @@ class Conversation(IdMixin, SlugMixin, Base):
             "last_activity_at",
             "id",
             postgresql_where=sql_text("team_state IS NOT NULL"),
+        ),
+        # one conversation per ban
+        Index(
+            "uq_conversations_ban_id",
+            "ban_id",
+            unique=True,
+            postgresql_where=sql_text("ban_id IS NOT NULL"),
         ),
     )
 

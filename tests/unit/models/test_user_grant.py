@@ -23,6 +23,7 @@ def test_grant_values() -> None:
         "modmail",
         "reports",
         "report.reasons",
+        "user.ban",
     ]
 
 
@@ -39,6 +40,7 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.MODMAIL, "Modmail"),
         (Grant.REPORTS, "Reports"),
         (Grant.REPORT_REASONS, "Edit report reasons"),
+        (Grant.USER_BAN, "Ban users"),
     ]
 
 

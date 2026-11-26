@@ -1,0 +1,29 @@
+{#
+  The notice a banned user sees on every page and on the banned 403 page. Never shows the
+  ban's internal reason or the moderator's message; the message is only in the ban
+  conversation. request.state.ban_conversation_slug is set by deps.load_user; for a ban
+  without a conversation the link goes to a new conversation with the moderators.
+#}
+{% macro ban_notice(ban) -%}
+<p>
+  {% if ban.expires_at %}
+  Your account is banned until <time datetime="{{ ban.expires_at.isoformat() }}">{{ ban.expires_at.strftime('%Y-%m-%d %H:%M %Z') }}</time>.
+  {% else %}
+  Your account is banned permanently.
+  {% endif %}
+  {% if request.state.ban_conversation_slug %}
+  <a href="/messages/{{ request.state.ban_conversation_slug }}">Conversation with the moderators</a>
+  {% else %}
+  <a href="/messages/mods">Message the moderators</a>
+  {% endif %}
+</p>
+{%- endmacro %}
+
+
+{#
+  "banned" beside the username on the user page, for holders of the "user.ban" grant. Import with context: reads
+  banned_user_ids (the user ids banned now; empty for anyone else, services.bans.BanService.markers).
+#}
+{% macro ban_marker(user_id) -%}
+{% if user_id in (banned_user_ids or ()) %}<span class="ban-marker">banned</span>{% endif %}
+{%- endmacro %}

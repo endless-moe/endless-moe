@@ -159,12 +159,13 @@
   {# an admin deletes their own comment with the author's control #}
   {% set can_delete = viewer and not comment.deleted_at and viewer.is_admin and viewer.id != comment.user_id %}
   {% set can_mod_note = viewer and not hidden and not comment.user.deleted_at and viewer.may("user.mod_notes") %}
+  {% set can_ban = viewer and not hidden and not comment.user.deleted_at and viewer.may("user.ban") %}
   {# report_reasons is None in the htmx comment fragments, which go without the control #}
   {% set can_report = viewer and report_reasons is not none and viewer.id != comment.user_id
     and not comment.deleted_at and not hidden %}
   {# set only for holders of the reports grant, on a comment they can see that has reports #}
   {% set report_history = item_reports.get(comment.slug) %}
-  {% if own or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note or can_report or report_history %}
+  {% if own or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note or can_ban or can_report or report_history %}
   <div class="actions">
   {% if not hidden %}
   <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
@@ -227,6 +228,9 @@
   {% endif %}
   {% if can_mod_note %}
   {{ mod_note_control(comment.user.username, {}, {}, post_slug, comment.slug) }}
+  {% endif %}
+  {% if can_ban %}
+  <a class="ban-link" href="/mod/bans/{{ comment.user.username }}?post={{ post_slug }}&amp;comment={{ comment.slug }}">Ban</a>
   {% endif %}
   </div>
   {% endif %}

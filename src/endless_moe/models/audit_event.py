@@ -52,6 +52,8 @@ class AuditAction(StrEnum):
     REPORT_REASON_EDITED = "report_reason_edited"
     REPORT_REASON_RETIRED = "report_reason_retired"
     REPORT_REASON_RESTORED = "report_reason_restored"
+    USER_BANNED = "user_banned"
+    USER_UNBANNED = "user_unbanned"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

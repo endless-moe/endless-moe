@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.db import insert_with_slug
@@ -122,8 +122,8 @@ async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> P
     Return the post with `slug`, case-insensitively, with its group, author and remover loaded.
 
     With `lock`, the post's row is locked until the transaction ends, and the returned post has
-    the row's current values even if the session already held it; the grants of the author
-    and the remover are loaded too.
+    the row's current values even if the session already held it; the grants and open ban of
+    the author and the remover are loaded too.
     """
     slug = slug.lower()
     # skips the query when the input can't be a slug, including input with NUL, which
@@ -133,12 +133,17 @@ async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> P
     query = select(Post).where(Post.slug == slug)
     if lock:
         # populate_existing reloads the author and remover too; when either is the current user,
-        # a reload without grant_rows would leave them unloaded for the page rendered afterwards
+        # a reload without grant_rows and open_ban would leave them unloaded for the page
+        # rendered afterwards
         query = (
             query.options(
                 joinedload(Post.group, innerjoin=True),
-                joinedload(Post.user, innerjoin=True).selectinload(User.grant_rows),
-                joinedload(Post.removed_by).selectinload(User.grant_rows),
+                joinedload(Post.user, innerjoin=True).options(
+                    selectinload(User.grant_rows), selectinload(User.open_ban)
+                ),
+                joinedload(Post.removed_by).options(
+                    selectinload(User.grant_rows), selectinload(User.open_ban)
+                ),
             )
             # OF posts: the joined group and user rows stay unlocked, and Postgres can't lock
             # the nullable side of the remover's outer join

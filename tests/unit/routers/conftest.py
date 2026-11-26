@@ -4,10 +4,12 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
     get_auth,
+    get_ban_service,
     get_comment_service,
     get_conversation_service,
     get_mod_log_service,
@@ -19,8 +21,9 @@ from endless_moe.deps import (
     get_report_service,
 )
 from endless_moe.main import app
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Ban, Group, Post, User
 from endless_moe.services.auth import AuthService
+from endless_moe.services.bans import BanService
 from endless_moe.services.comments import CommentService, Thread
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.mod_log import ModLogPage, ModLogService
@@ -117,6 +120,15 @@ def mod_note_service() -> MagicMock:
 
 
 @pytest.fixture
+def ban_service() -> MagicMock:
+    mock: MagicMock = create_autospec(BanService, instance=True)
+    mock.markers.return_value = set()
+    # load_user renders the slug in a banned user's notice
+    mock.conversation_slug.return_value = None
+    return mock
+
+
+@pytest.fixture
 def conversation_service() -> MagicMock:
     mock: MagicMock = create_autospec(ConversationService, instance=True)
     # load_user renders the count in the header; the autospec default is a truthy mock
@@ -152,6 +164,7 @@ def client(
     mod_log_service: MagicMock,
     moderation_service: MagicMock,
     mod_note_service: MagicMock,
+    ban_service: MagicMock,
     conversation_service: MagicMock,
     modmail_service: MagicMock,
     report_service: MagicMock,
@@ -162,6 +175,7 @@ def client(
     app.dependency_overrides[get_mod_log_service] = lambda: mod_log_service
     app.dependency_overrides[get_moderation_service] = lambda: moderation_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
+    app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_comment_service] = lambda: comment_service
     app.dependency_overrides[get_preview_service] = lambda: preview_service
@@ -173,6 +187,16 @@ def client(
 @pytest.fixture
 def logged_in(client: TestClient, auth: MagicMock) -> User:
     user = User(id=7, username="MyUser")
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+@pytest.fixture
+def banned(client: TestClient, auth: MagicMock) -> User:
+    """Log in MyUser with a permanent ban."""
+    user = User(id=7, username="MyUser")
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user

@@ -1,0 +1,158 @@
+{#
+  A user's bans, for holders of the "user.ban" grant: the active ban with the unban form, the ban
+  form, and earlier bans, each linked to the conversation it started for holders of "modmail".
+  history: services.bans.BanHistory. Plain forms; each reloads the page.
+-#}
+{% extends "base.html" %}
+{% from "mod/_log_macros.html" import log_actor with context %}
+
+{% block title %}Bans: {{ history.user.username }}{% endblock %}
+
+{% macro when(at) -%}
+<time datetime="{{ at.isoformat() }}">{{ at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
+{%- endmacro %}
+
+{# the post or comment the ban was issued from; a placeholder when the viewer can't see it #}
+{% macro ban_item(ban) -%}
+{% set viewer = request.state.user %}
+{% if ban.post %}
+{% set hidden = ban.post if not ban.post.visible_to(viewer) else (ban.comment if ban.comment and not ban.comment.visible_to(viewer) else none) %}
+{% if hidden %}
+<span class="ban-item">{{ "[deleted]" if hidden.deleted_at else "[removed]" }}</span>
+{% elif ban.comment %}
+<a class="ban-item" href="{{ ban.post.url_path }}#comment-{{ ban.comment.slug }}">comment</a>
+{% else %}
+<a class="ban-item" href="{{ ban.post.url_path }}">post</a>
+{% endif %}
+{% endif %}
+{%- endmacro %}
+
+{% macro ban_conversation(ban) -%}
+{% if ban.id in history.conversation_slugs %}
+<a class="ban-conversation" href="/mod/mail/{{ history.conversation_slugs[ban.id] }}">Ban message</a>
+{% endif %}
+{%- endmacro %}
+
+{% block content %}
+{% set subject = history.user %}
+{% set active = history.active %}
+<section class="bans">
+  <h1 class="heading-main">Bans: {{ subject.username }}</h1>
+
+  {% if active %}
+  <section class="ban-active">
+    <h2>Active ban</h2>
+    <dl class="ban-details">
+      <dt>Issued by</dt>
+      <dd>{{ log_actor(active.banned_by) }} {{ when(active.created_at) }}</dd>
+      <dt>Until</dt>
+      <dd>{% if active.expires_at %}{{ when(active.expires_at) }}{% else %}Permanent{% endif %}</dd>
+      {% if active.reason %}
+      <dt>Internal reason</dt>
+      <dd>{{ active.reason }}</dd>
+      {% endif %}
+      {% if active.message %}
+      <dt>Message to the user</dt>
+      <dd class="ban-message">{{ active.message }}</dd>
+      {% endif %}
+      {% if active.post %}
+      <dt>Issued from</dt>
+      <dd>{{ ban_item(active) }}</dd>
+      {% endif %}
+      {% if active.id in history.conversation_slugs %}
+      <dt>Conversation</dt>
+      <dd>{{ ban_conversation(active) }}</dd>
+      {% endif %}
+    </dl>
+    <form class="unban-form" method="post" action="/mod/bans/{{ subject.username }}/unban" novalidate>
+      <div class="form-group">
+        <label class="form-label" for="unban-reason">Internal reason <span class="form-optional">(optional)</span></label>
+        <input class="form-input" id="unban-reason" name="reason" type="text" maxlength="500"
+          value="{{ values.unban_reason or '' }}"
+          {%- if errors.unban_reason %} aria-invalid="true" aria-describedby="unban-reason-error"{% endif %}>
+        {% if errors.unban_reason %}<p class="form-error" id="unban-reason-error">{{ errors.unban_reason }}</p>{% endif %}
+      </div>
+      <button class="btn btn-primary" type="submit">Unban</button>
+    </form>
+  </section>
+  {% endif %}
+
+  <section class="ban-new">
+    <h2>{{ "Replace ban" if active else "Ban" }}</h2>
+    {% if active %}<p>This replaces the current ban.</p>{% endif %}
+    <form class="ban-form" method="post" action="/mod/bans/{{ subject.username }}" novalidate>
+      <div class="form-group">
+        <label class="form-label" for="ban-duration">Duration</label>
+        <select class="form-input" id="ban-duration" name="duration"
+          {%- if errors.duration %} aria-invalid="true" aria-describedby="ban-duration-error"{% endif %}>
+          {% set selected = values.duration or "7" %}
+          {% for days in duration_presets %}
+          <option value="{{ days }}"{% if selected == days %} selected{% endif %}>{{ days }} day{{ "" if days == "1" else "s" }}</option>
+          {% endfor %}
+          <option value="custom"{% if selected == "custom" %} selected{% endif %}>Custom number of days</option>
+          <option value="permanent"{% if selected == "permanent" %} selected{% endif %}>Permanent</option>
+        </select>
+        {% if errors.duration %}<p class="form-error" id="ban-duration-error">{{ errors.duration }}</p>{% endif %}
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="ban-custom-days">Days <span class="form-optional">(for a custom number)</span></label>
+        <input class="form-input" id="ban-custom-days" name="custom_days" type="number" min="1"
+          max="{{ ban_days_max }}" value="{{ values.custom_days or '' }}">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="ban-reason">Internal reason <span class="form-optional">(optional)</span></label>
+        <input class="form-input" id="ban-reason" name="reason" type="text" maxlength="500"
+          value="{{ values.reason or '' }}"
+          {%- if errors.reason %} aria-invalid="true" aria-describedby="ban-reason-error"{% endif %}>
+        {% if errors.reason %}<p class="form-error" id="ban-reason-error">{{ errors.reason }}</p>{% endif %}
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="ban-message">Message to the user <span class="form-optional">(optional, Markdown)</span></label>
+        <textarea class="form-input" id="ban-message" name="message" rows="5"
+          maxlength="{{ ban_message_max_length }}"
+          aria-describedby="ban-message-hint{% if errors.message %} ban-message-error{% endif %}"
+          {%- if errors.message %} aria-invalid="true"{% endif %}>{{ values.message or '' }}</textarea>
+        <p class="form-hint" id="ban-message-hint">Sent in the ban conversation.</p>
+        {% if errors.message %}<p class="form-error" id="ban-message-error">{{ errors.message }}</p>{% endif %}
+      </div>
+      {% if values.post %}<input type="hidden" name="post" value="{{ values.post }}">{% endif %}
+      {% if values.comment %}<input type="hidden" name="comment" value="{{ values.comment }}">{% endif %}
+      <button class="btn btn-danger" type="submit">{{ "Replace ban" if active else "Ban" }}</button>
+    </form>
+  </section>
+
+  <section class="ban-earlier">
+    <h2>Earlier bans</h2>
+    {% if history.earlier %}
+    <ol class="ban-list">
+      {% for ban in history.earlier %}
+      <li class="ban-entry">
+        <div class="ban-line">
+          {% if ban.expires_at %}
+          {% set days = ((ban.expires_at - ban.created_at).total_seconds() / 86400) | round | int %}
+          {{ days }} day{{ "" if days == 1 else "s" }}
+          {% else %}
+          Permanent
+          {% endif %}
+          by {{ log_actor(ban.banned_by) }} {{ when(ban.created_at) }}
+          {{ ban_item(ban) }}
+          {{ ban_conversation(ban) }}
+        </div>
+        <div class="ban-ended">
+          {% if ban.lifted_at and not (ban.expires_at and ban.expires_at <= ban.lifted_at) %}
+          lifted by {{ log_actor(ban.lifted_by) }} {{ when(ban.lifted_at) }}
+          {% else %}
+          expired {{ when(ban.expires_at) }}
+          {% endif %}
+        </div>
+        {% if ban.reason %}<p class="ban-reason">Internal reason: {{ ban.reason }}</p>{% endif %}
+        {% if ban.message %}<p class="ban-message">{{ ban.message }}</p>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p>No earlier bans.</p>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

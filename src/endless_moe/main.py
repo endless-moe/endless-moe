@@ -10,12 +10,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from endless_moe.config import Settings, get_settings
 from endless_moe.connectors.mail import create_mailer
 from endless_moe.db import create_engine, create_session_factory
-from endless_moe.error_pages import error_page, not_allowed_page, not_found_page
-from endless_moe.errors import NotAllowed, NotFound
+from endless_moe.error_pages import banned_page, error_page, not_allowed_page, not_found_page
+from endless_moe.errors import Banned, NotAllowed, NotFound
 from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
 from endless_moe.routers import (
     auth,
     messages,
+    mod_bans,
     mod_log,
     mod_mail,
     mod_notes,
@@ -54,6 +55,8 @@ def create_app(settings: Settings) -> FastAPI:
             StarletteHTTPException: error_page,
             NotFound: not_found_page,
             NotAllowed: not_allowed_page,
+            # Starlette picks the handler of the most specific class, so Banned beats NotAllowed
+            Banned: banned_page,
         },
     )
     app.state.mailer = create_mailer(settings)
@@ -75,6 +78,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(users.router)
     app.include_router(mod_log.router)
     app.include_router(mod_notes.router)
+    app.include_router(mod_bans.router)
     app.include_router(mod_mail.router)
     app.include_router(mod_reports.router)
     app.include_router(messages.router)

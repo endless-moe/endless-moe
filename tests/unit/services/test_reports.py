@@ -17,8 +17,8 @@ from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.reports import OpenItem, ReportNotFound, ReportReasonNotFound
-from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, Post, Report, ReportReason, User, UserGrant
+from endless_moe.errors import Banned, NotAllowed
+from endless_moe.models import Ban, Comment, Post, Report, ReportReason, User, UserGrant
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction, ModActionEntry
 from endless_moe.models.report import ReportOutcome
@@ -218,6 +218,21 @@ async def test_submit_reasons_and_text(
         session, reporter_id=8, post_id=None, comment_id=11, text="rude", reasons=[ABUSE, SPAM]
     )
     calls.count_attempt.assert_awaited_once_with(redis, LIMIT_KEY)
+
+
+@pytest.mark.parametrize("comment_slug", [None, "k3x9qa"])
+async def test_submit_banned(
+    service: ReportService, session: MagicMock, calls: Calls, comment_slug: str | None
+) -> None:
+    user = User(id=8, username="Reporter")
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
+
+    with pytest.raises(Banned):
+        await _submit(service, user=user, comment_slug=comment_slug)
+
+    calls.get_post.assert_not_awaited()
+    calls.get_comment.assert_not_awaited()
+    _nothing_written(session, calls)
 
 
 async def test_submit_post(service: ReportService, session: MagicMock, calls: Calls) -> None:

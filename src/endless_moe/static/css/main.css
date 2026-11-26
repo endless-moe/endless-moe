@@ -446,6 +446,17 @@ main {
   font-size: 0.8rem;
 }
 
+/* on every page while the user is banned */
+.ban-notice {
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid var(--error);
+}
+
+.ban-notice p {
+  margin: 0;
+}
+
 /* a removal notice on a post or comment, and the marker on a listed removed post */
 .removed-label {
   margin: 0 0 0.2rem;
@@ -1160,12 +1171,14 @@ textarea.form-input {
   cursor: pointer;
 }
 
-.user-mod-notes {
+.user-mod-notes,
+.user-bans {
   margin-top: 0.8rem;
   font-size: 0.8rem;
 }
 
-.user-mod-notes h2 {
+.user-mod-notes h2,
+.user-bans h2 {
   margin: 0 0 0.4rem;
   font-size: 0.9rem;
 }
@@ -1207,6 +1220,71 @@ textarea.form-input {
 .mod-note-text {
   margin: 0.2rem 0 0;
   overflow-wrap: anywhere;
+}
+
+/* bans, for holders of the ban grant: the marker beside a name, and the ban page */
+.ban-marker {
+  display: inline-block;
+  padding: 0 0.4rem;
+  border: 1px solid var(--error);
+  border-radius: 0.6rem;
+  color: var(--error);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.bans h2 {
+  margin: 1.2rem 0 0.4rem;
+  font-size: 1rem;
+}
+
+.ban-details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 0.8rem;
+  margin: 0 0 0.8rem;
+}
+
+.ban-details dt {
+  color: var(--foreground-secondary);
+}
+
+.ban-details dd {
+  margin: 0;
+}
+
+/* plain text; the line breaks as written */
+.ban-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ban-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ban-entry + .ban-entry {
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}
+
+.ban-line,
+.ban-ended {
+  font-size: 0.8rem;
+}
+
+.ban-ended,
+.ban-item {
+  color: var(--foreground-secondary);
+}
+
+.ban-reason,
+.ban-entry .ban-message {
+  margin: 0.2rem 0 0;
 }
 
 /* the report queue, and reports in the Report control for holders */

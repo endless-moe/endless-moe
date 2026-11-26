@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from endless_moe.data.conversations import ConversationNotFound, ConversationRow, MessageNotFound
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import UserNotFound
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import Conversation, Message, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.conversation import TeamState
@@ -177,6 +177,29 @@ def test_compose_not_allowed(
     conversation_service.compose_target.side_effect = NotAllowed("self")
 
     assert client.get("/messages/to/MyUser").status_code == 403
+
+
+def test_compose_banned(client: TestClient, banned: User, conversation_service: MagicMock) -> None:
+    conversation_service.compose_target.side_effect = Banned
+
+    response = client.get("/messages/to/SomeOne")
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_start_banned(
+    client: TestClient, banned: User, conversation_service: MagicMock, headers: dict[str, str]
+) -> None:
+    conversation_service.start.side_effect = Banned
+
+    response = client.post(
+        "/messages/to/SomeOne", data={"subject": "Hi", "text": "hi"}, headers=headers
+    )
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
 
 
 def test_start_success(
@@ -405,6 +428,18 @@ def test_reply_not_allowed(
     conversation_service.reply.side_effect = NotAllowed("other deleted")
 
     assert client.post("/messages/cv2abc34/reply", data={"text": "hi"}).status_code == 403
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_reply_banned(
+    client: TestClient, banned: User, conversation_service: MagicMock, headers: dict[str, str]
+) -> None:
+    conversation_service.reply.side_effect = Banned
+
+    response = client.post("/messages/cv2abc34/reply", data={"text": "hi"}, headers=headers)
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
 
 
 def test_reply_success(

@@ -11,9 +11,9 @@ from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Group, Post, PostEdit, User, UserGrant
+from endless_moe.models import Ban, Group, Post, PostEdit, User, UserGrant
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.models.user_grant import Grant
@@ -331,6 +331,26 @@ def test_submit_form_renders(client: TestClient, post_service: MagicMock, logged
     assert '<option value="anime" selected>~anime</option>' in response.text
     assert '<option value="games">~games</option>' in response.text
     assert f'maxlength="{TITLE_MAX_LENGTH}"' in response.text
+
+
+def test_submit_form_banned(client: TestClient, post_service: MagicMock, banned: User) -> None:
+    response = client.get("/submit")
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
+    post_service.groups.assert_not_awaited()
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_submit_banned(
+    client: TestClient, post_service: MagicMock, banned: User, headers: dict[str, str]
+) -> None:
+    post_service.submit.side_effect = Banned
+
+    response = client.post("/submit", data=FIELDS, headers=headers)
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
 
 
 def test_submit_redirects_to_post(
@@ -1726,6 +1746,51 @@ def test_mod_log_link(
     assert ('<a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>' in text) is shown
 
 
+def test_mod_log_link_hidden_for_banned_holder(client: TestClient, auth: MagicMock) -> None:
+    user = User(id=9, username="Someone", is_admin=True)
+    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.ALL)])
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+
+    assert "logged-in-user-mod-log" not in client.get("/").text
+
+
+def test_ban_notice_for_banned_user(client: TestClient, banned: User) -> None:
+    text = client.get("/").text
+
+    notice = text[text.index('<div class="ban-notice" role="status">') :]
+    assert notice.index("Your account is banned permanently.") < notice.index("</div>")
+    # the notice sits at the top of <main>
+    assert text.index("<main>") < text.index('class="ban-notice"') < text.index("</main>")
+    assert "sidebar-submit" not in text
+    assert '<a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>' in text
+
+
+def test_ban_notice_links_conversation(
+    client: TestClient, banned: User, ban_service: MagicMock
+) -> None:
+    ban_service.conversation_slug.return_value = "convaaaa"
+
+    text = client.get("/").text
+
+    notice = text[text.index('<div class="ban-notice" role="status">') :]
+    link = '<a href="/messages/convaaaa">Conversation with the moderators</a>'
+    assert notice.index(link) < notice.index("</div>")
+    ban_service.conversation_slug.assert_awaited_once_with(banned)
+
+
+def test_no_ban_notice_for_others(client: TestClient, logged_in: User) -> None:
+    text = client.get("/").text
+
+    assert "ban-notice" not in text
+    assert "sidebar-submit" in text
+
+
+def test_no_ban_notice_logged_out(client: TestClient) -> None:
+    assert "ban-notice" not in client.get("/").text
+
+
 # moderation: removal
 
 MOD_ORIGIN = Origin("testclient", "testclient")
@@ -2375,3 +2440,78 @@ def test_edit_post_htmx_article_has_badge(
     mod_note_service.summaries.assert_awaited_once_with(holder, {holder.id})
     assert '<span id="mod-note-badge-post-abc123" class="mod-note-badge-slot">' in response.text
     assert 'class="mod-note-badge mod-note-helpful_user"' in response.text
+
+
+# bans
+
+BAN_LINK = '<a class="ban-link" href="/mod/bans/B?post=abc123">Ban</a>'
+
+
+def test_post_ban_link(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_BAN)
+    post = _authored(make_post(), 8, "B")
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert BAN_LINK in tools
+    # the holder has no other moderation grant
+    assert "Add mod note" not in tools
+    assert "mod/remove" not in tools
+
+
+@pytest.mark.parametrize("grants", [(), (Grant.USER_MOD_NOTES, Grant.POST_REMOVE)])
+def test_no_ban_link_without_grant(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...],
+) -> None:
+    _log_in_holder(client, auth, *grants)
+    post = _authored(make_post(), 8, "B")
+    post_service.post.return_value = post
+
+    assert "/mod/bans" not in client.get(post.url_path).text
+
+
+def test_no_ban_link_for_deleted_author(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_BAN)
+    post = make_post()
+    post.user_id = 8
+    post.user = User(id=8, username=None, deleted_at=DELETED_AT)
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "/mod/bans" not in text
+    assert 'id="post-mod-tools"' not in text
+
+
+def test_no_ban_link_on_hidden_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    # removed, and the holder lacks the remove grant
+    _log_in_holder(client, auth, Grant.USER_BAN)
+    post = _authored(_removed_post(make_post), 8, "B")
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get(post.url_path).text
+
+    assert "/mod/bans" not in text
+    assert 'id="post-mod-tools"' not in text

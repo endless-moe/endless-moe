@@ -40,7 +40,7 @@ from endless_moe.data.rate_limits import (
     retry_after,
 )
 from endless_moe.data.users import UserNotFound, get_user_by_username
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import (
@@ -157,15 +157,17 @@ class ConversationService:
 
     def may_send(self, sender: User, recipient: User) -> bool:
         """Return whether `sender` may start a conversation with or reply to `recipient`."""
-        return sender.id != recipient.id and recipient.deleted_at is None
+        return not sender.banned and sender.id != recipient.id and recipient.deleted_at is None
 
     async def compose_target(self, user: User, username: str) -> User:
         """
         Return the user named `username`, case-insensitively, for `user` to write to.
 
-        Raises `UserNotFound` for an unknown or deleted account, `NotAllowed` when `user` may
-        not send to them.
+        Raises `Banned` for a banned user; `UserNotFound` for an unknown or deleted account;
+        `NotAllowed` when `user` may not send to them.
         """
+        if user.banned:
+            raise Banned
         recipient = await get_user_by_username(self.session, username)
         if recipient is None:
             raise UserNotFound(username)
@@ -257,7 +259,8 @@ class ConversationService:
         Add a message by `user` to the conversation with `slug`.
 
         Raises `ConversationNotFound` for an unknown conversation or one `user` isn't on the
-        user side of; `NotAllowed` when `user` may not send to the other participant;
+        user side of; `Banned` for a banned user in an ordinary conversation (a banned user
+        writes to the team); `NotAllowed` when `user` may not send to the other participant;
         `MessageInvalid` for blank or invalid text. A reply to an archived team conversation
         moves it to In progress.
         """
@@ -269,6 +272,8 @@ class ConversationService:
         if conversation.team_state is None:
             # every ordinary conversation has a user on each side
             assert other is not None
+            if user.banned:
+                raise Banned
             if not self.may_send(user, other):
                 raise NotAllowed(f"reply refused in conversation {conversation.slug}")
 

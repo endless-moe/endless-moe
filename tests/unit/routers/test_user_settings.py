@@ -10,6 +10,7 @@ from endless_moe.connectors.mail import MailFailed
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     get_auth,
+    get_ban_service,
     get_conversation_service,
     get_invite_service,
     get_modmail_service,
@@ -17,6 +18,7 @@ from endless_moe.deps import (
     get_report_service,
     get_user_service,
 )
+from endless_moe.errors import Banned
 from endless_moe.main import app
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import Origin
@@ -112,8 +114,10 @@ def client(
     recovery_service: MagicMock,
     conversation_service: MagicMock,
     modmail_service: MagicMock,
+    ban_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     report_service = create_autospec(ReportService, instance=True)
     # load_user renders the count in the header for holders
@@ -215,6 +219,42 @@ def test_generate_none_left(client: TestClient, invite_service: MagicMock, logge
     assert response.status_code == 422
     assert NO_INVITES_LEFT in response.text
     assert '<code class="invite-code">ABCDE-FGHJK-MNPQR</code>' in response.text
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_generate_banned(
+    client: TestClient, invite_service: MagicMock, banned: User, headers: dict[str, str]
+) -> None:
+    invite_service.generate.side_effect = Banned
+
+    response = client.post("/settings/invites", headers=headers)
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
+
+
+def test_settings_banned_without_generate_button(
+    client: TestClient, invite_service: MagicMock, banned: User
+) -> None:
+    response = client.get("/settings")
+
+    assert response.status_code == 200
+    assert "You can generate 2 more invite codes." in response.text
+    assert 'action="/settings/invites"' not in response.text
+    # their codes can still be revoked
+    assert 'action="/settings/invites/revoke"' in response.text
+
+
+def test_revoke_htmx_banned_without_generate_button(
+    client: TestClient, invite_service: MagicMock, banned: User
+) -> None:
+    response = client.post(
+        "/settings/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"}, headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert 'action="/settings/invites"' not in response.text
+    invite_service.revoke.assert_awaited_once()
 
 
 def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:

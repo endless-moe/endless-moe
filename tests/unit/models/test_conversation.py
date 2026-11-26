@@ -93,10 +93,11 @@ def test_conversation_columns() -> None:
         "subject_deleted_at",
         "team_state",
         "report_id",
+        "ban_id",
     }
     for name in ("slug", "creator_id", "created_at", "last_activity_at"):
         assert not columns[name].nullable
-    for name in ("subject", "subject_deleted_at", "team_state", "report_id"):
+    for name in ("subject", "subject_deleted_at", "team_state", "report_id", "ban_id"):
         assert columns[name].nullable
     assert columns.slug.unique
 
@@ -118,6 +119,7 @@ def test_conversation_foreign_keys_and_indexes() -> None:
     assert _foreign_keys("conversations") == {
         "creator_id": "users.id",
         "report_id": "reports.id",
+        "ban_id": "bans.id",
     }
     assert _indexes("conversations") == {
         "ix_conversations_slug": ["slug"],
@@ -128,6 +130,7 @@ def test_conversation_foreign_keys_and_indexes() -> None:
             "last_activity_at",
             "id",
         ],
+        "uq_conversations_ban_id": ["ban_id"],
     }
     (team_index,) = (
         i
@@ -136,6 +139,11 @@ def test_conversation_foreign_keys_and_indexes() -> None:
     )
     assert not team_index.unique
     assert str(team_index.dialect_options["postgresql"]["where"]) == "team_state IS NOT NULL"
+    (ban_index,) = (
+        i for i in _table("conversations").indexes if i.name == "uq_conversations_ban_id"
+    )
+    assert ban_index.unique
+    assert str(ban_index.dialect_options["postgresql"]["where"]) == "ban_id IS NOT NULL"
 
 
 def test_participant_columns() -> None:

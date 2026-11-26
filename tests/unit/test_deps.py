@@ -12,6 +12,7 @@ from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer
 from endless_moe.deps import (
     get_auth,
+    get_ban_service,
     get_comment_service,
     get_conversation_service,
     get_grant_service,
@@ -31,9 +32,10 @@ from endless_moe.deps import (
     load_user,
 )
 from endless_moe.login_cookie import cookie_name
-from endless_moe.models import User, UserGrant
+from endless_moe.models import Ban, User, UserGrant
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
+from endless_moe.services.bans import BanService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.reports import ReportService
@@ -169,6 +171,12 @@ def test_get_moderation_service_wraps_session() -> None:
     assert get_moderation_service(session).session is session
 
 
+def test_get_ban_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    assert get_ban_service(session).session is session
+
+
 def test_get_mod_note_service_wraps_session() -> None:
     session = cast(AsyncSession, object())
 
@@ -241,9 +249,10 @@ async def test_load_user_sets_unread_count() -> None:
     conversations.unread_count.return_value = 3
     modmail = create_autospec(ModmailService, instance=True)
     reports = create_autospec(ReportService, instance=True)
+    bans = create_autospec(BanService, instance=True)
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports) is user
+    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
 
     auth.current_user.assert_awaited_once_with("token")
     conversations.unread_count.assert_awaited_once_with(user)
@@ -255,6 +264,9 @@ async def test_load_user_sets_unread_count() -> None:
     # nor the reports grant
     reports.open_count.assert_not_called()
     assert request.state.open_reports == 0
+    # nor banned
+    bans.conversation_slug.assert_not_called()
+    assert request.state.ban_conversation_slug is None
 
 
 async def test_load_user_sets_modmail_count_for_holder() -> None:
@@ -266,10 +278,11 @@ async def test_load_user_sets_modmail_count_for_holder() -> None:
     conversations.unread_count.return_value = 0
     modmail = create_autospec(ModmailService, instance=True)
     reports = create_autospec(ReportService, instance=True)
+    bans = create_autospec(BanService, instance=True)
     modmail.unread_count.return_value = 2
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports) is user
+    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
 
     modmail.unread_count.assert_awaited_once_with(user)
     assert request.state.unread_modmail == 2
@@ -282,9 +295,10 @@ async def test_load_user_logged_out_count_zero() -> None:
     conversations = create_autospec(ConversationService, instance=True)
     modmail = create_autospec(ModmailService, instance=True)
     reports = create_autospec(ReportService, instance=True)
+    bans = create_autospec(BanService, instance=True)
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports) is None
+    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is None
 
     conversations.unread_count.assert_not_called()
     modmail.unread_count.assert_not_called()
@@ -293,6 +307,8 @@ async def test_load_user_logged_out_count_zero() -> None:
     assert request.state.unread_modmail == 0
     reports.open_count.assert_not_called()
     assert request.state.open_reports == 0
+    bans.conversation_slug.assert_not_called()
+    assert request.state.ban_conversation_slug is None
 
 
 async def test_nav_count_excludes_unseen() -> None:
@@ -306,10 +322,31 @@ async def test_nav_count_excludes_unseen() -> None:
     conversations.unread_count.return_value = 0
     modmail = create_autospec(ModmailService, instance=True)
     reports = create_autospec(ReportService, instance=True)
+    bans = create_autospec(BanService, instance=True)
     reports.open_count.return_value = 5
     request = _load_user_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports) is user
+    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
 
     reports.open_count.assert_awaited_once_with(user)
     assert request.state.open_reports == 5
+
+
+async def test_load_user_sets_ban_conversation_slug() -> None:
+    settings = Settings(database_url="", redis_url="")
+    user = User(id=7, username="MyUser")
+    set_committed_value(user, "open_ban", Ban(id=51, expires_at=None))
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = user
+    conversations = create_autospec(ConversationService, instance=True)
+    conversations.unread_count.return_value = 0
+    modmail = create_autospec(ModmailService, instance=True)
+    reports = create_autospec(ReportService, instance=True)
+    bans = create_autospec(BanService, instance=True)
+    bans.conversation_slug.return_value = "convaaaa"
+    request = _load_user_request(settings)
+
+    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
+
+    bans.conversation_slug.assert_awaited_once_with(user)
+    assert request.state.ban_conversation_slug == "convaaaa"

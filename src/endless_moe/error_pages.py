@@ -7,7 +7,7 @@ from fastapi.exception_handlers import http_exception_handler
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 
-from endless_moe.errors import NotAllowed, NotFound
+from endless_moe.errors import Banned, NotAllowed, NotFound
 from endless_moe.templating import templates
 
 # routes read by machines keep FastAPI's JSON error bodies
@@ -33,3 +33,10 @@ async def not_found_page(request: Request, exc: NotFound) -> Response:
 
 async def not_allowed_page(request: Request, exc: NotAllowed) -> Response:
     return await error_page(request, HTTPException(status.HTTP_403_FORBIDDEN))
+
+
+async def banned_page(request: Request, exc: Banned) -> Response:
+    """Render `banned.html` as a 403; `base.html` adds the ban notice."""
+    return templates.TemplateResponse(
+        request, "banned.html", {}, status_code=status.HTTP_403_FORBIDDEN
+    )

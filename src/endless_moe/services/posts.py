@@ -38,7 +38,7 @@ from endless_moe.data.rate_limits import (
 )
 from endless_moe.data.reports import close_open_reports
 from endless_moe.data.users import UserNotFound, get_user_by_username
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.group import Group
@@ -152,9 +152,11 @@ class PostService:
         """
         Create and commit a post, raising `SubmissionInvalid` with every field error.
 
-        Raises `RateLimited` without checking the fields once the user has created
-        `post_user_limit` posts in the window.
+        Raises `Banned` for a banned user; then `RateLimited` without checking the fields once
+        the user has created `post_user_limit` posts in the window.
         """
+        if user.banned:
+            raise Banned
         limit_key = rate_limit_key("post", str(user.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.post_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
@@ -463,9 +465,9 @@ class PostService:
         self, username: str, after: str | None, viewer: User
     ) -> tuple[User, PostPage]:
         """
-        Return the user named `username`, case-insensitively, with their grants loaded, and a
-        page of their posts. Removed posts are included when `viewer` is that user or holds
-        `Grant.POST_REMOVE`.
+        Return the user named `username`, case-insensitively, with their grants and open ban
+        loaded, and a page of their posts. Removed posts are included when `viewer` is that user
+        or holds `Grant.POST_REMOVE`.
 
         Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
         """

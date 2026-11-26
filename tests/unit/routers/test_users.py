@@ -10,6 +10,7 @@ from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.users import UserNotFound
 from endless_moe.deps import (
     get_auth,
+    get_ban_service,
     get_conversation_service,
     get_grant_service,
     get_invite_service,
@@ -119,6 +120,7 @@ def client(
     invite_service: MagicMock,
     grant_service: MagicMock,
     mod_note_service: MagicMock,
+    ban_service: MagicMock,
     conversation_service: MagicMock,
     modmail_service: MagicMock,
 ) -> Iterator[TestClient]:
@@ -133,6 +135,7 @@ def client(
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_grant_service] = lambda: grant_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
+    app.dependency_overrides[get_ban_service] = lambda: ban_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -197,6 +200,13 @@ def test_user_page_send_message_link(client: TestClient, logged_in: User) -> Non
     text = client.get("/user/SomeOne").text
 
     assert '<a class="user-send-message" href="/messages/to/SomeOne">Send a message</a>' in text
+
+
+def test_user_page_banned_no_send_message_link(client: TestClient, banned: User) -> None:
+    text = client.get("/user/SomeOne").text
+
+    assert "user-send-message" not in text
+    assert "ban-notice" in text
 
 
 def test_user_page_own_no_send_message_link(
@@ -712,3 +722,56 @@ def test_set_invites_rerender_has_mod_note_summaries(
     client.post("/user/someone/invites", data={"invites_available": "x"})
 
     mod_note_service.summaries.assert_awaited_once_with(admin, {3})
+
+
+def _ban_holder(client: TestClient, auth: MagicMock, *grants: Grant) -> User:
+    user = User(id=7, username="MyUser")
+    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = user
+    return user
+
+
+def test_user_page_bans_for_holder(
+    client: TestClient, auth: MagicMock, ban_service: MagicMock
+) -> None:
+    holder = _ban_holder(client, auth, Grant.USER_BAN)
+    ban_service.markers.return_value = {3}
+
+    text = " ".join(client.get("/user/SomeOne").text.split())
+
+    assert (
+        '<section class="user-bans"> <h2>Bans</h2> <span class="ban-marker">banned</span>'
+        ' <a class="ban-link" href="/mod/bans/SomeOne">Bans and ban form</a> </section>'
+    ) in text
+    ban_service.markers.assert_awaited_once_with(holder, {3})
+
+
+def test_user_page_bans_not_banned(client: TestClient, auth: MagicMock) -> None:
+    _ban_holder(client, auth, Grant.USER_BAN)
+
+    text = client.get("/user/SomeOne").text
+
+    assert '<section class="user-bans">' in text
+    assert "ban-marker" not in text
+
+
+@pytest.mark.parametrize("grants", [(), (Grant.USER_MOD_NOTES, Grant.MODMAIL)])
+def test_user_page_no_bans_without_grant(
+    client: TestClient, auth: MagicMock, ban_service: MagicMock, grants: tuple[Grant, ...]
+) -> None:
+    viewer = _ban_holder(client, auth, *grants)
+
+    text = client.get("/user/SomeOne").text
+
+    for marker in ("user-bans", "ban-marker", "/mod/bans"):
+        assert marker not in text
+    ban_service.markers.assert_awaited_once_with(viewer, {3})
+
+
+def test_set_invites_rerender_has_ban_markers(
+    client: TestClient, admin: User, ban_service: MagicMock
+) -> None:
+    client.post("/user/someone/invites", data={"invites_available": "x"})
+
+    ban_service.markers.assert_awaited_once_with(admin, {3})

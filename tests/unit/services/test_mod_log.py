@@ -7,10 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data import audit_events as audit_events_module
+from endless_moe.data import conversations as conversations_module
 from endless_moe.data import mod_actions as mod_actions_module
 from endless_moe.data import post_log as post_log_module
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.models import Ban, Comment, ModActionEntry, Post, PostLogEntry, User, UserGrant
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.user_grant import Grant
@@ -106,6 +107,15 @@ def list_mod_actions(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 
 @pytest.fixture
+def slugs_for_bans(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    mock: MagicMock = create_autospec(
+        conversations_module.team_conversation_slugs_for_bans, return_value={}
+    )
+    monkeypatch.setattr(mod_log_module, "team_conversation_slugs_for_bans", mock)
+    return mock
+
+
+@pytest.fixture
 def service(session: MagicMock) -> ModLogService:
     return ModLogService(cast(AsyncSession, session))
 
@@ -187,6 +197,37 @@ def test_describe_unknown_note_type() -> None:
     assert (
         describe("mod_note_deleted", details, redacted=False) == "deleted a mod note (retired_type)"
     )
+
+
+@pytest.mark.parametrize(
+    ("action", "details", "description"),
+    [
+        (
+            "user_banned",
+            {"days": 7, "replaced": False, "ban_id": 5},
+            "banned the user for 7 days",
+        ),
+        ("user_banned", {"days": 1, "replaced": False, "ban_id": 5}, "banned the user for 1 day"),
+        (
+            "user_banned",
+            {"days": None, "replaced": False, "ban_id": 5},
+            "banned the user permanently",
+        ),
+        (
+            "user_banned",
+            {"days": 30, "replaced": True, "ban_id": 5},
+            "banned the user for 30 days (replacing an earlier ban)",
+        ),
+        (
+            "user_banned",
+            {"days": None, "replaced": True, "ban_id": 5},
+            "banned the user permanently (replacing an earlier ban)",
+        ),
+        ("user_unbanned", {}, "unbanned the user"),
+    ],
+)
+def test_describe_bans(action: str, details: dict[str, object], description: str) -> None:
+    assert describe(action, details, redacted=False) == description
 
 
 @pytest.mark.parametrize(
@@ -384,6 +425,19 @@ async def test_mod_log_no_grants(service: ModLogService, list_mod_actions: Magic
     list_mod_actions.assert_not_awaited()
 
 
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_mod_log_banned_holder(
+    service: ModLogService, list_mod_actions: MagicMock, is_admin: bool
+) -> None:
+    viewer = _user(Grant.ALL, Grant.EDIT_TAGS)
+    viewer.is_admin = is_admin
+    set_committed_value(viewer, "open_ban", Ban(expires_at=None))
+
+    with pytest.raises(NotAllowed):
+        await service.mod_log(viewer, None)
+    list_mod_actions.assert_not_awaited()
+
+
 async def test_mod_log_reads_entry_values(
     service: ModLogService, list_mod_actions: MagicMock
 ) -> None:
@@ -437,6 +491,65 @@ async def test_mod_log_grant_row(service: ModLogService, list_mod_actions: Magic
     assert page.entries[0].description == 'gave the grant "Everything"'
     assert page.entries[0].target_user is AUTHOR
     assert page.entries[0].redact_slug is None
+
+
+def _ban_rows() -> list[ModActionEntry]:
+    return [
+        _mod_row(slug="mod333", action="user_unbanned", target_user=AUTHOR),
+        _mod_row(
+            slug="mod222",
+            action="user_banned",
+            details={"days": 7, "replaced": True, "ban_id": 52},
+            target_user=AUTHOR,
+        ),
+        _mod_row(
+            slug="mod111",
+            action="user_banned",
+            details={"days": None, "replaced": False, "ban_id": 51},
+            target_user=AUTHOR,
+        ),
+    ]
+
+
+async def test_mod_log_ban_conversation_slug(
+    service: ModLogService,
+    session: MagicMock,
+    list_mod_actions: MagicMock,
+    slugs_for_bans: MagicMock,
+) -> None:
+    list_mod_actions.return_value = (_ban_rows(), None)
+    # ban 51 has no conversation
+    slugs_for_bans.return_value = {52: "convaaaa"}
+
+    page = await service.mod_log(_user(Grant.USER_BAN, Grant.MODMAIL), None)
+
+    slugs_for_bans.assert_awaited_once_with(session, {51, 52})
+    assert [entry.conversation_slug for entry in page.entries] == [None, "convaaaa", None]
+
+
+async def test_mod_log_ban_link_needs_modmail(
+    service: ModLogService, list_mod_actions: MagicMock, slugs_for_bans: MagicMock
+) -> None:
+    list_mod_actions.return_value = (_ban_rows(), None)
+
+    page = await service.mod_log(_user(Grant.USER_BAN), None)
+
+    slugs_for_bans.assert_not_awaited()
+    assert [entry.conversation_slug for entry in page.entries] == [None, None, None]
+
+
+async def test_mod_log_no_bans_no_lookup(
+    service: ModLogService, list_mod_actions: MagicMock, slugs_for_bans: MagicMock
+) -> None:
+    list_mod_actions.return_value = (
+        [_mod_row(action="grant_added", details={"grant": "all"}, target_user=AUTHOR)],
+        None,
+    )
+
+    page = await service.mod_log(_user(Grant.ALL), None)
+
+    slugs_for_bans.assert_not_awaited()
+    assert page.entries[0].conversation_slug is None
 
 
 async def test_mod_log_redaction_row(service: ModLogService, list_mod_actions: MagicMock) -> None:

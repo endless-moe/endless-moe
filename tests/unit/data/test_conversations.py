@@ -31,6 +31,7 @@ from endless_moe.data.conversations import (
     mark_team_read,
     purge_deleted_messages,
     purge_deleted_subjects,
+    team_conversation_slugs_for_bans,
     team_conversation_slugs_for_reports,
 )
 from endless_moe.errors import NotFound
@@ -102,11 +103,15 @@ def _executed(session: MagicMock, index: int = -1) -> Any:
 
 
 def _loads_grants(statement: Any) -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options
-    return any(
-        "User.grant_rows" in str(context.path) and context.strategy == (("lazy", "selectin"),)
-        for option in statement._with_options
-        for context in option.context
+    # selectinload runs its own query after the main one, so it shows only in the loader options;
+    # the open ban loads beside the grants
+    return all(
+        any(
+            f"User.{attribute}" in str(context.path) and context.strategy == (("lazy", "selectin"),)
+            for option in statement._with_options
+            for context in option.context
+        )
+        for attribute in ("grant_rows", "open_ban")
     )
 
 
@@ -687,6 +692,7 @@ async def test_create_team_conversation_one_participant(
         last_activity_at=AT,
         team_state=TeamState.IN_PROGRESS,
         report_id=None,
+        ban_id=None,
     )
     session.add.assert_called_once()
     participant = session.add.call_args.args[0]
@@ -719,6 +725,48 @@ async def test_create_team_conversation_with_report(
 
     assert insert_with_slug.await_args is not None
     assert insert_with_slug.await_args.kwargs["report_id"] == 31
+
+
+async def test_create_team_conversation_with_ban(
+    session: MagicMock, insert_with_slug: MagicMock
+) -> None:
+    insert_with_slug.return_value = Conversation(id=9, slug="abcd2345")
+
+    await create_team_conversation(
+        cast(AsyncSession, session),
+        user=User(id=7),
+        creator=User(id=4),
+        subject="Your account has been banned",
+        state=TeamState.IN_PROGRESS,
+        at=AT,
+        ban_id=52,
+    )
+
+    assert insert_with_slug.await_args is not None
+    assert insert_with_slug.await_args.kwargs["ban_id"] == 52
+    assert insert_with_slug.await_args.kwargs["report_id"] is None
+
+
+async def test_team_conversation_slugs_for_bans(session: MagicMock) -> None:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.__iter__.return_value = iter([(52, "convaaaa"), (51, "convbbbb")])
+    session.execute.return_value = result
+
+    slugs = await team_conversation_slugs_for_bans(cast(AsyncSession, session), {52, 51, 50})
+
+    assert slugs == {52: "convaaaa", 51: "convbbbb"}
+    statement = _executed(session)
+    assert _sql(statement) == (
+        "SELECT conversations.ban_id, conversations.slug FROM conversations "
+        "WHERE conversations.ban_id IN (__[POSTCOMPILE_ban_id_1])"
+    )
+    assert _params(statement) == {"ban_id_1": [50, 51, 52]}
+
+
+async def test_team_conversation_slugs_for_no_bans(session: MagicMock) -> None:
+    assert await team_conversation_slugs_for_bans(cast(AsyncSession, session), set()) == {}
+
+    session.execute.assert_not_called()
 
 
 async def test_team_conversation_slugs_for_reports(session: MagicMock) -> None:

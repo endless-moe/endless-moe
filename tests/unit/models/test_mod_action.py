@@ -38,6 +38,8 @@ def test_action_values() -> None:
         "report_reason_edited",
         "report_reason_retired",
         "report_reason_restored",
+        "user_banned",
+        "user_unbanned",
     ]
 
 
@@ -65,6 +67,8 @@ def test_mod_log_grant() -> None:
         ModAction.REPORT_REASON_EDITED: Grant.REPORT_REASONS,
         ModAction.REPORT_REASON_RETIRED: Grant.REPORT_REASONS,
         ModAction.REPORT_REASON_RESTORED: Grant.REPORT_REASONS,
+        ModAction.USER_BANNED: Grant.USER_BAN,
+        ModAction.USER_UNBANNED: Grant.USER_BAN,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
 
@@ -86,6 +90,11 @@ def test_note_actions_stay_out_of_post_log() -> None:
     ],
 )
 def test_report_actions_stay_out_of_post_log(action: ModAction) -> None:
+    assert action.value not in {post_log_action.value for post_log_action in PostLogAction}
+
+
+@pytest.mark.parametrize("action", [ModAction.USER_BANNED, ModAction.USER_UNBANNED])
+def test_ban_actions_stay_out_of_post_log(action: ModAction) -> None:
     assert action.value not in {post_log_action.value for post_log_action in PostLogAction}
 
 
