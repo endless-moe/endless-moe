@@ -13,6 +13,7 @@ from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import PASSWORD_MIN_LENGTH
 from endless_moe.deps import (
     get_auth,
+    get_ban_service,
     get_conversation_service,
     get_mod_note_service,
     get_modmail_service,
@@ -121,8 +122,10 @@ def client(
     settings: Settings,
     conversation_service: MagicMock,
     modmail_service: MagicMock,
+    ban_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     report_service = create_autospec(ReportService, instance=True)
     # load_user renders the count in the header for holders

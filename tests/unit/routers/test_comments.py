@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import Comment, CommentEdit, Post, User, UserGrant
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
@@ -212,6 +212,21 @@ def test_form_ids_unique(
     assert {"comment-form-post", "comment-form-a", "comment-form-b"} <= set(page.ids)
 
 
+def test_comment_and_reply_forms_absent_for_banned(
+    client: TestClient, comment_service: MagicMock, post: Post, banned: User
+) -> None:
+    own = _comment(2, "own123")
+    own.user_id = banned.id
+    own.user = banned
+    comment_service.thread.return_value = _thread([_comment(1, "a"), own])
+
+    text = client.get(post.url_path).text
+
+    assert "comment-form" not in text
+    # their own comment keeps its edit control
+    assert '<details class="edit-control" name="actions-own123">' in text
+
+
 def test_form_labels_and_hints_match_fields(
     client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
 ) -> None:
@@ -281,6 +296,22 @@ def test_comment_top_level(
     comment_service.submit.assert_awaited_once_with(
         user=logged_in, post=post, parent_slug=None, text="Hi", tags="a"
     )
+
+
+@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+def test_comment_banned(
+    client: TestClient,
+    comment_service: MagicMock,
+    post: Post,
+    banned: User,
+    headers: dict[str, str],
+) -> None:
+    comment_service.submit.side_effect = Banned
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"}, headers=headers)
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
 
 
 def test_comment_missing_fields(
@@ -1981,3 +2012,70 @@ def test_moderate_comment_htmx_has_badge(
     mod_note_service.summaries.assert_awaited_once_with(holder, {AUTHOR.id})
     assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in text
     assert '<details class="mod-note-control" name="actions-k3x9qa">' in text
+
+
+# bans
+
+BAN_LINK = '<a class="ban-link" href="/mod/bans/Commenter?post=abc123&amp;comment=k3x9qa">Ban</a>'
+
+
+def test_comment_ban_link(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_BAN)
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), AUTHOR)])
+
+    section = _actions(client.get(post.url_path).text, "k3x9qa")
+
+    assert BAN_LINK in section
+    assert "Add mod note" not in section
+
+
+@pytest.mark.parametrize("grants", [(), (Grant.USER_MOD_NOTES, Grant.COMMENT_REMOVE)])
+def test_comment_ban_link_absent_without_grant(
+    client: TestClient,
+    auth: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    grants: tuple[Grant, ...],
+) -> None:
+    _log_in_holder(client, auth, *grants)
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), AUTHOR)])
+
+    assert "/mod/bans" not in client.get(post.url_path).text
+
+
+def test_comment_ban_link_absent_when_hidden(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_BAN)
+    hidden = _removed(_by(_comment(1, "k3x9qa"), AUTHOR))
+    roots = build_tree([hidden], {hidden.id: None})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 0)
+
+    text = _section(client.get(post.url_path).text)
+
+    assert "/mod/bans" not in text
+
+
+def test_comment_ban_link_absent_for_deleted_author(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.USER_BAN)
+    gone = User(id=8, username=None, deleted_at=DELETED_AT)
+    comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), gone)])
+
+    text = _section(client.get(post.url_path).text)
+
+    assert "/mod/bans" not in text
+
+
+def test_moderate_comment_htmx_has_ban_link(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK, Grant.USER_BAN)
+    moderation_service.set_comment_locked.return_value = _locked(_by(_comment(1, "k3x9qa"), AUTHOR))
+
+    text = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX).text
+
+    assert BAN_LINK in text

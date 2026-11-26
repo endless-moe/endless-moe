@@ -9,7 +9,8 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.comments import CommentNotFound
-from endless_moe.models import Comment, CommentEdit, Post, PostEdit, User, UserGrant
+from endless_moe.errors import Banned
+from endless_moe.models import Ban, Comment, CommentEdit, Post, PostEdit, User, UserGrant
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
@@ -29,6 +30,13 @@ from endless_moe.services.comments import (
 USER = User(id=7, username="MyUser")
 PARENT = Comment(id=11, slug="k3x9qa", text="parent")
 ADMIN = User(id=1, username="Admin", is_admin=True)
+
+
+def _banned() -> User:
+    user = User(id=USER.id, username=USER.username)
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    return user
+
 
 _PATCHED = (
     "add_comment_edit",
@@ -131,6 +139,14 @@ async def test_submit_top_level(
         call.commit(),
     ]
     assert comment.text_html == "<p>html</p>"
+
+
+async def test_submit_banned(service: CommentService, calls: Calls, post: Post) -> None:
+    with pytest.raises(Banned):
+        await service.submit(user=_banned(), post=post, parent_slug="k3x9qa", text="Hi", tags="")
+
+    calls.get_comment.assert_not_awaited()
+    calls.create_comment.assert_not_awaited()
 
 
 async def test_submit_reply(
@@ -269,6 +285,18 @@ async def test_delete_comment(
     calls.get_comment.return_value = comment
 
     assert await service.delete_comment(user=USER, post=post, slug="K3X9QA") is comment
+
+    assert comment.deleted_at is not None
+    session.commit.assert_awaited_once_with()
+
+
+async def test_delete_comment_banned_allowed(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    comment = Comment(id=11, slug="k3x9qa", user_id=USER.id)
+    calls.get_comment.return_value = comment
+
+    assert await service.delete_comment(user=_banned(), post=post, slug="K3X9QA") is comment
 
     assert comment.deleted_at is not None
     session.commit.assert_awaited_once_with()

@@ -20,6 +20,7 @@ class Grant(StrEnum):
     MODMAIL = "modmail"
     REPORTS = "reports"
     REPORT_REASONS = "report.reasons"
+    USER_BAN = "user.ban"
 
 
 # in the admin form's checkbox order
@@ -35,6 +36,7 @@ GRANT_LABELS: dict[Grant, str] = {
     Grant.MODMAIL: "Modmail",
     Grant.REPORTS: "Reports",
     Grant.REPORT_REASONS: "Edit report reasons",
+    Grant.USER_BAN: "Ban users",
 }
 
 

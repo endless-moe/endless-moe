@@ -7,6 +7,7 @@ from typing import cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.audit_events import record_audit_event
+from endless_moe.data.conversations import team_conversation_slugs_for_bans
 from endless_moe.data.mod_actions import list_mod_actions, record_mod_action
 from endless_moe.data.post_log import PostLogEntryNotFound, list_post_log, lock_post_log_entry
 from endless_moe.errors import NotAllowed
@@ -72,6 +73,16 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             )
             verb = "added" if action == ModAction.MOD_NOTE_ADDED else "deleted"
             return f"{verb} a mod note ({label})"
+        case ModAction.USER_BANNED:
+            days = details.get("days")
+            text = (
+                "banned the user permanently"
+                if days is None
+                else f"banned the user for {days} day{'' if days == 1 else 's'}"
+            )
+            return f"{text} (replacing an earlier ban)" if details.get("replaced") else text
+        case ModAction.USER_UNBANNED:
+            return "unbanned the user"
         case ModAction.LOG_REDACTED:
             return "removed the details of a log entry"
         case ModAction.POST_REMOVED:
@@ -133,6 +144,8 @@ class LogEntry:
     target_user: User | None
     # the comment acted on, for comment actions; always None in the post log
     comment: Comment | None = None
+    # the conversation a ban started, on a `user_banned` line for a holder of the modmail grant
+    conversation_slug: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,19 +211,32 @@ class ModLogService:
         `after`.
 
         Admins and holders of `Grant.ALL` see every action; others see the actions their
-        grants show (`MOD_LOG_GRANT`). Raises `NotAllowed` when that's none, and
-        `ModActionNotFound` for an unknown `after`. An action with a post log entry is
-        described from the entry's values; a redaction describes itself.
+        grants show (`MOD_LOG_GRANT`); a banned viewer, none. Raises `NotAllowed` when that's
+        none, and `ModActionNotFound` for an unknown `after`. An action with a post log entry
+        is described from the entry's values; a redaction describes itself. A `user_banned`
+        line carries the slug of the conversation the ban started, for a holder of
+        `Grant.MODMAIL`.
         """
         actions: frozenset[ModAction] | None = None
-        if not viewer.is_admin and Grant.ALL not in viewer.grants:
+        if not viewer.may(Grant.ALL):
             actions = frozenset(
-                action for action, grant in MOD_LOG_GRANT.items() if grant in viewer.grants
+                action for action, grant in MOD_LOG_GRANT.items() if viewer.may(grant)
             )
             if not actions:
                 raise NotAllowed
         rows, next_slug = await list_mod_actions(
             self.session, limit=MOD_LOG_PER_PAGE, actions=actions, after=after
+        )
+        ban_ids = {
+            ban_id
+            for row in rows
+            if row.action == ModAction.USER_BANNED
+            and isinstance(ban_id := row.details.get("ban_id"), int)
+        }
+        conversation_slugs = (
+            await team_conversation_slugs_for_bans(self.session, ban_ids)
+            if ban_ids and viewer.may(Grant.MODMAIL)
+            else {}
         )
         entries = []
         for row in rows:
@@ -247,6 +273,8 @@ class ModLogService:
                     post=post,
                     target_user=row.target_user,
                     comment=row.comment,
+                    # only user_banned rows' ban ids were looked up
+                    conversation_slug=conversation_slugs.get(cast(int, row.details.get("ban_id"))),
                 )
             )
         return ModLogPage(entries, next_slug)

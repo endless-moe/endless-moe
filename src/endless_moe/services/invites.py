@@ -25,7 +25,7 @@ from endless_moe.data.users import (
     lock_user,
     lock_user_by_username,
 )
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import AuditAction, Origin
 
@@ -60,13 +60,16 @@ class InviteService:
 
     async def generate(self, user: User, origin: Origin) -> InviteCode:
         """
-        Create and commit a code for `user`, raising `NoInvitesLeft` if they're at their allowance.
+        Create and commit a code for `user`, raising `Banned` for a banned user and
+        `NoInvitesLeft` if they're at their allowance.
 
         Locks the user's row first, so concurrent generates are checked one at a time against
         the locked row's admin flag and allowance. A refusal ends the transaction before
         raising, so the lock isn't held while the caller renders its error. Records an
         `invite_generated` audit event only when a code is created.
         """
+        if user.banned:
+            raise Banned
         locked = await lock_user(self.session, user.id)
         if not locked.is_admin:
             live = await count_live_invite_codes(self.session, user=locked, expiry=self.expiry)

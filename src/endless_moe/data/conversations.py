@@ -125,11 +125,12 @@ async def create_team_conversation(
     state: TeamState,
     at: datetime,
     report_id: int | None = None,
+    ban_id: int | None = None,
 ) -> Conversation:
     """
     Insert a team conversation with `user` in `state`, created by `creator` (`user` or a
-    holder) and last active at `at`, about report `report_id` if given, and the user-side
-    participant row.
+    holder) and last active at `at`, about report `report_id` or ban `ban_id` if given, and
+    the user-side participant row.
     """
     conversation = await insert_with_slug(
         session,
@@ -140,6 +141,7 @@ async def create_team_conversation(
         last_activity_at=at,
         team_state=state,
         report_id=report_id,
+        ban_id=ban_id,
     )
     session.add(ConversationParticipant(conversation_id=conversation.id, user_id=user.id))
     return conversation
@@ -214,7 +216,7 @@ async def get_conversation(
     if lock:
         # OF conversations: the joined rows stay unlocked, and Postgres can't lock the nullable
         # side of an outer join. populate_existing reloads only the other user, never the
-        # caller, so grant_rows needs no load.
+        # caller, so grant_rows and open_ban need no load.
         query = query.with_for_update(of=Conversation).execution_options(populate_existing=True)
     row = (await session.execute(query)).one_or_none()
     if row is None:
@@ -429,10 +431,11 @@ async def get_team_conversation(
     )
     if lock:
         # populate_existing reloads the user, who can be the acting holder writing to the team
-        # from their own account; a reload without grant_rows would leave them unloaded for the
-        # page rendered afterwards. OF conversations: the joined rows stay unlocked.
+        # from their own account; a reload without grant_rows and open_ban would leave them
+        # unloaded for the page rendered afterwards. OF conversations: the joined rows stay
+        # unlocked.
         query = (
-            query.options(selectinload(User.grant_rows))
+            query.options(selectinload(User.grant_rows), selectinload(User.open_ban))
             .with_for_update(of=Conversation)
             .execution_options(populate_existing=True)
         )
@@ -461,6 +464,24 @@ async def team_conversation_slugs_for_reports(
         # IN leaves out NULL report ids
         slugs.setdefault(cast(int, report_id), []).append(slug)
     return slugs
+
+
+async def team_conversation_slugs_for_bans(
+    session: AsyncSession, ban_ids: set[int]
+) -> dict[int, str]:
+    """
+    Return the slug of the team conversation about each of `ban_ids`; bans without one are
+    left out.
+    """
+    if not ban_ids:
+        return {}
+    rows = await session.execute(
+        select(Conversation.ban_id, Conversation.slug).where(
+            Conversation.ban_id.in_(sorted(ban_ids))
+        )
+    )
+    # IN leaves out NULL ban ids
+    return {cast(int, ban_id): slug for ban_id, slug in rows}
 
 
 async def mark_team_read(

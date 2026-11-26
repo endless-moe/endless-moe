@@ -75,12 +75,16 @@ def _rows(session: MagicMock, rows: list[Any]) -> None:
 
 
 def _loads_reporter_grants(statement: Any) -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options
-    return any(
-        "Report.reporter -> Mapper[User(users)] -> User.grant_rows" in str(context.path)
-        and context.strategy == (("lazy", "selectin"),)
-        for option in statement._with_options
-        for context in option.context
+    # selectinload runs its own query after the main one, so it shows only in the loader options;
+    # the open ban loads beside the grants
+    return all(
+        any(
+            f"Report.reporter -> Mapper[User(users)] -> User.{attribute}" in str(context.path)
+            and context.strategy == (("lazy", "selectin"),)
+            for option in statement._with_options
+            for context in option.context
+        )
+        for attribute in ("grant_rows", "open_ban")
     )
 
 

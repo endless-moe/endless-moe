@@ -45,7 +45,7 @@ from endless_moe.data.reports import (
     list_reasons,
     report_id_for_cursor,
 )
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
@@ -232,13 +232,15 @@ class ReportService:
         Report the post with `post_slug`, or its comment with `comment_slug`, for `user`.
 
         The item's row is locked first, so a report and the author's deletion serialize.
-        Raises `PostNotFound` / `CommentNotFound` for an unknown or deleted item, or one
-        `user` can't see (for a comment only the comment's own state counts); `NotAllowed`
-        when `user` wrote it; `RateLimited` once `user` has made `report_user_limit` reports in
-        the window; and `ReportInvalid` for a reason no longer offered, invalid text, neither
-        reason nor text, or an open report by `user` on the item. Writes an audit event naming
-        the report.
+        Raises `Banned` for a banned user; `PostNotFound` / `CommentNotFound` for an unknown or
+        deleted item, or one `user` can't see (for a comment only the comment's own state
+        counts); `NotAllowed` when `user` wrote it; `RateLimited` once `user` has made
+        `report_user_limit` reports in the window; and `ReportInvalid` for a reason no longer
+        offered, invalid text, neither reason nor text, or an open report by `user` on the
+        item. Writes an audit event naming the report.
         """
+        if user.banned:
+            raise Banned
         post_id: int | None = None
         comment_id: int | None = None
         if comment_slug is None:

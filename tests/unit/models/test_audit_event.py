@@ -79,6 +79,8 @@ def test_report_submitted_action() -> None:
         AuditAction.REPORT_REASON_EDITED,
         AuditAction.REPORT_REASON_RETIRED,
         AuditAction.REPORT_REASON_RESTORED,
+        AuditAction.USER_BANNED,
+        AuditAction.USER_UNBANNED,
     ],
 )
 def test_mod_actions(action: AuditAction) -> None:

@@ -11,6 +11,7 @@ from endless_moe.login_cookie import read_login_token
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
+from endless_moe.services.bans import BanService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
@@ -123,6 +124,13 @@ def get_mod_note_service(session: DbSession) -> ModNoteService:
 ModNoteServiceDep = Annotated[ModNoteService, Depends(get_mod_note_service)]
 
 
+def get_ban_service(session: DbSession) -> BanService:
+    return BanService(session)
+
+
+BanServiceDep = Annotated[BanService, Depends(get_ban_service)]
+
+
 def get_recovery_service(
     session: DbSession, redis: RedisClient, settings: AppSettings, mailer: MailerDep
 ) -> RecoveryService:
@@ -164,6 +172,7 @@ async def load_user(
     conversations: ConversationServiceDep,
     modmail: ModmailServiceDep,
     reports: ReportServiceDep,
+    bans: BanServiceDep,
 ) -> User | None:
     """
     Return the logged-in user, or `None`.
@@ -175,6 +184,8 @@ async def load_user(
     - `unread_messages`: their unread conversation count; 0 when logged out
     - `unread_modmail`: their unread team conversation count; 0 without the modmail grant
     - `open_reports`: their report queue's entry count; 0 without the reports grant
+    - `ban_conversation_slug`: the slug of the conversation their active ban started; `None`
+      when not banned or the ban has none
     """
     user = await auth.current_user(read_login_token(request, settings))
     request.state.user = user
@@ -184,6 +195,9 @@ async def load_user(
     )
     request.state.open_reports = (
         await reports.open_count(user) if user and user.may(Grant.REPORTS) else 0
+    )
+    request.state.ban_conversation_slug = (
+        await bans.conversation_slug(user) if user and user.banned else None
     )
     return user
 

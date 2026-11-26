@@ -5,11 +5,12 @@ from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.users import UserNotFound
-from endless_moe.errors import NotAllowed
-from endless_moe.models import InviteCode, User
+from endless_moe.errors import Banned, NotAllowed
+from endless_moe.models import Ban, InviteCode, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.services import invites as invite_service_module
 from endless_moe.services.invites import (
@@ -53,6 +54,12 @@ def _member(invites_available: int) -> User:
 
 def _admin() -> User:
     return User(id=7, username="MyUser", is_admin=True, invites_available=0)
+
+
+def _banned() -> User:
+    user = _member(1)
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    return user
 
 
 def _codes(count: int) -> list[InviteCode]:
@@ -136,6 +143,14 @@ async def test_generate_locks_then_creates(
     ]
 
 
+async def test_generate_banned(service: InviteService, session: MagicMock, calls: Calls) -> None:
+    with pytest.raises(Banned):
+        await service.generate(_banned(), ORIGIN)
+
+    calls.lock_user.assert_not_awaited()
+    calls.create_invite_code.assert_not_awaited()
+
+
 async def test_generate_uses_locked_row(
     service: InviteService, session: MagicMock, calls: Calls
 ) -> None:
@@ -196,6 +211,17 @@ async def test_revoke_records_event(
         ),
         call.commit(),
     ]
+
+
+async def test_revoke_invite_banned_allowed(
+    service: InviteService, session: MagicMock, calls: Calls
+) -> None:
+    user = _banned()
+
+    await service.revoke(user, "ABCDEFGHJKMNPQR", ORIGIN)
+
+    calls.revoke_invite_code.assert_awaited_once_with(session, user=user, code="ABCDEFGHJKMNPQR")
+    session.commit.assert_awaited_once_with()
 
 
 async def test_revoke_nothing_revoked_records_nothing(

@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
+    BanServiceDep,
     CurrentUser,
     GrantServiceDep,
     InviteServiceDep,
@@ -15,6 +16,7 @@ from endless_moe.deps import (
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin
+from endless_moe.services.bans import BanService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import PostService
@@ -28,6 +30,7 @@ INVITES_INVALID = f"Enter a whole number from 0 to {INVITES_AVAILABLE_MAX}."
 async def _user_page(
     request: Request,
     mod_note_service: ModNoteService,
+    ban_service: BanService,
     profile_user: User,
     page: PostPage,
     *,
@@ -49,6 +52,7 @@ async def _user_page(
             "mod_note_summaries": await mod_note_service.summaries(
                 request.state.user, {profile_user.id}
             ),
+            "banned_user_ids": await ban_service.markers(request.state.user, {profile_user.id}),
         },
         status_code=status_code,
     )
@@ -85,6 +89,7 @@ async def _invites_invalid_page(
     post_service: PostService,
     invite_service: InviteService,
     mod_note_service: ModNoteService,
+    ban_service: BanService,
     username: str,
     submitted: str,
 ) -> HTMLResponse:
@@ -105,6 +110,7 @@ async def _invites_invalid_page(
     return await _user_page(
         request,
         mod_note_service,
+        ban_service,
         profile_user,
         page,
         invites_value=submitted.strip(),
@@ -119,6 +125,7 @@ async def user_page(
     user: CurrentUser,
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
+    ban_service: BanServiceDep,
     username: str,
     after: str | None = None,
 ) -> Response:
@@ -130,7 +137,7 @@ async def user_page(
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
-    return await _user_page(request, mod_note_service, profile_user, page)
+    return await _user_page(request, mod_note_service, ban_service, profile_user, page)
 
 
 @router.post("/user/{username}/invites")
@@ -140,6 +147,7 @@ async def set_invites_available(
     invite_service: InviteServiceDep,
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
+    ban_service: BanServiceDep,
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
@@ -154,11 +162,23 @@ async def set_invites_available(
         value = int(invites_available)
     except ValueError:
         return await _invites_invalid_page(
-            request, post_service, invite_service, mod_note_service, username, invites_available
+            request,
+            post_service,
+            invite_service,
+            mod_note_service,
+            ban_service,
+            username,
+            invites_available,
         )
     if not 0 <= value <= INVITES_AVAILABLE_MAX:
         return await _invites_invalid_page(
-            request, post_service, invite_service, mod_note_service, username, invites_available
+            request,
+            post_service,
+            invite_service,
+            mod_note_service,
+            ban_service,
+            username,
+            invites_available,
         )
     target = await invite_service.set_invites_available(
         actor=user, username=username, value=value, origin=request_origin(request)

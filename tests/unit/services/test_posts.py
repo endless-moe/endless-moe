@@ -13,8 +13,16 @@ from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
-from endless_moe.errors import NotAllowed
-from endless_moe.models import Group, ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.errors import Banned, NotAllowed
+from endless_moe.models import (
+    Ban,
+    Group,
+    ModActionEntry,
+    Post,
+    PostLogEntry,
+    User,
+    UserGrant,
+)
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
@@ -36,6 +44,12 @@ USER = User(id=7, username="MyUser")
 def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
     user = User(id=user_id, username="Helper", is_admin=is_admin)
     set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    return user
+
+
+def _banned() -> User:
+    user = User(id=USER.id, username=USER.username)
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
     return user
 
 
@@ -164,6 +178,16 @@ async def test_submit_creates_normalized_post(
         text="one\ntwo",
         tags=["spoilers", "frieren"],
     )
+
+
+async def test_submit_banned(service: PostService, calls: Calls) -> None:
+    with pytest.raises(Banned):
+        await service.submit(
+            user=_banned(), group_path="anime", title="Title", link="", text="", tags=""
+        )
+
+    calls.attempt_count.assert_not_called()
+    calls.create_post.assert_not_called()
 
 
 async def test_submit_empty_optional_fields_are_none(
@@ -519,6 +543,18 @@ async def test_edit_post_text_after_grace(
     assert post.text == "new words"
     calls.render_markdown.assert_called_once_with("new words", "post-abc12", {"anime"})
     assert post.text_html == "<p>html</p>"
+
+
+async def test_edit_post_banned_allowed(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    calls.get_post.return_value = post
+
+    await service.edit_post(user=_banned(), slug="ABC12", title=None, text="new", tags="")
+
+    assert post.text == "new"
+    session.commit.assert_awaited_once_with()
 
 
 async def test_edit_post_text_in_grace(

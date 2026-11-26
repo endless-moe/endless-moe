@@ -12,8 +12,8 @@ from endless_moe.config import Settings
 from endless_moe.data.conversations import ConversationNotFound, ConversationRow, MessageNotFound
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
-from endless_moe.errors import NotAllowed
-from endless_moe.models import Conversation, ConversationParticipant, Message, User
+from endless_moe.errors import Banned, NotAllowed
+from endless_moe.models import Ban, Conversation, ConversationParticipant, Message, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.services import conversations as conversation_service_module
@@ -32,6 +32,13 @@ DELETED = User(id=9, username=None, deleted_at=datetime(2026, 11, 1, tzinfo=UTC)
 ORIGIN = Origin(ip="203.0.113.5", user_agent="Browser")
 LIMIT_KEY = rate_limit_key("conversation", "7")
 AT = datetime(2026, 11, 20, 12, tzinfo=UTC)
+
+
+def _banned() -> User:
+    user = User(id=USER.id, username=USER.username)
+    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    return user
+
 
 _PATCHED = (
     "get_user_by_username",
@@ -145,6 +152,10 @@ def test_may_send(service: ConversationService) -> None:
     assert service.may_send(USER, OTHER)
     assert not service.may_send(USER, USER)
     assert not service.may_send(USER, DELETED)
+
+
+def test_may_send_banned_sender(service: ConversationService) -> None:
+    assert not service.may_send(_banned(), OTHER)
 
 
 async def test_start(
@@ -273,6 +284,25 @@ async def test_start_unknown(service: ConversationService, calls: Calls) -> None
     calls.attempt_count.assert_not_called()
 
 
+async def test_compose_target_banned(service: ConversationService, calls: Calls) -> None:
+    with pytest.raises(Banned):
+        await service.compose_target(_banned(), "other")
+
+    calls.get_user_by_username.assert_not_awaited()
+
+
+async def test_start_banned(service: ConversationService, session: MagicMock, calls: Calls) -> None:
+    with pytest.raises(Banned):
+        await service.start(
+            user=_banned(), username="Other", subject="Hello", text="hi", origin=ORIGIN
+        )
+
+    calls.get_user_by_username.assert_not_awaited()
+    calls.attempt_count.assert_not_called()
+    calls.create_conversation.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
 async def test_compose_target(
     service: ConversationService, session: MagicMock, calls: Calls
 ) -> None:
@@ -308,6 +338,14 @@ async def test_reply_not_participant(
 
     with pytest.raises(ConversationNotFound):
         await service.reply(user=USER, slug="convslug", text="hi")
+
+    calls.create_message.assert_not_called()
+    session.commit.assert_not_called()
+
+
+async def test_reply_banned(service: ConversationService, session: MagicMock, calls: Calls) -> None:
+    with pytest.raises(Banned):
+        await service.reply(user=_banned(), slug="convslug", text="hi")
 
     calls.create_message.assert_not_called()
     session.commit.assert_not_called()
@@ -359,6 +397,17 @@ async def test_delete_message(
     assert message.deleted_at.tzinfo is UTC
     session.commit.assert_awaited_once_with()
     calls.record_audit_event.assert_not_called()
+
+
+async def test_delete_message_banned_allowed(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    message = calls.lock_message.return_value
+
+    await service.delete_message(user=_banned(), slug="ConvSlug", message_slug="MsgSlug1")
+
+    assert message.deleted_at is not None
+    session.commit.assert_awaited_once_with()
 
 
 async def test_delete_message_twice(
@@ -551,6 +600,22 @@ async def test_start_with_team(
     calls.get_user_by_username.assert_not_called()
 
 
+async def test_start_with_team_banned_allowed(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    user = _banned()
+
+    conversation = await service.start_with_team(
+        user=user, subject="Hello", text="hi", origin=ORIGIN
+    )
+
+    assert conversation is calls.create_team_conversation.return_value
+    calls.create_team_conversation.assert_awaited_once_with(
+        session, user=user, creator=user, subject="Hello", state=TeamState.NEW, at=ANY
+    )
+    session.commit.assert_awaited_once_with()
+
+
 async def test_start_with_team_invalid(
     service: ConversationService, session: MagicMock, calls: Calls
 ) -> None:
@@ -596,6 +661,21 @@ async def test_reply_team_kind_is_none(
 
     calls.create_message.assert_awaited_once_with(
         session, conversation=found[0], author=USER, text="hi", at=ANY
+    )
+    session.commit.assert_awaited_once_with()
+
+
+async def test_reply_team_conversation_banned_allowed(
+    service: ConversationService, session: MagicMock, calls: Calls
+) -> None:
+    found = _team_found()
+    calls.get_conversation.return_value = found
+    user = _banned()
+
+    await service.reply(user=user, slug="convslug", text="hi")
+
+    calls.create_message.assert_awaited_once_with(
+        session, conversation=found[0], author=user, text="hi", at=ANY
     )
     session.commit.assert_awaited_once_with()
 

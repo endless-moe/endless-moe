@@ -19,6 +19,7 @@ from endless_moe.deps import (
     ReportServiceDep,
     load_user,
 )
+from endless_moe.errors import Banned
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
@@ -176,8 +177,9 @@ def _comments_context(post: Post, settings: Settings, user: User | None) -> dict
         # canonical, for comment permalinks; a title edit redirects the old path here
         "post_path": post.url_path,
         # a deleted post can't have new comments or replies added; a locked one only by holders
-        # of the post lock grant
+        # of the post lock grant; a banned user adds none
         "comments_open": post.deleted_at is None
+        and not (user is not None and user.banned)
         and (post.locked_at is None or (user is not None and user.may(Grant.POST_LOCK))),
         "comments_locked": post.locked_at is not None and post.deleted_at is None,
         "text_max_length": TEXT_MAX_LENGTH,
@@ -248,8 +250,10 @@ async def _render_post(
         "submitted_grant_edit": submitted_grant_edit,
         "post_log": await mod_log_service.post_log(post, user),
         "mod_note_summaries": await mod_note_service.summaries(user, author_ids),
-        # the Report control shows for logged-in viewers only
-        "report_reasons": await report_service.form_reasons() if user is not None else [],
+        # None: no Report control, for a logged-out or banned viewer
+        "report_reasons": await report_service.form_reasons()
+        if user is not None and not user.banned
+        else None,
         # the report form's target ("post" or a comment slug), and its values and errors or
         # "sent"; None on a normal view
         "submitted_report": submitted_report,
@@ -962,6 +966,8 @@ async def submit_form(
 ) -> Response:
     if user is None:
         return _to_login()
+    if user.banned:
+        raise Banned
     return await _submit_page(request, post_service, values={"group": group.lower()})
 
 

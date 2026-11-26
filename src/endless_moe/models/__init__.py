@@ -5,6 +5,7 @@ Every model module must be imported here, or Alembic autogenerate won't see its 
 """
 
 from endless_moe.models.audit_event import AuditEvent
+from endless_moe.models.ban import Ban
 from endless_moe.models.base import (
     Base,
     EditableMixin,
@@ -31,6 +32,7 @@ from endless_moe.models.user_grant import UserGrant
 
 __all__ = [
     "AuditEvent",
+    "Ban",
     "Base",
     "Comment",
     "CommentEdit",

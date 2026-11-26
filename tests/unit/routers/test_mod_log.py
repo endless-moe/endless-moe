@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.mod_actions import ModActionNotFound
@@ -51,6 +52,20 @@ def test_mod_log_not_allowed(
     mod_log_service.mod_log.side_effect = NotAllowed
 
     assert client.get("/mod/log").status_code == 403
+
+
+def test_mod_log_not_allowed_banned_holder(
+    client: TestClient, banned: User, mod_log_service: MagicMock
+) -> None:
+    mod_log_service.mod_log.side_effect = NotAllowed
+
+    response = client.get("/mod/log")
+
+    # the ordinary 403 page, with the notice
+    assert response.status_code == 403
+    assert "403 Forbidden" in response.text
+    assert "Account banned" not in response.text
+    assert "ban-notice" in response.text
 
 
 def test_modlog_bad_after(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
@@ -323,3 +338,96 @@ def test_mod_log_note_entry_deleted_subject(
     text = " ".join(response.text.split())
     assert 'about <span class="log-user">[deleted]</span>' in text
     assert "/mod/notes/" not in text
+
+
+@pytest.mark.parametrize(
+    ("action", "description", "words"),
+    [
+        (
+            "user_banned",
+            "banned the user for 7 days (replacing an earlier ban)",
+            ("banned ", " for 7 days (replacing an earlier ban)"),
+        ),
+        ("user_unbanned", "unbanned the user", ("unbanned ", "")),
+    ],
+)
+def test_mod_log_ban_entry_names_user(
+    client: TestClient,
+    logged_in: User,
+    mod_log_service: MagicMock,
+    action: str,
+    description: str,
+    words: tuple[str, str],
+) -> None:
+    entry = _entry(
+        action=action,
+        description=description,
+        reason="spam",
+        redact_slug=None,
+        comment=Comment(slug="k3x9qa"),
+        target_user=User(id=7, username="Author"),
+    )
+    mod_log_service.mod_log.return_value = ModLogPage([entry], None)
+
+    response = client.get("/mod/log")
+
+    text = " ".join(response.text.split())
+    assert (
+        f'<span class="log-description">{words[0]}'
+        f'<a class="log-user" href="/mod/bans/Author">Author</a>{words[1]}</span>'
+    ) in text
+    assert "/mod/notes/" not in text
+    assert "#comment-k3x9qa" not in text
+    assert 'class="log-post"' not in text
+    assert "Reason: spam" in text
+
+
+def test_mod_log_ban_entry_deleted_user(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    entry = _entry(
+        action="user_banned",
+        description="banned the user permanently",
+        reason=None,
+        redact_slug=None,
+        post=None,
+        target_user=User(id=7, deleted_at=AT),
+    )
+    mod_log_service.mod_log.return_value = ModLogPage([entry], None)
+
+    response = client.get("/mod/log")
+
+    text = " ".join(response.text.split())
+    assert (
+        '<span class="log-description">banned <span class="log-user">[deleted]</span>'
+        " permanently</span>"
+    ) in text
+    assert "/mod/bans/" not in text
+
+
+def test_mod_log_ban_message_link(
+    client: TestClient, logged_in: User, mod_log_service: MagicMock
+) -> None:
+    entries = [
+        _entry(
+            slug="mod222",
+            action="user_banned",
+            description="banned the user for 7 days",
+            redact_slug=None,
+            post=None,
+            conversation_slug="convaaaa",
+        ),
+        _entry(
+            slug="mod111",
+            action="user_banned",
+            description="banned the user permanently",
+            redact_slug=None,
+            post=None,
+        ),
+    ]
+    mod_log_service.mod_log.return_value = ModLogPage(entries, None)
+
+    response = client.get("/mod/log")
+
+    assert '<a class="log-ban-message" href="/mod/mail/convaaaa">Ban message</a>' in response.text
+    assert response.text.count("Ban message") == 1

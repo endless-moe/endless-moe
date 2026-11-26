@@ -1,3 +1,4 @@
+{% from "macros/ban.html" import ban_notice with context -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -26,6 +27,9 @@
 </header>
 
 <main>
+  {% if user and user.banned %}
+  <div class="ban-notice" role="status">{{ ban_notice(user.active_ban) }}</div>
+  {% endif %}
   {# only output the <h1> if main_heading has content #}
   {% set main_heading %}{% block main_heading %}{% endblock %}{% endset %}
   {% if main_heading %}
@@ -45,7 +49,8 @@
     <a class="logged-in-user-settings" href="/settings">Settings</a>
     {# unread_messages is set with user by load_user; the span keeps the count beside the link #}
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
-    {% if user.is_admin or user.grants %}
+    {# grants lists a banned user's rows; may() refuses them #}
+    {% if (user.is_admin or user.grants) and not user.banned %}
     <a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>
     {% endif %}
     {% if user.may("modmail") %}
@@ -61,7 +66,9 @@
       <button class="btn-link" type="submit">Log out</button>
     </form>
   </div>
+  {% if not user.banned %}
   <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
+  {% endif %}
   <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>
   {% endif %}
   {{ sidebar }}

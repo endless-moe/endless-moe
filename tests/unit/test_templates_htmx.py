@@ -6,12 +6,14 @@ from fastapi.testclient import TestClient
 
 from endless_moe.deps import (
     get_auth,
+    get_ban_service,
     get_conversation_service,
     get_modmail_service,
     get_report_service,
 )
 from endless_moe.main import app
 from endless_moe.services.auth import AuthService
+from endless_moe.services.bans import BanService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.reports import ReportService
@@ -32,6 +34,7 @@ def client() -> Iterator[TestClient]:
     app.dependency_overrides[get_report_service] = lambda: create_autospec(
         ReportService, instance=True
     )
+    app.dependency_overrides[get_ban_service] = lambda: create_autospec(BanService, instance=True)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
@@ -232,6 +233,7 @@ def test_conversation_page(client: TestClient, holder: User, modmail_service: Ma
     assert "delete-control" not in text
     assert '<span class="unread-count">2</span>' in text
     assert "About a report" not in text
+    assert "About a ban" not in text
 
 
 def test_conversation_page_about_report(
@@ -244,6 +246,32 @@ def test_conversation_page_about_report(
     assert (
         '<p class="conversation-report">About a report. <a href="/mod/reports">Reports</a></p>'
     ) in text
+
+
+def test_conversation_page_about_ban(
+    client: TestClient, holder: User, modmail_service: MagicMock
+) -> None:
+    modmail_service.conversation.return_value = _view(ban_id=52)
+
+    text = client.get("/mod/mail/cv2abc34").text
+
+    assert (
+        '<p class="conversation-ban">About a ban. <a href="/mod/bans/SomeOne">Bans</a></p>'
+    ) in text
+
+
+def test_conversation_page_about_ban_deleted_user(
+    client: TestClient, holder: User, modmail_service: MagicMock
+) -> None:
+    view = _view(ban_id=52)
+    modmail_service.conversation.return_value = replace(
+        view, user=User(id=3, username="SomeOne", deleted_at=AT)
+    )
+
+    text = client.get("/mod/mail/cv2abc34").text
+
+    assert '<p class="conversation-ban">About a ban.</p>' in text
+    assert "/mod/bans/" not in text
 
 
 def test_conversation_page_archived_deleted_user(

@@ -22,7 +22,7 @@ class GrantService:
     ) -> User:
         """
         Make `grants` the site-wide grants of the user named `username`; return them with their
-        grants loaded.
+        grants and open ban loaded.
 
         The caller checks that `actor` is an admin. `Grant.ALL` among `grants` is stored alone.
         Raises `UserNotFound` if the target doesn't exist and `NotAllowed` if the target is an

@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.errors import NotAllowed
+from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import Comment, Post, Report, ReportReason, User, UserGrant
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
@@ -192,6 +192,40 @@ def test_render_post_reasons_logged_out(
 
     assert "report-control" not in text
     report_service.form_reasons.assert_not_awaited()
+
+
+def test_control_absent_for_banned(
+    client: TestClient,
+    report_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    banned: User,
+    reasons: object,
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "other1")])
+
+    text = client.get(post.url_path).text
+
+    assert "report-control" not in text
+    report_service.form_reasons.assert_not_awaited()
+
+
+@pytest.mark.parametrize("url", [POST_URL, COMMENT_URL])
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_report_banned(
+    client: TestClient,
+    report_service: MagicMock,
+    post: Post,
+    banned: User,
+    url: str,
+    headers: dict[str, str],
+) -> None:
+    report_service.submit.side_effect = Banned
+
+    response = client.post(url, data={"text": "x"}, headers=headers)
+
+    assert response.status_code == 403
+    assert '<h1 class="heading-main">Account banned</h1>' in response.text
 
 
 def test_control_absent_on_own_post(

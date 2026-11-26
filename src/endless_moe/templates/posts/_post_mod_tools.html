@@ -12,6 +12,7 @@
 {% set can_delete = viewer and not post.deleted_at and viewer.is_admin and viewer.id != post.user_id %}
 {# also on a deleted post an admin can still see #}
 {% set can_mod_note = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.mod_notes") %}
+{% set can_ban = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.ban") %}
 {% macro mod_control(path, action, word) %}
 <details class="mod-control">
   <summary>{{ word }}</summary>
@@ -24,7 +25,7 @@
   </form>
 </details>
 {% endmacro %}
-{% if can_remove or can_lock or can_delete or can_mod_note %}
+{% if can_remove or can_lock or can_delete or can_mod_note or can_ban %}
 {% set path = "/~" ~ post.group.path ~ "/" ~ post.slug ~ "/mod/" %}
 <section id="post-mod-tools" class="post-mod-tools">
   <h2>Moderation</h2>
@@ -49,6 +50,9 @@
   {% endif %}
   {% if can_mod_note %}
   {{ mod_note_control(post.user.username, {}, {}, post.slug, none) }}
+  {% endif %}
+  {% if can_ban %}
+  <a class="ban-link" href="/mod/bans/{{ post.user.username }}?post={{ post.slug }}">Ban</a>
   {% endif %}
 </section>
 {% endif %}

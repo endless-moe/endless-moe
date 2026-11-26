@@ -296,7 +296,7 @@ async def get_report(session: AsyncSession, slug: str, *, lock: bool = False) ->
 
     With `lock`, the report's row is locked until the transaction ends, and the returned report
     has the row's current values even if the session already held it; the reporter's grants
-    are loaded too.
+    and open ban are loaded too.
     """
     slug = slug.lower()
     # as in data.posts.get_post
@@ -306,8 +306,8 @@ async def get_report(session: AsyncSession, slug: str, *, lock: bool = False) ->
     query = select(Report).where(Report.slug == slug)
     if lock:
         # populate_existing reloads the reporter; when that is the current user, a reload
-        # without grant_rows would leave them unloaded
-        reporter = reporter.selectinload(User.grant_rows)
+        # without grant_rows and open_ban would leave them unloaded
+        reporter = reporter.options(selectinload(User.grant_rows), selectinload(User.open_ban))
         query = query.with_for_update(of=Report).execution_options(populate_existing=True)
     return await session.scalar(
         query.options(

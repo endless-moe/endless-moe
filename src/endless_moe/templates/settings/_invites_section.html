@@ -15,7 +15,7 @@
     {% endif %}
   </p>
 
-  {% if remaining is none or remaining > 0 %}
+  {% if (remaining is none or remaining > 0) and not request.state.user.banned %}
   <form method="post" action="/settings/invites" {{ form_attrs("/settings/invites", target="#invites") }}>
     <button class="btn btn-primary" type="submit">Generate invite code</button>
   </form>

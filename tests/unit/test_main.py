@@ -12,6 +12,8 @@ from endless_moe.connectors.mail import Mailer
 from endless_moe.connectors.mail import create_mailer as real_create_mailer
 from endless_moe.db import create_engine as real_create_engine
 from endless_moe.db import create_session_factory as real_create_session_factory
+from endless_moe.error_pages import banned_page, not_allowed_page
+from endless_moe.errors import Banned, NotAllowed
 
 
 async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,3 +97,10 @@ def test_docs_served_locally(path: str) -> None:
     response = TestClient(main.create_app(Settings(environment="local"))).get(path)
 
     assert response.status_code == 200
+
+
+def test_banned_handler_registered() -> None:
+    handlers = main.create_app(Settings()).exception_handlers
+
+    assert handlers[Banned] is banned_page
+    assert handlers[NotAllowed] is not_allowed_page

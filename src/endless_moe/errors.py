@@ -12,3 +12,7 @@ class NotFound(Exception):
 
 class NotAllowed(Exception):
     """The actor may not perform the operation."""
+
+
+class Banned(NotAllowed):
+    """The actor is banned, and the operation takes part in the site."""
