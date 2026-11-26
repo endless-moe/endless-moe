@@ -412,7 +412,8 @@ class ConversationService:
             )
             # the index that refused the insert holds the winner's row
             assert existing is not None
-            return existing
+            # the text is non-blank here, as when appeal_target finds the conversation
+            raise AppealExists(existing) from error
         # as in start
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)

@@ -600,7 +600,8 @@ class ReportService:
         """
         if not actor.may(Grant.REPORT_REASONS):
             raise NotAllowed(f"report reason move refused on {slug}")
-        reasons = await list_reasons(self.session, include_retired=True)
+        # locked: a concurrent move or add would read positions this one changes
+        reasons = await list_reasons(self.session, include_retired=True, lock=True)
         slug = slug.lower()
         index = next((i for i, reason in enumerate(reasons) if reason.slug == slug), None)
         if index is None:

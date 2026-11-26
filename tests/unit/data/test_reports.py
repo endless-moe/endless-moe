@@ -139,6 +139,19 @@ async def test_list_reasons_include_retired(session: MagicMock) -> None:
     assert sql.endswith("ORDER BY report_reasons.position, report_reasons.id")
 
 
+async def test_list_reasons_lock(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await list_reasons(cast(AsyncSession, session), include_retired=True, lock=True)
+
+    assert session.scalars.await_args is not None
+    statement = session.scalars.await_args.args[0]
+    assert _sql(statement).endswith(
+        "ORDER BY report_reasons.position, report_reasons.id FOR UPDATE"
+    )
+    assert statement.get_execution_options()["populate_existing"] is True
+
+
 @pytest.mark.parametrize("lock", [False, True])
 async def test_get_reason(session: MagicMock, lock: bool) -> None:
     found = ReportReason(id=3, slug="ab12")
@@ -167,6 +180,10 @@ async def test_create_reason(session: MagicMock, insert_with_slug: MagicMock) ->
     reason = await create_reason(cast(AsyncSession, session), label="Off topic", description=None)
 
     assert reason is insert_with_slug.return_value
+    assert session.execute.await_args is not None
+    assert _sql(session.execute.await_args.args[0]) == (
+        "SELECT report_reasons.id FROM report_reasons FOR UPDATE"
+    )
     assert insert_with_slug.await_args is not None
     args, kwargs = insert_with_slug.await_args.args, insert_with_slug.await_args.kwargs
     assert args == (session, ReportReason)
