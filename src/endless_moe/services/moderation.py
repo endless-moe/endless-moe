@@ -1,6 +1,6 @@
 """
-Removing, restoring, locking and unlocking posts and comments by grant-holders, and deleting them
-by admins: the operations the moderation routes perform.
+Removing, restoring, locking and unlocking posts and comments by grant-holders, distinguishing
+them by their authors, and deleting them by admins: the operations the moderation routes perform.
 """
 
 from datetime import UTC, datetime
@@ -18,7 +18,7 @@ from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
 from endless_moe.models.mod_action import ModAction, validate_reason
-from endless_moe.models.post import Post
+from endless_moe.models.post import DistinguishedAs, Post
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user import User
@@ -105,7 +105,7 @@ class ModerationService:
         `reason`, both before anything is read, and `CommentNotFound` for an unknown or
         deleted comment. A comment already in the wanted state is returned as it is, with
         nothing written. Otherwise writes a `mod_actions` row holding `reason` and an audit
-        event naming that row; comment actions aren't in the post log. Removing closes the
+        event naming that row; comment removals aren't in the post log. Removing closes the
         comment's open reports as `removed` by `actor`, and restoring leaves reports as they are.
         """
         if not actor.may(Grant.COMMENT_REMOVE):
@@ -214,7 +214,7 @@ class ModerationService:
         deleted comment. A removed comment can be locked. A comment already in the wanted
         state is returned as it is, with nothing written. Locking stores `reason` on the
         comment; unlocking clears it. Otherwise writes a `mod_actions` row holding `reason`
-        and an audit event naming that row; comment actions aren't in the post log.
+        and an audit event naming that row; comment locks aren't in the post log.
         """
         if not actor.may(Grant.COMMENT_LOCK):
             raise NotAllowed(f"lock refused on comment {slug}")
@@ -242,6 +242,145 @@ class ModerationService:
         record_audit_event(
             self.session,
             action=AuditAction.COMMENT_LOCKED if locked else AuditAction.COMMENT_UNLOCKED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=comment.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return comment
+
+    async def set_post_distinguished(
+        self,
+        *,
+        actor: User,
+        slug: str,
+        distinguished_as: DistinguishedAs | None,
+        origin: Origin,
+    ) -> Post:
+        """
+        Distinguish the post with `slug` as `distinguished_as`, or undistinguish it with `None`;
+        return it with its group, author and remover.
+
+        Raises `NotAllowed` unless `actor` may distinguish, and for `admin` unless `actor` is an
+        admin, before anything is read; `PostNotFound` for an unknown or deleted post;
+        `NotAllowed` unless `actor` wrote the post, or, to undistinguish, is an admin. A removed
+        or locked post can be distinguished. A post already distinguished, as either value, or
+        already undistinguished is returned as it is, with nothing written. Writes a post log
+        entry holding the value set or cleared, a `mod_actions` row linked to it, and an audit
+        event naming that row.
+        """
+        distinguished = distinguished_as is not None
+        if not actor.may(Grant.DISTINGUISH) or (
+            distinguished_as == DistinguishedAs.ADMIN and not actor.is_admin
+        ):
+            raise NotAllowed(f"distinguish refused on post {slug}")
+        post = await get_post(self.session, slug, lock=True)
+        if post is None or post.deleted_at is not None:
+            raise PostNotFound(slug)
+        if not (post.user_id == actor.id or (not distinguished and actor.is_admin)):
+            raise NotAllowed(f"distinguish refused on post {slug}")
+        if (post.distinguished_as is not None) == distinguished:
+            return post
+        # the value set, or the value cleared
+        value = distinguished_as if distinguished else post.distinguished_as
+        post.distinguished_as = distinguished_as
+
+        entry = await record_post_log_entry(
+            self.session,
+            action=PostLogAction.POST_DISTINGUISHED
+            if distinguished
+            else PostLogAction.POST_UNDISTINGUISHED,
+            actor_id=actor.id,
+            post_id=post.id,
+            details={"as": value},
+        )
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.POST_DISTINGUISHED
+            if distinguished
+            else ModAction.POST_UNDISTINGUISHED,
+            actor_id=actor.id,
+            post_id=post.id,
+            post_log_entry_id=entry.id,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.POST_DISTINGUISHED
+            if distinguished
+            else AuditAction.POST_UNDISTINGUISHED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=post.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return post
+
+    async def set_comment_distinguished(
+        self,
+        *,
+        actor: User,
+        post: Post,
+        slug: str,
+        distinguished_as: DistinguishedAs | None,
+        origin: Origin,
+    ) -> Comment:
+        """
+        Distinguish the comment on `post` with `slug` as `distinguished_as`, or undistinguish it
+        with `None`; return it with its author and remover.
+
+        Raises `NotAllowed` unless `actor` may distinguish, and for `admin` unless `actor` is an
+        admin, before anything is read; `CommentNotFound` for an unknown or deleted comment, or
+        any comment on a deleted `post`; `NotAllowed` unless `actor` wrote the comment, or, to
+        undistinguish, is an admin. A removed or locked comment can be distinguished. A comment
+        already distinguished, as either value, or already undistinguished is returned as it is,
+        with nothing written. Writes a post log entry holding the value set or cleared, a
+        `mod_actions` row linked to it, and an audit event naming that row.
+        """
+        distinguished = distinguished_as is not None
+        if not actor.may(Grant.DISTINGUISH) or (
+            distinguished_as == DistinguishedAs.ADMIN and not actor.is_admin
+        ):
+            raise NotAllowed(f"distinguish refused on comment {slug}")
+        if post.deleted_at is not None:
+            raise CommentNotFound(slug)
+        comment = await get_comment(self.session, post, slug, lock=True, with_users=True)
+        if comment is None or comment.deleted_at is not None:
+            raise CommentNotFound(slug)
+        if not (comment.user_id == actor.id or (not distinguished and actor.is_admin)):
+            raise NotAllowed(f"distinguish refused on comment {slug}")
+        if (comment.distinguished_as is not None) == distinguished:
+            return comment
+        # the value set, or the value cleared
+        value = distinguished_as if distinguished else comment.distinguished_as
+        comment.distinguished_as = distinguished_as
+
+        entry = await record_post_log_entry(
+            self.session,
+            action=PostLogAction.COMMENT_DISTINGUISHED
+            if distinguished
+            else PostLogAction.COMMENT_UNDISTINGUISHED,
+            actor_id=actor.id,
+            post_id=post.id,
+            comment_id=comment.id,
+            details={"as": value},
+        )
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.COMMENT_DISTINGUISHED
+            if distinguished
+            else ModAction.COMMENT_UNDISTINGUISHED,
+            actor_id=actor.id,
+            post_id=post.id,
+            comment_id=comment.id,
+            post_log_entry_id=entry.id,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.COMMENT_DISTINGUISHED
+            if distinguished
+            else AuditAction.COMMENT_UNDISTINGUISHED,
             origin=origin,
             actor_id=actor.id,
             target_user_id=comment.user_id,

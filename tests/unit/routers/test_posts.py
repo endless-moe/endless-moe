@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
@@ -13,9 +14,9 @@ from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Ban, Group, Post, PostEdit, User, UserGrant
+from endless_moe.models import Ban, Comment, Group, Post, PostEdit, User, UserGrant
 from endless_moe.models.audit_event import Origin
-from endless_moe.models.post import TITLE_MAX_LENGTH
+from endless_moe.models.post import TITLE_MAX_LENGTH, DistinguishedAs
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
@@ -2780,3 +2781,344 @@ def test_no_ban_link_on_hidden_post(
 
     assert "/mod/bans" not in text
     assert 'id="post-mod-tools"' not in text
+
+
+# distinguishing
+
+
+@pytest.mark.parametrize(
+    ("data", "distinguished_as"),
+    [
+        ({}, DistinguishedAs.MODERATOR),
+        ({"as": "moderator"}, DistinguishedAs.MODERATOR),
+        ({"as": "admin", "reason": "ignored"}, DistinguishedAs.ADMIN),
+    ],
+)
+def test_distinguish_post(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    data: dict[str, str],
+    distinguished_as: DistinguishedAs,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    post = make_post()
+    moderation_service.set_post_distinguished.return_value = post
+
+    response = client.post("/~manga/ABC123/mod/distinguish", data=data)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+    moderation_service.set_post_distinguished.assert_awaited_once_with(
+        actor=holder, slug="ABC123", distinguished_as=distinguished_as, origin=MOD_ORIGIN
+    )
+
+
+def test_undistinguish_post(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    admin = _log_in_admin(client, auth)
+    post = make_post()
+    moderation_service.set_post_distinguished.return_value = post
+
+    response = client.post("/~anime/abc123/mod/undistinguish", data={"as": "admin"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+    moderation_service.set_post_distinguished.assert_awaited_once_with(
+        actor=admin, slug="abc123", distinguished_as=None, origin=MOD_ORIGIN
+    )
+    moderation_service.set_post_removed.assert_not_awaited()
+
+
+def test_distinguish_post_bad_value(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth, Grant.DISTINGUISH)
+
+    response = client.post("/~anime/abc123/mod/distinguish", data={"as": "owner"})
+
+    assert response.status_code == 422
+    moderation_service.set_post_distinguished.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("error", "code"), [(NotAllowed(), 403), (PostNotFound("abc123"), 404)])
+def test_distinguish_post_refused(
+    client: TestClient,
+    logged_in: User,
+    moderation_service: MagicMock,
+    error: Exception,
+    code: int,
+) -> None:
+    moderation_service.set_post_distinguished.side_effect = error
+
+    assert client.post("/~anime/abc123/mod/distinguish").status_code == code
+
+
+def _distinguished_post(
+    make_post: Callable[..., Post], value: str = "moderator", **overrides: object
+) -> Post:
+    post = make_post(**overrides)
+    post.user_id = 7
+    post.distinguished_as = value
+    return post
+
+
+def _article(html: str) -> str:
+    start = html.index('<article id="post"')
+    return html[start : html.index("</article>", start)]
+
+
+@pytest.mark.parametrize(("value", "label"), [("moderator", "Moderator"), ("admin", "Admin")])
+def test_post_distinguished_mark(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    value: str,
+    label: str,
+) -> None:
+    post = _distinguished_post(make_post, value)
+    post_service.post.return_value = post
+
+    article = _article(client.get(post.url_path).text)
+
+    assert f'<article id="post" class="post official official-{value}">' in article
+    author = '<span class="post-author">MyUser</span>'
+    mark = f'<span class="official-label official-{value}">{label}</span>'
+    assert article.index(author) < article.index(mark)
+
+
+def test_post_undistinguished_no_mark(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert '<article id="post" class="post">' in text
+    assert "official" not in _article(text)
+
+
+def test_listing_label_only(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.front_page.return_value = PostPage([_distinguished_post(make_post, "admin")], None)
+
+    text = client.get("/").text
+
+    assert '<span class="official-label official-admin">Admin</span>' in text
+    assert '<article class="post-listing-item">' in text
+    assert "official official-" not in text
+
+
+def test_no_mark_on_placeholder_removed_post(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = _removed_post(make_post)
+    post.user_id = 7
+    post.distinguished_as = "moderator"
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    assert "[removed]" in text
+    assert "official" not in text[: text.index('<aside id="sidebar">')]
+
+
+def test_no_mark_on_placeholder_deleted_post(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: User,
+) -> None:
+    post = _distinguished_post(make_post)
+    post.user_id = 8
+    post.deleted_at = DELETED_AT
+    post.admin_deleted = True
+    post_service.post.return_value = post
+    post_service.front_page.return_value = PostPage([post], None)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    page = client.get("/~anime/abc123").text
+    listing = client.get("/").text
+
+    assert "[deleted]" in page
+    assert "official" not in page[: page.index('<aside id="sidebar">')]
+    assert "[deleted]" in listing
+    assert "official" not in listing
+
+
+def test_post_label_beside_deleted_author(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = _distinguished_post(make_post)
+    post.user.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+
+    article = _article(client.get(post.url_path).text)
+
+    assert re.search(
+        r'<span class="post-author">\[deleted\]</span>\s*'
+        r'<span class="official-label official-moderator">Moderator</span>',
+        article,
+    )
+
+
+def _actions(html: str) -> str:
+    article = _article(html)
+    start = article.find('<div class="actions">')
+    return "" if start == -1 else article[start:]
+
+
+def _distinguish_form(action: str, value: str | None, word: str) -> str:
+    hidden = f'\n    <input type="hidden" name="as" value="{value}">' if value else ""
+    return (
+        f'<form class="distinguish-control" method="post" action="/~anime/abc123/mod/{action}">'
+        f'{hidden}\n    <button type="submit">{word}</button>\n  </form>'
+    )
+
+
+def test_post_distinguish_control_holder(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    actions = _actions(client.get(post.url_path).text)
+
+    assert _distinguish_form("distinguish", "moderator", "Distinguish") in actions
+    assert "as admin" not in actions
+    assert "undistinguish" not in actions
+
+
+def test_post_distinguish_control_admin(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    admin = _log_in_admin(client, auth)
+    post = make_post()
+    post.user_id = admin.id
+    post_service.post.return_value = post
+
+    actions = _actions(client.get(post.url_path).text)
+
+    assert _distinguish_form("distinguish", "moderator", "Distinguish as moderator") in actions
+    assert _distinguish_form("distinguish", "admin", "Distinguish as admin") in actions
+
+
+@pytest.mark.parametrize(("grants", "user_id"), [((Grant.DISTINGUISH,), 9), ((), 7)])
+def test_post_distinguish_control_absent(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...],
+    user_id: int,
+) -> None:
+    # a holder on someone else's post; the author without the grant
+    _log_in_holder(client, auth, *grants, user_id=user_id)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "distinguish" not in text
+
+
+def test_post_undistinguish_control_author(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = _distinguished_post(make_post)
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert _distinguish_form("undistinguish", None, "Undistinguish") in _actions(text)
+    assert "mod/distinguish" not in text
+    assert 'id="post-mod-tools"' not in text
+
+
+def test_post_undistinguish_control_admin_in_sidebar(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_admin(client, auth)
+    post = _distinguished_post(make_post)
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "undistinguish" not in _actions(text)
+    tools = _mod_tools(text)
+    assert (
+        '<form class="distinguish-control" method="post" action="/~anime/abc123/mod/undistinguish">'
+        in tools
+    )
+    assert '<button class="btn btn-primary" type="submit">Undistinguish</button>' in tools
+    assert "mod/distinguish" not in text
+
+
+def test_post_undistinguish_control_absent_for_former_holder(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, user_id=7)
+    post = _distinguished_post(make_post)
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert "distinguish-control" not in text
+    # the mark stays
+    assert '<span class="official-label official-moderator">Moderator</span>' in text
+
+
+def test_post_distinguish_controls_absent_on_deleted(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    admin = _log_in_admin(client, auth)
+    marked = _distinguished_post(make_post)
+    marked.deleted_at = DELETED_AT
+    own = make_post()
+    own.user_id = admin.id
+    own.deleted_at = DELETED_AT
+
+    for post in (marked, own):
+        post_service.post.return_value = post
+        assert "distinguish-control" not in client.get(post.url_path).text
+
+
+def test_post_log_comment_link(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+    mod_log_service.post_log.return_value = [
+        _log_entry(
+            action="comment_distinguished",
+            description="marked a comment as official (Moderator)",
+            comment=Comment(slug="k3x9qa"),
+            redact_slug=None,
+        )
+    ]
+
+    sidebar = _sidebar(client.get(post.url_path).text)
+
+    assert (
+        '<span class="log-description">marked <a href="#comment-k3x9qa">a comment</a>'
+        " as official (Moderator)</span>"
+    ) in sidebar

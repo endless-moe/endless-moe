@@ -158,6 +158,12 @@ def test_admin_deleted_column() -> None:
     )
 
 
+def test_distinguished_as_column() -> None:
+    ddl = _ddl(CreateTable(_comments()))
+    assert "distinguished_as VARCHAR," in ddl
+    assert "distinguished_as IN" not in ddl
+
+
 AUTHOR_ID = 7
 VIEWERS = [
     "logged_out",

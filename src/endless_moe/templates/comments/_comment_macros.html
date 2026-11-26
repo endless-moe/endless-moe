@@ -8,7 +8,7 @@
 #}
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
-{% from "posts/_post_macros.html" import edited_marker, edit_versions, source_control %}
+{% from "posts/_post_macros.html" import edited_marker, edit_versions, official_label, source_control %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
 {% from "reports/_report_macros.html" import report_control %}
 
@@ -109,7 +109,8 @@
 {% set viewer = request.state.user %}
 {% set hidden = token.node.text_html is none %}
 {% set placeholder = "[deleted]" if comment.deleted_at else "[removed]" %}
-<div class="comment-itself">
+{# distinguished: outlined in the capacity's colour, not on a placeholder; .deleted-visible's outline wins #}
+<div class="comment-itself{% if comment.distinguished_as and not hidden %} official official-{{ comment.distinguished_as }}{% endif %}">
   {% if comment.removed_at and not hidden %}
   {# the remover and reason are shown only to those who could have removed it #}
   <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if viewer and viewer.id == comment.user_id and not comment.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
@@ -133,6 +134,7 @@
     {% else %}
     <span class="comment-author">{{ comment.user.username }}</span>
     {% endif %}
+    {% if not hidden %}{{ official_label(comment) }}{% endif %}
     <time datetime="{{ comment.created_at.isoformat() }}"
       title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
     {% if not hidden %}{{ edited_marker(comment) }}{% endif %}
@@ -169,7 +171,11 @@
     and not comment.deleted_at and not hidden %}
   {# set only for holders of the reports grant, on a comment they can see that has reports #}
   {% set report_history = item_reports.get(comment.slug) %}
-  {% if own or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note or can_ban or can_report or report_history %}
+  {% set can_distinguish = own and not comment.distinguished_as and viewer.may("distinguish") %}
+  {# the author, or an admin on anyone's comment #}
+  {% set can_undistinguish = viewer and comment.distinguished_as and not comment.deleted_at
+    and viewer.may("distinguish") and (viewer.id == comment.user_id or viewer.is_admin) %}
+  {% if own or can_undistinguish or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note or can_ban or can_report or report_history %}
   <div class="actions">
   {% if not hidden %}
   <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
@@ -191,6 +197,22 @@
       <button class="btn btn-danger" type="submit">Delete this comment</button>
     </form>
   </details>
+  {% endif %}
+  {% if can_distinguish %}
+  {% set distinguish_action = comments_url ~ "/" ~ comment.slug ~ "/mod/distinguish" %}
+  {# an admin picks the capacity; everyone else distinguishes as moderator #}
+  {% for value in (["moderator", "admin"] if viewer.is_admin else ["moderator"]) %}
+  <form class="distinguish-control" method="post" action="{{ distinguish_action }}" {{ form_attrs(distinguish_action) }}>
+    <input type="hidden" name="as" value="{{ value }}">
+    <button type="submit">{% if viewer.is_admin %}Distinguish as {{ value }}{% else %}Distinguish{% endif %}</button>
+  </form>
+  {% endfor %}
+  {% endif %}
+  {% if can_undistinguish %}
+  {% set undistinguish_action = comments_url ~ "/" ~ comment.slug ~ "/mod/undistinguish" %}
+  <form class="distinguish-control" method="post" action="{{ undistinguish_action }}" {{ form_attrs(undistinguish_action) }}>
+    <button type="submit">Undistinguish</button>
+  </form>
   {% endif %}
   {% if can_reply %}
   {# subscripts: refused.values would be the dict method #}

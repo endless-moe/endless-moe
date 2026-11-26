@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from endless_moe.data.comments import CommentNotFound
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import Comment, CommentEdit, Post, User, UserGrant
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.post import DistinguishedAs
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import (
@@ -21,6 +23,7 @@ from endless_moe.services.comments import (
     NotCommentAuthor,
     Thread,
 )
+from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
 
 AUTHOR = User(id=8, username="Commenter")
@@ -2296,3 +2299,278 @@ def test_moderate_comment_htmx_has_ban_link(
     text = client.post(f"{COMMENTS_URL}/k3x9qa/mod/lock", headers=HTMX).text
 
     assert BAN_LINK in text
+
+
+# distinguishing
+
+
+@pytest.mark.parametrize(
+    ("action", "data", "distinguished_as"),
+    [
+        ("distinguish", {}, DistinguishedAs.MODERATOR),
+        ("distinguish", {"as": "admin", "reason": "ignored"}, DistinguishedAs.ADMIN),
+        ("undistinguish", {"as": "admin"}, None),
+    ],
+)
+def test_moderate_comment_distinguish(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    moderation_service: MagicMock,
+    post: Post,
+    action: str,
+    data: dict[str, str],
+    distinguished_as: DistinguishedAs | None,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    moderation_service.set_comment_distinguished.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(f"/~manga/abc123/comments/K3X9QA/mod/{action}", data=data)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
+    post_service.post.assert_awaited_once_with("abc123")
+    moderation_service.set_comment_distinguished.assert_awaited_once_with(
+        actor=holder,
+        post=post,
+        slug="K3X9QA",
+        distinguished_as=distinguished_as,
+        origin=Origin("testclient", "testclient"),
+    )
+    moderation_service.set_comment_removed.assert_not_awaited()
+
+
+def test_moderate_comment_distinguish_bad_value(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.DISTINGUISH)
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/distinguish", data={"as": "Admin"})
+
+    assert response.status_code == 422
+    moderation_service.set_comment_distinguished.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("error", "code"), [(NotAllowed(), 403), (CommentNotFound("k3x9qa"), 404)])
+def test_moderate_comment_distinguish_refused(
+    client: TestClient,
+    logged_in: User,
+    moderation_service: MagicMock,
+    post: Post,
+    error: Exception,
+    code: int,
+) -> None:
+    moderation_service.set_comment_distinguished.side_effect = error
+
+    assert client.post(f"{COMMENTS_URL}/k3x9qa/mod/distinguish").status_code == code
+
+
+def test_moderate_comment_distinguish_htmx(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    mod_log_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    comment = _own(_comment(1, "k3x9qa", text_html="<p>words</p>"), holder)
+    comment.distinguished_as = "moderator"
+    moderation_service.set_comment_distinguished.return_value = comment
+    mod_log_service.post_log.return_value = [
+        LogEntry(
+            slug="ent111",
+            created_at=datetime(2026, 11, 26, 12, 0, tzinfo=UTC),
+            action="comment_distinguished",
+            actor=holder,
+            is_op=False,
+            description="marked a comment as official (Moderator)",
+            reason=None,
+            redact_slug=None,
+            post=None,
+            target_user=None,
+            comment=comment,
+        )
+    ]
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/distinguish", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    text = response.text
+    assert text.lstrip().startswith('<div class="comment-itself official official-moderator">')
+    assert '<span class="official-label official-moderator">Moderator</span>' in text
+    assert "mod/undistinguish" in text
+    log = text[text.index('<section id="post-log" class="post-log" hx-swap-oob="true">') :]
+    assert '<a href="#comment-k3x9qa">a comment</a>' in log
+    mod_log_service.post_log.assert_awaited_once_with(post, holder)
+
+
+@pytest.mark.parametrize(("value", "label"), [("moderator", "Moderator"), ("admin", "Admin")])
+def test_comment_distinguished_mark(
+    client: TestClient, comment_service: MagicMock, post: Post, value: str, label: str
+) -> None:
+    marked = _comment(1, "a")
+    marked.distinguished_as = value
+    comment_service.thread.return_value = _thread([marked, _comment(2, "b")])
+
+    section = _section(client.get(post.url_path).text)
+    first = section[: section.index('id="comment-b"')]
+    second = section[section.index('id="comment-b"') :]
+
+    assert f'<div class="comment-itself official official-{value}">' in first
+    author = '<span class="comment-author">Commenter</span>'
+    mark = f'<span class="official-label official-{value}">{label}</span>'
+    assert first.index(author) < first.index(mark)
+    # the author's other comment looks like anyone's
+    assert '<div class="comment-itself">' in second
+    assert "official" not in second
+
+
+@pytest.mark.parametrize("state", ["removed", "deleted"])
+def test_no_mark_on_placeholder_comment(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User, state: str
+) -> None:
+    gone = _comment(1, "a")
+    gone.distinguished_as = "moderator"
+    if state == "removed":
+        _removed(gone)
+    else:
+        gone.deleted_at = DELETED_AT
+    comment_service.thread.return_value = _hidden_thread(gone)
+
+    section = _section(client.get(post.url_path).text)
+
+    assert f'<div class="comment-text">[{state}]</div>' in section
+    assert "official" not in section
+
+
+def test_comment_label_beside_deleted_author(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    marked = _comment(1, "a")
+    marked.user = User(id=8, username="Commenter", deleted_at=DELETED_AT)
+    marked.distinguished_as = "admin"
+    comment_service.thread.return_value = _thread([marked])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert re.search(
+        r'<span class="comment-author">\[deleted\]</span>\s*'
+        r'<span class="official-label official-admin">Admin</span>',
+        section,
+    )
+
+
+def _comment_distinguish_form(action: str, value: str | None, word: str) -> str:
+    url = f"{COMMENTS_URL}/a/mod/{action}"
+    hidden = f'\n    <input type="hidden" name="as" value="{value}">' if value else ""
+    return (
+        f'<form class="distinguish-control" method="post" action="{url}" hx-post="{url}"'
+        f' hx-target="this" hx-swap="outerHTML" hx-status:4xx="swap:none"'
+        f' hx-status:5xx="swap:none" hx-status:422="swap:outerHTML"'
+        f' hx-status:429="swap:outerHTML" hx-disable="find [type=submit]">'
+        f'{hidden}\n    <button type="submit">{word}</button>\n  </form>'
+    )
+
+
+def test_comment_distinguish_control_holder(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    comment_service.thread.return_value = _thread([_own(_comment(1, "a"), holder)])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert _comment_distinguish_form("distinguish", "moderator", "Distinguish") in section
+    assert "as admin" not in section
+    assert "undistinguish" not in section
+
+
+def test_comment_distinguish_control_admin(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    admin = _admin(client, auth)
+    set_committed_value(admin, "grant_rows", [])
+    comment_service.thread.return_value = _thread([_own(_comment(1, "a"), admin)])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert (
+        _comment_distinguish_form("distinguish", "moderator", "Distinguish as moderator") in section
+    )
+    assert _comment_distinguish_form("distinguish", "admin", "Distinguish as admin") in section
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_comment_distinguish_control_absent(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post, own: bool
+) -> None:
+    # a holder on someone else's comment; the author without the grant
+    viewer = _log_in_holder(client, auth, *(() if own else (Grant.DISTINGUISH,)))
+    comment = _own(_comment(1, "a"), viewer) if own else _theirs(_comment(1, "a"))
+    comment_service.thread.return_value = _thread([comment])
+
+    assert "distinguish" not in _section(client.get(post.url_path).text)
+
+
+def test_comment_undistinguish_control_author(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    marked = _own(_comment(1, "a"), holder)
+    marked.distinguished_as = "moderator"
+    comment_service.thread.return_value = _thread([marked])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert _comment_distinguish_form("undistinguish", None, "Undistinguish") in section
+    assert "mod/distinguish" not in section
+
+
+def test_comment_undistinguish_control_admin_on_others(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    admin = _admin(client, auth)
+    set_committed_value(admin, "grant_rows", [])
+    marked = _theirs(_comment(1, "a"))
+    marked.distinguished_as = "moderator"
+    comment_service.thread.return_value = _thread([marked])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert _comment_distinguish_form("undistinguish", None, "Undistinguish") in section
+    assert "mod/distinguish" not in section
+
+
+def test_comment_undistinguish_control_absent_for_former_holder(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    viewer = _log_in_holder(client, auth)
+    marked = _own(_comment(1, "a"), viewer)
+    marked.distinguished_as = "moderator"
+    comment_service.thread.return_value = _thread([marked])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "distinguish-control" not in section
+    assert '<span class="official-label official-moderator">Moderator</span>' in section
+
+
+def test_comment_distinguish_controls_absent_on_deleted(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    admin = _admin(client, auth)
+    set_committed_value(admin, "grant_rows", [])
+    marked = _theirs(_comment(1, "a"))
+    marked.distinguished_as = "moderator"
+    marked.deleted_at = DELETED_AT
+    own = _own(_comment(2, "b"), admin)
+    own.deleted_at = DELETED_AT
+    comment_service.thread.return_value = _thread([marked, own])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert "distinguish-control" not in section
+    # the admin still sees the deleted comment, with its mark
+    assert '<span class="official-label official-moderator">Moderator</span>' in section

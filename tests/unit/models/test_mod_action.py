@@ -40,6 +40,10 @@ def test_action_values() -> None:
         "report_reason_restored",
         "user_banned",
         "user_unbanned",
+        "post_distinguished",
+        "post_undistinguished",
+        "comment_distinguished",
+        "comment_undistinguished",
     ]
 
 
@@ -69,6 +73,10 @@ def test_mod_log_grant() -> None:
         ModAction.REPORT_REASON_RESTORED: Grant.REPORT_REASONS,
         ModAction.USER_BANNED: Grant.USER_BAN,
         ModAction.USER_UNBANNED: Grant.USER_BAN,
+        ModAction.POST_DISTINGUISHED: Grant.DISTINGUISH,
+        ModAction.POST_UNDISTINGUISHED: Grant.DISTINGUISH,
+        ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
+        ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
 

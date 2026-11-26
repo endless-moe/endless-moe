@@ -76,9 +76,24 @@ async def test_record_inserts_with_slug(session: MagicMock, insert_with_slug: Ma
         action=PostLogAction.POST_TITLE_EDITED,
         actor_id=7,
         post_id=3,
+        comment_id=None,
         details={"old": "a", "new": "b"},
     )
     session.commit.assert_not_awaited()
+
+
+async def test_record_comment_entry(session: MagicMock, insert_with_slug: MagicMock) -> None:
+    await record_post_log_entry(
+        cast(AsyncSession, session),
+        action=PostLogAction.COMMENT_DISTINGUISHED,
+        actor_id=7,
+        post_id=3,
+        comment_id=11,
+        details={"as": "moderator"},
+    )
+
+    assert insert_with_slug.await_args is not None
+    assert insert_with_slug.await_args.kwargs["comment_id"] == 11
 
 
 async def test_record_defaults(session: MagicMock, insert_with_slug: MagicMock) -> None:
@@ -88,6 +103,7 @@ async def test_record_defaults(session: MagicMock, insert_with_slug: MagicMock) 
 
     assert insert_with_slug.await_args is not None
     assert insert_with_slug.await_args.kwargs["details"] == {}
+    assert insert_with_slug.await_args.kwargs["comment_id"] is None
 
 
 async def test_list_post_log_orders(session: MagicMock) -> None:
@@ -101,7 +117,9 @@ async def test_list_post_log_orders(session: MagicMock) -> None:
     sql = _sql(statement)
     assert "WHERE post_log_entries.post_id = " in sql
     assert "JOIN users" in sql
-    assert "LEFT OUTER" not in sql
+    # the comment, for comment entries; other entries have none
+    assert "LEFT OUTER JOIN comments" in sql
+    assert "LEFT OUTER JOIN users" not in sql
     assert sql.endswith("ORDER BY post_log_entries.created_at DESC, post_log_entries.id DESC")
     assert 3 in _params(statement).values()
 

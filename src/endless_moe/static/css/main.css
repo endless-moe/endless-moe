@@ -11,6 +11,7 @@
   --error: #c62828;
   --spoiler-background: #bbb;
   --official-moderator: #2e7d32;
+  --official-admin: #c25e00;
 
   --main-max-width: 50rem;
   --sidebar-width: 18rem;
@@ -838,6 +839,10 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   --official-color: var(--official-moderator);
 }
 
+.official-admin {
+  --official-color: var(--official-admin);
+}
+
 .official-label {
   padding: 0 0.3rem;
   border-radius: 0.2rem;
@@ -951,6 +956,21 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   color: var(--foreground-secondary);
   font-size: 0.8rem;
   list-style: none;
+  cursor: pointer;
+}
+
+/* Distinguish and Undistinguish: a plain button in the .actions row, looking like the summaries */
+.actions > .distinguish-control {
+  display: contents;
+}
+
+.actions > .distinguish-control > button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--foreground-secondary);
+  font: inherit;
+  font-size: 0.8rem;
   cursor: pointer;
 }
 

@@ -15,9 +15,11 @@ from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
 from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
 from endless_moe.models.mod_note import MOD_NOTE_LABELS, ModNoteType
-from endless_moe.models.post import Post
+from endless_moe.models.post import DISTINGUISHED_AS_LABELS, DistinguishedAs, Post
 from endless_moe.models.post_log import (
+    COMMENT_DISTINGUISH_LOG_ACTIONS,
     NAMED_POST_LOG_ACTIONS,
+    POST_DISTINGUISH_LOG_ACTIONS,
     REDACTABLE_POST_LOG_ACTIONS,
     PostLogAction,
     PostLogEntry,
@@ -105,6 +107,22 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             return "deleted the post"
         case ModAction.COMMENT_DELETED:
             return "deleted a comment"
+        case ModAction.POST_DISTINGUISHED | ModAction.COMMENT_DISTINGUISHED:
+            what = "the post" if action == ModAction.POST_DISTINGUISHED else "a comment"
+            if not details:
+                return f"marked {what} as official"
+            value = str(details.get("as", ""))
+            # a value no longer in DistinguishedAs shows as stored
+            label = (
+                DISTINGUISHED_AS_LABELS[DistinguishedAs(value)]
+                if value in DistinguishedAs
+                else value
+            )
+            return f"marked {what} as official ({label})"
+        case ModAction.POST_UNDISTINGUISHED:
+            return "removed the official mark from the post"
+        case ModAction.COMMENT_UNDISTINGUISHED:
+            return "removed the official mark from a comment"
         case ModAction.REPORTS_APPROVED:
             count = details.get("count", 0)
             return f"approved; {count} report{'' if count == 1 else 's'} closed"
@@ -142,7 +160,7 @@ class LogEntry:
     # the post acted on, when the viewer may see it; always None in the post log
     post: Post | None
     target_user: User | None
-    # the comment acted on, for comment actions; always None in the post log
+    # the comment acted on, for comment actions
     comment: Comment | None = None
     # the conversation a ban started, on a `user_banned` line for a holder of the modmail grant
     conversation_slug: str | None = None
@@ -165,8 +183,11 @@ class ModLogService:
 
         Empty without a query when the post is purged, or deleted and `viewer` isn't an admin.
         The actor of an entry outside `NAMED_POST_LOG_ACTIONS` is `None` unless `viewer` is an
-        admin or holds the action's grant (`MOD_LOG_GRANT`). On a removed post `viewer` can't
-        see, `NAMED_POST_LOG_ACTIONS` entries are left out: they hold the title and tags.
+        admin or holds the action's grant (`MOD_LOG_GRANT`), or the entry is a distinguish
+        action by the author of the post or comment it marked. On a removed post `viewer` can't
+        see, `NAMED_POST_LOG_ACTIONS` and `POST_DISTINGUISH_LOG_ACTIONS` entries are left out:
+        they hold the title and tags, or name the author. An entry about a comment `viewer`
+        can't see is left out.
         """
         if post.title is None or (
             post.deleted_at is not None and not (viewer is not None and viewer.is_admin)
@@ -176,14 +197,25 @@ class ModLogService:
         entries = []
         for row in await list_post_log(self.session, post.id):
             named_action = row.action in NAMED_POST_LOG_ACTIONS
-            if hidden and named_action:
+            if hidden and (named_action or row.action in POST_DISTINGUISH_LOG_ACTIONS):
+                continue
+            comment = row.comment
+            if comment is not None and not comment.visible_to(viewer):
                 continue
             # post log actions share their strings with ModAction; None for a stored value no
             # longer in ModAction, whose actor only admins see
             grant = MOD_LOG_GRANT.get(cast(ModAction, row.action))
-            named = named_action or (
-                viewer is not None
-                and (viewer.is_admin or (grant is not None and viewer.may(grant)))
+            item_author_id = comment.user_id if comment is not None else post.user_id
+            named = (
+                named_action
+                or (
+                    row.action in POST_DISTINGUISH_LOG_ACTIONS | COMMENT_DISTINGUISH_LOG_ACTIONS
+                    and row.actor_id == item_author_id
+                )
+                or (
+                    viewer is not None
+                    and (viewer.is_admin or (grant is not None and viewer.may(grant)))
+                )
             )
             entries.append(
                 LogEntry(
@@ -191,7 +223,8 @@ class ModLogService:
                     created_at=row.created_at,
                     action=row.action,
                     actor=row.actor if named else None,
-                    is_op=named and row.actor_id == post.user_id,
+                    # not on a post `viewer` can't see: it would name the post's author
+                    is_op=named and not hidden and row.actor_id == post.user_id,
                     description=describe(
                         row.action, row.details, redacted=row.redacted_at is not None
                     ),
@@ -201,6 +234,7 @@ class ModLogService:
                     else None,
                     post=None,
                     target_user=None,
+                    comment=comment,
                 )
             )
         return entries

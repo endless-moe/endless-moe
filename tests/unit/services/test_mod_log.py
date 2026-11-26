@@ -54,6 +54,7 @@ def _log_row(
     actor: User = HOLDER,
     details: dict[str, object] | None = None,
     redacted: bool = False,
+    comment: Comment | None = None,
 ) -> PostLogEntry:
     return PostLogEntry(
         slug=slug,
@@ -62,6 +63,8 @@ def _log_row(
         actor_id=actor.id,
         actor=actor,
         post_id=1,
+        comment_id=None if comment is None else comment.id,
+        comment=comment,
         details={} if details is None else details,
         redacted_at=AT if redacted else None,
     )
@@ -879,5 +882,185 @@ async def test_mod_log_comment_entry_carries_comment(
         service.session,
         limit=MOD_LOG_PER_PAGE,
         actions=frozenset({ModAction.COMMENT_REMOVED, ModAction.COMMENT_UNREMOVED}),
+        after=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "details", "description"),
+    [
+        ("post_distinguished", {"as": "moderator"}, "marked the post as official (Moderator)"),
+        ("post_distinguished", {"as": "admin"}, "marked the post as official (Admin)"),
+        ("comment_distinguished", {"as": "admin"}, "marked a comment as official (Admin)"),
+        ("comment_distinguished", {"as": "retired"}, "marked a comment as official (retired)"),
+        ("post_distinguished", {}, "marked the post as official"),
+        ("comment_distinguished", {}, "marked a comment as official"),
+        ("post_undistinguished", {"as": "admin"}, "removed the official mark from the post"),
+        ("comment_undistinguished", {}, "removed the official mark from a comment"),
+    ],
+)
+def test_describe_distinguish(action: str, details: dict[str, object], description: str) -> None:
+    assert describe(action, details, redacted=False) == description
+
+
+def _comment(*, user: User = AUTHOR, values: dict[str, object] | None = None) -> Comment:
+    comment = Comment(id=11, slug="k3x9qa", post_id=1, user_id=user.id, text="x")
+    for name, value in (values or {}).items():
+        setattr(comment, name, value)
+    return comment
+
+
+@pytest.mark.parametrize("viewer", [None, _user()], ids=["logged-out", "member"])
+async def test_post_log_distinguish_names_author(
+    service: ModLogService, list_post_log: MagicMock, viewer: User | None
+) -> None:
+    # HOLDER wrote the comment, AUTHOR the post
+    comment = _comment(user=HOLDER)
+    list_post_log.return_value = [
+        _log_row(
+            slug="ent222",
+            action="comment_distinguished",
+            details={"as": "moderator"},
+            comment=comment,
+        ),
+        _log_row(
+            slug="ent111", action="post_undistinguished", actor=AUTHOR, details={"as": "admin"}
+        ),
+    ]
+
+    entries = await service.post_log(_post(), viewer)
+
+    assert [(entry.actor, entry.is_op) for entry in entries] == [(HOLDER, False), (AUTHOR, True)]
+    assert [entry.description for entry in entries] == [
+        "marked a comment as official (Moderator)",
+        "removed the official mark from the post",
+    ]
+    assert [entry.redact_slug for entry in entries] == [None, None]
+
+
+@pytest.mark.parametrize("action", ["post_undistinguished", "comment_undistinguished"])
+async def test_post_log_undistinguish_by_admin_unnamed(
+    service: ModLogService, list_post_log: MagicMock, action: str
+) -> None:
+    comment = _comment() if action.startswith("comment") else None
+    list_post_log.return_value = [
+        _log_row(action=action, actor=ADMIN, details={"as": "moderator"}, comment=comment)
+    ]
+
+    logged_out = await service.post_log(_post(), None)
+    author = await service.post_log(_post(), AUTHOR)
+    holder = await service.post_log(_post(), _user(Grant.DISTINGUISH))
+    admin = await service.post_log(_post(), ADMIN)
+
+    assert [logged_out[0].actor, author[0].actor] == [None, None]
+    assert [holder[0].actor, admin[0].actor] == [ADMIN, ADMIN]
+
+
+async def test_post_log_distinguish_on_removed_post(
+    service: ModLogService, list_post_log: MagicMock
+) -> None:
+    list_post_log.return_value = [
+        _log_row(slug="ent333", action="post_distinguished", actor=AUTHOR),
+        _log_row(slug="ent222", action="comment_distinguished", comment=_comment(user=HOLDER)),
+        _log_row(slug="ent111", action="post_undistinguished", actor=AUTHOR),
+    ]
+
+    hidden = await service.post_log(_removed_post(), _user(Grant.COMMENT_REMOVE))
+    author = await service.post_log(_removed_post(), AUTHOR)
+
+    assert [entry.slug for entry in hidden] == ["ent222"]
+    assert [entry.slug for entry in author] == ["ent333", "ent222", "ent111"]
+
+
+async def test_post_log_no_op_marker_on_hidden_post(
+    service: ModLogService, list_post_log: MagicMock
+) -> None:
+    # the post's author distinguished their own comment: "(OP)" would name the post's author
+    list_post_log.return_value = [
+        _log_row(slug="ent222", action="comment_distinguished", actor=AUTHOR, comment=_comment())
+    ]
+
+    for viewer in (None, _user(Grant.COMMENT_REMOVE)):
+        (entry,) = await service.post_log(_removed_post(), viewer)
+        assert entry.actor is AUTHOR
+        assert not entry.is_op
+    (entry,) = await service.post_log(_removed_post(), AUTHOR)
+    assert entry.is_op
+
+
+@pytest.mark.parametrize(
+    ("values", "absent_for", "present_for"),
+    [
+        (
+            {"removed_at": AT, "removed_by_id": 8},
+            [None, _user()],
+            [AUTHOR, _user(Grant.COMMENT_REMOVE)],
+        ),
+        ({"deleted_at": AT}, [None, AUTHOR, _user(Grant.ALL)], [ADMIN]),
+        ({"deleted_at": AT, "text": None}, [ADMIN], []),
+    ],
+    ids=["removed", "deleted", "purged"],
+)
+async def test_post_log_distinguish_hidden_comment(
+    service: ModLogService,
+    list_post_log: MagicMock,
+    values: dict[str, object],
+    absent_for: list[User | None],
+    present_for: list[User],
+) -> None:
+    list_post_log.return_value = [
+        _log_row(slug="ent222", action="comment_distinguished", comment=_comment(values=values)),
+        _log_row(slug="ent111", action="post_locked"),
+    ]
+
+    for viewer in absent_for:
+        entries = await service.post_log(_post(), viewer)
+        assert [entry.slug for entry in entries] == ["ent111"]
+    for viewer in present_for:
+        entries = await service.post_log(_post(), viewer)
+        assert [entry.slug for entry in entries] == ["ent222", "ent111"]
+
+
+async def test_post_log_comment_entry_carries_comment(
+    service: ModLogService, list_post_log: MagicMock
+) -> None:
+    comment = _comment()
+    list_post_log.return_value = [
+        _log_row(action="comment_distinguished", details={"as": "admin"}, comment=comment)
+    ]
+
+    (entry,) = await service.post_log(_post(), None)
+
+    assert entry.comment is comment
+    assert entry.post is None
+
+
+async def test_mod_log_describes_distinguish_from_entry(
+    service: ModLogService, list_mod_actions: MagicMock
+) -> None:
+    comment = _comment()
+    entry = _log_row(action="comment_distinguished", details={"as": "admin"}, comment=comment)
+    list_mod_actions.return_value = (
+        [_mod_row(action="comment_distinguished", post=_post(), entry=entry, comment=comment)],
+        None,
+    )
+
+    page = await service.mod_log(_user(Grant.DISTINGUISH), None)
+
+    (line,) = page.entries
+    assert line.description == "marked a comment as official (Admin)"
+    assert line.comment is comment
+    assert line.redact_slug is None
+    list_mod_actions.assert_awaited_once_with(
+        service.session,
+        limit=MOD_LOG_PER_PAGE,
+        actions=frozenset(
+            {
+                ModAction.POST_DISTINGUISHED,
+                ModAction.POST_UNDISTINGUISHED,
+                ModAction.COMMENT_DISTINGUISHED,
+                ModAction.COMMENT_UNDISTINGUISHED,
+            }
+        ),
         after=None,
     )

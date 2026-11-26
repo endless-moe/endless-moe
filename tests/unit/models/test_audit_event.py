@@ -81,6 +81,10 @@ def test_report_submitted_action() -> None:
         AuditAction.REPORT_REASON_RESTORED,
         AuditAction.USER_BANNED,
         AuditAction.USER_UNBANNED,
+        AuditAction.POST_DISTINGUISHED,
+        AuditAction.POST_UNDISTINGUISHED,
+        AuditAction.COMMENT_DISTINGUISHED,
+        AuditAction.COMMENT_UNDISTINGUISHED,
     ],
 )
 def test_mod_actions(action: AuditAction) -> None:

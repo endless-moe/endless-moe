@@ -9,9 +9,11 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from endless_moe.models import Base, Group, Post, User, UserGrant
 from endless_moe.models.base import REASON_MAX_LENGTH
 from endless_moe.models.post import (
+    DISTINGUISHED_AS_LABELS,
     LINK_MAX_LENGTH,
     TEXT_MAX_LENGTH,
     TITLE_MAX_LENGTH,
+    DistinguishedAs,
     validate_link,
     validate_text,
     validate_title,
@@ -256,6 +258,20 @@ def test_admin_deleted_column() -> None:
         "CONSTRAINT ck_posts_admin_deleted_needs_deleted"
         " CHECK (NOT admin_deleted OR deleted_at IS NOT NULL)" in ddl
     )
+
+
+def test_distinguished_as_values() -> None:
+    assert [value.value for value in DistinguishedAs] == ["moderator", "admin"]
+    assert DISTINGUISHED_AS_LABELS == {
+        DistinguishedAs.MODERATOR: "Moderator",
+        DistinguishedAs.ADMIN: "Admin",
+    }
+
+
+def test_distinguished_as_column() -> None:
+    ddl = _ddl(CreateTable(_posts()))
+    assert "distinguished_as VARCHAR," in ddl
+    assert "distinguished_as IN" not in ddl
 
 
 AUTHOR_ID = 7
