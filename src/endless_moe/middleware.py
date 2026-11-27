@@ -123,7 +123,7 @@ class SecurityHeaders:
 
     Content-Security-Policy is omitted for paths in `csp_exempt_paths`, which is meant for
     pages that load third-party scripts like FastAPI's Swagger UI. Responses to a logged-in
-    user (per `request.state.user`) default to `Cache-Control: private, no-store`, so no cache
+    user (per `request.state.viewer`) default to `Cache-Control: private, no-store`, so no cache
     keeps a copy and back after logout re-fetches the logged-out page; `private` is for old proxies
     that ignore `no-store`.
 
@@ -158,7 +158,7 @@ class SecurityHeaders:
                         continue
                     headers.setdefault(name, value)
                 # read at response time: load_user sets it while the app runs
-                if scope.get("state", {}).get("user") is not None:
+                if scope.get("state", {}).get("viewer") is not None:
                     headers.setdefault("cache-control", "private, no-store")
             await send(message)
 

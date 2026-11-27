@@ -607,7 +607,7 @@ async def test_get_report_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert _sql(statement).endswith(REPORT_JOINS + " FOR UPDATE OF reports")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert _loads_reporter_grants(statement)
+    assert not _loads_reporter_grants(statement)
 
 
 @pytest.mark.parametrize("slug", ["", "o0", "ab\x00c"])

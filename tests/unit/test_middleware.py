@@ -135,7 +135,7 @@ async def _custom_headers(request: Request) -> PlainTextResponse:
 
 
 async def _logged_in(request: Request) -> PlainTextResponse:
-    request.state.user = object()
+    request.state.viewer = object()
     return PlainTextResponse("ok")
 
 

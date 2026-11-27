@@ -27,12 +27,12 @@ def _live(expiry: timedelta) -> ColumnElement[bool]:
     return and_(InviteCode.used_by_id.is_(None), InviteCode.created_at > func.now() - expiry)
 
 
-async def create_invite_code(session: AsyncSession, *, user: User) -> InviteCode:
-    """Insert and return a new code created by `user`, drawing a fresh one on collision."""
+async def create_invite_code(session: AsyncSession, *, user_id: int) -> InviteCode:
+    """Insert and return a new code created by user `user_id`, drawing a fresh one on collision."""
     for _ in range(MAX_INVITE_CODE_ATTEMPTS):
         statement = (
             insert(InviteCode)
-            .values(code=generate_invite_code(), user_id=user.id)
+            .values(code=generate_invite_code(), user_id=user_id)
             .on_conflict_do_nothing(index_elements=["code"])
             .returning(InviteCode)
         )
@@ -45,29 +45,29 @@ async def create_invite_code(session: AsyncSession, *, user: User) -> InviteCode
 
 
 async def list_live_invite_codes(
-    session: AsyncSession, *, user: User, expiry: timedelta
+    session: AsyncSession, *, user_id: int, expiry: timedelta
 ) -> list[InviteCode]:
-    """Return the live codes `user` created, newest first."""
+    """Return the live codes user `user_id` created, newest first."""
     query = (
         select(InviteCode)
-        .where(InviteCode.user_id == user.id, _live(expiry))
+        .where(InviteCode.user_id == user_id, _live(expiry))
         .order_by(InviteCode.created_at.desc(), InviteCode.id.desc())
     )
     return list(await session.scalars(query))
 
 
-async def count_live_invite_codes(session: AsyncSession, *, user: User, expiry: timedelta) -> int:
-    """Return how many live codes `user` created."""
-    query = select(func.count()).where(InviteCode.user_id == user.id, _live(expiry))
+async def count_live_invite_codes(session: AsyncSession, *, user_id: int, expiry: timedelta) -> int:
+    """Return how many live codes user `user_id` created."""
+    query = select(func.count()).where(InviteCode.user_id == user_id, _live(expiry))
     return await session.scalar(query) or 0
 
 
-async def revoke_invite_code(session: AsyncSession, *, user: User, code: str) -> bool:
-    """Delete `code` if `user` created it and it is unused; return whether it was deleted."""
+async def revoke_invite_code(session: AsyncSession, *, user_id: int, code: str) -> bool:
+    """Delete `code` if user `user_id` created it and it's unused; return whether it was deleted."""
     result = await session.execute(
         delete(InviteCode).where(
             InviteCode.code == code,
-            InviteCode.user_id == user.id,
+            InviteCode.user_id == user_id,
             InviteCode.used_by_id.is_(None),
         )
     )

@@ -141,7 +141,7 @@ async def test_lock_post_log_entry(session: MagicMock) -> None:
     assert "LEFT OUTER" not in sql
     assert sql.endswith("FOR UPDATE OF post_log_entries")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert _loads_author_grants(statement)
+    assert not _loads_author_grants(statement)
 
 
 @pytest.mark.parametrize("slug", ["", "ab\x00c", "o0"])

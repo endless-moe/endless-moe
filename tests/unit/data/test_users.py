@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, NamedTuple, cast
 from unittest.mock import MagicMock, create_autospec
 
@@ -27,6 +28,7 @@ from endless_moe.data.users import (
     get_user,
     get_user_by_username,
     has_email,
+    load_viewer,
     lock_user,
     lock_user_by_username,
     prepare_credentials,
@@ -35,8 +37,26 @@ from endless_moe.data.users import (
 )
 from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
 from endless_moe.lib.usernames import username_hash
-from endless_moe.models import Base, User
+from endless_moe.models import Base, User, Viewer, ViewerBan
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
+
+NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+
+
+class _ViewerUserRow(NamedTuple):
+    """Stands in for the user row `load_viewer` reads."""
+
+    id: int
+    username: str
+    is_admin: bool
+    deleted_at: datetime | None
+
+
+class _ViewerBanRow(NamedTuple):
+    """Stands in for the ban row `load_viewer` reads."""
+
+    id: int
+    expires_at: datetime | None
 
 
 class _EmailHashRow(NamedTuple):
@@ -309,7 +329,7 @@ async def test_lock_user_for_update(session: MagicMock) -> None:
     assert sql.endswith("FOR UPDATE")
     assert statement.get_execution_options()["populate_existing"] is True
     assert "users.email_hash" not in sql
-    assert _loads_grants(statement._with_options)
+    assert not _loads_grants(statement._with_options)
 
 
 async def test_lock_user_with_email_hash(session: MagicMock) -> None:
@@ -325,7 +345,7 @@ async def test_lock_user_with_email_hash(session: MagicMock) -> None:
     sql = _sql(statement)
     assert "users.email_hash" in sql
     assert sql.endswith("FOR UPDATE")
-    assert _loads_grants(statement._with_options)
+    assert not _loads_grants(statement._with_options)
 
 
 async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
@@ -588,3 +608,108 @@ async def test_find_user_by_email_nul_username(session: MagicMock, calls: Calls)
     assert await _find_by_email(session, username="a\x00b") is None
     session.scalar.assert_not_awaited()
     calls.verify_secret.assert_awaited_once_with(secret="me@example.com", hashed=_DUMMY_HASH)
+
+
+def _viewer_results(
+    session: MagicMock,
+    user: _ViewerUserRow | None,
+    grants: list[str] | None = None,
+    ban: _ViewerBanRow | None = None,
+) -> None:
+    user_result: MagicMock = create_autospec(Result, instance=True)
+    user_result.one_or_none.return_value = user
+    grants_result: MagicMock = create_autospec(Result, instance=True)
+    grants_result.scalars.return_value = grants or []
+    ban_result: MagicMock = create_autospec(Result, instance=True)
+    ban_result.one_or_none.return_value = ban
+    session.execute.side_effect = [user_result, grants_result, ban_result]
+
+
+def _executed(session: MagicMock) -> list[Any]:
+    return [call.args[0] for call in session.execute.await_args_list]
+
+
+async def test_load_viewer(session: MagicMock) -> None:
+    _viewer_results(
+        session,
+        _ViewerUserRow(7, "MyUser", True, None),
+        ["post.lock"],
+        _ViewerBanRow(3, None),
+    )
+
+    viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert viewer == Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=True,
+        grants=frozenset({"post.lock"}),
+        ban=ViewerBan(id=3, expires_at=None),
+    )
+
+
+async def test_load_viewer_missing_user(session: MagicMock) -> None:
+    _viewer_results(session, None)
+
+    assert await load_viewer(cast(AsyncSession, session), 7, NOW) is None
+    assert session.execute.await_count == 1
+
+
+async def test_load_viewer_deleted_user(session: MagicMock) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, NOW))
+
+    assert await load_viewer(cast(AsyncSession, session), 7, NOW) is None
+    assert session.execute.await_count == 1
+
+
+async def test_load_viewer_no_ban(session: MagicMock) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+
+    viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert viewer is not None
+    assert viewer.ban is None
+    assert viewer.grants == frozenset()
+
+
+async def test_load_viewer_selects_columns_not_entities(session: MagicMock) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+
+    await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert [
+        [description["name"] for description in statement.column_descriptions]
+        for statement in _executed(session)
+    ] == [["id", "username", "is_admin", "deleted_at"], ["grant"], ["id", "expires_at"]]
+
+
+async def test_load_viewer_selects_user_by_id(session: MagicMock) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+
+    await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert _sql(_executed(session)[0]).endswith("WHERE users.id = 7")
+
+
+async def test_load_viewer_grants_site_wide_only(session: MagicMock) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+
+    await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    sql = _sql(_executed(session)[1])
+    assert "user_grants.user_id = 7" in sql
+    assert "user_grants.group_id IS NULL" in sql
+
+
+async def test_load_viewer_active_ban_filter(session: MagicMock) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+
+    await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    statement = _executed(session)[2]
+    sql = str(statement.compile())
+    assert "bans.user_id = :user_id_1" in sql
+    assert "bans.lifted_at IS NULL" in sql
+    assert "bans.expires_at IS NULL OR bans.expires_at > :expires_at_1" in sql
+    assert _params(statement)["user_id_1"] == 7
+    assert _params(statement)["expires_at_1"] == NOW

@@ -2,7 +2,7 @@ from fastapi import Depends, Response, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import CurrentUser, PreviewServiceDep, load_user
+from endless_moe.deps import CurrentViewer, PreviewServiceDep, load_user
 from endless_moe.routers import FormStr, Router
 from endless_moe.services.previews import PreviewInvalid
 
@@ -11,7 +11,7 @@ router = Router(tags=["previews"], include_in_schema=False, dependencies=[Depend
 
 @router.post("/preview/markdown")
 async def preview_markdown(
-    user: CurrentUser, preview_service: PreviewServiceDep, text: FormStr = ""
+    user: CurrentViewer, preview_service: PreviewServiceDep, text: FormStr = ""
 ) -> Response:
     """
     Return Markdown `text` rendered as a preview, for a Markdown field's live preview.

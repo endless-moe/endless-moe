@@ -15,10 +15,10 @@
 </head>
 <body>
 {# set by the load_user dependency; undefined (falsy) on routes without it #}
-{% set user = request.state.user %}
+{% set viewer = request.state.viewer %}
 <header id="site-header">
   <a class="site-header-logo" href="/">{{ site_name }}</a>
-  {% if not user %}
+  {% if not viewer %}
   <nav class="site-header-nav">
     <a href="/login">Log in</a>
     <a href="/register">Register</a>
@@ -27,8 +27,8 @@
 </header>
 
 <main>
-  {% if user and user.banned %}
-  <div class="ban-notice" role="status">{{ ban_notice(user.active_ban) }}</div>
+  {% if viewer and viewer.banned %}
+  <div class="ban-notice" role="status">{{ ban_notice(viewer.ban) }}</div>
   {% endif %}
   {# only output the <h1> if main_heading has content #}
   {% set main_heading %}{% block main_heading %}{% endblock %}{% endset %}
@@ -41,24 +41,24 @@
 
 {# only output the sidebar if logged in or the page fills it #}
 {% set sidebar %}{% block sidebar %}{% endblock %}{% endset %}
-{% if user or sidebar | trim %}
+{% if viewer or sidebar | trim %}
 <aside id="sidebar">
-  {% if user %}
+  {% if viewer %}
   <div class="logged-in-user">
-    <a class="logged-in-user-username" href="/user/{{ user.username }}">{{ user.username }}</a>
+    <a class="logged-in-user-username" href="/user/{{ viewer.username }}">{{ viewer.username }}</a>
     <a class="logged-in-user-settings" href="/settings">Settings</a>
-    {# unread_messages is set with user by load_user; the span keeps the count beside the link #}
+    {# unread_messages is set with viewer by load_user; the span keeps the count beside the link #}
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
     {# grants lists a banned user's rows; may() refuses them #}
-    {% if (user.is_admin or user.grants) and not user.banned %}
+    {% if (viewer.is_admin or viewer.grants) and not viewer.banned %}
     <a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>
     {% endif %}
-    {% if user.may("modmail") %}
-    {# unread_modmail is set with user by load_user #}
+    {% if viewer.may("modmail") %}
+    {# unread_modmail is set with viewer by load_user #}
     <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count">{{ request.state.unread_modmail }}</span>{% endif %}</span>
     {% endif %}
-    {% if user.may("reports") %}
-    {# open_reports is set with user by load_user #}
+    {% if viewer.may("reports") %}
+    {# open_reports is set with viewer by load_user #}
     <span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>{% if request.state.open_reports %} <span class="unread-count">{{ request.state.open_reports }}</span>{% endif %}</span>
     {% endif %}
     {# POST so a link or prefetch can't log anyone out #}
@@ -66,7 +66,7 @@
       <button class="btn-link" type="submit">Log out</button>
     </form>
   </div>
-  {% if not user.banned %}
+  {% if not viewer.banned %}
   <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
   {% endif %}
   <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>

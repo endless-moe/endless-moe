@@ -41,6 +41,7 @@ from endless_moe.models.post import Post, validate_text
 from endless_moe.models.report import Report
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.conversations import BLANK_TEXT, ConversationInvalid, _start_fields
 
 TEAM_CONVERSATIONS_PER_PAGE = 25
@@ -137,7 +138,7 @@ class ModmailService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def inbox(self, actor: User, state: TeamState, after: str | None) -> TeamInboxPage:
+    async def inbox(self, actor: Viewer, state: TeamState, after: str | None) -> TeamInboxPage:
         """
         Return a page of team conversations in `state`, most recently active first, with
         `actor`'s unread marks.
@@ -156,7 +157,7 @@ class ModmailService:
         )
         return TeamInboxPage(rows, next_after)
 
-    async def unread_count(self, actor: User) -> int:
+    async def unread_count(self, actor: Viewer) -> int:
         """
         Return how many New and In progress team conversations are unread for `actor`.
 
@@ -166,7 +167,7 @@ class ModmailService:
             raise NotAllowed("team unread count refused")
         return await count_unread_team_conversations(self.session, actor.id)
 
-    async def conversation(self, actor: User, slug: str) -> TeamConversationView:
+    async def conversation(self, actor: Viewer, slug: str) -> TeamConversationView:
         """
         Return the team conversation with `slug` with every message, private notes included,
         and what it refers to as `actor` may see it, and mark it read for `actor`.
@@ -205,7 +206,7 @@ class ModmailService:
         )
 
     async def _reference(
-        self, actor: User, conversation: Conversation, now: datetime
+        self, actor: Viewer, conversation: Conversation, now: datetime
     ) -> Reference | None:
         if conversation.ban is not None:
             ban = conversation.ban
@@ -243,7 +244,7 @@ class ModmailService:
         )
 
     async def reply(
-        self, *, actor: User, slug: str, text: str, kind: TeamKind, origin: Origin
+        self, *, actor: Viewer, slug: str, text: str, kind: TeamKind, origin: Origin
     ) -> Message:
         """
         Add a message by `actor` of `kind` to the team conversation with `slug`.
@@ -278,7 +279,7 @@ class ModmailService:
         message = await create_message(
             self.session,
             conversation=conversation,
-            author=actor,
+            author_id=actor.id,
             text=normalized_text,
             at=now,
             team_kind=kind,
@@ -303,7 +304,7 @@ class ModmailService:
         await self.session.commit()
         return message
 
-    async def set_archived(self, *, actor: User, slug: str, archived: bool) -> Conversation:
+    async def set_archived(self, *, actor: Viewer, slug: str, archived: bool) -> Conversation:
         """
         Archive the team conversation with `slug`, or with `archived` False move an archived
         one to In progress. A conversation already in the requested state stays as it is.
@@ -326,7 +327,7 @@ class ModmailService:
             await self.session.commit()
         return conversation
 
-    async def compose_target(self, actor: User, username: str) -> User:
+    async def compose_target(self, actor: Viewer, username: str) -> User:
         """
         Return the user named `username`, case-insensitively, for the team to write to.
 
@@ -345,7 +346,7 @@ class ModmailService:
     async def start(
         self,
         *,
-        actor: User,
+        actor: Viewer,
         username: str,
         subject: str,
         text: str,
@@ -373,8 +374,8 @@ class ModmailService:
         now = datetime.now(UTC)
         conversation = await create_team_conversation(
             self.session,
-            user=recipient,
-            creator=actor,
+            user_id=recipient.id,
+            creator_id=actor.id,
             subject=subject,
             state=TeamState.IN_PROGRESS,
             at=now,
@@ -382,7 +383,7 @@ class ModmailService:
         message = await create_message(
             self.session,
             conversation=conversation,
-            author=actor,
+            author_id=actor.id,
             text=normalized_text,
             at=now,
             team_kind=kind,
@@ -406,7 +407,7 @@ class ModmailService:
         return conversation
 
     async def report_reply_target(
-        self, actor: User, report_slug: str, *, lock: bool = False
+        self, actor: Viewer, report_slug: str, *, lock: bool = False
     ) -> Report:
         """
         Return the report with `report_slug`, for the team to write to its reporter; with
@@ -430,7 +431,7 @@ class ModmailService:
         return report
 
     async def reply_to_report(
-        self, *, actor: User, report_slug: str, text: str, kind: TeamKind, origin: Origin
+        self, *, actor: Viewer, report_slug: str, text: str, kind: TeamKind, origin: Origin
     ) -> Conversation:
         """
         Start a team conversation from `actor` with the reporter of the report with
@@ -466,8 +467,8 @@ class ModmailService:
         now = datetime.now(UTC)
         conversation = await create_team_conversation(
             self.session,
-            user=report.reporter,
-            creator=actor,
+            user_id=report.reporter.id,
+            creator_id=actor.id,
             subject=REPORT_REPLY_SUBJECT,
             state=TeamState.IN_PROGRESS,
             at=now,
@@ -476,7 +477,7 @@ class ModmailService:
         message = await create_message(
             self.session,
             conversation=conversation,
-            author=actor,
+            author_id=actor.id,
             text=message_text,
             at=now,
             team_kind=kind,

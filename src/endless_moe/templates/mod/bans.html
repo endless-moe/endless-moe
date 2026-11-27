@@ -14,7 +14,7 @@
 
 {# the post or comment the ban was issued from; a placeholder when the viewer can't see it #}
 {% macro ban_item(ban) -%}
-{% set viewer = request.state.user %}
+{% set viewer = request.state.viewer %}
 {% if ban.post %}
 {% set hidden = ban.post if not ban.post.visible_to(viewer) else (ban.comment if ban.comment and not ban.comment.visible_to(viewer) else none) %}
 {% if hidden %}

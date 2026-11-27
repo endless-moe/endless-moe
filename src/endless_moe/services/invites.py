@@ -24,6 +24,7 @@ from endless_moe.data.invites import (
 )
 from endless_moe.data.users import (
     UserNotFound,
+    get_user,
     get_user_by_username,
     lock_user,
     lock_user_by_username,
@@ -31,6 +32,7 @@ from endless_moe.data.users import (
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.viewer import Viewer
 
 INVITES_AVAILABLE_MAX = 1000
 
@@ -63,15 +65,18 @@ class InviteService:
         self.session = session
         self.expiry = timedelta(days=settings.invite_expiry_days)
 
-    async def overview(self, user: User) -> InviteOverview:
+    async def overview(self, user: Viewer) -> InviteOverview:
         """Return `user`'s live codes and remaining allowance; writes nothing."""
-        codes = await list_live_invite_codes(self.session, user=user, expiry=self.expiry)
+        codes = await list_live_invite_codes(self.session, user_id=user.id, expiry=self.expiry)
         if user.is_admin:
             return InviteOverview(codes, None)
+        row = await get_user(self.session, user.id)
+        # the row the Viewer was built from earlier in this request
+        assert row is not None
         # an allowance lowered below the live count leaves those codes working
-        return InviteOverview(codes, max(0, user.invites_available - len(codes)))
+        return InviteOverview(codes, max(0, row.invites_available - len(codes)))
 
-    async def generate(self, user: User, origin: Origin) -> InviteCode:
+    async def generate(self, user: Viewer, origin: Origin) -> InviteCode:
         """
         Create and commit a code for `user`, raising `Banned` for a banned user and
         `NoInvitesLeft` if they're at their allowance.
@@ -85,13 +90,13 @@ class InviteService:
             raise Banned
         locked = await lock_user(self.session, user.id)
         if not locked.is_admin:
-            live = await count_live_invite_codes(self.session, user=locked, expiry=self.expiry)
+            live = await count_live_invite_codes(
+                self.session, user_id=locked.id, expiry=self.expiry
+            )
             if live >= locked.invites_available:
-                # commit, not rollback: nothing is written, and rollback would expire every
-                # loaded object, including the current user the page renders
-                await self.session.commit()
+                await self.session.rollback()
                 raise NoInvitesLeft
-        invite = await create_invite_code(self.session, user=locked)
+        invite = await create_invite_code(self.session, user_id=locked.id)
         record_audit_event(
             self.session,
             action=AuditAction.INVITE_GENERATED,
@@ -102,14 +107,14 @@ class InviteService:
         await self.session.commit()
         return invite
 
-    async def revoke(self, user: User, code: str, origin: Origin) -> None:
+    async def revoke(self, user: Viewer, code: str, origin: Origin) -> None:
         """
         Delete `code` if `user` created it and it's unused, and commit; otherwise no-op.
 
         `code` is in stored form, from `lib.invite_codes.normalize_invite_code`. Records an
         `invite_revoked` audit event only when a code was deleted.
         """
-        if await revoke_invite_code(self.session, user=user, code=code):
+        if await revoke_invite_code(self.session, user_id=user.id, code=code):
             record_audit_event(
                 self.session,
                 action=AuditAction.INVITE_REVOKED,
@@ -129,7 +134,7 @@ class InviteService:
             raise UserNotFound(username)
         return target
 
-    async def invite_tree(self, actor: User, username: str) -> InviteTree:
+    async def invite_tree(self, actor: Viewer, username: str) -> InviteTree:
         """
         Return the invite tree of the user named `username` (case-insensitive); writes nothing.
 
@@ -147,7 +152,7 @@ class InviteService:
             await list_invitees(self.session, target.id),
         )
 
-    async def invitee_count(self, actor: User, user: User) -> int:
+    async def invitee_count(self, actor: Viewer, user: User) -> int:
         """
         Return how many accounts registered with `user`'s codes; writes nothing. Raises
         `NotAllowed` unless `actor` is an admin.
@@ -157,7 +162,7 @@ class InviteService:
         return await count_invitees(self.session, user.id)
 
     async def set_invites_available(
-        self, *, actor: User, username: str, value: int, origin: Origin
+        self, *, actor: Viewer, username: str, value: int, origin: Origin
     ) -> User:
         """
         Set and commit `invites_available` on the user named `username`, returning them.

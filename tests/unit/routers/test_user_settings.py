@@ -20,8 +20,9 @@ from endless_moe.deps import (
 )
 from endless_moe.errors import Banned
 from endless_moe.main import app
-from endless_moe.models import InviteCode, User
+from endless_moe.models import InviteCode
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers.user_settings import (
     EMAIL_CONFIRM_SENT,
     EMAIL_REMOVED,
@@ -132,8 +133,8 @@ def client(
 
 
 @pytest.fixture
-def logged_in(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser")
+def logged_in(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -156,7 +157,7 @@ def test_user_settings_requires_login(
 
 
 def test_user_settings_lists_codes(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.get("/settings")
 
@@ -173,7 +174,7 @@ def test_user_settings_lists_codes(
 
 
 def test_user_settings_singular(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     invite_service.overview.return_value = InviteOverview([], 1)
 
@@ -181,7 +182,7 @@ def test_user_settings_singular(
 
 
 def test_user_settings_none_left(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     invite_service.overview.return_value = InviteOverview([], 0)
 
@@ -193,7 +194,7 @@ def test_user_settings_none_left(
 
 
 def test_user_settings_admin(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     invite_service.overview.return_value = InviteOverview([], None)
 
@@ -203,7 +204,9 @@ def test_user_settings_admin(
     assert 'action="/settings/invites"' in text
 
 
-def test_generate_redirects(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
+def test_generate_redirects(
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
+) -> None:
     response = client.post("/settings/invites")
 
     assert response.status_code == 303
@@ -211,7 +214,9 @@ def test_generate_redirects(client: TestClient, invite_service: MagicMock, logge
     invite_service.generate.assert_awaited_once_with(logged_in, ORIGIN)
 
 
-def test_generate_none_left(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
+def test_generate_none_left(
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
+) -> None:
     invite_service.generate.side_effect = NoInvitesLeft
 
     response = client.post("/settings/invites")
@@ -223,7 +228,7 @@ def test_generate_none_left(client: TestClient, invite_service: MagicMock, logge
 
 @pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
 def test_generate_banned(
-    client: TestClient, invite_service: MagicMock, banned: User, headers: dict[str, str]
+    client: TestClient, invite_service: MagicMock, banned: Viewer, headers: dict[str, str]
 ) -> None:
     invite_service.generate.side_effect = Banned
 
@@ -234,7 +239,7 @@ def test_generate_banned(
 
 
 def test_settings_banned_without_generate_button(
-    client: TestClient, invite_service: MagicMock, banned: User
+    client: TestClient, invite_service: MagicMock, banned: Viewer
 ) -> None:
     response = client.get("/settings")
 
@@ -246,7 +251,7 @@ def test_settings_banned_without_generate_button(
 
 
 def test_revoke_htmx_banned_without_generate_button(
-    client: TestClient, invite_service: MagicMock, banned: User
+    client: TestClient, invite_service: MagicMock, banned: Viewer
 ) -> None:
     response = client.post(
         "/settings/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"}, headers=HTMX
@@ -257,7 +262,7 @@ def test_revoke_htmx_banned_without_generate_button(
     invite_service.revoke.assert_awaited_once()
 
 
-def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
+def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_in: Viewer) -> None:
     response = client.post("/settings/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"})
 
     assert response.status_code == 303
@@ -265,7 +270,9 @@ def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_
     invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
 
 
-def test_revoke_normalizes(client: TestClient, invite_service: MagicMock, logged_in: User) -> None:
+def test_revoke_normalizes(
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
+) -> None:
     client.post("/settings/invites/revoke", data={"code": " abcde-fghjk-mnpqr "})
 
     invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
@@ -273,7 +280,7 @@ def test_revoke_normalizes(client: TestClient, invite_service: MagicMock, logged
 
 @pytest.mark.parametrize("data", [{}, {"code": "nope"}], ids=["missing", "malformed"])
 def test_revoke_malformed_skips_service(
-    client: TestClient, invite_service: MagicMock, logged_in: User, data: dict[str, str]
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer, data: dict[str, str]
 ) -> None:
     response = client.post("/settings/invites/revoke", data=data)
 
@@ -286,7 +293,7 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_generate_htmx_returns_section(
-    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/settings/invites", headers=HTMX)
 
@@ -301,7 +308,7 @@ def test_generate_htmx_returns_section(
 
 
 def test_generate_htmx_no_invites_left(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     invite_service.generate.side_effect = NoInvitesLeft()
 
@@ -313,7 +320,7 @@ def test_generate_htmx_no_invites_left(
 
 
 def test_revoke_htmx_returns_section(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post(
         "/settings/invites/revoke", data={"code": "abcde-fghjk-mnpqr"}, headers=HTMX
@@ -325,7 +332,7 @@ def test_revoke_htmx_returns_section(
 
 
 def test_revoke_htmx_malformed_code(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/settings/invites/revoke", data={"code": "nope"}, headers=HTMX)
 
@@ -356,7 +363,7 @@ def _assert_no_secrets(text: str) -> None:
 
 
 def test_user_settings_recovery_not_set(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     text = client.get("/settings").text
 
@@ -373,7 +380,7 @@ def test_user_settings_recovery_not_set(
 
 
 def test_user_settings_recovery_set(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     recovery_service.email_status.return_value = EmailStatus(
         is_set=True, note="work <gmail>", pending=True
@@ -399,7 +406,7 @@ def test_email_forms_require_login(
 
 
 def test_set_email_redirects(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/settings/email", data=EMAIL_FORM)
 
@@ -411,7 +418,7 @@ def test_set_email_redirects(
 
 
 def test_set_email_htmx(
-    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/settings/email", data=EMAIL_FORM, headers=HTMX)
 
@@ -426,7 +433,7 @@ def test_set_email_htmx(
 
 @pytest.mark.parametrize("headers", [{}, HTMX], ids=["page", "htmx"])
 def test_set_email_invalid(
-    client: TestClient, recovery_service: MagicMock, logged_in: User, headers: dict[str, str]
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer, headers: dict[str, str]
 ) -> None:
     recovery_service.request_email_change.side_effect = EmailChangeInvalid(
         {"email": INVALID_EMAIL, "password": "Wrong password."}
@@ -446,7 +453,7 @@ def test_set_email_invalid(
 
 
 def test_set_email_rate_limited(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     recovery_service.request_email_change.side_effect = RateLimited(timedelta(minutes=20))
 
@@ -459,7 +466,7 @@ def test_set_email_rate_limited(
 
 
 def test_set_email_mail_failed(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     recovery_service.request_email_change.side_effect = MailFailed()
 
@@ -472,7 +479,7 @@ def test_set_email_mail_failed(
 
 
 def test_remove_email_redirects(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/settings/email/remove", data={"password": "mai waifu"})
 
@@ -484,7 +491,7 @@ def test_remove_email_redirects(
 
 
 def test_remove_email_htmx(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/settings/email/remove", data={"password": "x"}, headers=HTMX)
 
@@ -494,7 +501,7 @@ def test_remove_email_htmx(
 
 
 def test_remove_email_wrong_password(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     recovery_service.email_status.return_value = EmailStatus(is_set=True, note=None, pending=False)
     recovery_service.remove_email.side_effect = EmailChangeInvalid({"password": "Wrong password."})
@@ -508,7 +515,7 @@ def test_remove_email_wrong_password(
 
 
 def test_remove_email_rate_limited(
-    client: TestClient, recovery_service: MagicMock, logged_in: User
+    client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
     recovery_service.email_status.return_value = EmailStatus(is_set=True, note=None, pending=False)
     recovery_service.remove_email.side_effect = RateLimited(timedelta(minutes=1))
@@ -576,7 +583,7 @@ DELETE_FORM = {
 }
 
 
-def test_settings_links_delete_account(client: TestClient, logged_in: User) -> None:
+def test_settings_links_delete_account(client: TestClient, logged_in: Viewer) -> None:
     assert 'href="/settings/delete-account"' in client.get("/settings").text
 
 
@@ -591,7 +598,7 @@ def test_delete_account_requires_login(
     user_service.delete.assert_not_awaited()
 
 
-def test_delete_account_form(client: TestClient, logged_in: User) -> None:
+def test_delete_account_form(client: TestClient, logged_in: Viewer) -> None:
     response = client.get("/settings/delete-account")
 
     assert response.status_code == 200
@@ -611,7 +618,7 @@ def test_delete_account_form(client: TestClient, logged_in: User) -> None:
 
 
 def test_delete_account(
-    client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: User
+    client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: Viewer
 ) -> None:
     # TestClient talks plain HTTP, which a Secure cookie is never sent over
     settings = Settings(database_url="", redis_url="", environment="local")
@@ -647,7 +654,7 @@ def test_delete_account(
 def test_delete_account_content_choice(
     client: TestClient,
     user_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     fields: dict[str, str],
     delete_content: bool | None,
 ) -> None:
@@ -669,7 +676,7 @@ def test_delete_account_content_choice(
 def test_delete_account_messages_choice(
     client: TestClient,
     user_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     fields: dict[str, str],
     delete_messages: bool | None,
 ) -> None:
@@ -680,7 +687,7 @@ def test_delete_account_messages_choice(
 
 
 def test_delete_account_invalid(
-    client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: User
+    client: TestClient, auth: MagicMock, user_service: MagicMock, logged_in: Viewer
 ) -> None:
     user_service.delete.side_effect = UserDeletionInvalid(
         {"username": WRONG_USERNAME, "content": NO_CONTENT_CHOICE}
@@ -708,7 +715,7 @@ def test_delete_account_invalid(
 
 
 def test_delete_account_messages_choice_missing(
-    client: TestClient, user_service: MagicMock, logged_in: User
+    client: TestClient, user_service: MagicMock, logged_in: Viewer
 ) -> None:
     user_service.delete.side_effect = UserDeletionInvalid({"messages": NO_MESSAGES_CHOICE})
 
@@ -729,7 +736,7 @@ def test_delete_account_messages_choice_missing(
 
 
 def test_delete_account_rate_limited(
-    client: TestClient, user_service: MagicMock, logged_in: User
+    client: TestClient, user_service: MagicMock, logged_in: Viewer
 ) -> None:
     user_service.delete.side_effect = RateLimited(timedelta(minutes=20))
 
@@ -760,7 +767,7 @@ PASSWORD_FORM = {
 CHECKBOX = 'id="password-end_other_sessions" name="end_other_sessions" type="checkbox" value="1"'
 
 
-def test_settings_page_has_password_section(client: TestClient, logged_in: User) -> None:
+def test_settings_page_has_password_section(client: TestClient, logged_in: Viewer) -> None:
     response = client.get("/settings")
 
     text = response.text
@@ -790,7 +797,7 @@ def test_change_password_htmx_logged_out(client: TestClient, auth: MagicMock) ->
 
 
 def test_change_password_redirect_sets_cookie(
-    client: TestClient, auth: MagicMock, logged_in: User
+    client: TestClient, auth: MagicMock, logged_in: Viewer
 ) -> None:
     # TestClient talks plain HTTP, which a Secure cookie is never sent over
     settings = Settings(database_url="", redis_url="", environment="local")
@@ -818,7 +825,7 @@ def test_change_password_htmx_sets_cookie(
     auth: MagicMock,
     invite_service: MagicMock,
     recovery_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     auth.change_password.return_value = "new-session"
 
@@ -832,7 +839,7 @@ def test_change_password_htmx_sets_cookie(
     recovery_service.email_status.assert_not_awaited()
 
 
-def test_change_password_checked(client: TestClient, auth: MagicMock, logged_in: User) -> None:
+def test_change_password_checked(client: TestClient, auth: MagicMock, logged_in: Viewer) -> None:
     auth.change_password.return_value = "new-session"
 
     response = client.post(
@@ -844,7 +851,7 @@ def test_change_password_checked(client: TestClient, auth: MagicMock, logged_in:
     assert CHECKBOX + "\n" in response.text
 
 
-def test_change_password_invalid(client: TestClient, auth: MagicMock, logged_in: User) -> None:
+def test_change_password_invalid(client: TestClient, auth: MagicMock, logged_in: Viewer) -> None:
     auth.change_password.side_effect = PasswordChangeInvalid(
         {"current_password": "Wrong password.", "password_confirm": "Passwords don't match."}
     )
@@ -863,7 +870,9 @@ def test_change_password_invalid(client: TestClient, auth: MagicMock, logged_in:
     assert "set-cookie" not in response.headers
 
 
-def test_change_password_rate_limited(client: TestClient, auth: MagicMock, logged_in: User) -> None:
+def test_change_password_rate_limited(
+    client: TestClient, auth: MagicMock, logged_in: Viewer
+) -> None:
     auth.change_password.side_effect = RateLimited(timedelta(minutes=5))
 
     response = client.post("/settings/password", data=PASSWORD_FORM, headers=HTMX)

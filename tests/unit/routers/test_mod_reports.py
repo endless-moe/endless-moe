@@ -17,11 +17,11 @@ from endless_moe.models import (
     Report,
     ReportReason,
     User,
-    UserGrant,
 )
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.conversation import TeamKind
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.modmail import TeamMessageInvalid
 from endless_moe.services.reports import (
     LABEL_BLANK,
@@ -36,9 +36,8 @@ ORIGIN = Origin("testclient", "testclient")
 HTMX = {"HX-Request": "true"}
 
 
-def _log_in(client: TestClient, auth: MagicMock, *grants: Grant, admin: bool = False) -> User:
-    user = User(id=9, username="Helper", is_admin=admin)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _log_in(client: TestClient, auth: MagicMock, *grants: Grant, admin: bool = False) -> Viewer:
+    user = Viewer(id=9, username="Helper", is_admin=admin, grants=frozenset(grants), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -119,14 +118,16 @@ def test_queue_logged_out(client: TestClient, report_service: MagicMock) -> None
     report_service.queue.assert_not_awaited()
 
 
-def test_queue_not_allowed(client: TestClient, logged_in: User, report_service: MagicMock) -> None:
+def test_queue_not_allowed(
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
+) -> None:
     report_service.queue.side_effect = NotAllowed
 
     assert client.get("/mod/reports").status_code == 403
 
 
 def test_queue_unknown_after(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     report_service.queue.side_effect = ReportNotFound("nope1234")
 
@@ -479,7 +480,7 @@ def test_approve_logged_out(client: TestClient, report_service: MagicMock, url: 
     report_service.approve.assert_not_awaited()
 
 
-def test_approve_refused(client: TestClient, logged_in: User, report_service: MagicMock) -> None:
+def test_approve_refused(client: TestClient, logged_in: Viewer, report_service: MagicMock) -> None:
     report_service.approve.side_effect = NotAllowed
     assert client.post("/mod/reports/item/abc123/approve").status_code == 403
 
@@ -512,7 +513,7 @@ def test_nav_link_no_count(client: TestClient, auth: MagicMock, report_service: 
 
 
 def test_nav_no_link_for_member(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     response = client.get("/")
 
@@ -563,7 +564,7 @@ def test_reasons_logged_out(client: TestClient, report_service: MagicMock) -> No
 
 
 def test_reasons_not_allowed(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     report_service.reasons.side_effect = NotAllowed
 
@@ -638,7 +639,7 @@ def test_add_reason_logged_out(client: TestClient, report_service: MagicMock) ->
 
 
 def test_add_reason_not_allowed(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     report_service.add_reason.side_effect = NotAllowed
 
@@ -689,7 +690,7 @@ def test_edit_reason_logged_out(client: TestClient, report_service: MagicMock) -
 
 
 def test_edit_reason_unknown(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     report_service.edit_reason.side_effect = ReportReasonNotFound("nope")
 
@@ -771,7 +772,7 @@ def test_change_reason_logged_out(client: TestClient, report_service: MagicMock)
 
 
 def test_change_reason_not_allowed(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     report_service.move_reason.side_effect = NotAllowed
 
@@ -779,7 +780,7 @@ def test_change_reason_not_allowed(
 
 
 def test_change_reason_unknown(
-    client: TestClient, logged_in: User, report_service: MagicMock
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
 ) -> None:
     report_service.set_reason_retired.side_effect = ReportReasonNotFound("nope")
 
@@ -849,7 +850,7 @@ def test_reply_page_comment(
 
 
 def test_reply_page_refused(
-    client: TestClient, logged_in: User, modmail_service: MagicMock
+    client: TestClient, logged_in: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.report_reply_target.side_effect = NotAllowed
     assert client.get(REPLY_URL).status_code == 403
@@ -925,7 +926,7 @@ def test_reply_send_invalid(
 
 
 def test_reply_send_refused(
-    client: TestClient, logged_in: User, modmail_service: MagicMock
+    client: TestClient, logged_in: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.reply_to_report.side_effect = NotAllowed
     assert client.post(REPLY_URL, data={"text": "x"}).status_code == 403

@@ -34,6 +34,7 @@ from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.post import Post
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 # the longest ban with an end date, in days; longer is permanent
 BAN_DAYS_MAX = 3650
@@ -93,7 +94,7 @@ class BanService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def _lock_target(self, actor: User, username: str) -> User:
+    async def _lock_target(self, actor: Viewer, username: str) -> User:
         """
         Return the user named `username`, locked, with grants and open ban.
 
@@ -114,7 +115,7 @@ class BanService:
             raise NotAllowed(f"ban refused on user {username}")
         return target
 
-    async def history(self, viewer: User, username: str) -> BanHistory:
+    async def history(self, viewer: Viewer, username: str) -> BanHistory:
         """
         Return the bans of the user named `username`.
 
@@ -146,7 +147,7 @@ class BanService:
     async def ban(
         self,
         *,
-        actor: User,
+        actor: Viewer,
         username: str,
         days: int | None,
         reason: str,
@@ -237,8 +238,8 @@ class BanService:
         )
         conversation = await create_team_conversation(
             self.session,
-            user=target,
-            creator=actor,
+            user_id=target.id,
+            creator_id=actor.id,
             subject=BAN_SUBJECT,
             state=TeamState.IN_PROGRESS,
             at=now,
@@ -250,7 +251,7 @@ class BanService:
         team_message = await create_message(
             self.session,
             conversation=conversation,
-            author=actor,
+            author_id=actor.id,
             text=message_text,
             at=now,
             team_kind=TeamKind.TEAM,
@@ -290,7 +291,7 @@ class BanService:
         await self.session.commit()
         return ban
 
-    async def unban(self, *, actor: User, username: str, reason: str, origin: Origin) -> None:
+    async def unban(self, *, actor: Viewer, username: str, reason: str, origin: Origin) -> None:
         """
         Lift the active ban of the user named `username`.
 
@@ -328,17 +329,17 @@ class BanService:
         )
         await self.session.commit()
 
-    async def conversation_slug(self, user: User) -> str | None:
+    async def conversation_slug(self, user: Viewer) -> str | None:
         """
         Return the slug of the conversation `user`'s active ban started; `None` without a query
         when `user` isn't banned, and `None` for a ban without one.
         """
-        ban = user.active_ban
+        ban = user.ban
         if ban is None:
             return None
         return (await team_conversation_slugs_for_bans(self.session, {ban.id})).get(ban.id)
 
-    async def markers(self, viewer: User | None, user_ids: set[int]) -> set[int]:
+    async def markers(self, viewer: Viewer | None, user_ids: set[int]) -> set[int]:
         """
         Return those of `user_ids` banned now.
 

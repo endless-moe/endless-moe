@@ -24,7 +24,7 @@ from endless_moe.data.rate_limits import (
 )
 from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.post import TEXT_MAX_LENGTH, validate_text
-from endless_moe.models.user import User
+from endless_moe.models.viewer import Viewer
 
 # element ids a preview generates start with this; no post or comment prefix does
 PREVIEW_ID_PREFIX = "preview"
@@ -45,7 +45,7 @@ class PreviewService:
         self.redis = redis
         self.settings = settings
 
-    async def preview_markdown(self, *, user: User, text: str) -> str:
+    async def preview_markdown(self, *, user: Viewer, text: str) -> str:
         """
         Return Markdown `text` rendered by `render_markdown`, for a form's live preview.
 

@@ -11,7 +11,7 @@
 <article id="post" class="post{% if post.deleted_at %} deleted-visible{% endif %}{% if post.distinguished_as %} official official-{{ post.distinguished_as }}{% endif %}">
   {% if post.removed_at %}
   {# the remover and reason are shown only to those who could have removed it #}
-  <p class="removed-label">Removed by {% if request.state.user and request.state.user.may("post.remove") %}{{ post.removed_by.username }}{% if post.removal_reason %}: {{ post.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if request.state.user and request.state.user.id == post.user_id and not post.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post.slug }}">Appeal</a>{% endif %}</p>
+  <p class="removed-label">Removed by {% if request.state.viewer and request.state.viewer.may("post.remove") %}{{ post.removed_by.username }}{% if post.removal_reason %}: {{ post.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if request.state.viewer and request.state.viewer.id == post.user_id and not post.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post.slug }}">Appeal</a>{% endif %}</p>
   {% endif %}
   {% if post.deleted_at %}
   <p class="deleted-label">Deleted{% if post.admin_deleted %} by an admin{% endif %} · purges {{ (post.deleted_at + purge_retention).strftime('%b %-d') }}</p>
@@ -22,7 +22,7 @@
   {{ post_meta(post) }}
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   {% if text_html %}<div class="post-text" hx-ignore>{{ text_html | safe }}</div>{% endif %}
-  {% set viewer = request.state.user %}
+  {% set viewer = request.state.viewer %}
   {% set own = viewer and viewer.id == post.user_id and not post.deleted_at %}
   {# on their own post a grant-holder uses the author's form #}
   {% set others = viewer and viewer.id != post.user_id and not post.deleted_at %}

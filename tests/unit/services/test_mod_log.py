@@ -1,20 +1,21 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import ANY, MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data import audit_events as audit_events_module
 from endless_moe.data import conversations as conversations_module
 from endless_moe.data import mod_actions as mod_actions_module
 from endless_moe.data import post_log as post_log_module
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Ban, Comment, ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import mod_log as mod_log_module
 from endless_moe.services.mod_log import (
     MOD_LOG_PER_PAGE,
@@ -28,12 +29,13 @@ AT = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
 ORIGIN = Origin("203.0.113.5", "UA")
 AUTHOR = User(id=7, username="Author")
 HOLDER = User(id=8, username="Holder")
-ADMIN = User(id=1, username="Admin", is_admin=True)
+ADMIN = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
+ADMIN_USER = User(id=1, username="Admin", is_admin=True)
+AUTHOR_VIEWER = Viewer(id=7, username="Author", is_admin=False, grants=frozenset(), ban=None)
 
 
-def _user(*grants: Grant) -> User:
-    user = User(id=9, username="Viewer", is_admin=False)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _user(*grants: Grant) -> Viewer:
+    user = Viewer(id=9, username="Viewer", is_admin=False, grants=frozenset(grants), ban=None)
     return user
 
 
@@ -330,9 +332,9 @@ async def test_post_log_marks_op(service: ModLogService, list_post_log: MagicMoc
     ]
 
 
-@pytest.mark.parametrize("viewer", [None, AUTHOR, _user(Grant.ALL)])
+@pytest.mark.parametrize("viewer", [None, AUTHOR_VIEWER, _user(Grant.ALL)])
 async def test_post_log_hidden_for_deleted_post(
-    service: ModLogService, list_post_log: MagicMock, viewer: User | None
+    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
 ) -> None:
     assert await service.post_log(_post(deleted=True), viewer) == []
     list_post_log.assert_not_awaited()
@@ -432,9 +434,9 @@ async def test_mod_log_no_grants(service: ModLogService, list_mod_actions: Magic
 async def test_mod_log_banned_holder(
     service: ModLogService, list_mod_actions: MagicMock, is_admin: bool
 ) -> None:
-    viewer = _user(Grant.ALL, Grant.EDIT_TAGS)
-    viewer.is_admin = is_admin
-    set_committed_value(viewer, "open_ban", Ban(expires_at=None))
+    viewer = replace(
+        _user(Grant.ALL, Grant.EDIT_TAGS), is_admin=is_admin, ban=ViewerBan(id=1, expires_at=None)
+    )
 
     with pytest.raises(NotAllowed):
         await service.mod_log(viewer, None)
@@ -763,9 +765,11 @@ def _moderation_rows() -> list[PostLogEntry]:
     ]
 
 
-@pytest.mark.parametrize("viewer", [None, _user(), AUTHOR], ids=["logged-out", "member", "author"])
+@pytest.mark.parametrize(
+    "viewer", [None, _user(), AUTHOR_VIEWER], ids=["logged-out", "member", "author"]
+)
 async def test_post_log_anonymous_actor(
-    service: ModLogService, list_post_log: MagicMock, viewer: User | None
+    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
 ) -> None:
     list_post_log.return_value = _moderation_rows()
 
@@ -792,7 +796,7 @@ async def test_post_log_names_actor_for_holder(
 
 @pytest.mark.parametrize("viewer", [ADMIN, _user(Grant.ALL)], ids=["admin", "all"])
 async def test_post_log_names_actor_for_admin(
-    service: ModLogService, list_post_log: MagicMock, viewer: User
+    service: ModLogService, list_post_log: MagicMock, viewer: Viewer
 ) -> None:
     list_post_log.return_value = _moderation_rows()
 
@@ -846,7 +850,7 @@ async def test_post_log_removed_post_hides_tag_and_title_entries(
     list_post_log.return_value = _moderation_rows()
 
     hidden = await service.post_log(_removed_post(), _user(Grant.COMMENT_REMOVE))
-    author = await service.post_log(_removed_post(), AUTHOR)
+    author = await service.post_log(_removed_post(), AUTHOR_VIEWER)
 
     assert [entry.slug for entry in hidden] == ["ent333", "ent222"]
     assert [entry.slug for entry in author] == ["ent333", "ent222", "ent111"]
@@ -912,7 +916,7 @@ def _comment(*, user: User = AUTHOR, values: dict[str, object] | None = None) ->
 
 @pytest.mark.parametrize("viewer", [None, _user()], ids=["logged-out", "member"])
 async def test_post_log_distinguish_names_author(
-    service: ModLogService, list_post_log: MagicMock, viewer: User | None
+    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
 ) -> None:
     # HOLDER wrote the comment, AUTHOR the post
     comment = _comment(user=HOLDER)
@@ -944,16 +948,16 @@ async def test_post_log_undistinguish_by_admin_unnamed(
 ) -> None:
     comment = _comment() if action.startswith("comment") else None
     list_post_log.return_value = [
-        _log_row(action=action, actor=ADMIN, details={"as": "moderator"}, comment=comment)
+        _log_row(action=action, actor=ADMIN_USER, details={"as": "moderator"}, comment=comment)
     ]
 
     logged_out = await service.post_log(_post(), None)
-    author = await service.post_log(_post(), AUTHOR)
+    author = await service.post_log(_post(), AUTHOR_VIEWER)
     holder = await service.post_log(_post(), _user(Grant.DISTINGUISH))
     admin = await service.post_log(_post(), ADMIN)
 
     assert [logged_out[0].actor, author[0].actor] == [None, None]
-    assert [holder[0].actor, admin[0].actor] == [ADMIN, ADMIN]
+    assert [holder[0].actor, admin[0].actor] == [ADMIN_USER, ADMIN_USER]
 
 
 async def test_post_log_distinguish_on_removed_post(
@@ -966,7 +970,7 @@ async def test_post_log_distinguish_on_removed_post(
     ]
 
     hidden = await service.post_log(_removed_post(), _user(Grant.COMMENT_REMOVE))
-    author = await service.post_log(_removed_post(), AUTHOR)
+    author = await service.post_log(_removed_post(), AUTHOR_VIEWER)
 
     assert [entry.slug for entry in hidden] == ["ent222"]
     assert [entry.slug for entry in author] == ["ent333", "ent222", "ent111"]
@@ -984,7 +988,7 @@ async def test_post_log_no_op_marker_on_hidden_post(
         (entry,) = await service.post_log(_removed_post(), viewer)
         assert entry.actor is AUTHOR
         assert not entry.is_op
-    (entry,) = await service.post_log(_removed_post(), AUTHOR)
+    (entry,) = await service.post_log(_removed_post(), AUTHOR_VIEWER)
     assert entry.is_op
 
 
@@ -994,9 +998,9 @@ async def test_post_log_no_op_marker_on_hidden_post(
         (
             {"removed_at": AT, "removed_by_id": 8},
             [None, _user()],
-            [AUTHOR, _user(Grant.COMMENT_REMOVE)],
+            [AUTHOR_VIEWER, _user(Grant.COMMENT_REMOVE)],
         ),
-        ({"deleted_at": AT}, [None, AUTHOR, _user(Grant.ALL)], [ADMIN]),
+        ({"deleted_at": AT}, [None, AUTHOR_VIEWER, _user(Grant.ALL)], [ADMIN]),
         ({"deleted_at": AT, "text": None}, [ADMIN], []),
     ],
     ids=["removed", "deleted", "purged"],
@@ -1005,8 +1009,8 @@ async def test_post_log_distinguish_hidden_comment(
     service: ModLogService,
     list_post_log: MagicMock,
     values: dict[str, object],
-    absent_for: list[User | None],
-    present_for: list[User],
+    absent_for: list[Viewer | None],
+    present_for: list[Viewer],
 ) -> None:
     list_post_log.return_value = [
         _log_row(slug="ent222", action="comment_distinguished", comment=_comment(values=values)),

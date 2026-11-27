@@ -7,7 +7,7 @@ from endless_moe.data.users import PASSWORD_MIN_LENGTH
 from endless_moe.deps import (
     AppSettings,
     Auth,
-    CurrentUser,
+    CurrentViewer,
     InviteServiceDep,
     RecoveryServiceDep,
     UserServiceDep,
@@ -16,7 +16,8 @@ from endless_moe.deps import (
 from endless_moe.lib.emails import EMAIL_MAX_LENGTH
 from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.login_cookie import clear_login_cookie, read_login_token, set_login_cookie
-from endless_moe.models.user import EMAIL_NOTE_MAX_LENGTH, User
+from endless_moe.models.user import EMAIL_NOTE_MAX_LENGTH
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers import (
     FormStr,
     Router,
@@ -54,7 +55,7 @@ async def _user_settings_page(
     request: Request,
     invite_service: InviteService,
     recovery_service: RecoveryService,
-    user: User,
+    user: Viewer,
     *,
     section: str = "invites",
     context: dict[str, object] | None = None,
@@ -88,7 +89,7 @@ async def _user_settings_page(
 @router.get("/settings")
 async def user_settings_page(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
 ) -> Response:
@@ -100,7 +101,7 @@ async def user_settings_page(
 @router.post("/settings/invites")
 async def generate_invite(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
 ) -> Response:
@@ -125,7 +126,7 @@ async def generate_invite(
 @router.post("/settings/invites/revoke")
 async def revoke_invite(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
     code: FormStr = "",
@@ -144,7 +145,7 @@ async def revoke_invite(
 @router.post("/settings/email")
 async def set_email(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
     email: FormStr = "",
@@ -196,7 +197,7 @@ async def set_email(
 @router.post("/settings/email/remove")
 async def remove_email(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
     password: FormStr = "",
@@ -242,7 +243,7 @@ async def remove_email(
 @router.post("/settings/password")
 async def change_password(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     auth: Auth,
     settings: AppSettings,
     invite_service: InviteServiceDep,
@@ -350,7 +351,7 @@ def _delete_account_page(
 
 
 @router.get("/settings/delete-account")
-async def delete_account_form(request: Request, user: CurrentUser) -> Response:
+async def delete_account_form(request: Request, user: CurrentViewer) -> Response:
     if user is None:
         return _to_login()
     return _delete_account_page(request)
@@ -359,7 +360,7 @@ async def delete_account_form(request: Request, user: CurrentUser) -> Response:
 @router.post("/settings/delete-account")
 async def delete_account(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     user_service: UserServiceDep,
     auth: Auth,
     settings: AppSettings,

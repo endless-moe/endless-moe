@@ -14,7 +14,6 @@ from endless_moe.models.user import (
     validate_email_note,
     validate_username,
 )
-from endless_moe.models.user_grant import Grant
 
 
 def _users() -> Table:
@@ -162,40 +161,16 @@ def test_grant_rows_never_lazy_load() -> None:
     assert relationship.viewonly
 
 
-def test_may_admin() -> None:
-    user = _user_with(is_admin=True)
+def test_grants() -> None:
+    user = _user_with(UserGrant(grant="all"), UserGrant(grant="post.edit_tags"))
 
-    assert all(user.may(grant) for grant in Grant)
-
-
-def test_may_all() -> None:
-    user = _user_with(UserGrant(grant="all"))
-
-    assert user.grants == frozenset({"all"})
-    assert user.may(Grant.EDIT_TAGS)
-    assert user.may(Grant.EDIT_TITLE)
-
-
-def test_may_specific() -> None:
-    user = _user_with(UserGrant(grant="post.edit_tags"))
-
-    assert user.may(Grant.EDIT_TAGS)
-    assert not user.may(Grant.EDIT_TITLE)
-    assert not user.may(Grant.ALL)
-
-
-def test_may_none() -> None:
-    user = _user_with()
-
-    assert user.grants == frozenset()
-    assert not any(user.may(grant) for grant in Grant)
+    assert user.grants == frozenset({"all", "post.edit_tags"})
 
 
 def test_grants_ignores_group_rows() -> None:
     user = _user_with(UserGrant(grant="post.edit_tags", group_id=3))
 
     assert user.grants == frozenset()
-    assert not user.may(Grant.EDIT_TAGS)
 
 
 def test_grants_empty_on_new_user() -> None:
@@ -230,23 +205,3 @@ def test_banned() -> None:
 
     assert user.active_ban is ban
     assert user.banned
-
-
-@pytest.mark.parametrize(
-    "user",
-    [
-        _user_with(UserGrant(grant="all"), open_ban=Ban(expires_at=None)),
-        _user_with(is_admin=True, open_ban=Ban(expires_at=None)),
-    ],
-)
-def test_may_false_when_banned(user: User) -> None:
-    assert not any(user.may(grant) for grant in Grant)
-
-
-def test_may_again_after_expiry() -> None:
-    user = _user_with(
-        UserGrant(grant="all"),
-        open_ban=Ban(expires_at=datetime.now(UTC) - timedelta(seconds=1)),
-    )
-
-    assert all(user.may(grant) for grant in Grant)

@@ -4,14 +4,13 @@ from typing import Any, cast
 
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import joinedload
 
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.post import Post
 from endless_moe.models.post_log import PostLogAction, PostLogEntry
-from endless_moe.models.user import User
 
 
 class PostLogEntryNotFound(NotFound):
@@ -44,7 +43,7 @@ async def record_post_log_entry(
 async def lock_post_log_entry(session: AsyncSession, slug: str) -> PostLogEntry | None:
     """
     Return the entry with `slug`, case-insensitively, locked until the transaction ends, with
-    its post and the post's group and author, with grants and open ban, loaded.
+    its post and the post's group and author loaded.
     """
     slug = slug.lower()
     # as in data.posts.get_post
@@ -55,11 +54,7 @@ async def lock_post_log_entry(session: AsyncSession, slug: str) -> PostLogEntry 
         .where(PostLogEntry.slug == slug)
         .options(
             joinedload(PostLogEntry.post, innerjoin=True).options(
-                joinedload(Post.group, innerjoin=True),
-                # as in data.posts.get_post with lock
-                joinedload(Post.user, innerjoin=True).options(
-                    selectinload(User.grant_rows), selectinload(User.open_ban)
-                ),
+                joinedload(Post.group, innerjoin=True), joinedload(Post.user, innerjoin=True)
             )
         )
         # OF post_log_entries: the joined rows stay unlocked

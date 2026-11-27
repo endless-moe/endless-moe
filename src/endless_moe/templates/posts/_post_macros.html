@@ -140,9 +140,9 @@
   <a href="/~{{ post.group.path }}">~{{ post.group.path }}</a>
   {% if hidden %}
   {% elif post.user.deleted_at %}
-  <span class="post-author">{% if request.state.user and request.state.user.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
+  <span class="post-author">{% if request.state.viewer and request.state.viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
   {# user pages 404 when logged out, so only link for logged-in viewers #}
-  {% elif request.state.user %}
+  {% elif request.state.viewer %}
   <a class="post-author" href="/user/{{ post.user.username }}">{{ post.user.username }}</a>
   {{ mod_note_badge(post.user_id, post.user.username, "mod-note-badge-post-" ~ post.slug) }}
   {% else %}
@@ -165,7 +165,7 @@
   post.remove (admins included); it shows as the post page shows it to that viewer.
 #}
 {% macro post_listing_item(post) %}
-{% set hidden = post.deleted_at and not post.visible_to(request.state.user) %}
+{% set hidden = post.deleted_at and not post.visible_to(request.state.viewer) %}
 <article class="post-listing-item">
   <h2 class="post-listing-title">
     {% if hidden %}

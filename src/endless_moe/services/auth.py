@@ -9,7 +9,7 @@ are checked before any password hashing: each hash or verify costs an Argon2 pas
 """
 
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 from redis.asyncio import Redis
@@ -44,8 +44,8 @@ from endless_moe.data.users import (
     UsernameTaken,
     authenticate,
     create_user,
-    get_user,
     get_user_by_username,
+    load_viewer,
     lock_user,
     prepare_credentials,
     username_is_taken,
@@ -57,6 +57,7 @@ from endless_moe.lib.invite_codes import normalize_invite_code
 from endless_moe.lib.network import client_network
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.user import User, validate_email_note
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.recovery import (
     INVALID_EMAIL,
     PASSWORDS_DIFFER,
@@ -286,7 +287,7 @@ class AuthService:
     async def change_password(
         self,
         *,
-        user: User,
+        user: Viewer,
         current_password: str,
         password: str,
         password_confirm: str,
@@ -360,7 +361,7 @@ class AuthService:
         await cancel_email_confirmation(self.redis, user.id)
         return new_token
 
-    async def current_user(self, token: str | None) -> User | None:
+    async def current_user(self, token: str | None) -> Viewer | None:
         """
         Return the user `token` logs in as.
 
@@ -372,7 +373,4 @@ class AuthService:
         user_id = await login_session_user_id(self.redis, token)
         if user_id is None:
             return None
-        user = await get_user(self.session, user_id, with_grants=True)
-        if user is None or user.deleted_at is not None:
-            return None
-        return user
+        return await load_viewer(self.session, user_id, datetime.now(UTC))

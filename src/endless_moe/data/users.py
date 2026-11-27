@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,8 +16,11 @@ from endless_moe.lib.hashing import (
     verify_secret,
 )
 from endless_moe.lib.usernames import username_hash
+from endless_moe.models.ban import Ban
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
+from endless_moe.models.user_grant import UserGrant
+from endless_moe.models.viewer import Viewer, ViewerBan
 
 # NIST SP 800-63B floor without a second factor; no composition rules
 PASSWORD_MIN_LENGTH = 8
@@ -131,8 +136,8 @@ async def get_user(
     """
     Return user `user_id`.
 
-    With `with_grants`, `grant_rows` and `open_ban` are loaded too, reread even if the session
-    already held the user.
+    With `with_grants`, for loading a target user, `grant_rows` and `open_ban` are loaded too,
+    reread even if the session already held the user.
     """
     if with_grants:
         return await session.get(
@@ -162,19 +167,56 @@ async def get_user_by_username(
     return await session.scalar(query)
 
 
+async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Viewer | None:
+    """
+    Return user `user_id` as a `Viewer`, or `None` if they don't exist or are deleted.
+
+    `ban` is the open ban if it's in force at `now`. Selects columns only: no `User` or `Ban`
+    instance is created, so the session's identity map never holds the current user from
+    this load.
+    """
+    user = (
+        await session.execute(
+            select(User.id, User.username, User.is_admin, User.deleted_at).where(User.id == user_id)
+        )
+    ).one_or_none()
+    if user is None or user.deleted_at is not None:
+        return None
+    grants = (
+        await session.execute(
+            select(UserGrant.grant).where(
+                UserGrant.user_id == user_id, UserGrant.group_id.is_(None)
+            )
+        )
+    ).scalars()
+    # as Ban.active_at defines it
+    ban = (
+        await session.execute(
+            select(Ban.id, Ban.expires_at).where(
+                Ban.user_id == user_id,
+                Ban.lifted_at.is_(None),
+                or_(Ban.expires_at.is_(None), Ban.expires_at > now),
+            )
+        )
+    ).one_or_none()
+    return Viewer(
+        id=user.id,
+        username=user.username,
+        is_admin=user.is_admin,
+        grants=frozenset(grants),
+        ban=None if ban is None else ViewerBan(id=ban.id, expires_at=ban.expires_at),
+    )
+
+
 async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: bool = False) -> User:
     """
-    Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded with
-    `grant_rows` and `open_ban`.
+    Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded.
 
     With `with_email_hash`, `email_hash` is loaded too; it's deferred otherwise.
     """
-    # grant_rows and open_ban always: the reload can replace a current user whose page reads
-    # its grants and ban
     query = (
         select(User)
         .where(User.id == user_id)
-        .options(selectinload(User.grant_rows), selectinload(User.open_ban))
         .with_for_update()
         .execution_options(populate_existing=True)
     )

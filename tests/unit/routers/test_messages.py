@@ -13,6 +13,7 @@ from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import Comment, Conversation, Group, Message, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.conversation import TeamState
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.conversations import (
     AppealExists,
     AppealTarget,
@@ -42,7 +43,9 @@ def _conversation(**values: object) -> Conversation:
     return Conversation(**(fields | values))
 
 
-def _message_view(slug: str, author: User | None, **values: object) -> MessageView:
+def _message_view(slug: str, author: User | Viewer | None, **values: object) -> MessageView:
+    if isinstance(author, Viewer):
+        author = User(id=author.id, username=author.username)
     fields: dict[str, object] = {
         "slug": slug,
         "created_at": AT,
@@ -54,7 +57,7 @@ def _message_view(slug: str, author: User | None, **values: object) -> MessageVi
     return MessageView(**(fields | values))  # type: ignore[arg-type]
 
 
-def _view(viewer: User, *, can_reply: bool = True) -> ConversationView:
+def _view(viewer: Viewer, *, can_reply: bool = True) -> ConversationView:
     return ConversationView(
         _conversation(),
         OTHER,
@@ -93,7 +96,7 @@ def test_logged_out_redirects_to_login(
     assert conversation_service.method_calls == []
 
 
-def test_list(client: TestClient, logged_in: User, conversation_service: MagicMock) -> None:
+def test_list(client: TestClient, logged_in: Viewer, conversation_service: MagicMock) -> None:
     conversation_service.inbox.return_value = ConversationPage(
         [
             ConversationRow(_conversation(), OTHER, True),
@@ -122,7 +125,7 @@ def test_list(client: TestClient, logged_in: User, conversation_service: MagicMo
 
 
 def test_list_deleted_other_and_subject(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.inbox.return_value = ConversationPage(
         [
@@ -149,13 +152,15 @@ def test_list_deleted_other_and_subject(
     assert 'rel="next"' not in text
 
 
-def test_list_empty(client: TestClient, logged_in: User, conversation_service: MagicMock) -> None:
+def test_list_empty(client: TestClient, logged_in: Viewer, conversation_service: MagicMock) -> None:
     conversation_service.inbox.return_value = ConversationPage([], None)
 
     assert "No messages yet." in client.get("/messages").text
 
 
-def test_compose_page(client: TestClient, logged_in: User, conversation_service: MagicMock) -> None:
+def test_compose_page(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
     conversation_service.compose_target.return_value = OTHER
 
     response = client.get("/messages/to/someone")
@@ -172,7 +177,7 @@ def test_compose_page(client: TestClient, logged_in: User, conversation_service:
 
 
 def test_compose_unknown(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.compose_target.side_effect = UserNotFound("nobody")
 
@@ -180,14 +185,16 @@ def test_compose_unknown(
 
 
 def test_compose_not_allowed(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.compose_target.side_effect = NotAllowed("self")
 
     assert client.get("/messages/to/MyUser").status_code == 403
 
 
-def test_compose_banned(client: TestClient, banned: User, conversation_service: MagicMock) -> None:
+def test_compose_banned(
+    client: TestClient, banned: Viewer, conversation_service: MagicMock
+) -> None:
     conversation_service.compose_target.side_effect = Banned
 
     response = client.get("/messages/to/SomeOne")
@@ -198,7 +205,7 @@ def test_compose_banned(client: TestClient, banned: User, conversation_service: 
 
 @pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
 def test_start_banned(
-    client: TestClient, banned: User, conversation_service: MagicMock, headers: dict[str, str]
+    client: TestClient, banned: Viewer, conversation_service: MagicMock, headers: dict[str, str]
 ) -> None:
     conversation_service.start.side_effect = Banned
 
@@ -211,7 +218,7 @@ def test_start_banned(
 
 
 def test_start_success(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.start.return_value = _conversation()
     form = {"subject": "About the rewatch", "text": "Want to?"}
@@ -230,7 +237,7 @@ def test_start_success(
 
 
 def test_start_success_htmx(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.start.return_value = _conversation()
 
@@ -243,7 +250,7 @@ def test_start_success_htmx(
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_invalid(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
     htmx: bool,
@@ -274,7 +281,7 @@ def test_start_invalid(
 
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_rate_limited(
-    client: TestClient, logged_in: User, conversation_service: MagicMock, htmx: bool
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock, htmx: bool
 ) -> None:
     conversation_service.start.side_effect = RateLimited(timedelta(minutes=30))
 
@@ -294,7 +301,7 @@ def test_start_rate_limited(
 
 
 def test_conversation_page(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _view(logged_in)
 
@@ -313,7 +320,7 @@ def test_conversation_page(
 
 
 def test_conversation_page_deleted_message(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     view = ConversationView(
         _conversation(),
@@ -333,7 +340,7 @@ def test_conversation_page_deleted_message(
 
 
 def test_conversation_page_delete_control_own_only(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _view(logged_in)
 
@@ -347,7 +354,7 @@ def test_conversation_page_delete_control_own_only(
 
 
 def test_delete_message(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     response = client.post("/messages/CV2ABC34/MS1ABCDE/delete")
 
@@ -368,7 +375,7 @@ def test_delete_message(
 )
 def test_delete_message_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     error: Exception,
     status_code: int,
@@ -381,7 +388,7 @@ def test_delete_message_refused(
 
 
 def test_conversation_page_no_reply_form(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     deleted = User(id=3, username=None, deleted_at=AT)
     view = ConversationView(
@@ -396,7 +403,7 @@ def test_conversation_page_no_reply_form(
 
 
 def test_conversation_page_header_count_after_read(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _view(logged_in)
     # load_user's count, then the page's after marking read
@@ -412,7 +419,7 @@ def test_conversation_page_header_count_after_read(
 
 
 def test_conversation_not_found(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.side_effect = ConversationNotFound("cv2abc34")
 
@@ -423,7 +430,7 @@ def test_conversation_not_found(
 
 
 def test_reply_not_found(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.reply.side_effect = ConversationNotFound("cv2abc34")
 
@@ -431,7 +438,7 @@ def test_reply_not_found(
 
 
 def test_reply_not_allowed(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.reply.side_effect = NotAllowed("other deleted")
 
@@ -440,7 +447,7 @@ def test_reply_not_allowed(
 
 @pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
 def test_reply_banned(
-    client: TestClient, banned: User, conversation_service: MagicMock, headers: dict[str, str]
+    client: TestClient, banned: Viewer, conversation_service: MagicMock, headers: dict[str, str]
 ) -> None:
     conversation_service.reply.side_effect = Banned
 
@@ -451,7 +458,7 @@ def test_reply_banned(
 
 
 def test_reply_success(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.reply.return_value = Message(id=9, slug="ms3abcde")
 
@@ -465,7 +472,7 @@ def test_reply_success(
 
 
 def test_reply_success_htmx(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.reply.return_value = Message(id=9, slug="ms3abcde")
 
@@ -477,7 +484,7 @@ def test_reply_success_htmx(
 
 def test_reply_invalid_htmx(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
 ) -> None:
@@ -498,7 +505,7 @@ def test_reply_invalid_htmx(
 
 def test_reply_invalid_full_page(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
 ) -> None:
@@ -520,7 +527,7 @@ def test_reply_invalid_full_page(
 
 
 def test_header_messages_link(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.inbox.return_value = ConversationPage([], None)
 
@@ -531,7 +538,7 @@ def test_header_messages_link(
 
 
 def test_header_unread_count(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.unread_count.return_value = 2
     conversation_service.inbox.return_value = ConversationPage([], None)
@@ -546,7 +553,7 @@ def test_header_logged_out_no_messages_link(client: TestClient) -> None:
 
 
 def test_compose_team_page(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     response = client.get("/messages/mods")
 
@@ -560,7 +567,7 @@ def test_compose_team_page(
 
 
 def test_start_team_success(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.start_with_team.return_value = _conversation(team_state=TeamState.NEW)
 
@@ -574,7 +581,7 @@ def test_start_team_success(
 
 
 def test_start_team_success_htmx(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.start_with_team.return_value = _conversation(team_state=TeamState.NEW)
 
@@ -587,7 +594,7 @@ def test_start_team_success_htmx(
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_team_invalid(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
     htmx: bool,
@@ -619,7 +626,7 @@ def test_start_team_invalid(
 
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_team_rate_limited(
-    client: TestClient, logged_in: User, conversation_service: MagicMock, htmx: bool
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock, htmx: bool
 ) -> None:
     conversation_service.start_with_team.side_effect = RateLimited(timedelta(minutes=30))
 
@@ -640,7 +647,7 @@ def test_start_team_rate_limited(
 
 
 def test_sidebar_modmail_link(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.inbox.return_value = ConversationPage([], None)
 
@@ -654,7 +661,7 @@ def test_sidebar_modmail_link_logged_out(client: TestClient) -> None:
 
 
 def test_list_team_row(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.inbox.return_value = ConversationPage(
         [ConversationRow(_conversation(team_state=TeamState.IN_PROGRESS), None, False)], None
@@ -669,7 +676,7 @@ def test_list_team_row(
     assert '<a class="message-author"' not in text
 
 
-def _team_view(viewer: User) -> ConversationView:
+def _team_view(viewer: Viewer) -> ConversationView:
     return ConversationView(
         _conversation(team_state=TeamState.IN_PROGRESS),
         None,
@@ -684,7 +691,7 @@ def _team_view(viewer: User) -> ConversationView:
 
 
 def test_conversation_page_team(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _team_view(logged_in)
 
@@ -705,7 +712,7 @@ def test_conversation_page_team(
 
 
 def test_conversation_page_team_no_delete_control(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _team_view(logged_in)
 
@@ -716,7 +723,7 @@ def test_conversation_page_team_no_delete_control(
 
 
 def test_reply_kind_not_read(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.reply.return_value = Message(id=9, slug="ms3abcde")
 
@@ -740,7 +747,7 @@ def _appeal_target(*, comment: bool = False, existing: str | None = None) -> App
 
 
 def test_compose_appeal_page(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.appeal_target.return_value = _appeal_target()
 
@@ -758,7 +765,7 @@ def test_compose_appeal_page(
 
 
 def test_compose_appeal_page_comment(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.appeal_target.return_value = _appeal_target(comment=True)
 
@@ -774,7 +781,7 @@ def test_compose_appeal_page_comment(
 
 
 def test_compose_appeal_page_admin_deleted(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     target = _appeal_target()
     target.post.deleted_at = AT
@@ -800,7 +807,7 @@ def test_compose_appeal_page_admin_deleted(
 
 @pytest.mark.parametrize("path", ["/messages/appeal/pst12", "/messages/appeal/pst12/cmt123"])
 def test_compose_appeal_existing_redirects(
-    client: TestClient, logged_in: User, conversation_service: MagicMock, path: str
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock, path: str
 ) -> None:
     conversation_service.appeal_target.return_value = _appeal_target(existing="cv2abc34")
 
@@ -817,7 +824,7 @@ def test_compose_appeal_existing_redirects(
 @pytest.mark.parametrize("method", ["get", "post"])
 def test_appeal_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     error: Exception,
     status: int,
@@ -832,7 +839,7 @@ def test_appeal_refused(
 
 
 def test_start_appeal_success(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.appeal.return_value = "cv2abc34"
 
@@ -846,7 +853,7 @@ def test_start_appeal_success(
 
 
 def test_start_appeal_post_success_htmx(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.appeal.return_value = "cv2abc34"
 
@@ -862,7 +869,7 @@ def test_start_appeal_post_success_htmx(
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_appeal_invalid(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
     htmx: bool,
@@ -890,7 +897,7 @@ def test_start_appeal_invalid(
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_appeal_exists(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
     htmx: bool,
@@ -919,7 +926,7 @@ def test_start_appeal_exists(
 
 def test_start_appeal_invalid_no_exists_error(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     conversation_service: MagicMock,
     preview_service: MagicMock,
 ) -> None:
@@ -934,7 +941,7 @@ def test_start_appeal_invalid_no_exists_error(
 
 @pytest.mark.parametrize("htmx", [False, True])
 def test_start_appeal_rate_limited(
-    client: TestClient, logged_in: User, conversation_service: MagicMock, htmx: bool
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock, htmx: bool
 ) -> None:
     conversation_service.appeal.side_effect = RateLimited(timedelta(minutes=30))
     conversation_service.appeal_target.return_value = _appeal_target(comment=True)
@@ -953,7 +960,7 @@ def test_start_appeal_rate_limited(
 
 
 def test_conversation_page_appeal_about_link(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     view = _team_view(logged_in)
     conversation_service.conversation.return_value = ConversationView(
@@ -974,7 +981,7 @@ def test_conversation_page_appeal_about_link(
 
 
 def test_conversation_page_appeal_about_deleted(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     view = _team_view(logged_in)
     conversation_service.conversation.return_value = ConversationView(
@@ -992,7 +999,7 @@ def test_conversation_page_appeal_about_deleted(
 
 
 def test_conversation_page_no_about_line(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _team_view(logged_in)
 
@@ -1000,7 +1007,7 @@ def test_conversation_page_no_about_line(
 
 
 def test_compose_team_page_has_subject_field(
-    client: TestClient, logged_in: User, conversation_service: MagicMock
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     text = client.get("/messages/mods").text
 

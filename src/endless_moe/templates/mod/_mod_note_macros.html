@@ -1,6 +1,6 @@
 {#
   Mod notes about users, for holders of the "user.mod_notes" grant. Import with context: the
-  badge reads request.state.user and mod_note_summaries (user id -> services.mod_notes.ModNoteSummary).
+  badge reads request.state.viewer and mod_note_summaries (user id -> services.mod_notes.ModNoteSummary).
 -#}
 {% from "macros/htmx.html" import form_attrs %}
 
@@ -48,7 +48,7 @@
   notes have no page) renders the badge as a span, unlinked.
 #}
 {% macro mod_note_badge(user_id, username, badge_id, oob=false) %}
-{% if request.state.user and request.state.user.may("user.mod_notes") %}
+{% if request.state.viewer and request.state.viewer.may("user.mod_notes") %}
 {% set summary = (mod_note_summaries or {}).get(user_id) %}
 <span id="{{ badge_id }}" class="mod-note-badge-slot"{% if oob %} hx-swap-oob="true"{% endif %}>
 {%- if summary -%}

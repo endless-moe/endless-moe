@@ -9,6 +9,7 @@ from endless_moe.data.post_log import PostLogEntryNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import Comment, Group, Post, PostLogEntry, User
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.mod_log import LogEntry, ModLogPage
 
 AT = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
@@ -31,8 +32,8 @@ def _entry(**overrides: object) -> LogEntry:
     return LogEntry(**(values | overrides))  # type: ignore[arg-type]
 
 
-def _admin(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=1, username="Admin", is_admin=True)
+def _admin(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -47,7 +48,7 @@ def test_mod_log_logged_out(client: TestClient, mod_log_service: MagicMock) -> N
 
 
 def test_mod_log_not_allowed(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     mod_log_service.mod_log.side_effect = NotAllowed
 
@@ -55,7 +56,7 @@ def test_mod_log_not_allowed(
 
 
 def test_mod_log_not_allowed_banned_holder(
-    client: TestClient, banned: User, mod_log_service: MagicMock
+    client: TestClient, banned: Viewer, mod_log_service: MagicMock
 ) -> None:
     mod_log_service.mod_log.side_effect = NotAllowed
 
@@ -68,7 +69,9 @@ def test_mod_log_not_allowed_banned_holder(
     assert "ban-notice" in response.text
 
 
-def test_modlog_bad_after(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
+def test_modlog_bad_after(
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
+) -> None:
     mod_log_service.mod_log.side_effect = ModActionNotFound("nope00")
 
     assert client.get("/mod/log?after=nope00").status_code == 404
@@ -76,7 +79,7 @@ def test_modlog_bad_after(client: TestClient, logged_in: User, mod_log_service: 
 
 
 def test_mod_log_renders_entries(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     mod_log_service.mod_log.return_value = ModLogPage([_entry()], None)
 
@@ -93,12 +96,12 @@ def test_mod_log_renders_entries(
     mod_log_service.mod_log.assert_awaited_once_with(logged_in, None)
 
 
-def test_mod_log_empty(client: TestClient, logged_in: User) -> None:
+def test_mod_log_empty(client: TestClient, logged_in: Viewer) -> None:
     assert "No moderation actions yet." in client.get("/mod/log").text
 
 
 def test_mod_log_entry_without_post(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     mod_log_service.mod_log.return_value = ModLogPage([_entry(post=None, target_user=None)], None)
 
@@ -109,7 +112,7 @@ def test_mod_log_entry_without_post(
 
 
 def test_mod_log_grant_targets(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     added = _entry(action="grant_added", post=None, description='gave the grant "Edit tags"')
     removed = _entry(action="grant_removed", post=None, description='took away the grant "All"')
@@ -121,14 +124,16 @@ def test_mod_log_grant_targets(
     assert '&#34;All&#34;</span> from <a class="log-user" href="/user/Author">' in text
 
 
-def test_mod_log_next_link(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
+def test_mod_log_next_link(
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
+) -> None:
     mod_log_service.mod_log.return_value = ModLogPage([_entry()], "mod111")
 
     assert '<a href="?after=mod111" rel="next">Next</a>' in client.get("/mod/log").text
 
 
 def test_mod_log_deleted_actor(
-    client: TestClient, auth: MagicMock, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, auth: MagicMock, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     gone = User(id=5, username=None, deleted_at=AT)
     mod_log_service.mod_log.return_value = ModLogPage([_entry(actor=gone)], None)
@@ -141,7 +146,7 @@ def test_mod_log_deleted_actor(
 
 
 def test_mod_log_redacted_entry(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     stub = "changed the title (details removed by an admin)"
     entry = _entry(action="post_title_edited", description=stub, reason=None, redact_slug=None)
@@ -165,7 +170,9 @@ def test_redact_logged_out(client: TestClient, mod_log_service: MagicMock) -> No
     mod_log_service.redact.assert_not_awaited()
 
 
-def test_redact_not_admin(client: TestClient, logged_in: User, mod_log_service: MagicMock) -> None:
+def test_redact_not_admin(
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
+) -> None:
     assert client.post(REDACT_URL, data={"reason": "x"}).status_code == 403
     mod_log_service.redact.assert_not_awaited()
 
@@ -231,7 +238,7 @@ def test_mod_log_redact_control_for_admin(
 
 
 def test_mod_log_redact_control_absent(
-    client: TestClient, auth: MagicMock, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, auth: MagicMock, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     mod_log_service.mod_log.return_value = ModLogPage([_entry()], None)
     # a grant-holder never gets it
@@ -248,7 +255,7 @@ def test_mod_log_redact_control_absent(
 
 
 def test_mod_log_removed_post_title_hidden(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     removed = Post(
         slug="abc123", title="Secret title", user_id=5, group=Group(path="anime"), removed_at=AT
@@ -278,7 +285,7 @@ def test_mod_log_removed_post_title_for_admin(
 
 
 def test_mod_log_comment_link(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     entry = _entry(
         action="comment_removed",
@@ -297,7 +304,7 @@ def test_mod_log_comment_link(
 
 
 def test_mod_log_note_entry_names_subject(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     entry = _entry(
         action="mod_note_added",
@@ -321,7 +328,7 @@ def test_mod_log_note_entry_names_subject(
 
 
 def test_mod_log_note_entry_deleted_subject(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     entry = _entry(
         action="mod_note_deleted",
@@ -353,7 +360,7 @@ def test_mod_log_note_entry_deleted_subject(
 )
 def test_mod_log_ban_entry_names_user(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     mod_log_service: MagicMock,
     action: str,
     description: str,
@@ -383,7 +390,7 @@ def test_mod_log_ban_entry_names_user(
 
 
 def test_mod_log_ban_entry_deleted_user(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     entry = _entry(
         action="user_banned",
@@ -406,7 +413,7 @@ def test_mod_log_ban_entry_deleted_user(
 
 
 def test_mod_log_ban_message_link(
-    client: TestClient, logged_in: User, mod_log_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
 ) -> None:
     entries = [
         _entry(

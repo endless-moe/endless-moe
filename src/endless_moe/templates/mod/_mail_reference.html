@@ -12,7 +12,7 @@
 <time datetime="{{ at.isoformat() }}">{{ at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
 {%- endmacro %}
 
-{% set viewer = request.state.user %}
+{% set viewer = request.state.viewer %}
 {% set back = "mail-" ~ conversation.slug %}
 <section class="mail-reference">
 {% if reference.kind == "ban" %}

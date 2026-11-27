@@ -1,22 +1,22 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Ban, Comment, ModActionEntry, Post, PostLogEntry, User, UserGrant
+from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post import DistinguishedAs
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import moderation as moderation_module
 from endless_moe.services.moderation import ModerationService
 
@@ -32,6 +32,7 @@ _PATCHED = (
     "record_mod_action",
     "record_audit_event",
     "close_open_reports",
+    "get_user",
 )
 
 
@@ -45,6 +46,7 @@ class Calls:
     record_mod_action: MagicMock
     record_audit_event: MagicMock
     close_open_reports: MagicMock
+    get_user: MagicMock
 
 
 @pytest.fixture
@@ -59,6 +61,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.record_mod_action.return_value = ModActionEntry(id=31)
     calls.record_audit_event.return_value = None
     calls.close_open_reports.return_value = 0
+    calls.get_user.return_value = User(id=9, username="Mod")
     return calls
 
 
@@ -67,10 +70,8 @@ def service(session: MagicMock) -> ModerationService:
     return ModerationService(cast(AsyncSession, session))
 
 
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
-    user = User(id=user_id, username="Mod", is_admin=is_admin)
-    # the relationship is view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
+    user = Viewer(id=user_id, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=None)
     return user
 
 
@@ -116,7 +117,7 @@ def _order(session: MagicMock, calls: Calls) -> MagicMock:
 
 
 async def _remove_post(
-    service: ModerationService, actor: User, *, removed: bool = True, reason: str = " spam "
+    service: ModerationService, actor: Viewer, *, removed: bool = True, reason: str = " spam "
 ) -> Post:
     return await service.set_post_removed(
         actor=actor, slug="ABC12", removed=removed, reason=reason, origin=ORIGIN
@@ -124,7 +125,7 @@ async def _remove_post(
 
 
 async def _remove_comment(
-    service: ModerationService, actor: User, *, removed: bool = True, reason: str = " spam "
+    service: ModerationService, actor: Viewer, *, removed: bool = True, reason: str = " spam "
 ) -> Comment:
     return await service.set_comment_removed(
         actor=actor, post=_post(), slug="K3X9QA", removed=removed, reason=reason, origin=ORIGIN
@@ -148,7 +149,9 @@ async def test_set_post_removed(
     assert post.removed_at is not None
     assert abs(datetime.now(UTC) - post.removed_at) < timedelta(minutes=1)
     assert (post.removed_by_id, post.removal_reason) == (9, "spam")
-    assert post.removed_by is actor
+    # the remover's row, for rendering "Removed by"
+    calls.get_user.assert_awaited_once_with(session, 9)
+    assert post.removed_by is calls.get_user.return_value
     assert order.mock_calls == [
         call.record_post_log_entry(
             session, action=PostLogAction.POST_REMOVED, actor_id=9, post_id=3
@@ -244,7 +247,7 @@ async def test_set_post_removed_needs_grant(
     "actor", [_holder(user_id=1, is_admin=True), _holder(Grant.ALL)], ids=["admin", "all"]
 )
 async def test_set_post_removed_admin(
-    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     calls.get_post.return_value = _post()
 
@@ -315,7 +318,8 @@ async def test_set_comment_removed(
     assert comment.removed_at is not None
     assert abs(datetime.now(UTC) - comment.removed_at) < timedelta(minutes=1)
     assert (comment.removed_by_id, comment.removal_reason) == (9, "spam")
-    assert comment.removed_by is actor
+    calls.get_user.assert_awaited_once_with(session, 9)
+    assert comment.removed_by is calls.get_user.return_value
     assert order.mock_calls == [
         call.record_mod_action(
             session,
@@ -427,7 +431,7 @@ async def test_set_comment_removed_needs_grant(
     "actor", [_holder(user_id=1, is_admin=True), _holder(Grant.ALL)], ids=["admin", "all"]
 )
 async def test_set_comment_removed_admin(
-    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     calls.get_comment.return_value = _comment()
 
@@ -481,7 +485,7 @@ async def test_set_comment_removed_long_reason(
 
 
 async def _lock_post(
-    service: ModerationService, actor: User, *, locked: bool = True, reason: str = " heated "
+    service: ModerationService, actor: Viewer, *, locked: bool = True, reason: str = " heated "
 ) -> Post:
     return await service.set_post_locked(
         actor=actor, slug="ABC12", locked=locked, reason=reason, origin=ORIGIN
@@ -489,7 +493,7 @@ async def _lock_post(
 
 
 async def _lock_comment(
-    service: ModerationService, actor: User, *, locked: bool = True, reason: str = " heated "
+    service: ModerationService, actor: Viewer, *, locked: bool = True, reason: str = " heated "
 ) -> Comment:
     return await service.set_comment_locked(
         actor=actor, post=_post(), slug="K3X9QA", locked=locked, reason=reason, origin=ORIGIN
@@ -579,7 +583,7 @@ async def test_set_post_locked_needs_grant(
     "actor", [_holder(user_id=1, is_admin=True), _holder(Grant.ALL)], ids=["admin", "all"]
 )
 async def test_set_post_locked_admin(
-    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     calls.get_post.return_value = _post()
 
@@ -725,7 +729,7 @@ async def test_set_comment_locked_needs_grant(
     "actor", [_holder(user_id=1, is_admin=True), _holder(Grant.ALL)], ids=["admin", "all"]
 )
 async def test_set_comment_locked_admin(
-    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     calls.get_comment.return_value = _comment()
 
@@ -783,12 +787,12 @@ async def test_lock_removed_comment_allowed(
 ADMIN = _holder(user_id=1, is_admin=True)
 
 
-async def _delete_post(service: ModerationService, actor: User, reason: str = " spam ") -> Post:
+async def _delete_post(service: ModerationService, actor: Viewer, reason: str = " spam ") -> Post:
     return await service.admin_delete_post(actor=actor, slug="ABC12", reason=reason, origin=ORIGIN)
 
 
 async def _delete_comment(
-    service: ModerationService, actor: User, reason: str = " spam "
+    service: ModerationService, actor: Viewer, reason: str = " spam "
 ) -> Comment:
     return await service.admin_delete_comment(
         actor=actor, post=_post(), slug="K3X9QA", reason=reason, origin=ORIGIN
@@ -854,7 +858,7 @@ async def test_admin_delete_removed_post(
     ids=["all", "grants"],
 )
 async def test_admin_delete_post_not_admin(
-    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     with pytest.raises(NotAllowed):
         await _delete_post(service, actor)
@@ -966,7 +970,7 @@ async def test_admin_delete_removed_comment(
     ids=["all", "grants"],
 )
 async def test_admin_delete_comment_not_admin(
-    service: ModerationService, session: MagicMock, calls: Calls, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     with pytest.raises(NotAllowed):
         await _delete_comment(service, actor)
@@ -1148,13 +1152,12 @@ async def test_lock_does_not_touch_reports(
 KINDS = ["post", "comment"]
 
 
-def _author(*grants: Grant, is_admin: bool = False) -> User:
+def _author(*grants: Grant, is_admin: bool = False) -> Viewer:
     return _holder(*grants, user_id=AUTHOR_ID, is_admin=is_admin)
 
 
-def _banned(user: User) -> User:
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
-    return user
+def _banned(user: Viewer) -> Viewer:
+    return replace(user, ban=ViewerBan(id=1, expires_at=None))
 
 
 def _set_item(calls: Calls, kind: str, **values: object) -> Post | Comment:
@@ -1170,7 +1173,7 @@ def _set_item(calls: Calls, kind: str, **values: object) -> Post | Comment:
 async def _distinguish(
     service: ModerationService,
     kind: str,
-    actor: User,
+    actor: Viewer,
     distinguished_as: DistinguishedAs | None = DistinguishedAs.MODERATOR,
 ) -> Post | Comment:
     if kind == "post":
@@ -1308,8 +1311,7 @@ async def test_distinguished_as_recorded_at_action(
     assert item.distinguished_as == "moderator"
 
     # made an admin afterwards: the recorded capacity stays
-    actor.is_admin = True
-    await _distinguish(service, kind, actor, DistinguishedAs.ADMIN)
+    await _distinguish(service, kind, replace(actor, is_admin=True), DistinguishedAs.ADMIN)
 
     assert item.distinguished_as == "moderator"
     session.commit.assert_awaited_once()
@@ -1331,7 +1333,7 @@ async def test_distinguish_refused_before_read(
     session: MagicMock,
     calls: Calls,
     kind: str,
-    actor: User,
+    actor: Viewer,
     distinguished_as: DistinguishedAs,
 ) -> None:
     _set_item(calls, kind)
@@ -1350,7 +1352,7 @@ async def test_distinguish_refused_before_read(
     ids=["holder", "admin"],
 )
 async def test_distinguish_refusals(
-    service: ModerationService, session: MagicMock, calls: Calls, kind: str, actor: User
+    service: ModerationService, session: MagicMock, calls: Calls, kind: str, actor: Viewer
 ) -> None:
     # someone else's item, even for an admin
     item = _set_item(calls, kind)

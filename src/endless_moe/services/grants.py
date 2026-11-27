@@ -11,6 +11,7 @@ from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 
 class GrantService:
@@ -18,7 +19,7 @@ class GrantService:
         self.session = session
 
     async def set_grants(
-        self, *, actor: User, username: str, grants: set[Grant], origin: Origin
+        self, *, actor: Viewer, username: str, grants: set[Grant], origin: Origin
     ) -> User:
         """
         Make `grants` the site-wide grants of the user named `username`; return them with their

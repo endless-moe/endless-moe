@@ -29,6 +29,7 @@ from endless_moe.models.report import Report, ReportReason, ReportReasonChoice
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import UserGrant
+from endless_moe.models.viewer import Viewer, ViewerBan
 
 __all__ = [
     "AuditEvent",
@@ -58,4 +59,6 @@ __all__ = [
     "TimestampMixin",
     "User",
     "UserGrant",
+    "Viewer",
+    "ViewerBan",
 ]

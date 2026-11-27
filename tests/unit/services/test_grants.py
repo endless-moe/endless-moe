@@ -11,11 +11,12 @@ from endless_moe.models import ModActionEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import grants as grant_service_module
 from endless_moe.services.grants import GrantService
 
 ORIGIN = Origin("203.0.113.5", "UA")
-ADMIN = User(id=1, username="Admin", is_admin=True)
+ADMIN = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
 
 _PATCHED = (
     "lock_user_by_username",

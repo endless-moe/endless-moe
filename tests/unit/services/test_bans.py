@@ -29,6 +29,7 @@ from endless_moe.models.mod_action import ModAction
 from endless_moe.models.mod_note import ModNote, ModNoteType
 from endless_moe.models.post import validate_text
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import bans as bans_module
 from endless_moe.services.bans import BanHistory, BanInvalid, BanService, ban_message_text
 
@@ -96,8 +97,13 @@ def _user(
     return user
 
 
-HOLDER = _user(Grant.USER_BAN, user_id=ACTOR_ID)
-ADMIN = _user(user_id=ACTOR_ID, is_admin=True)
+def _actor(*grants: Grant, is_admin: bool = False, ban: ViewerBan | None = None) -> Viewer:
+    return Viewer(id=ACTOR_ID, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=ban)
+
+
+ACTOR_BAN = ViewerBan(id=51, expires_at=None)
+HOLDER = _actor(Grant.USER_BAN)
+ADMIN = _actor(is_admin=True)
 
 
 def _ban(**values: object) -> Ban:
@@ -157,7 +163,7 @@ def _comment(**values: object) -> Comment:
 
 async def _ban_user(
     service: BanService,
-    actor: User = HOLDER,
+    actor: Viewer = HOLDER,
     *,
     days: int | None = 7,
     reason: str = " spam ",
@@ -235,8 +241,8 @@ async def test_ban_temporary(
         ),
         call.create_team_conversation(
             session,
-            user=target,
-            creator=HOLDER,
+            user_id=target.id,
+            creator_id=ACTOR_ID,
             subject="Your account has been banned",
             state=TeamState.IN_PROGRESS,
             at=ANY,
@@ -245,7 +251,7 @@ async def test_ban_temporary(
         call.create_message(
             session,
             conversation=calls.create_team_conversation.return_value,
-            author=HOLDER,
+            author_id=ACTOR_ID,
             text=ANY,
             at=ANY,
             team_kind=TeamKind.TEAM,
@@ -630,7 +636,7 @@ async def test_ban_message_keeps_line_breaks(service: BanService, calls: Calls) 
 
 async def test_ban_needs_grant(service: BanService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(NotAllowed):
-        await _ban_user(service, _user(Grant.USER_MOD_NOTES, user_id=ACTOR_ID))
+        await _ban_user(service, _actor(Grant.USER_MOD_NOTES))
 
     calls.lock_user_by_username.assert_not_awaited()
     session.commit.assert_not_awaited()
@@ -638,7 +644,7 @@ async def test_ban_needs_grant(service: BanService, session: MagicMock, calls: C
 
 async def test_ban_by_banned_holder(service: BanService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(NotAllowed):
-        await _ban_user(service, _user(Grant.USER_BAN, user_id=ACTOR_ID, open_ban=_ban()))
+        await _ban_user(service, _actor(Grant.USER_BAN, ban=ACTOR_BAN))
 
     calls.lock_user_by_username.assert_not_awaited()
 
@@ -646,7 +652,7 @@ async def test_ban_by_banned_holder(service: BanService, session: MagicMock, cal
 # unbanning
 
 
-async def _unban(service: BanService, actor: User = HOLDER, *, reason: str = " sorry ") -> None:
+async def _unban(service: BanService, actor: Viewer = HOLDER, *, reason: str = " sorry ") -> None:
     await service.unban(actor=actor, username="target", reason=reason, origin=ORIGIN)
 
 
@@ -758,7 +764,7 @@ async def test_unban_invalid_reason(service: BanService, session: MagicMock, cal
 
 async def test_unban_needs_grant(service: BanService, calls: Calls) -> None:
     with pytest.raises(NotAllowed):
-        await _unban(service, _user(user_id=ACTOR_ID))
+        await _unban(service, _actor())
 
     calls.lock_user_by_username.assert_not_awaited()
 
@@ -807,7 +813,7 @@ async def test_history_conversation_slugs_for_modmail_holder(
     lifted = _ban(id=2, lifted_at=datetime.now(UTC) - HOUR)
     calls.list_bans.return_value = [active, lifted]
     calls.team_conversation_slugs_for_bans.return_value = {3: "convaaaa"}
-    viewer = _user(Grant.USER_BAN, Grant.MODMAIL, user_id=ACTOR_ID)
+    viewer = _actor(Grant.USER_BAN, Grant.MODMAIL)
 
     history = await service.history(viewer, "target")
 
@@ -824,7 +830,7 @@ async def test_history_unknown_user(service: BanService, calls: Calls) -> None:
 
 async def test_history_needs_grant(service: BanService, calls: Calls) -> None:
     with pytest.raises(NotAllowed):
-        await service.history(_user(Grant.USER_MOD_NOTES, user_id=ACTOR_ID), "target")
+        await service.history(_actor(Grant.USER_MOD_NOTES), "target")
 
     calls.get_user_by_username.assert_not_awaited()
 
@@ -837,25 +843,19 @@ async def test_conversation_slug_banned(
 ) -> None:
     calls.team_conversation_slugs_for_bans.return_value = {51: "convaaaa"}
 
-    assert await service.conversation_slug(_user(open_ban=_ban())) == "convaaaa"
+    assert await service.conversation_slug(_actor(ban=ACTOR_BAN)) == "convaaaa"
     calls.team_conversation_slugs_for_bans.assert_awaited_once_with(session, {51})
 
 
 async def test_conversation_slug_ban_without_conversation(
     service: BanService, calls: Calls
 ) -> None:
-    assert await service.conversation_slug(_user(open_ban=_ban())) is None
+    assert await service.conversation_slug(_actor(ban=ACTOR_BAN)) is None
 
 
-@pytest.mark.parametrize(
-    "open_ban",
-    [None, _ban(expires_at=datetime(2026, 1, 1, tzinfo=UTC))],
-    ids=["no-ban", "expired"],
-)
-async def test_conversation_slug_not_banned(
-    service: BanService, calls: Calls, open_ban: Ban | None
-) -> None:
-    assert await service.conversation_slug(_user(open_ban=open_ban)) is None
+async def test_conversation_slug_not_banned(service: BanService, calls: Calls) -> None:
+    # an expired ban never reaches the Viewer: load_viewer selects only a ban in force
+    assert await service.conversation_slug(_actor()) is None
     calls.team_conversation_slugs_for_bans.assert_not_awaited()
 
 
@@ -880,13 +880,13 @@ async def test_markers_empty_set(service: BanService, calls: Calls) -> None:
     "viewer",
     [
         None,
-        _user(Grant.USER_MOD_NOTES, user_id=ACTOR_ID),
-        _user(Grant.USER_BAN, user_id=ACTOR_ID, open_ban=_ban()),
+        _actor(Grant.USER_MOD_NOTES),
+        _actor(Grant.USER_BAN, ban=ACTOR_BAN),
     ],
     ids=["logged-out", "no-grant", "banned-holder"],
 )
 async def test_markers_without_grant(
-    service: BanService, calls: Calls, viewer: User | None
+    service: BanService, calls: Calls, viewer: Viewer | None
 ) -> None:
     assert await service.markers(viewer, {3}) == set()
     calls.banned_user_ids.assert_not_awaited()

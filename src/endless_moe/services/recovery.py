@@ -45,6 +45,7 @@ from endless_moe.data.rate_limits import (
 from endless_moe.data.users import (
     authenticate,
     find_user_by_email,
+    get_user,
     get_user_by_username,
     has_email,
     lock_user,
@@ -54,7 +55,8 @@ from endless_moe.lib.emails import is_valid_email, normalize_email
 from endless_moe.lib.hashing import hash_secret, normalize_secret
 from endless_moe.lib.network import client_network
 from endless_moe.models.audit_event import AuditAction, Origin
-from endless_moe.models.user import User, validate_email_note
+from endless_moe.models.user import validate_email_note
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.users import WRONG_PASSWORD
 
 logger = logging.getLogger(__name__)
@@ -148,15 +150,18 @@ class RecoveryService:
         self.settings = settings
         self.mailer = mailer
 
-    async def email_status(self, user: User) -> EmailStatus:
+    async def email_status(self, user: Viewer) -> EmailStatus:
+        row = await get_user(self.session, user.id)
+        # the row the Viewer was built from earlier in this request
+        assert row is not None
         return EmailStatus(
             is_set=await has_email(self.session, user.id),
-            note=user.email_note,
+            note=row.email_note,
             pending=await email_confirmation_pending(self.redis, user.id),
         )
 
     async def request_email_change(
-        self, *, user: User, email: str, note: str, password: str
+        self, *, user: Viewer, email: str, note: str, password: str
     ) -> None:
         """
         Mail a confirm link for `email` to it; the address takes effect when the link is used.
@@ -205,7 +210,7 @@ class RecoveryService:
             note=validated_note,
         )
 
-    async def remove_email(self, *, user: User, password: str, origin: Origin) -> None:
+    async def remove_email(self, *, user: Viewer, password: str, origin: Origin) -> None:
         """
         Clear `user`'s recovery email and note, and commit.
 

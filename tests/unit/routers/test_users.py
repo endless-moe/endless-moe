@@ -24,6 +24,7 @@ from endless_moe.main import app
 from endless_moe.models import Group, Post, User, UserGrant
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.auth import AuthService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
@@ -143,16 +144,16 @@ def client(
 
 
 @pytest.fixture
-def logged_in(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser", is_admin=False)
+def logged_in(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
 
 
 @pytest.fixture
-def admin(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser", is_admin=True)
+def admin(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -166,7 +167,7 @@ def test_user_page_logged_out_not_found(client: TestClient, post_service: MagicM
 
 
 def test_user_page_lists_posts(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post = _post()
     post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
@@ -181,7 +182,7 @@ def test_user_page_lists_posts(
 
 
 def test_user_page_removed_marker(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post = _post()
     post.removed_at = datetime(2026, 10, 20, tzinfo=UTC)
@@ -201,7 +202,7 @@ def _admin_deleted(post: Post) -> Post:
 
 
 def test_user_page_admin_deleted_for_author(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     # the listing serves the post as the post page does: no title or author
     older = _post()
@@ -224,7 +225,7 @@ def test_user_page_admin_deleted_for_author(
 
 
 def test_user_page_admin_deleted_for_admin(
-    client: TestClient, post_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
     post = _admin_deleted(_post())
     post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
@@ -236,17 +237,17 @@ def test_user_page_admin_deleted_for_admin(
     assert '<a class="post-author" href="/user/SomeOne">SomeOne</a>' in text
 
 
-def test_user_page_empty(client: TestClient, logged_in: User) -> None:
+def test_user_page_empty(client: TestClient, logged_in: Viewer) -> None:
     assert "No posts yet." in client.get("/user/SomeOne").text
 
 
-def test_user_page_send_message_link(client: TestClient, logged_in: User) -> None:
+def test_user_page_send_message_link(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     assert '<a class="user-send-message" href="/messages/to/SomeOne">Send a message</a>' in text
 
 
-def test_user_page_banned_no_send_message_link(client: TestClient, banned: User) -> None:
+def test_user_page_banned_no_send_message_link(client: TestClient, banned: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     assert "user-send-message" not in text
@@ -254,7 +255,7 @@ def test_user_page_banned_no_send_message_link(client: TestClient, banned: User)
 
 
 def test_user_page_own_no_send_message_link(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     own = User(id=7, username="MyUser", created_at=datetime(2026, 10, 15, tzinfo=UTC))
     post_service.user_page.return_value = (own, PostPage([], None))
@@ -262,9 +263,10 @@ def test_user_page_own_no_send_message_link(
     assert "user-send-message" not in client.get("/user/MyUser").text
 
 
-def _log_in_holder(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.MODMAIL)])
+def _log_in_holder(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(
+        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.MODMAIL}), ban=None
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -282,36 +284,40 @@ def test_user_page_modmail_link_for_holder(client: TestClient, auth: MagicMock) 
 def test_user_page_modmail_link_absent_on_own_page(
     client: TestClient, auth: MagicMock, post_service: MagicMock
 ) -> None:
-    own = _log_in_holder(client, auth)
-    own.created_at = datetime(2026, 10, 15, tzinfo=UTC)
+    viewer = _log_in_holder(client, auth)
+    own = User(
+        id=viewer.id, username=viewer.username, created_at=datetime(2026, 10, 15, tzinfo=UTC)
+    )
     post_service.user_page.return_value = (own, PostPage([], None))
 
     assert "Message as moderators" not in client.get("/user/MyUser").text
 
 
-def test_user_page_modmail_link_absent_for_member(client: TestClient, logged_in: User) -> None:
+def test_user_page_modmail_link_absent_for_member(client: TestClient, logged_in: Viewer) -> None:
     assert "Message as moderators" not in client.get("/user/SomeOne").text
 
 
-def test_user_page_sidebar_join_date(client: TestClient, logged_in: User) -> None:
+def test_user_page_sidebar_join_date(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     assert '<time datetime="2026-10-15T01:02:00+00:00">2026-10-15</time>' in text
 
 
-def test_user_page_after(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
+def test_user_page_after(client: TestClient, post_service: MagicMock, logged_in: Viewer) -> None:
     client.get("/user/SomeOne?after=xyz789")
 
     post_service.user_page.assert_awaited_once_with("SomeOne", "xyz789", logged_in)
 
 
-def test_user_page_next_link(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
+def test_user_page_next_link(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
     post_service.user_page.return_value = (_profile_user(), PostPage([_post()], "abc123"))
 
     assert 'href="?after=abc123"' in client.get("/user/SomeOne").text
 
 
-def test_user_page_redirects_to_canonical_case(client: TestClient, logged_in: User) -> None:
+def test_user_page_redirects_to_canonical_case(client: TestClient, logged_in: Viewer) -> None:
     response = client.get("/user/someone?after=xyz789")
 
     assert response.status_code == 301
@@ -320,7 +326,7 @@ def test_user_page_redirects_to_canonical_case(client: TestClient, logged_in: Us
 
 @pytest.mark.parametrize("error", [UserNotFound("nobody"), PostNotFound("gone")])
 def test_user_page_not_found(
-    client: TestClient, post_service: MagicMock, logged_in: User, error: Exception
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, error: Exception
 ) -> None:
     post_service.user_page.side_effect = error
 
@@ -330,7 +336,7 @@ def test_user_page_not_found(
     assert "404 Not Found" in response.text
 
 
-def test_admin_sidebar_shown_to_admin(client: TestClient, admin: User) -> None:
+def test_admin_sidebar_shown_to_admin(client: TestClient, admin: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     assert 'class="admin-tools"' in text
@@ -340,7 +346,7 @@ def test_admin_sidebar_shown_to_admin(client: TestClient, admin: User) -> None:
     assert "aria-invalid" not in text
 
 
-def test_admin_sidebar_hidden_from_member(client: TestClient, logged_in: User) -> None:
+def test_admin_sidebar_hidden_from_member(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     assert "admin-tools" not in text
@@ -348,7 +354,7 @@ def test_admin_sidebar_hidden_from_member(client: TestClient, logged_in: User) -
 
 
 def test_admin_sidebar_for_admin_target(
-    client: TestClient, post_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
     post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
 
@@ -358,14 +364,16 @@ def test_admin_sidebar_for_admin_target(
     assert 'name="invites_available"' not in text
 
 
-def test_sidebar_never_shows_inviter(client: TestClient, admin: User) -> None:
+def test_sidebar_never_shows_inviter(client: TestClient, admin: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     # the inviter and invitees are on the tree page alone
     assert "Invited by" not in text
 
 
-def test_set_invites_redirects(client: TestClient, invite_service: MagicMock, admin: User) -> None:
+def test_set_invites_redirects(
+    client: TestClient, invite_service: MagicMock, admin: Viewer
+) -> None:
     response = client.post("/user/someone/invites", data={"invites_available": " 3 "})
 
     assert response.status_code == 303
@@ -382,7 +390,9 @@ def test_set_invites_logged_out_not_found(client: TestClient, invite_service: Ma
     invite_service.set_invites_available.assert_not_awaited()
 
 
-def test_set_invites_not_found(client: TestClient, invite_service: MagicMock, admin: User) -> None:
+def test_set_invites_not_found(
+    client: TestClient, invite_service: MagicMock, admin: Viewer
+) -> None:
     invite_service.set_invites_available.side_effect = UserNotFound("nobody")
 
     response = client.post("/user/nobody/invites", data={"invites_available": "3"})
@@ -392,7 +402,7 @@ def test_set_invites_not_found(client: TestClient, invite_service: MagicMock, ad
 
 @pytest.mark.parametrize("value", ["3", "abc", "1001"])
 def test_set_invites_not_admin_forbidden(
-    client: TestClient, invite_service: MagicMock, logged_in: User, value: str
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer, value: str
 ) -> None:
     response = client.post("/user/SomeOne/invites", data={"invites_available": value})
 
@@ -402,7 +412,7 @@ def test_set_invites_not_admin_forbidden(
 
 
 def test_set_invites_admin_target_forbidden(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.set_invites_available.side_effect = NotAllowed()
 
@@ -414,7 +424,7 @@ def test_set_invites_admin_target_forbidden(
 
 @pytest.mark.parametrize("value", ["0", "1000"])
 def test_set_invites_bounds_accepted(
-    client: TestClient, invite_service: MagicMock, admin: User, value: str
+    client: TestClient, invite_service: MagicMock, admin: Viewer, value: str
 ) -> None:
     response = client.post("/user/someone/invites", data={"invites_available": value})
 
@@ -426,7 +436,11 @@ def test_set_invites_bounds_accepted(
 
 @pytest.mark.parametrize("value", ["-1", "1001"])
 def test_set_invites_out_of_range_rerenders(
-    client: TestClient, post_service: MagicMock, invite_service: MagicMock, admin: User, value: str
+    client: TestClient,
+    post_service: MagicMock,
+    invite_service: MagicMock,
+    admin: Viewer,
+    value: str,
 ) -> None:
     post_service.user_page.return_value = (_profile_user(), PostPage([_post()], None))
 
@@ -445,7 +459,11 @@ def test_set_invites_out_of_range_rerenders(
     "value", ["", " abc ", "1.5", pytest.param("1" * 5000, id="past-int-digit-limit")]
 )
 def test_set_invites_unparseable_rerenders(
-    client: TestClient, post_service: MagicMock, invite_service: MagicMock, admin: User, value: str
+    client: TestClient,
+    post_service: MagicMock,
+    invite_service: MagicMock,
+    admin: Viewer,
+    value: str,
 ) -> None:
     response = client.post("/user/someone/invites", data={"invites_available": value})
 
@@ -460,7 +478,7 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_set_invites_htmx_invalid_returns_section(
-    client: TestClient, post_service: MagicMock, invite_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, invite_service: MagicMock, admin: Viewer
 ) -> None:
     response = client.post(
         "/user/someone/invites", data={"invites_available": " -1 "}, headers=HTMX
@@ -479,7 +497,7 @@ def test_set_invites_htmx_invalid_returns_section(
 
 
 def test_set_invites_htmx_success_shows_saved(
-    client: TestClient, post_service: MagicMock, invite_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, invite_service: MagicMock, admin: Viewer
 ) -> None:
     target = _profile_user()
     target.invites_available = 5
@@ -498,7 +516,7 @@ def test_set_invites_htmx_success_shows_saved(
 
 
 def test_set_invites_htmx_unknown_user(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.invite_target.side_effect = UserNotFound("nobody")
 
@@ -508,7 +526,7 @@ def test_set_invites_htmx_unknown_user(
 
 
 def test_set_invites_plain_has_no_saved_note(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     response = client.post("/user/someone/invites", data={"invites_available": "5"})
 
@@ -517,7 +535,7 @@ def test_set_invites_plain_has_no_saved_note(
 
 
 def test_set_invites_htmx_not_admin_forbidden(
-    client: TestClient, invite_service: MagicMock, logged_in: User
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post("/user/SomeOne/invites", data={"invites_available": "3"}, headers=HTMX)
 
@@ -548,7 +566,7 @@ def _checkbox(text: str, grant: Grant) -> str:
 def test_user_page_role(
     client: TestClient,
     post_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     grants: tuple[Grant, ...],
     role: str,
 ) -> None:
@@ -561,7 +579,7 @@ def test_user_page_role(
 def test_user_page_no_role(
     client: TestClient,
     post_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     is_admin: bool,
     grants: tuple[Grant, ...],
 ) -> None:
@@ -573,7 +591,7 @@ def test_user_page_no_role(
     assert "user-role" not in client.get("/user/SomeOne").text
 
 
-def test_grants_form_shown_to_admin(client: TestClient, admin: User) -> None:
+def test_grants_form_shown_to_admin(client: TestClient, admin: Viewer) -> None:
     text = client.get("/user/SomeOne").text
 
     assert 'action="/user/SomeOne/grants"' in text
@@ -587,19 +605,19 @@ def test_grants_form_shown_to_admin(client: TestClient, admin: User) -> None:
     assert "Saved." not in text
 
 
-def test_grants_form_hidden_from_member(client: TestClient, logged_in: User) -> None:
+def test_grants_form_hidden_from_member(client: TestClient, logged_in: Viewer) -> None:
     assert 'name="grants"' not in client.get("/user/SomeOne").text
 
 
 def test_grants_form_for_admin_target(
-    client: TestClient, post_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
     post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
 
     assert 'name="grants"' not in client.get("/user/SomeOne").text
 
 
-def test_grants_form_one_held(client: TestClient, post_service: MagicMock, admin: User) -> None:
+def test_grants_form_one_held(client: TestClient, post_service: MagicMock, admin: Viewer) -> None:
     profile_user = _profile_user(grants=(Grant.EDIT_TAGS,))
     post_service.user_page.return_value = (profile_user, PostPage([], None))
 
@@ -611,7 +629,7 @@ def test_grants_form_one_held(client: TestClient, post_service: MagicMock, admin
 
 
 def test_grants_form_everything_held(
-    client: TestClient, post_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
     profile_user = _profile_user(grants=(Grant.ALL,))
     post_service.user_page.return_value = (profile_user, PostPage([], None))
@@ -623,7 +641,7 @@ def test_grants_form_everything_held(
     assert _checkbox(text, Grant.EDIT_TITLE) == " checked disabled"
 
 
-def test_set_grants_redirects(client: TestClient, grant_service: MagicMock, admin: User) -> None:
+def test_set_grants_redirects(client: TestClient, grant_service: MagicMock, admin: Viewer) -> None:
     response = client.post("/user/someone/grants", data={"grants": ["all", "post.edit_tags"]})
 
     assert response.status_code == 303
@@ -633,7 +651,9 @@ def test_set_grants_redirects(client: TestClient, grant_service: MagicMock, admi
     )
 
 
-def test_set_grants_none_ticked(client: TestClient, grant_service: MagicMock, admin: User) -> None:
+def test_set_grants_none_ticked(
+    client: TestClient, grant_service: MagicMock, admin: Viewer
+) -> None:
     response = client.post("/user/someone/grants")
 
     assert response.status_code == 303
@@ -651,7 +671,7 @@ def test_set_grants_logged_out_not_found(client: TestClient, grant_service: Magi
 
 @pytest.mark.parametrize("value", ["all", "nonsense"])
 def test_set_grants_not_admin_forbidden(
-    client: TestClient, grant_service: MagicMock, logged_in: User, value: str
+    client: TestClient, grant_service: MagicMock, logged_in: Viewer, value: str
 ) -> None:
     response = client.post("/user/SomeOne/grants", data={"grants": value})
 
@@ -660,7 +680,7 @@ def test_set_grants_not_admin_forbidden(
 
 
 def test_set_grants_unknown_value(
-    client: TestClient, grant_service: MagicMock, admin: User
+    client: TestClient, grant_service: MagicMock, admin: Viewer
 ) -> None:
     response = client.post("/user/SomeOne/grants", data={"grants": ["all", "post.delete"]})
 
@@ -668,14 +688,14 @@ def test_set_grants_unknown_value(
     grant_service.set_grants.assert_not_awaited()
 
 
-def test_set_grants_not_found(client: TestClient, grant_service: MagicMock, admin: User) -> None:
+def test_set_grants_not_found(client: TestClient, grant_service: MagicMock, admin: Viewer) -> None:
     grant_service.set_grants.side_effect = UserNotFound("nobody")
 
     assert client.post("/user/nobody/grants", data={"grants": "all"}).status_code == 404
 
 
 def test_set_grants_admin_target_forbidden(
-    client: TestClient, grant_service: MagicMock, admin: User
+    client: TestClient, grant_service: MagicMock, admin: Viewer
 ) -> None:
     grant_service.set_grants.side_effect = NotAllowed()
 
@@ -683,7 +703,7 @@ def test_set_grants_admin_target_forbidden(
 
 
 def test_set_grants_htmx_shows_saved(
-    client: TestClient, post_service: MagicMock, grant_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, grant_service: MagicMock, admin: Viewer
 ) -> None:
     grant_service.set_grants.return_value = _profile_user(grants=(Grant.ALL,))
 
@@ -700,7 +720,7 @@ def test_set_grants_htmx_shows_saved(
 
 
 def test_set_invites_htmx_keeps_grants(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.set_invites_available.return_value = _profile_user(grants=(Grant.EDIT_TITLE,))
 
@@ -710,9 +730,14 @@ def test_set_invites_htmx_keeps_grants(
     assert "grants-saved" not in response.text
 
 
-def _notes_holder(client: TestClient, auth: MagicMock, *, user_id: int = 7) -> User:
-    user = User(id=user_id, username="MyUser")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.USER_MOD_NOTES)])
+def _notes_holder(client: TestClient, auth: MagicMock, *, user_id: int = 7) -> Viewer:
+    user = Viewer(
+        id=user_id,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset({Grant.USER_MOD_NOTES}),
+        ban=None,
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -754,7 +779,7 @@ def test_user_page_notes_on_own_page(
 
 
 def test_user_page_no_notes_for_member(
-    client: TestClient, logged_in: User, mod_note_service: MagicMock
+    client: TestClient, logged_in: Viewer, mod_note_service: MagicMock
 ) -> None:
     response = client.get("/user/SomeOne")
 
@@ -764,16 +789,15 @@ def test_user_page_no_notes_for_member(
 
 
 def test_set_invites_rerender_has_mod_note_summaries(
-    client: TestClient, admin: User, mod_note_service: MagicMock
+    client: TestClient, admin: Viewer, mod_note_service: MagicMock
 ) -> None:
     client.post("/user/someone/invites", data={"invites_available": "x"})
 
     mod_note_service.summaries.assert_awaited_once_with(admin, {3})
 
 
-def _ban_holder(client: TestClient, auth: MagicMock, *grants: Grant) -> User:
-    user = User(id=7, username="MyUser")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _ban_holder(client: TestClient, auth: MagicMock, *grants: Grant) -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(grants), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -817,7 +841,7 @@ def test_user_page_no_bans_without_grant(
 
 
 def test_set_invites_rerender_has_ban_markers(
-    client: TestClient, admin: User, ban_service: MagicMock
+    client: TestClient, admin: Viewer, ban_service: MagicMock
 ) -> None:
     client.post("/user/someone/invites", data={"invites_available": "x"})
 
@@ -836,7 +860,7 @@ def _invite_count(text: str) -> str | None:
     [(3, "Invited 3 accounts"), (1, "Invited 1 account"), (0, "Invited 0 accounts")],
 )
 def test_user_page_invite_count_for_admin(
-    client: TestClient, invite_service: MagicMock, admin: User, count: int, label: str
+    client: TestClient, invite_service: MagicMock, admin: Viewer, count: int, label: str
 ) -> None:
     invite_service.invitee_count.return_value = count
 
@@ -855,7 +879,7 @@ def test_user_page_invite_count_for_admin(
 
 
 def test_user_page_invite_count_on_admin_account(
-    client: TestClient, post_service: MagicMock, admin: User
+    client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
     post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
 
@@ -864,24 +888,23 @@ def test_user_page_invite_count_on_admin_account(
     assert 'href="/user/SomeOne/invite-tree">Invited 3 accounts</a>' in text
 
 
-def _log_in_as(client: TestClient, auth: MagicMock, user: User) -> User:
+def _log_in_as(client: TestClient, auth: MagicMock, user: Viewer) -> Viewer:
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
 
 
-def _member_viewer() -> User:
-    return User(id=7, username="MyUser", is_admin=False)
+def _member_viewer() -> Viewer:
+    return Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 
 
-def _all_holder() -> User:
-    user = User(id=7, username="MyUser", is_admin=False)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.ALL)])
+def _all_holder() -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.ALL}), ban=None)
     return user
 
 
-def _themself() -> User:
-    return User(id=3, username="SomeOne", is_admin=False)
+def _themself() -> Viewer:
+    return Viewer(id=3, username="SomeOne", is_admin=False, grants=frozenset(), ban=None)
 
 
 @pytest.mark.parametrize("viewer", [_member_viewer, _all_holder, _themself])
@@ -889,7 +912,7 @@ def test_user_page_no_invite_count_for_non_admin(
     client: TestClient,
     auth: MagicMock,
     invite_service: MagicMock,
-    viewer: Callable[[], User],
+    viewer: Callable[[], Viewer],
 ) -> None:
     # _themself has the profile user's id, 3
     _log_in_as(client, auth, viewer())
@@ -902,7 +925,7 @@ def test_user_page_no_invite_count_for_non_admin(
 
 
 def test_set_invites_rerender_has_invite_count(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     response = client.post("/user/someone/invites", data={"invites_available": "x"})
 
@@ -919,7 +942,7 @@ def test_set_invites_rerender_has_invite_count(
     ],
 )
 def test_admin_tools_htmx_has_no_invite_count(
-    client: TestClient, invite_service: MagicMock, admin: User, path: str, data: dict[str, str]
+    client: TestClient, invite_service: MagicMock, admin: Viewer, path: str, data: dict[str, str]
 ) -> None:
     response = client.post(path, data=data, headers=HTMX)
 
@@ -950,7 +973,7 @@ def _tree(*, inviter: bool = True, deleted: bool = False) -> InviteTree:
 
 
 def test_invite_tree_page(
-    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.invite_tree.return_value = _tree()
 
@@ -974,7 +997,7 @@ def test_invite_tree_page(
 
 
 def test_invite_tree_page_admin_account(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.invite_tree.return_value = InviteTree(_profile_user(is_admin=True), None, [])
 
@@ -985,7 +1008,7 @@ def test_invite_tree_page_admin_account(
 
 
 def test_invite_tree_page_empty(
-    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: Viewer
 ) -> None:
     text = client.get("/user/SomeOne/invite-tree").text
 
@@ -996,7 +1019,7 @@ def test_invite_tree_page_empty(
 
 
 def test_invite_tree_page_deleted_accounts(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.invite_tree.return_value = _tree(deleted=True)
 
@@ -1020,7 +1043,7 @@ def test_invite_tree_non_admin_forbidden(
     auth: MagicMock,
     invite_service: MagicMock,
     mod_note_service: MagicMock,
-    viewer: Callable[[], User],
+    viewer: Callable[[], Viewer],
 ) -> None:
     viewing = _log_in_as(client, auth, viewer())
     invite_service.invite_tree.side_effect = NotAllowed
@@ -1034,7 +1057,7 @@ def test_invite_tree_non_admin_forbidden(
 
 
 def test_invite_tree_unknown_not_found(
-    client: TestClient, invite_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, admin: Viewer
 ) -> None:
     invite_service.invite_tree.side_effect = UserNotFound("nobody")
 
@@ -1042,7 +1065,7 @@ def test_invite_tree_unknown_not_found(
 
 
 def test_invite_tree_redirects_to_canonical_case(
-    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: User
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: Viewer
 ) -> None:
     response = client.get("/user/someone/invite-tree")
 
@@ -1054,7 +1077,7 @@ def test_invite_tree_redirects_to_canonical_case(
 def test_invite_tree_badges(
     client: TestClient, auth: MagicMock, invite_service: MagicMock, mod_note_service: MagicMock
 ) -> None:
-    viewer = User(id=7, username="MyUser", is_admin=True)
+    viewer = Viewer(id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None)
     _log_in_as(client, auth, viewer)
     invite_service.invite_tree.return_value = _tree(deleted=True)
     summary = ModNoteSummary(1, "ban", "Ban", None, datetime.now(UTC))

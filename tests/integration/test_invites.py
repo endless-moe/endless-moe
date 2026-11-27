@@ -139,7 +139,7 @@ def test_generate_without_invites_refused(
 
     response = client.post("/settings/invites")
 
-    # the page renders after the refusal ends the transaction, current user included
+    # the page renders from fresh queries after the refusal rolls back
     assert response.status_code == 422
     assert "You have no invites remaining." in response.text
     assert f">{b}</a>" in response.text

@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.lib.markdown import render_markdown
-from endless_moe.models import User
 from endless_moe.models.post import TEXT_MAX_LENGTH
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import previews as previews_module
 from endless_moe.services.previews import (
     PREVIEW_ID_PREFIX,
@@ -19,7 +19,7 @@ from endless_moe.services.previews import (
     PreviewService,
 )
 
-USER = User(id=7, username="MyUser")
+USER = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 LIMIT_KEY = rate_limit_key("preview", "7")
 
 

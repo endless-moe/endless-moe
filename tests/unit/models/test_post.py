@@ -3,10 +3,9 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import DateTime, Table, Text
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from endless_moe.models import Base, Group, Post, User, UserGrant
+from endless_moe.models import Base, Group, Post
 from endless_moe.models.base import REASON_MAX_LENGTH
 from endless_moe.models.post import (
     DISTINGUISHED_AS_LABELS,
@@ -19,6 +18,7 @@ from endless_moe.models.post import (
     validate_title,
 )
 from endless_moe.models.tags import TAGS_MAX_COUNT
+from endless_moe.models.viewer import Viewer
 
 AT = datetime(2026, 11, 18, tzinfo=UTC)
 
@@ -293,15 +293,16 @@ _VIEWER_GRANTS = {
 }
 
 
-def _viewer(name: str) -> User | None:
+def _viewer(name: str) -> Viewer | None:
     if name == "logged_out":
         return None
-    user = User(id=AUTHOR_ID if name == "author" else 8, is_admin=name == "admin")
-    # the relationship is view-only
-    set_committed_value(
-        user, "grant_rows", [UserGrant(grant=grant) for grant in _VIEWER_GRANTS.get(name, [])]
+    return Viewer(
+        id=AUTHOR_ID if name == "author" else 8,
+        username="Viewer",
+        is_admin=name == "admin",
+        grants=frozenset(_VIEWER_GRANTS.get(name, [])),
+        ban=None,
     )
-    return user
 
 
 def _post(*, removed: bool = False, deleted: bool = False, purged: bool = False) -> Post:

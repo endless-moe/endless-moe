@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
-from unittest.mock import MagicMock, call, create_autospec
+from unittest.mock import ANY, MagicMock, call, create_autospec
 
 import pytest
 from redis.asyncio import Redis
@@ -13,6 +13,7 @@ from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UsernameTaken
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import auth as auth_service
 from endless_moe.services.auth import (
     INVITE_CODE_INVALID,
@@ -39,7 +40,7 @@ _PATCHED = (
     "mark_invite_code_used",
     "lock_user",
     "authenticate",
-    "get_user",
+    "load_viewer",
     "get_user_by_username",
     "record_audit_event",
     "create_login_session",
@@ -69,7 +70,7 @@ class Calls:
     mark_invite_code_used: MagicMock
     lock_user: MagicMock
     authenticate: MagicMock
-    get_user: MagicMock
+    load_viewer: MagicMock
     get_user_by_username: MagicMock
     record_audit_event: MagicMock
     create_login_session: MagicMock
@@ -101,7 +102,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.mark_invite_code_used.return_value = None
     calls.lock_user.return_value = User(id=3, is_admin=False, invites_available=2)
     calls.authenticate.return_value = None
-    calls.get_user.return_value = None
+    calls.load_viewer.return_value = None
     calls.get_user_by_username.return_value = None
     calls.record_audit_event.return_value = None
     calls.create_login_session.return_value = "new-token"
@@ -903,32 +904,20 @@ async def test_log_out_unknown_session(
 async def test_current_user(
     auth: AuthService, session: MagicMock, redis: MagicMock, calls: Calls
 ) -> None:
-    user = User(id=7, username="MyUser", password_hash="x")
-    calls.login_session_user_id.return_value = user.id
-    calls.get_user.return_value = user
+    # read per request, so a grant or ban change applies to an existing login
+    viewer = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
+    calls.login_session_user_id.return_value = viewer.id
+    calls.load_viewer.return_value = viewer
 
-    assert await auth.current_user("token") is user
+    before = datetime.now(UTC)
+    assert await auth.current_user("token") is viewer
+    after = datetime.now(UTC)
     calls.login_session_user_id.assert_awaited_once_with(redis, "token")
-
-
-async def test_current_user_loads_grants(
-    auth: AuthService, session: MagicMock, calls: Calls
-) -> None:
-    # read per request, so a grant change applies to an existing login
-    calls.login_session_user_id.return_value = 7
-    calls.get_user.return_value = User(id=7, username="MyUser")
-
-    await auth.current_user("token")
-
-    calls.get_user.assert_awaited_once_with(session, 7, with_grants=True)
-
-
-async def test_current_user_deleted_user_is_none(auth: AuthService, calls: Calls) -> None:
-    # a session from another browser, left over after the account was deleted
-    calls.login_session_user_id.return_value = 7
-    calls.get_user.return_value = User(id=7, deleted_at=datetime(2026, 10, 29, tzinfo=UTC))
-
-    assert await auth.current_user("token") is None
+    calls.load_viewer.assert_awaited_once_with(session, 7, ANY)
+    assert calls.load_viewer.await_args is not None
+    now = calls.load_viewer.await_args.args[2]
+    assert now.tzinfo is UTC
+    assert before <= now <= after
 
 
 async def test_current_user_without_token(auth: AuthService, calls: Calls) -> None:
@@ -938,7 +927,7 @@ async def test_current_user_without_token(auth: AuthService, calls: Calls) -> No
 
 async def test_current_user_unknown_token(auth: AuthService, calls: Calls) -> None:
     assert await auth.current_user("not-a-real-token") is None
-    calls.get_user.assert_not_awaited()
+    calls.load_viewer.assert_not_awaited()
 
 
 async def test_current_user_deleted(auth: AuthService, calls: Calls) -> None:
@@ -959,7 +948,7 @@ def _member() -> User:
 async def _change_password(
     auth: AuthService,
     *,
-    user: User | None = None,
+    user: Viewer | None = None,
     current_password: str = PASSWORD,
     password: str = NEW_PASSWORD,
     password_confirm: str | None = None,
@@ -967,7 +956,11 @@ async def _change_password(
     old_token: str | None = "old-token",
 ) -> str:
     return await auth.change_password(
-        user=_member() if user is None else user,
+        user=(
+            Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
+            if user is None
+            else user
+        ),
         current_password=current_password,
         password=password,
         password_confirm=password if password_confirm is None else password_confirm,

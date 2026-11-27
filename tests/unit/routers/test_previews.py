@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.models import User
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.previews import PreviewInvalid
 
 
@@ -16,7 +16,7 @@ def test_preview_logged_out(client: TestClient, preview_service: MagicMock) -> N
     preview_service.preview_markdown.assert_not_awaited()
 
 
-def test_preview(client: TestClient, preview_service: MagicMock, logged_in: User) -> None:
+def test_preview(client: TestClient, preview_service: MagicMock, logged_in: Viewer) -> None:
     response = client.post("/preview/markdown", data={"text": "**b**"})
 
     assert response.status_code == 200
@@ -26,7 +26,7 @@ def test_preview(client: TestClient, preview_service: MagicMock, logged_in: User
 
 
 def test_preview_ignores_other_fields(
-    client: TestClient, preview_service: MagicMock, logged_in: User
+    client: TestClient, preview_service: MagicMock, logged_in: Viewer
 ) -> None:
     # htmx sends the whole form the textarea is in
     client.post(
@@ -36,7 +36,7 @@ def test_preview_ignores_other_fields(
     preview_service.preview_markdown.assert_awaited_once_with(user=logged_in, text="x")
 
 
-def test_preview_blank(client: TestClient, preview_service: MagicMock, logged_in: User) -> None:
+def test_preview_blank(client: TestClient, preview_service: MagicMock, logged_in: Viewer) -> None:
     preview_service.preview_markdown.return_value = ""
 
     response = client.post("/preview/markdown", data={})
@@ -46,7 +46,9 @@ def test_preview_blank(client: TestClient, preview_service: MagicMock, logged_in
     preview_service.preview_markdown.assert_awaited_once_with(user=logged_in, text="")
 
 
-def test_preview_too_long(client: TestClient, preview_service: MagicMock, logged_in: User) -> None:
+def test_preview_too_long(
+    client: TestClient, preview_service: MagicMock, logged_in: Viewer
+) -> None:
     preview_service.preview_markdown.side_effect = PreviewInvalid(
         "Text may not exceed 50000 characters."
     )
@@ -59,7 +61,7 @@ def test_preview_too_long(client: TestClient, preview_service: MagicMock, logged
 
 
 def test_preview_rate_limited(
-    client: TestClient, preview_service: MagicMock, logged_in: User
+    client: TestClient, preview_service: MagicMock, logged_in: Viewer
 ) -> None:
     preview_service.preview_markdown.side_effect = RateLimited(timedelta(seconds=30))
 

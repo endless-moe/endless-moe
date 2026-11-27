@@ -1,7 +1,7 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentUser, ModmailServiceDep, PreviewServiceDep, load_user
+from endless_moe.deps import CurrentViewer, ModmailServiceDep, PreviewServiceDep, load_user
 from endless_moe.models.conversation import (
     PUBLIC_TEAM_KINDS,
     SUBJECT_MAX_LENGTH,
@@ -9,7 +9,7 @@ from endless_moe.models.conversation import (
     TeamState,
 )
 from endless_moe.models.post import TEXT_MAX_LENGTH
-from endless_moe.models.user import User
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin, see_other
 from endless_moe.services.modmail import (
     ModmailService,
@@ -53,7 +53,7 @@ def _compose_page(
 async def _conversation_page(
     request: Request,
     modmail: ModmailService,
-    user: User,
+    user: Viewer,
     slug: str,
     *,
     values: dict[str, str] | None = None,
@@ -81,7 +81,7 @@ async def _conversation_page(
 @router.get("/mod/mail")
 async def inbox(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     modmail: ModmailServiceDep,
     state: str = TeamState.NEW,
     after: str | None = None,
@@ -103,7 +103,7 @@ async def inbox(
 # before the /mod/mail/{slug} routes, so a username such as "reply" reaches these
 @router.get("/mod/mail/to/{username}")
 async def compose(
-    request: Request, user: CurrentUser, modmail: ModmailServiceDep, username: str
+    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, username: str
 ) -> Response:
     if user is None:
         return _to_login()
@@ -115,7 +115,7 @@ async def compose(
 @router.post("/mod/mail/to/{username}")
 async def start(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     modmail: ModmailServiceDep,
     preview_service: PreviewServiceDep,
     username: str,
@@ -153,7 +153,7 @@ async def start(
 
 @router.get("/mod/mail/{slug}")
 async def conversation_page(
-    request: Request, user: CurrentUser, modmail: ModmailServiceDep, slug: str
+    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, slug: str
 ) -> Response:
     if user is None:
         return _to_login()
@@ -163,7 +163,7 @@ async def conversation_page(
 @router.post("/mod/mail/{slug}/reply")
 async def reply(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     modmail: ModmailServiceDep,
     preview_service: PreviewServiceDep,
     slug: str,
@@ -216,7 +216,7 @@ async def reply(
 
 @router.post("/mod/mail/{slug}/archive")
 async def archive(
-    request: Request, user: CurrentUser, modmail: ModmailServiceDep, slug: str
+    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, slug: str
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -226,7 +226,7 @@ async def archive(
 
 @router.post("/mod/mail/{slug}/unarchive")
 async def unarchive(
-    request: Request, user: CurrentUser, modmail: ModmailServiceDep, slug: str
+    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, slug: str
 ) -> Response:
     if user is None:
         return see_other(request, "/login")

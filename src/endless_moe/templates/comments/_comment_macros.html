@@ -106,7 +106,7 @@
 #}
 {% macro comment_body(token) %}
 {% set comment = token.node.comment %}
-{% set viewer = request.state.user %}
+{% set viewer = request.state.viewer %}
 {% set hidden = token.node.text_html is none %}
 {% set placeholder = "[deleted]" if comment.deleted_at else "[removed]" %}
 {# distinguished: outlined in the capacity's colour, not on a placeholder; .deleted-visible's outline wins #}

@@ -142,7 +142,7 @@ async def test_create_conversation_adds_two_participants(
 
     conversation = await create_conversation(
         cast(AsyncSession, session),
-        creator=User(id=3),
+        creator_id=3,
         recipient=User(id=7),
         subject="Hello",
         at=AT,
@@ -173,10 +173,9 @@ async def test_create_message_updates_last_activity(
     inserted = Message(id=12, slug="efgh6789")
     insert_with_slug.return_value = inserted
     conversation = Conversation(id=9, last_activity_at=datetime(2026, 11, 1, tzinfo=UTC))
-    author = User(id=3)
 
     message = await create_message(
-        cast(AsyncSession, session), conversation=conversation, author=author, text="Hi", at=AT
+        cast(AsyncSession, session), conversation=conversation, author_id=3, text="Hi", at=AT
     )
 
     assert message is inserted
@@ -190,7 +189,6 @@ async def test_create_message_updates_last_activity(
         team_kind=None,
     )
     assert conversation.last_activity_at == AT
-    assert message.author is author
     session.commit.assert_not_awaited()
 
 
@@ -204,7 +202,7 @@ async def test_create_message_public_team_kind_updates_last_activity(
     await create_message(
         cast(AsyncSession, session),
         conversation=conversation,
-        author=User(id=4),
+        author_id=4,
         text="Hi",
         at=AT,
         team_kind=kind,
@@ -225,7 +223,7 @@ async def test_create_message_private_note_keeps_last_activity(
     await create_message(
         cast(AsyncSession, session),
         conversation=conversation,
-        author=User(id=4),
+        author_id=4,
         text="Hi",
         at=AT,
         team_kind=TeamKind.PRIVATE_NOTE,
@@ -298,7 +296,6 @@ async def test_get_conversation_lock(session: MagicMock) -> None:
         "WHERE conversations.slug = %(slug_2)s::VARCHAR FOR UPDATE OF conversations"
     )
     assert statement.get_execution_options()["populate_existing"] is True
-    # the other user is never the caller
     assert not _loads_grants(statement)
 
 
@@ -677,8 +674,8 @@ async def test_create_team_conversation_one_participant(
 
     conversation = await create_team_conversation(
         cast(AsyncSession, session),
-        user=User(id=7),
-        creator=User(id=4),
+        user_id=7,
+        creator_id=4,
         subject="Hello",
         state=TeamState.IN_PROGRESS,
         at=AT,
@@ -719,8 +716,8 @@ async def test_create_team_conversation_with_report(
 
     await create_team_conversation(
         cast(AsyncSession, session),
-        user=User(id=7),
-        creator=User(id=4),
+        user_id=7,
+        creator_id=4,
         subject="About your report",
         state=TeamState.IN_PROGRESS,
         at=AT,
@@ -738,8 +735,8 @@ async def test_create_team_conversation_with_ban(
 
     await create_team_conversation(
         cast(AsyncSession, session),
-        user=User(id=7),
-        creator=User(id=4),
+        user_id=7,
+        creator_id=4,
         subject="Your account has been banned",
         state=TeamState.IN_PROGRESS,
         at=AT,
@@ -825,7 +822,7 @@ async def test_get_team_conversation_ignores_ordinary(session: MagicMock) -> Non
     assert "AND conversations.team_state IS NOT NULL" in _sql(_executed(session))
 
 
-async def test_get_team_conversation_lock_loads_grants(session: MagicMock) -> None:
+async def test_get_team_conversation_lock(session: MagicMock) -> None:
     conversation = Conversation(id=9, slug="abcd2345", team_state=TeamState.NEW)
     user = User(id=7)
     session.execute.return_value = _result(one_or_none=(conversation, user))
@@ -836,7 +833,7 @@ async def test_get_team_conversation_lock_loads_grants(session: MagicMock) -> No
     statement = _executed(session)
     assert _sql(statement).endswith("FOR UPDATE OF conversations")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert _loads_grants(statement)
+    assert not _loads_grants(statement)
 
 
 @pytest.mark.parametrize("slug", ["", "to", "ab\x00c"])
@@ -1101,8 +1098,8 @@ async def test_create_team_conversation_with_item(
 
     await create_team_conversation(
         cast(AsyncSession, session),
-        user=User(id=7),
-        creator=User(id=7),
+        user_id=7,
+        creator_id=7,
         subject="Appeal: removed post",
         state=TeamState.NEW,
         at=AT,

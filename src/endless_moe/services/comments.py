@@ -31,8 +31,8 @@ from endless_moe.models.post import Post, validate_text
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.tags import validate_tags
-from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.comment_tree import TreeToken, build_tree, flatten_tree, prune_hidden
 from endless_moe.services.tags import normalize_tags
 
@@ -112,7 +112,7 @@ class CommentService:
         self.settings = settings
 
     async def submit(
-        self, *, user: User, post: Post, parent_slug: str | None, text: str, tags: str
+        self, *, user: Viewer, post: Post, parent_slug: str | None, text: str, tags: str
     ) -> Comment:
         """
         Create and commit a comment, raising `CommentInvalid` with every field error.
@@ -159,7 +159,12 @@ class CommentService:
             raise CommentInvalid(None if parent is None else parent.slug, values, errors)
 
         comment = await create_comment(
-            self.session, post=post, user=user, parent=parent, text=normalized_text, tags=tag_list
+            self.session,
+            post=post,
+            user_id=user.id,
+            parent=parent,
+            text=normalized_text,
+            tags=tag_list,
         )
         # needs the slug create_comment assigns; flushed as an UPDATE by the commit
         comment.text_html = render_markdown(
@@ -168,7 +173,7 @@ class CommentService:
         await self.session.commit()
         return comment
 
-    async def delete_comment(self, *, user: User, post: Post, slug: str) -> Comment:
+    async def delete_comment(self, *, user: Viewer, post: Post, slug: str) -> Comment:
         """
         Mark the comment on `post` with `slug` deleted by its author, commit, and return it.
 
@@ -198,7 +203,7 @@ class CommentService:
         return comment
 
     async def edit_comment(
-        self, *, user: User, post: Post, slug: str, text: str, tags: str
+        self, *, user: Viewer, post: Post, slug: str, text: str, tags: str
     ) -> Comment:
         """
         Change the text and tags of the comment on `post` with `slug` by its author, commit, and
@@ -253,7 +258,7 @@ class CommentService:
         await self.session.commit()
         return comment
 
-    async def comment_source(self, post: Post, slug: str, viewer: User | None) -> str:
+    async def comment_source(self, post: Post, slug: str, viewer: Viewer | None) -> str:
         """
         Return the Markdown source of the comment on `post` with `slug`, as `viewer` may see it.
 
@@ -265,7 +270,7 @@ class CommentService:
             raise CommentNotFound(slug)
         return comment.text
 
-    async def thread(self, post: Post, viewer: User | None) -> Thread:
+    async def thread(self, post: Post, viewer: Viewer | None) -> Thread:
         """
         Return `post`'s rendered text and its comment tree, as `viewer` may see them.
 
@@ -317,7 +322,7 @@ class CommentService:
         count = sum(c.deleted_at is None and c.removed_at is None for c in comments)
         return Thread(text_html, tokens, count, post_hidden=not post_visible, post_edits=post_edits)
 
-    async def comment_html(self, comment: Comment, viewer: User) -> str | None:
+    async def comment_html(self, comment: Comment, viewer: Viewer) -> str | None:
         """
         Return `comment`'s HTML as `viewer` may see it, `None` when hidden from them.
 

@@ -7,7 +7,7 @@
 {% block main_heading %}Reports{% endblock %}
 
 {% block content %}
-{% set viewer = request.state.user %}
+{% set viewer = request.state.viewer %}
 {% if viewer.may("report.reasons") %}
 <p class="report-reasons-link"><a href="/mod/reports/reasons">Report reasons</a></p>
 {% endif %}

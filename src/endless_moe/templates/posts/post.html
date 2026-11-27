@@ -11,7 +11,7 @@
 {% block content %}
 {% if thread.post_hidden %}
 <article class="post">
-  {% set viewer = request.state.user %}
+  {% set viewer = request.state.viewer %}
   {# an admin deletion is shown only to the author and those who could have removed the post #}
   {% if post.admin_deleted and viewer and (viewer.id == post.user_id or viewer.may("post.remove")) %}
   <p class="deleted-label">Deleted by an admin{% if viewer.id == post.user_id %} <a class="appeal-link" href="/messages/appeal/{{ post.slug }}">Appeal</a>{% endif %}</p>
@@ -38,7 +38,7 @@
   </ol>
   {% endif %}
   {% if comments_locked %}<p class="locked-label">Comments are locked.</p>{% endif %}
-  {% if request.state.user and comments_open %}
+  {% if request.state.viewer and comments_open %}
   {% set refused = submitted_comment if submitted_comment and not submitted_comment["parent"] else none %}
   {{ comment_form(comments_url, none, refused["values"] if refused else {}, refused["errors"] if refused else {},
     refused["preview_html"] if refused else "") }}

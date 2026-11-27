@@ -10,7 +10,7 @@ from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     AppSettings,
     CommentServiceDep,
-    CurrentUser,
+    CurrentViewer,
     ModerationServiceDep,
     ModLogServiceDep,
     ModNoteServiceDep,
@@ -29,8 +29,8 @@ from endless_moe.models.post import (
     Post,
 )
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
-from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers import (
     FormStr,
     Router,
@@ -69,7 +69,7 @@ async def _listing_page(
     request: Request, mod_note_service: ModNoteService, page: PostPage, group: Group | None = None
 ) -> HTMLResponse:
     summaries = await mod_note_service.summaries(
-        request.state.user, {post.user_id for post in page.posts}
+        request.state.viewer, {post.user_id for post in page.posts}
     )
     return templates.TemplateResponse(
         request,
@@ -165,7 +165,7 @@ async def _post_page(
     )
 
 
-def _comments_context(post: Post, settings: Settings, user: User | None) -> dict[str, object]:
+def _comments_context(post: Post, settings: Settings, user: Viewer | None) -> dict[str, object]:
     """
     Return what the macros in comments/_comment_macros.html read, other than the request, as
     `user` may use them.
@@ -234,7 +234,7 @@ async def _render_post(
     submitted_report: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    user = request.state.user
+    user = request.state.viewer
     thread = await comment_service.thread(post, user)
     author_ids = {post.user_id} | {
         token.node.comment.user_id for token in thread.tokens if token.node is not None
@@ -311,7 +311,7 @@ def _source_response(request: Request, text: str, back_url: str) -> HTMLResponse
 @router.get("/~{group_path}/{post_slug}/_source")
 async def post_source(request: Request, post_service: PostServiceDep, post_slug: str) -> Response:
     # found by slug only; the group in the URL is ignored
-    post, text = await post_service.post_source(post_slug, request.state.user)
+    post, text = await post_service.post_source(post_slug, request.state.viewer)
     return _source_response(request, text, post.url_path)
 
 
@@ -327,7 +327,7 @@ async def comment_source(
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    text = await comment_service.comment_source(post, comment_slug, request.state.user)
+    text = await comment_service.comment_source(post, comment_slug, request.state.viewer)
     return _source_response(request, text, f"{post.url_path}#comment-{comment_slug.lower()}")
 
 
@@ -360,7 +360,7 @@ async def post_page_titled(
 @router.post("/~{group_path}/{post_slug}/comments")
 async def comment(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
@@ -437,7 +437,7 @@ async def comment(
 
 async def _report(
     request: Request,
-    user: User,
+    user: Viewer,
     post_service: PostService,
     comment_service: CommentService,
     mod_log_service: ModLogService,
@@ -517,7 +517,7 @@ async def _report(
 @router.post("/~{group_path}/{post_slug}/report")
 async def report_post(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
@@ -550,7 +550,7 @@ async def report_post(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/report")
 async def report_comment(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
@@ -583,7 +583,7 @@ async def report_comment(
 
 @router.post("/~{group_path}/{post_slug}/delete")
 async def delete_post(
-    request: Request, user: CurrentUser, post_service: PostServiceDep, post_slug: str
+    request: Request, user: CurrentViewer, post_service: PostServiceDep, post_slug: str
 ) -> Response:
     if user is None:
         return see_other(request, "/login")
@@ -596,7 +596,7 @@ async def delete_post(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/delete")
 async def delete_comment(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     post_slug: str,
@@ -615,7 +615,7 @@ async def delete_comment(
 @router.post("/~{group_path}/{post_slug}/edit")
 async def edit_post(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
@@ -705,7 +705,7 @@ async def edit_post(
 @router.post("/~{group_path}/{post_slug}/mod-edit")
 async def edit_post_by_grant(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
@@ -763,7 +763,7 @@ async def edit_post_by_grant(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/edit")
 async def edit_comment(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
@@ -870,7 +870,7 @@ def _distinguished_as(value: bool, as_: str) -> DistinguishedAs | None:
 @router.post("/~{group_path}/{post_slug}/mod/{action}")
 async def moderate_post(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     moderation_service: ModerationServiceDep,
     post_slug: str,
     action: str,
@@ -920,7 +920,7 @@ async def moderate_post(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/mod/{action}")
 async def moderate_comment(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     moderation_service: ModerationServiceDep,
@@ -1015,7 +1015,7 @@ async def moderate_comment(
 
 @router.get("/submit")
 async def submit_form(
-    request: Request, user: CurrentUser, post_service: PostServiceDep, group: str = ""
+    request: Request, user: CurrentViewer, post_service: PostServiceDep, group: str = ""
 ) -> Response:
     if user is None:
         return _to_login()
@@ -1027,7 +1027,7 @@ async def submit_form(
 @router.post("/submit")
 async def submit(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     group: FormStr = "",

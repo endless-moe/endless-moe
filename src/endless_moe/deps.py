@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from endless_moe.config import Settings, get_settings
 from endless_moe.connectors.mail import Mailer
 from endless_moe.login_cookie import read_login_token
-from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.comments import CommentService
@@ -173,14 +173,14 @@ async def load_user(
     modmail: ModmailServiceDep,
     reports: ReportServiceDep,
     bans: BanServiceDep,
-) -> User | None:
+) -> Viewer | None:
     """
-    Return the logged-in user, or `None`.
+    Return a Viewer for the logged-in user, or `None`.
 
     A session whose user no longer exists or is deleted counts as logged out. For templates,
     also sets on `request.state`:
 
-    - `user`: the user, or `None`
+    - `viewer`: the user, or `None`
     - `unread_messages`: their unread conversation count; 0 when logged out
     - `unread_modmail`: their unread team conversation count; 0 without the modmail grant
     - `open_reports`: their report queue's entry count; 0 without the reports grant
@@ -188,7 +188,7 @@ async def load_user(
       when not banned or the ban has none
     """
     user = await auth.current_user(read_login_token(request, settings))
-    request.state.user = user
+    request.state.viewer = user
     request.state.unread_messages = await conversations.unread_count(user) if user else 0
     request.state.unread_modmail = (
         await modmail.unread_count(user) if user and user.may(Grant.MODMAIL) else 0
@@ -202,4 +202,4 @@ async def load_user(
     return user
 
 
-CurrentUser = Annotated[User | None, Depends(load_user)]
+CurrentViewer = Annotated[Viewer | None, Depends(load_user)]

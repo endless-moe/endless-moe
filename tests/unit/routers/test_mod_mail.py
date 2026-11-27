@@ -6,7 +6,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.conversations import ConversationNotFound, TeamInboxRow
 from endless_moe.data.users import UserNotFound
@@ -21,11 +20,11 @@ from endless_moe.models import (
     Report,
     ReportReason,
     User,
-    UserGrant,
 )
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.modmail import (
     Reference,
     TeamConversationInvalid,
@@ -45,9 +44,10 @@ DELETED = User(id=9, username=None, deleted_at=AT)
 
 
 @pytest.fixture
-def holder(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.MODMAIL)])
+def holder(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(
+        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.MODMAIL}), ban=None
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -116,7 +116,7 @@ def test_logged_out_redirects_to_login(
 
 @pytest.mark.parametrize(("method", "path"), ROUTES)
 def test_team_routes_refused(
-    client: TestClient, logged_in: User, modmail_service: MagicMock, method: str, path: str
+    client: TestClient, logged_in: Viewer, modmail_service: MagicMock, method: str, path: str
 ) -> None:
     for name in ("inbox", "conversation", "reply", "set_archived", "compose_target", "start"):
         getattr(modmail_service, name).side_effect = NotAllowed("refused")
@@ -126,7 +126,7 @@ def test_team_routes_refused(
     assert response.status_code == 403
 
 
-def test_inbox(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_inbox(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.inbox.return_value = TeamInboxPage(
         [
             TeamInboxRow(_conversation(), MEMBER, True),
@@ -161,7 +161,7 @@ def test_inbox(client: TestClient, holder: User, modmail_service: MagicMock) -> 
 
 
 def test_inbox_reference_labels(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.inbox.return_value = TeamInboxPage(
         [
@@ -181,7 +181,7 @@ def test_inbox_reference_labels(
 
 
 def test_inbox_defaults_to_new_and_empty(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.inbox.return_value = TeamInboxPage([], None)
 
@@ -193,7 +193,9 @@ def test_inbox_defaults_to_new_and_empty(
     assert 'rel="next"' not in text
 
 
-def test_inbox_unknown_state(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_inbox_unknown_state(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
+) -> None:
     response = client.get("/mod/mail?state=open")
 
     assert response.status_code == 404
@@ -201,7 +203,7 @@ def test_inbox_unknown_state(client: TestClient, holder: User, modmail_service: 
 
 
 def test_nav_link_and_count_for_holder(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.unread_count.return_value = 4
 
@@ -214,14 +216,14 @@ def test_nav_link_and_count_for_holder(
     ) in text
 
 
-def test_nav_link_without_count(client: TestClient, holder: User) -> None:
+def test_nav_link_without_count(client: TestClient, holder: Viewer) -> None:
     text = client.get("/").text
 
     assert '<a class="logged-in-user-modmail" href="/mod/mail">Modmail</a></span>' in text
 
 
 def test_nav_link_absent_for_member(
-    client: TestClient, logged_in: User, modmail_service: MagicMock
+    client: TestClient, logged_in: Viewer, modmail_service: MagicMock
 ) -> None:
     text = client.get("/").text
 
@@ -229,7 +231,7 @@ def test_nav_link_absent_for_member(
     modmail_service.unread_count.assert_not_called()
 
 
-def test_conversation_page(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_conversation_page(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.conversation.return_value = _view()
     # the first count is load_user's, before the view marked the conversation read
     modmail_service.unread_count.side_effect = [3, 2]
@@ -269,9 +271,8 @@ def test_conversation_page(client: TestClient, holder: User, modmail_service: Ma
     assert "mail-reference" not in text
 
 
-def _login(client: TestClient, auth: MagicMock, *grants: Grant, is_admin: bool = False) -> User:
-    user = User(id=7, username="MyUser", is_admin=is_admin)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _login(client: TestClient, auth: MagicMock, *grants: Grant, is_admin: bool = False) -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=is_admin, grants=frozenset(grants), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -743,7 +744,7 @@ def test_reference_report_open_comment_approve(
 
 
 def test_conversation_page_archived_deleted_user(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     view = TeamConversationView(
         _conversation(team_state=TeamState.ARCHIVED, subject=None, subject_deleted_at=AT),
@@ -777,7 +778,7 @@ def test_conversation_page_archived_deleted_user(
 
 
 def test_conversation_not_found(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.conversation.side_effect = ConversationNotFound("cv9abc34")
 
@@ -785,7 +786,7 @@ def test_conversation_not_found(
 
 
 def test_team_reply_unknown_kind(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     response = client.post("/mod/mail/cv2abc34/reply", data={"text": "Hi", "kind": "user"})
 
@@ -795,7 +796,7 @@ def test_team_reply_unknown_kind(
 
 @pytest.mark.parametrize("kind", list(TeamKind))
 def test_team_reply(
-    client: TestClient, holder: User, modmail_service: MagicMock, kind: TeamKind
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, kind: TeamKind
 ) -> None:
     modmail_service.reply.return_value = Message(slug="ms5abcde")
 
@@ -809,7 +810,7 @@ def test_team_reply(
 
 
 def test_team_reply_default_kind(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.reply.return_value = Message(slug="ms5abcde")
 
@@ -818,7 +819,7 @@ def test_team_reply_default_kind(
     assert modmail_service.reply.call_args.kwargs["kind"] == TeamKind.TEAM
 
 
-def test_team_reply_htmx(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_team_reply_htmx(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.reply.return_value = Message(slug="ms5abcde")
 
     response = client.post("/mod/mail/CV2ABC34/reply", data={"text": "Hello"}, headers=HTMX)
@@ -828,7 +829,7 @@ def test_team_reply_htmx(client: TestClient, holder: User, modmail_service: Magi
 
 
 def test_team_reply_invalid(
-    client: TestClient, holder: User, modmail_service: MagicMock, preview_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, preview_service: MagicMock
 ) -> None:
     modmail_service.reply.side_effect = TeamMessageInvalid(
         {"text": "", "kind": "private_note"}, {"text": "Write something."}
@@ -847,7 +848,7 @@ def test_team_reply_invalid(
 
 
 def test_team_reply_invalid_htmx(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.reply.side_effect = TeamMessageInvalid(
         {"text": "x" * 3, "kind": "team_named"}, {"text": "Too long."}
@@ -868,7 +869,7 @@ def test_team_reply_invalid_htmx(
 
 @pytest.mark.parametrize(("action", "archived"), [("archive", True), ("unarchive", False)])
 def test_archive_routes(
-    client: TestClient, holder: User, modmail_service: MagicMock, action: str, archived: bool
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, action: str, archived: bool
 ) -> None:
     modmail_service.set_archived.return_value = _conversation()
 
@@ -881,7 +882,7 @@ def test_archive_routes(
     )
 
 
-def test_compose_page(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_compose_page(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.compose_target.return_value = MEMBER
 
     response = client.get("/mod/mail/to/someone")
@@ -897,7 +898,7 @@ def test_compose_page(client: TestClient, holder: User, modmail_service: MagicMo
 
 
 def test_compose_routes_before_slug_routes(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.start.return_value = _conversation()
 
@@ -908,7 +909,9 @@ def test_compose_routes_before_slug_routes(
     modmail_service.reply.assert_not_called()
 
 
-def test_compose_unknown_user(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_compose_unknown_user(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
+) -> None:
     modmail_service.compose_target.side_effect = UserNotFound("nobody")
 
     assert client.get("/mod/mail/to/nobody").status_code == 404
@@ -916,7 +919,7 @@ def test_compose_unknown_user(client: TestClient, holder: User, modmail_service:
 
 @pytest.mark.parametrize("kind", [TeamKind.TEAM, TeamKind.TEAM_NAMED])
 def test_team_start(
-    client: TestClient, holder: User, modmail_service: MagicMock, kind: TeamKind
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, kind: TeamKind
 ) -> None:
     modmail_service.start.return_value = _conversation()
 
@@ -936,7 +939,7 @@ def test_team_start(
     )
 
 
-def test_team_start_htmx(client: TestClient, holder: User, modmail_service: MagicMock) -> None:
+def test_team_start_htmx(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.start.return_value = _conversation()
 
     response = client.post(
@@ -950,7 +953,7 @@ def test_team_start_htmx(client: TestClient, holder: User, modmail_service: Magi
 
 @pytest.mark.parametrize("kind", ["private_note", "user"])
 def test_team_start_private_note_refused(
-    client: TestClient, holder: User, modmail_service: MagicMock, kind: str
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, kind: str
 ) -> None:
     response = client.post(
         "/mod/mail/to/SomeOne", data={"subject": "Your post", "text": "Hello", "kind": kind}
@@ -961,7 +964,7 @@ def test_team_start_private_note_refused(
 
 
 def test_team_start_invalid(
-    client: TestClient, holder: User, modmail_service: MagicMock, preview_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, preview_service: MagicMock
 ) -> None:
     modmail_service.start.side_effect = TeamConversationInvalid(
         MEMBER,
@@ -982,7 +985,7 @@ def test_team_start_invalid(
 
 
 def test_team_start_invalid_htmx(
-    client: TestClient, holder: User, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.start.side_effect = TeamConversationInvalid(
         MEMBER, {"subject": "Hi", "text": "", "kind": "team"}, {"text": "Write something."}

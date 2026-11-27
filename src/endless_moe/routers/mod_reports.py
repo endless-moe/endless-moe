@@ -2,7 +2,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 
 from endless_moe.deps import (
-    CurrentUser,
+    CurrentViewer,
     ModmailServiceDep,
     PreviewServiceDep,
     ReportServiceDep,
@@ -15,7 +15,7 @@ from endless_moe.models.report import (
     REASON_LABEL_MAX_LENGTH,
     Report,
 )
-from endless_moe.models.user import User
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
 from endless_moe.services.modmail import TeamMessageInvalid
 from endless_moe.services.reports import ReasonInvalid, ReportService
@@ -26,7 +26,10 @@ router = Router(tags=["mod_reports"], include_in_schema=False, dependencies=[Dep
 
 @router.get("/mod/reports")
 async def report_queue(
-    request: Request, user: CurrentUser, report_service: ReportServiceDep, after: str | None = None
+    request: Request,
+    user: CurrentViewer,
+    report_service: ReportServiceDep,
+    after: str | None = None,
 ) -> Response:
     if user is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
@@ -41,7 +44,7 @@ async def report_queue(
 @router.post("/mod/reports/item/{post_slug}/approve")
 async def approve_post_reports(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     report_service: ReportServiceDep,
     post_slug: str,
     # "item" when the form was on the post; else see mod_back_url, then back to the queue
@@ -60,7 +63,7 @@ async def approve_post_reports(
 @router.post("/mod/reports/item/{post_slug}/{comment_slug}/approve")
 async def approve_comment_reports(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     report_service: ReportServiceDep,
     post_slug: str,
     comment_slug: str,
@@ -102,7 +105,7 @@ def _reply_page(
 
 @router.get("/mod/reports/reply/{report_slug}")
 async def report_reply(
-    request: Request, user: CurrentUser, modmail: ModmailServiceDep, report_slug: str
+    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, report_slug: str
 ) -> Response:
     if user is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
@@ -112,7 +115,7 @@ async def report_reply(
 @router.post("/mod/reports/reply/{report_slug}")
 async def send_report_reply(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     modmail: ModmailServiceDep,
     preview_service: PreviewServiceDep,
     report_slug: str,
@@ -150,7 +153,7 @@ REASONS_PATH = "/mod/reports/reasons"
 async def _reasons_page(
     request: Request,
     report_service: ReportService,
-    user: User,
+    user: Viewer,
     *,
     # the slug of the reason whose edit form was refused; None for the add form
     refused_slug: str | None = None,
@@ -173,7 +176,7 @@ async def _reasons_page(
 
 @router.get(REASONS_PATH)
 async def report_reasons(
-    request: Request, user: CurrentUser, report_service: ReportServiceDep
+    request: Request, user: CurrentViewer, report_service: ReportServiceDep
 ) -> Response:
     if user is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
@@ -183,7 +186,7 @@ async def report_reasons(
 @router.post(REASONS_PATH)
 async def add_reason(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     report_service: ReportServiceDep,
     label: FormStr = "",
     description: FormStr = "",
@@ -202,7 +205,7 @@ async def add_reason(
 @router.post(REASONS_PATH + "/{slug}")
 async def edit_reason(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     report_service: ReportServiceDep,
     slug: str,
     label: FormStr = "",
@@ -229,7 +232,7 @@ async def edit_reason(
 @router.post(REASONS_PATH + "/{slug}/{change}")
 async def change_reason(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     report_service: ReportServiceDep,
     slug: str,
     change: str,

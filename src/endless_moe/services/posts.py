@@ -54,6 +54,7 @@ from endless_moe.models.report import ReportOutcome
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.tags import normalize_tags
 
 POSTS_PER_PAGE = 25
@@ -147,7 +148,7 @@ class PostService:
         self.settings = settings
 
     async def submit(
-        self, *, user: User, group_path: str, title: str, link: str, text: str, tags: str
+        self, *, user: Viewer, group_path: str, title: str, link: str, text: str, tags: str
     ) -> Post:
         """
         Create and commit a post, raising `SubmissionInvalid` with every field error.
@@ -181,7 +182,7 @@ class PostService:
         post = await create_post(
             self.session,
             group=group,
-            user=user,
+            user_id=user.id,
             title=title,
             link=normalized_link,
             text=normalized_text,
@@ -197,7 +198,7 @@ class PostService:
         await count_attempt(self.redis, limit_key)
         return post
 
-    async def delete_post(self, *, user: User, slug: str) -> Post:
+    async def delete_post(self, *, user: Viewer, slug: str) -> Post:
         """
         Mark the post with `slug` deleted by its author, commit, and return it with its group.
 
@@ -227,7 +228,7 @@ class PostService:
         return post
 
     async def edit_post(
-        self, *, user: User, slug: str, title: str | None, text: str, tags: str
+        self, *, user: Viewer, slug: str, title: str | None, text: str, tags: str
     ) -> Post:
         """
         Change the title, text and tags of the post with `slug` by its author, commit, and return
@@ -314,7 +315,7 @@ class PostService:
     async def edit_post_by_grant(
         self,
         *,
-        user: User,
+        user: Viewer,
         slug: str,
         title: str | None,
         tags: str | None,
@@ -433,7 +434,7 @@ class PostService:
         await self.session.commit()
         return post
 
-    async def post_source(self, slug: str, viewer: User | None) -> tuple[Post, str]:
+    async def post_source(self, slug: str, viewer: Viewer | None) -> tuple[Post, str]:
         """
         Return the post with `slug` and its Markdown source, as `viewer` may see them.
 
@@ -462,7 +463,7 @@ class PostService:
         return group, page
 
     async def user_page(
-        self, username: str, after: str | None, viewer: User
+        self, username: str, after: str | None, viewer: Viewer
     ) -> tuple[User, PostPage]:
         """
         Return the user named `username`, case-insensitively, with their grants and open ban

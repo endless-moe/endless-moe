@@ -65,8 +65,10 @@ async def test_create_comment(
     insert_with_slug = create_autospec(db.insert_with_slug, return_value=inserted)
     monkeypatch.setattr(comments, "insert_with_slug", insert_with_slug)
 
+    session.get.return_value = user
+
     comment = await create_comment(
-        cast(AsyncSession, session), post=post, user=user, parent=parent, text="Hi", tags=["a"]
+        cast(AsyncSession, session), post=post, user_id=7, parent=parent, text="Hi", tags=["a"]
     )
 
     insert_with_slug.assert_awaited_once_with(
@@ -74,6 +76,8 @@ async def test_create_comment(
     )
     assert comment is inserted
     assert comment.post is post
+    # loaded for rendering the new comment
+    session.get.assert_awaited_once_with(User, 7)
     assert comment.user is user
 
 
@@ -171,9 +175,8 @@ async def test_get_comment_with_users(session: MagicMock) -> None:
     assert "JOIN users AS users_1 ON users_1.id = comments.user_id" in sql
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in sql
     assert sql.endswith("FOR UPDATE OF comments")
-    # either may be the current user, whose grants the page reads after the reload
-    assert _loads_grants(statement, "Comment.user")
-    assert _loads_grants(statement, "Comment.removed_by")
+    assert not _loads_grants(statement, "Comment.user")
+    assert not _loads_grants(statement, "Comment.removed_by")
 
 
 async def test_get_comment_no_lock(session: MagicMock) -> None:

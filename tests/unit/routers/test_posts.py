@@ -1,12 +1,12 @@
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
@@ -14,10 +14,11 @@ from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Ban, Comment, Group, Post, PostEdit, User, UserGrant
+from endless_moe.models import Comment, Group, Post, PostEdit, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import TITLE_MAX_LENGTH, DistinguishedAs
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
@@ -171,7 +172,7 @@ def test_post_page_passes_viewer(
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    viewer = User(id=9, username="Someone")
+    viewer = Viewer(id=9, username="Someone", is_admin=False, grants=frozenset(), ban=None)
     auth.current_user.return_value = viewer
     post = make_post()
     post_service.post.return_value = post
@@ -256,7 +257,7 @@ def test_post_page_not_found(client: TestClient) -> None:
 
 
 def test_sidebar_submit_link(
-    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
     post_service.post.return_value = post
@@ -267,7 +268,7 @@ def test_sidebar_submit_link(
 
 
 def test_author_linked_logged_in(
-    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
 ) -> None:
     post_service.front_page.return_value = PostPage([make_post()], None)
 
@@ -285,13 +286,13 @@ def test_author_not_linked_logged_out(
     assert "/user/" not in text
 
 
-def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: User) -> None:
+def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/").text
 
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
 
 
-def test_sidebar_settings_link(client: TestClient, logged_in: User) -> None:
+def test_sidebar_settings_link(client: TestClient, logged_in: Viewer) -> None:
     assert (
         '<a class="logged-in-user-settings" href="/settings">Settings</a>' in client.get("/").text
     )
@@ -318,7 +319,9 @@ def test_submit_form_requires_login(client: TestClient, post_service: MagicMock)
     post_service.groups.assert_not_awaited()
 
 
-def test_submit_form_renders(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
+def test_submit_form_renders(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
     post_service.groups.return_value = [
         Group(id=1, path="anime", short_description="Japanese animation"),
         Group(id=2, path="games"),
@@ -334,7 +337,7 @@ def test_submit_form_renders(client: TestClient, post_service: MagicMock, logged
     assert f'maxlength="{TITLE_MAX_LENGTH}"' in response.text
 
 
-def test_submit_form_banned(client: TestClient, post_service: MagicMock, banned: User) -> None:
+def test_submit_form_banned(client: TestClient, post_service: MagicMock, banned: Viewer) -> None:
     response = client.get("/submit")
 
     assert response.status_code == 403
@@ -344,7 +347,7 @@ def test_submit_form_banned(client: TestClient, post_service: MagicMock, banned:
 
 @pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
 def test_submit_banned(
-    client: TestClient, post_service: MagicMock, banned: User, headers: dict[str, str]
+    client: TestClient, post_service: MagicMock, banned: Viewer, headers: dict[str, str]
 ) -> None:
     post_service.submit.side_effect = Banned
 
@@ -355,7 +358,7 @@ def test_submit_banned(
 
 
 def test_submit_redirects_to_post(
-    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
     post_service.submit.return_value = post
@@ -378,7 +381,7 @@ def test_submit_redirects_to_post(
 def test_submit_non_ascii_title_redirect(
     client: TestClient,
     post_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     make_post: Callable[..., Post],
 ) -> None:
     post_service.submit.return_value = make_post(title="呪術廻戦")
@@ -389,7 +392,7 @@ def test_submit_non_ascii_title_redirect(
 
 
 def test_submit_missing_fields_reach_service(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.submit.side_effect = SubmissionInvalid(
         {"group": "", "title": "Only a title", "link": "", "text": "", "tags": ""},
@@ -414,7 +417,7 @@ def test_submit_logged_out_redirects_to_login(client: TestClient, post_service: 
 
 
 def test_submit_refused_rerenders(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.groups.return_value = [
         Group(id=1, path="anime", short_description="Japanese animation")
@@ -442,7 +445,9 @@ def test_submit_refused_rerenders(
     assert '<option value="anime" selected>~anime</option>' in response.text
 
 
-def test_submit_rate_limited(client: TestClient, post_service: MagicMock, logged_in: User) -> None:
+def test_submit_rate_limited(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
     post_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
     response = client.post("/submit", data=FIELDS)
@@ -457,7 +462,7 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_submit_htmx_invalid_returns_form(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.groups.return_value = [
         Group(id=1, path="anime", short_description="Japanese animation"),
@@ -480,7 +485,7 @@ def test_submit_htmx_invalid_returns_form(
 
 
 def test_submit_htmx_rate_limited(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
@@ -493,7 +498,7 @@ def test_submit_htmx_rate_limited(
 
 
 def test_submit_htmx_success(
-    client: TestClient, post_service: MagicMock, logged_in: User, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
 ) -> None:
     post = make_post()
     post_service.submit.return_value = post
@@ -515,7 +520,7 @@ def test_submit_htmx_logged_out(client: TestClient, post_service: MagicMock) -> 
 
 
 def test_submit_page_has_htmx_form(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     text = client.get("/submit").text
 
@@ -535,7 +540,7 @@ def test_delete_post_logged_out(client: TestClient, post_service: MagicMock) -> 
 
 
 def test_delete_post(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post = make_post()
     post.deleted_at = DELETED_AT
@@ -550,7 +555,7 @@ def test_delete_post(
 
 
 def test_delete_post_not_author(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.delete_post.side_effect = NotPostAuthor("abc123")
 
@@ -591,7 +596,9 @@ def test_deleted_post_admin_sees_content(
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None
+    )
     post = make_post(title="Secret title")
     post.deleted_at = DELETED_AT
     post_service.post.return_value = post
@@ -623,7 +630,7 @@ def test_admin_deleted_notice_author(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post_service.post.return_value = _admin_deleted_post(make_post)
     comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
@@ -645,7 +652,7 @@ def test_admin_deleted_notice_banned_author(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    banned: User,
+    banned: Viewer,
 ) -> None:
     post_service.post.return_value = _admin_deleted_post(make_post)
     comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
@@ -743,7 +750,7 @@ def test_admin_deleted_notice_logged_out_and_banned_holder(
     assert "deleted-label" not in client.get("/~anime/abc123").text
 
     holder = _log_in_holder(client, auth, Grant.POST_REMOVE)
-    set_committed_value(holder, "open_ban", Ban(expires_at=None))
+    auth.current_user.return_value = replace(holder, ban=ViewerBan(id=1, expires_at=None))
 
     assert "deleted-label" not in client.get("/~anime/abc123").text
 
@@ -754,7 +761,7 @@ def test_admin_deleted_notice_author_deletion(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post_service.post.return_value = _admin_deleted_post(make_post, admin=False)
     comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
@@ -831,7 +838,7 @@ def test_removed_post_author_sees_notice(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = _removed_post(make_post)
     post.user_id = logged_in.id
@@ -873,7 +880,7 @@ def test_post_author_no_appeal_link_when_not_removed(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post()
     post.user_id = logged_in.id
@@ -946,7 +953,9 @@ def test_post_page_uses_settings_dependency(
         database_url="", redis_url="", edit_grace_seconds=10**9, purge_retention_seconds=86400
     )
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=7, username="MyUser", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None
+    )
     post = make_post()
     post.user_id = 7
     post_service.post.return_value = post
@@ -964,7 +973,7 @@ def test_deleted_post_no_comment_form(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post()
     post.deleted_at = DELETED_AT
@@ -987,7 +996,9 @@ def test_delete_control_only_for_author(
     shown: bool,
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=user_id, username="Someone")
+    auth.current_user.return_value = Viewer(
+        id=user_id, username="Someone", is_admin=False, grants=frozenset(), ban=None
+    )
     post = make_post()
     post.user_id = 7
     post_service.post.return_value = post
@@ -1007,7 +1018,9 @@ def test_post_by_deleted_user(
 
     assert '<span class="post-author">[deleted]</span>' in client.get("/").text
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None
+    )
     text = client.get("/").text
     assert '<span class="post-author">[deleted user]</span>' in text
     assert 'class="post-author" href=' not in text
@@ -1030,7 +1043,7 @@ def test_edit_post_logged_out(client: TestClient, post_service: MagicMock) -> No
 
 
 def test_edit_post(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post_service.edit_post.return_value = make_post(title="New")
 
@@ -1047,7 +1060,7 @@ def test_edit_post(
 
 
 def test_edit_post_without_title_field(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post_service.edit_post.return_value = make_post()
 
@@ -1058,7 +1071,7 @@ def test_edit_post_without_title_field(
 
 
 def test_edit_post_ignores_link(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post_service.edit_post.return_value = make_post()
 
@@ -1070,7 +1083,7 @@ def test_edit_post_ignores_link(
 
 
 def test_edit_post_htmx_swaps_article(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post = make_post(text="new words")
     post.text_html = "<p>new words</p>"
@@ -1089,7 +1102,7 @@ def test_edit_post_htmx_swaps_article(
 
 
 def test_edit_post_htmx_with_title_redirects(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post_service.edit_post.return_value = make_post(title="New")
 
@@ -1100,7 +1113,7 @@ def test_edit_post_htmx_with_title_redirects(
 
 
 def test_edit_post_invalid_htmx_keeps_values(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post_service.edit_post.side_effect = PostEditInvalid(
         make_post(), {"title": "X", "text": "typed", "tags": ""}, {"title": TITLE_LOCKED}
@@ -1118,7 +1131,7 @@ def test_edit_post_invalid_htmx_keeps_values(
 
 
 def test_edit_post_invalid_htmx_without_title_field(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post_service.edit_post.side_effect = PostEditInvalid(
         make_post(), {"title": "NGNL", "text": "", "tags": "x"}, {"tags": "Bad tags."}
@@ -1136,7 +1149,7 @@ def test_edit_post_invalid_no_js(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post()
     post.user_id = 7
@@ -1161,7 +1174,7 @@ def test_edit_post_invalid_no_js(
 def test_edit_post_refused(
     client: TestClient,
     post_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     error: Exception,
     status_code: int,
 ) -> None:
@@ -1181,7 +1194,9 @@ def test_post_edit_control_author_only(
 ) -> None:
     if user_id is not None:
         client.cookies.set("session", "token")
-        auth.current_user.return_value = User(id=user_id, username="Someone")
+        auth.current_user.return_value = Viewer(
+            id=user_id, username="Someone", is_admin=False, grants=frozenset(), ban=None
+        )
     post = make_post(text="body", tags=["a", "b"])
     post.user_id = 7
     post_service.post.return_value = post
@@ -1198,7 +1213,7 @@ def test_post_edit_control_author_only(
 
 
 def test_post_edit_control_hidden_when_deleted(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: User
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
 ) -> None:
     post = make_post()
     post.user_id = 7
@@ -1215,7 +1230,7 @@ def test_post_edit_title_field(
     client: TestClient,
     post_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
     age: timedelta,
     shown: bool,
 ) -> None:
@@ -1275,7 +1290,9 @@ def test_post_versions_admin(
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None
+    )
     post_service.post.return_value = make_post()
     edits = [
         PostEdit(
@@ -1333,7 +1350,9 @@ def test_deleted_post_versions_admin(
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=7, username="MyUser", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None
+    )
     post = make_post()
     post.user_id = 7
     post.deleted_at = DELETED_AT
@@ -1394,7 +1413,7 @@ def test_post_source_passes_viewer(
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    viewer = User(id=1, username="Admin", is_admin=True)
+    viewer = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
     auth.current_user.return_value = viewer
     post_service.post_source.return_value = (make_post(text="x"), "x")
 
@@ -1454,7 +1473,7 @@ def _preview_body(html: str, field_id: str) -> str:
 
 
 def test_submit_form_has_preview(
-    client: TestClient, post_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     text = client.get("/submit").text
 
@@ -1467,7 +1486,7 @@ def test_submit_invalid_preview(
     client: TestClient,
     post_service: MagicMock,
     preview_service: MagicMock,
-    logged_in: User,
+    logged_in: Viewer,
     headers: dict[str, str],
 ) -> None:
     post_service.submit.side_effect = SubmissionInvalid(
@@ -1488,7 +1507,7 @@ def test_post_edit_preview_fetched_on_open(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post(text="**body**")
     post.user_id = 7
@@ -1508,7 +1527,7 @@ def test_post_edit_invalid_preview(
     post_service: MagicMock,
     preview_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
     headers: dict[str, str],
 ) -> None:
     post = make_post()
@@ -1533,9 +1552,8 @@ def _grant_section(text: str) -> str:
     return text[start : text.index("</details>", start)]
 
 
-def _log_in_holder(client: TestClient, auth: MagicMock, *grants: Grant, user_id: int = 9) -> User:
-    user = User(id=user_id, username="Helper")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _log_in_holder(client: TestClient, auth: MagicMock, *grants: Grant, user_id: int = 9) -> Viewer:
+    user = Viewer(id=user_id, username="Helper", is_admin=False, grants=frozenset(grants), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -1759,7 +1777,9 @@ def test_grant_edit_control_absent_on_deleted_post(
     make_post: Callable[..., Post],
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None
+    )
     post = make_post()
     post.deleted_at = DELETED_AT
     post_service.post.return_value = post
@@ -1773,7 +1793,7 @@ def test_author_form_pinned_line(
     client: TestClient,
     post_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
     pinned: list[str],
     shown: bool,
 ) -> None:
@@ -1817,7 +1837,7 @@ def test_post_page_shows_post_log(
     post_service: MagicMock,
     mod_log_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post()
     post_service.post.return_value = post
@@ -1896,7 +1916,7 @@ def test_post_log_redact_control(
     post_service: MagicMock,
     mod_log_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post()
     post_service.post.return_value = post
@@ -1904,7 +1924,9 @@ def test_post_log_redact_control(
     # a grant-holder never gets it
     assert "redact-control" not in client.get(post.url_path).text
 
-    auth.current_user.return_value = User(id=1, username="Admin", is_admin=True)
+    auth.current_user.return_value = Viewer(
+        id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None
+    )
     sidebar = _sidebar(client.get(post.url_path).text)
     assert '<details class="redact-control">' in sidebar
     assert 'action="/mod/post-log/ent111/redact"' in sidebar
@@ -1919,7 +1941,7 @@ def test_edit_post_htmx_swaps_post_log(
     post_service: MagicMock,
     mod_log_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = make_post(tags=["spoilers"])
     post_service.edit_post.return_value = post
@@ -1941,7 +1963,7 @@ def test_edit_post_invalid_htmx_has_no_post_log(
     post_service: MagicMock,
     mod_log_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post_service.edit_post.side_effect = PostEditInvalid(
         make_post(), {"text": "", "tags": "a"}, {"tags": "Bad tag."}
@@ -1961,8 +1983,7 @@ def test_edit_post_invalid_htmx_has_no_post_log(
 def test_mod_log_link(
     client: TestClient, auth: MagicMock, is_admin: bool, grants: tuple[Grant, ...], shown: bool
 ) -> None:
-    user = User(id=9, username="Someone", is_admin=is_admin)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    user = Viewer(id=9, username="Someone", is_admin=is_admin, grants=frozenset(grants), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
 
@@ -1972,16 +1993,20 @@ def test_mod_log_link(
 
 
 def test_mod_log_link_hidden_for_banned_holder(client: TestClient, auth: MagicMock) -> None:
-    user = User(id=9, username="Someone", is_admin=True)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.ALL)])
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    user = Viewer(
+        id=9,
+        username="Someone",
+        is_admin=True,
+        grants=frozenset({Grant.ALL}),
+        ban=ViewerBan(id=1, expires_at=None),
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
 
     assert "logged-in-user-mod-log" not in client.get("/").text
 
 
-def test_ban_notice_for_banned_user(client: TestClient, banned: User) -> None:
+def test_ban_notice_for_banned_user(client: TestClient, banned: Viewer) -> None:
     text = client.get("/").text
 
     notice = text[text.index('<div class="ban-notice" role="status">') :]
@@ -1993,7 +2018,7 @@ def test_ban_notice_for_banned_user(client: TestClient, banned: User) -> None:
 
 
 def test_ban_notice_links_conversation(
-    client: TestClient, banned: User, ban_service: MagicMock
+    client: TestClient, banned: Viewer, ban_service: MagicMock
 ) -> None:
     ban_service.conversation_slug.return_value = "convaaaa"
 
@@ -2005,7 +2030,7 @@ def test_ban_notice_links_conversation(
     ban_service.conversation_slug.assert_awaited_once_with(banned)
 
 
-def test_no_ban_notice_for_others(client: TestClient, logged_in: User) -> None:
+def test_no_ban_notice_for_others(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/").text
 
     assert "ban-notice" not in text
@@ -2142,7 +2167,7 @@ def test_moderate_post_logged_out(client: TestClient, moderation_service: MagicM
 
 
 def test_moderate_post_not_allowed(
-    client: TestClient, logged_in: User, moderation_service: MagicMock
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock
 ) -> None:
     moderation_service.set_post_removed.side_effect = NotAllowed
 
@@ -2150,7 +2175,7 @@ def test_moderate_post_not_allowed(
 
 
 def test_moderate_post_not_found(
-    client: TestClient, logged_in: User, moderation_service: MagicMock
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock
 ) -> None:
     moderation_service.set_post_removed.side_effect = PostNotFound("abc123")
 
@@ -2158,7 +2183,7 @@ def test_moderate_post_not_found(
 
 
 def test_moderate_post_invalid_reason(
-    client: TestClient, logged_in: User, moderation_service: MagicMock
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock
 ) -> None:
     moderation_service.set_post_removed.side_effect = ValueError("Reasons may be at most 500.")
 
@@ -2293,7 +2318,7 @@ def test_moderate_post_lock(
 
 
 def test_moderate_post_lock_not_allowed(
-    client: TestClient, logged_in: User, moderation_service: MagicMock
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock
 ) -> None:
     moderation_service.set_post_locked.side_effect = NotAllowed
 
@@ -2301,7 +2326,7 @@ def test_moderate_post_lock_not_allowed(
 
 
 def test_moderate_post_lock_invalid_reason(
-    client: TestClient, logged_in: User, moderation_service: MagicMock
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock
 ) -> None:
     moderation_service.set_post_locked.side_effect = ValueError("Reasons may be at most 500.")
 
@@ -2398,9 +2423,8 @@ def test_mod_tools_lock_absent_on_deleted_post(
 # moderation: admin deletion
 
 
-def _log_in_admin(client: TestClient, auth: MagicMock) -> User:
-    admin = User(id=1, username="Admin", is_admin=True)
-    set_committed_value(admin, "grant_rows", [])
+def _log_in_admin(client: TestClient, auth: MagicMock) -> Viewer:
+    admin = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = admin
     return admin
@@ -2435,7 +2459,7 @@ def test_moderate_post_delete(
 )
 def test_moderate_post_delete_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     moderation_service: MagicMock,
     error: Exception,
     code: int,
@@ -2588,7 +2612,7 @@ def test_note_badge_label_without_text(
 
 def test_no_note_badge_for_member(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     post_service: MagicMock,
     mod_note_service: MagicMock,
     make_post: Callable[..., Post],
@@ -2849,7 +2873,7 @@ def test_distinguish_post_bad_value(
 @pytest.mark.parametrize(("error", "code"), [(NotAllowed(), 403), (PostNotFound("abc123"), 404)])
 def test_distinguish_post_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     moderation_service: MagicMock,
     error: Exception,
     code: int,
@@ -2939,7 +2963,7 @@ def test_no_mark_on_placeholder_deleted_post(
     post_service: MagicMock,
     comment_service: MagicMock,
     make_post: Callable[..., Post],
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     post = _distinguished_post(make_post)
     post.user_id = 8

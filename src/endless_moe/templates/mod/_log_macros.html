@@ -5,8 +5,8 @@
 {% if user is none -%}
 <span class="log-user">a moderator</span>
 {%- elif user.deleted_at -%}
-<span class="log-user">{% if request.state.user and request.state.user.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
-{%- elif request.state.user -%}
+<span class="log-user">{% if request.state.viewer and request.state.viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
+{%- elif request.state.viewer -%}
 <a class="log-user" href="/user/{{ user.username }}">{{ user.username }}</a>
 {%- else -%}
 <span class="log-user">{{ user.username }}</span>
@@ -53,7 +53,7 @@
   {%- endif %}
   {% elif entry.post %}
   {# a removed post's title stays hidden from those who can't see the post #}
-  on <a class="log-post" href="{{ entry.post.url_path }}">{% if entry.post.visible_to(request.state.user) %}{{ entry.post.title }}{% else %}[removed]{% endif %}</a>
+  on <a class="log-post" href="{{ entry.post.url_path }}">{% if entry.post.visible_to(request.state.viewer) %}{{ entry.post.title }}{% else %}[removed]{% endif %}</a>
   {% elif entry.target_user %}
   {% if entry.action == "grant_removed" %}from{% else %}to{% endif %} {{ log_actor(entry.target_user) }}
   {% endif %}
@@ -62,7 +62,7 @@
 {% if entry.reason %}
 <p class="log-reason">Reason: {{ entry.reason }}</p>
 {% endif %}
-{% if entry.redact_slug and request.state.user and request.state.user.is_admin %}
+{% if entry.redact_slug and request.state.viewer and request.state.viewer.is_admin %}
 {# show_target is set only on the moderation log #}
 <details class="redact-control">
   <summary>Remove details</summary>

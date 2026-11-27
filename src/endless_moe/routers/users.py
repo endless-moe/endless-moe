@@ -6,7 +6,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
     BanServiceDep,
-    CurrentUser,
+    CurrentViewer,
     GrantServiceDep,
     InviteServiceDep,
     ModNoteServiceDep,
@@ -52,9 +52,9 @@ async def _user_page(
             "invites_available_max": INVITES_AVAILABLE_MAX,
             "grant_labels": GRANT_LABELS,
             "mod_note_summaries": await mod_note_service.summaries(
-                request.state.user, {profile_user.id}
+                request.state.viewer, {profile_user.id}
             ),
-            "banned_user_ids": await ban_service.markers(request.state.user, {profile_user.id}),
+            "banned_user_ids": await ban_service.markers(request.state.viewer, {profile_user.id}),
         },
         status_code=status_code,
     )
@@ -108,7 +108,7 @@ async def _invites_invalid_page(
             invites_error=INVITES_INVALID,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    profile_user, page = await post_service.user_page(username, None, request.state.user)
+    profile_user, page = await post_service.user_page(username, None, request.state.viewer)
     return await _user_page(
         request,
         mod_note_service,
@@ -116,7 +116,7 @@ async def _invites_invalid_page(
         profile_user,
         page,
         # the caller checked the viewer is an admin
-        invite_count=await invite_service.invitee_count(request.state.user, profile_user),
+        invite_count=await invite_service.invitee_count(request.state.viewer, profile_user),
         invites_value=submitted.strip(),
         invites_error=INVITES_INVALID,
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -126,7 +126,7 @@ async def _invites_invalid_page(
 @router.get("/user/{username}")
 async def user_page(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     post_service: PostServiceDep,
     invite_service: InviteServiceDep,
     mod_note_service: ModNoteServiceDep,
@@ -151,7 +151,7 @@ async def user_page(
 @router.get("/user/{username}/invite-tree")
 async def invite_tree(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     mod_note_service: ModNoteServiceDep,
     username: str,
@@ -178,7 +178,7 @@ async def invite_tree(
 @router.post("/user/{username}/invites")
 async def set_invites_available(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     invite_service: InviteServiceDep,
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
@@ -226,7 +226,7 @@ async def set_invites_available(
 @router.post("/user/{username}/grants")
 async def set_grants(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     grant_service: GrantServiceDep,
     username: str,
     # None when no box is ticked: browsers send nothing for unticked checkboxes

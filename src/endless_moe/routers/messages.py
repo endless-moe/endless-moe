@@ -2,10 +2,10 @@ from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import ConversationServiceDep, CurrentUser, PreviewServiceDep, load_user
+from endless_moe.deps import ConversationServiceDep, CurrentViewer, PreviewServiceDep, load_user
 from endless_moe.models.conversation import SUBJECT_MAX_LENGTH
 from endless_moe.models.post import TEXT_MAX_LENGTH
-from endless_moe.models.user import User
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers import (
     FormStr,
     Router,
@@ -107,7 +107,7 @@ def _appeal_page(
 async def _conversation_page(
     request: Request,
     conversations: ConversationService,
-    user: User,
+    user: Viewer,
     slug: str,
     *,
     values: dict[str, str] | None = None,
@@ -135,7 +135,7 @@ async def _conversation_page(
 @router.get("/messages")
 async def message_list(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     after: str | None = None,
 ) -> Response:
@@ -148,7 +148,7 @@ async def message_list(
 
 
 @router.get("/messages/mods")
-async def compose_team(request: Request, user: CurrentUser) -> Response:
+async def compose_team(request: Request, user: CurrentViewer) -> Response:
     if user is None:
         return _to_login()
     return _compose_page(request, None)
@@ -157,7 +157,7 @@ async def compose_team(request: Request, user: CurrentUser) -> Response:
 @router.post("/messages/mods")
 async def start_team(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     subject: FormStr = "",
@@ -194,7 +194,7 @@ async def start_team(
 @router.get("/messages/appeal/{post_slug}/{comment_slug}")
 async def compose_appeal(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     post_slug: str,
     comment_slug: str | None = None,
@@ -213,7 +213,7 @@ async def compose_appeal(
 @router.post("/messages/appeal/{post_slug}/{comment_slug}")
 async def start_appeal(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     post_slug: str,
@@ -264,7 +264,7 @@ async def start_appeal(
 
 @router.get("/messages/to/{username}")
 async def compose(
-    request: Request, user: CurrentUser, conversations: ConversationServiceDep, username: str
+    request: Request, user: CurrentViewer, conversations: ConversationServiceDep, username: str
 ) -> Response:
     if user is None:
         return _to_login()
@@ -276,7 +276,7 @@ async def compose(
 @router.post("/messages/to/{username}")
 async def start(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     username: str,
@@ -319,7 +319,7 @@ async def start(
 
 @router.get("/messages/{slug}")
 async def conversation_page(
-    request: Request, user: CurrentUser, conversations: ConversationServiceDep, slug: str
+    request: Request, user: CurrentViewer, conversations: ConversationServiceDep, slug: str
 ) -> Response:
     if user is None:
         return _to_login()
@@ -329,7 +329,7 @@ async def conversation_page(
 @router.post("/messages/{slug}/reply")
 async def reply(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     slug: str,
@@ -375,7 +375,7 @@ async def reply(
 @router.post("/messages/{slug}/{message_slug}/delete")
 async def delete_message(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     conversations: ConversationServiceDep,
     slug: str,
     message_slug: str,

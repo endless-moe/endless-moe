@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import ANY, MagicMock, call, create_autospec
@@ -18,7 +18,6 @@ from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import (
-    Ban,
     Comment,
     Conversation,
     ConversationParticipant,
@@ -26,12 +25,12 @@ from endless_moe.models import (
     Message,
     Post,
     User,
-    UserGrant,
 )
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import conversations as conversation_service_module
 from endless_moe.services.conversations import (
     APPEAL_SUBJECTS,
@@ -46,6 +45,7 @@ from endless_moe.services.conversations import (
 )
 
 USER = User(id=7, username="MyUser")
+VIEWER = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 OTHER = User(id=8, username="Other")
 DELETED = User(id=9, username=None, deleted_at=datetime(2026, 11, 1, tzinfo=UTC))
 ORIGIN = Origin(ip="203.0.113.5", user_agent="Browser")
@@ -53,9 +53,14 @@ LIMIT_KEY = rate_limit_key("conversation", "7")
 AT = datetime(2026, 11, 20, 12, tzinfo=UTC)
 
 
-def _banned() -> User:
-    user = User(id=USER.id, username=USER.username)
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
+def _banned() -> Viewer:
+    user = Viewer(
+        id=USER.id,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=ViewerBan(id=1, expires_at=None),
+    )
     return user
 
 
@@ -191,14 +196,14 @@ async def _start(
     text: str = "hi",
 ) -> Conversation:
     return await service.start(
-        user=USER, username=username, subject=subject, text=text, origin=ORIGIN
+        user=VIEWER, username=username, subject=subject, text=text, origin=ORIGIN
     )
 
 
 def test_may_send(service: ConversationService) -> None:
-    assert service.may_send(USER, OTHER)
-    assert not service.may_send(USER, USER)
-    assert not service.may_send(USER, DELETED)
+    assert service.may_send(VIEWER, OTHER)
+    assert not service.may_send(VIEWER, USER)
+    assert not service.may_send(VIEWER, DELETED)
 
 
 def test_may_send_banned_sender(service: ConversationService) -> None:
@@ -226,9 +231,9 @@ async def test_start(
     assert order.mock_calls == [
         call.get_user_by_username(session, "Other"),
         call.attempt_count(redis, LIMIT_KEY),
-        call.create_conversation(session, creator=USER, recipient=OTHER, subject="Hello", at=ANY),
+        call.create_conversation(session, creator_id=7, recipient=OTHER, subject="Hello", at=ANY),
         call.create_message(
-            session, conversation=conversation, author=USER, text="one\ntwo", at=ANY
+            session, conversation=conversation, author_id=7, text="one\ntwo", at=ANY
         ),
         call.record_audit_event(
             session,
@@ -353,7 +358,7 @@ async def test_start_banned(service: ConversationService, session: MagicMock, ca
 async def test_compose_target(
     service: ConversationService, session: MagicMock, calls: Calls
 ) -> None:
-    assert await service.compose_target(USER, "other") is OTHER
+    assert await service.compose_target(VIEWER, "other") is OTHER
     calls.get_user_by_username.assert_awaited_once_with(session, "other")
 
 
@@ -361,14 +366,14 @@ async def test_reply(service: ConversationService, session: MagicMock, calls: Ca
     conversation, participant, _ = calls.get_conversation.return_value
     calls.get_conversation.return_value = (conversation, participant, OTHER)
 
-    message = await service.reply(user=USER, slug="ConvSlug", text="one\r\n")
+    message = await service.reply(user=VIEWER, slug="ConvSlug", text="one\r\n")
 
     assert message is calls.create_message.return_value
     calls.get_conversation.assert_awaited_once_with(
         session, slug="ConvSlug", user_id=USER.id, lock=True
     )
     calls.create_message.assert_awaited_once_with(
-        session, conversation=conversation, author=USER, text="one", at=ANY
+        session, conversation=conversation, author_id=7, text="one", at=ANY
     )
     calls.render_markdown.assert_called_once_with("one", "message-msgslug1", {"anime"})
     assert message.text_html == "<p>html</p>"
@@ -384,7 +389,7 @@ async def test_reply_not_participant(
     calls.get_conversation.return_value = None
 
     with pytest.raises(ConversationNotFound):
-        await service.reply(user=USER, slug="convslug", text="hi")
+        await service.reply(user=VIEWER, slug="convslug", text="hi")
 
     calls.create_message.assert_not_called()
     session.commit.assert_not_called()
@@ -404,7 +409,7 @@ async def test_reply_other_deleted(
     calls.get_conversation.return_value = (_conversation(), _participant(), DELETED)
 
     with pytest.raises(NotAllowed):
-        await service.reply(user=USER, slug="convslug", text="hi")
+        await service.reply(user=VIEWER, slug="convslug", text="hi")
 
     calls.create_message.assert_not_called()
     session.commit.assert_not_called()
@@ -412,7 +417,7 @@ async def test_reply_other_deleted(
 
 async def test_reply_blank(service: ConversationService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(MessageInvalid) as info:
-        await service.reply(user=USER, slug="convslug", text="  \r\n")
+        await service.reply(user=VIEWER, slug="convslug", text="  \r\n")
 
     assert info.value.values == {"text": ""}
     assert info.value.errors == {"text": "Messages can't be blank."}
@@ -422,7 +427,7 @@ async def test_reply_blank(service: ConversationService, session: MagicMock, cal
 
 async def test_reply_invalid(service: ConversationService, calls: Calls) -> None:
     with pytest.raises(MessageInvalid) as info:
-        await service.reply(user=USER, slug="convslug", text="a\x00b")
+        await service.reply(user=VIEWER, slug="convslug", text="a\x00b")
 
     assert info.value.values == {"text": "a\x00b"}
     assert info.value.errors == {
@@ -436,7 +441,7 @@ async def test_delete_message(
 ) -> None:
     message = calls.lock_message.return_value
 
-    await service.delete_message(user=USER, slug="ConvSlug", message_slug="MsgSlug1")
+    await service.delete_message(user=VIEWER, slug="ConvSlug", message_slug="MsgSlug1")
 
     calls.get_conversation.assert_awaited_once_with(session, slug="ConvSlug", user_id=USER.id)
     calls.lock_message.assert_awaited_once_with(session, conversation_id=3, slug="MsgSlug1")
@@ -462,7 +467,7 @@ async def test_delete_message_twice(
 ) -> None:
     calls.lock_message.return_value = _message(deleted_at=AT)
 
-    await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+    await service.delete_message(user=VIEWER, slug="convslug", message_slug="msgslug1")
 
     assert calls.lock_message.return_value.deleted_at == AT
     session.commit.assert_not_called()
@@ -474,7 +479,7 @@ async def test_delete_message_not_author(
     calls.lock_message.return_value = _message(author=OTHER)
 
     with pytest.raises(NotAllowed):
-        await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+        await service.delete_message(user=VIEWER, slug="convslug", message_slug="msgslug1")
 
     assert calls.lock_message.return_value.deleted_at is None
     session.commit.assert_not_called()
@@ -486,7 +491,7 @@ async def test_delete_message_other_conversation(
     calls.lock_message.return_value = None
 
     with pytest.raises(MessageNotFound):
-        await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+        await service.delete_message(user=VIEWER, slug="convslug", message_slug="msgslug1")
 
     session.commit.assert_not_called()
 
@@ -497,7 +502,7 @@ async def test_delete_message_not_participant(
     calls.get_conversation.return_value = None
 
     with pytest.raises(ConversationNotFound):
-        await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+        await service.delete_message(user=VIEWER, slug="convslug", message_slug="msgslug1")
 
     calls.lock_message.assert_not_called()
     session.commit.assert_not_called()
@@ -510,7 +515,7 @@ async def test_delete_message_keeps_last_activity(
     conversation.last_activity_at = AT
     calls.get_conversation.return_value = (conversation, _participant(), OTHER)
 
-    await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+    await service.delete_message(user=VIEWER, slug="convslug", message_slug="msgslug1")
 
     assert conversation.last_activity_at == AT
 
@@ -523,7 +528,7 @@ async def test_conversation_marks_read(
     order.attach_mock(calls.list_messages, "list_messages")
     order.attach_mock(session.commit, "commit")
 
-    view = await service.conversation(USER, "ConvSlug")
+    view = await service.conversation(VIEWER, "ConvSlug")
 
     calls.get_conversation.assert_awaited_once_with(
         session, slug="ConvSlug", user_id=USER.id, with_item=True
@@ -542,7 +547,7 @@ async def test_conversation_views(service: ConversationService, calls: Calls) ->
     deleted = _message("msgslug3", OTHER, text_html="<p>gone</p>", deleted_at=AT)
     calls.list_messages.return_value = [own, theirs, deleted]
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.messages == [
         MessageView("msgslug1", AT, USER, own=True, deleted=False, text_html="<p>mine</p>"),
@@ -559,7 +564,7 @@ async def test_conversation_not_participant(
     calls.get_conversation.return_value = None
 
     with pytest.raises(ConversationNotFound):
-        await service.conversation(USER, "convslug")
+        await service.conversation(VIEWER, "convslug")
 
     calls.list_messages.assert_not_called()
     session.commit.assert_not_called()
@@ -570,7 +575,7 @@ async def test_conversation_can_reply_false_when_other_deleted(
 ) -> None:
     calls.get_conversation.return_value = (_conversation(), _participant(), DELETED)
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert not view.can_reply
     assert view.other is DELETED
@@ -582,7 +587,7 @@ async def test_inbox_passthrough(
     row = ConversationRow(_conversation(), OTHER, unread=True)
     calls.list_conversations.return_value = ([row], "convslug")
 
-    page = await service.inbox(USER, "after123")
+    page = await service.inbox(VIEWER, "after123")
 
     assert page == ConversationPage([row], "convslug")
     calls.list_conversations.assert_awaited_once_with(
@@ -595,14 +600,14 @@ async def test_unread_count_passthrough(
 ) -> None:
     calls.count_unread_conversations.return_value = 2
 
-    assert await service.unread_count(USER) == 2
+    assert await service.unread_count(VIEWER) == 2
     calls.count_unread_conversations.assert_awaited_once_with(session, USER.id)
 
 
 async def _start_with_team(
     service: ConversationService, *, subject: str = "Hello", text: str = "hi"
 ) -> Conversation:
-    return await service.start_with_team(user=USER, subject=subject, text=text, origin=ORIGIN)
+    return await service.start_with_team(user=VIEWER, subject=subject, text=text, origin=ORIGIN)
 
 
 async def test_start_with_team(
@@ -625,10 +630,10 @@ async def test_start_with_team(
     assert order.mock_calls == [
         call.attempt_count(redis, LIMIT_KEY),
         call.create_team_conversation(
-            session, user=USER, creator=USER, subject="Hello", state=TeamState.NEW, at=ANY
+            session, user_id=7, creator_id=7, subject="Hello", state=TeamState.NEW, at=ANY
         ),
         call.create_message(
-            session, conversation=conversation, author=USER, text="one\ntwo", at=ANY
+            session, conversation=conversation, author_id=7, text="one\ntwo", at=ANY
         ),
         call.record_audit_event(
             session,
@@ -660,7 +665,7 @@ async def test_start_with_team_banned_allowed(
 
     assert conversation is calls.create_team_conversation.return_value
     calls.create_team_conversation.assert_awaited_once_with(
-        session, user=user, creator=user, subject="Hello", state=TeamState.NEW, at=ANY
+        session, user_id=7, creator_id=7, subject="Hello", state=TeamState.NEW, at=ANY
     )
     session.commit.assert_awaited_once_with()
 
@@ -706,10 +711,10 @@ async def test_reply_team_kind_is_none(
     found = _team_found()
     calls.get_conversation.return_value = found
 
-    await service.reply(user=USER, slug="convslug", text="hi")
+    await service.reply(user=VIEWER, slug="convslug", text="hi")
 
     calls.create_message.assert_awaited_once_with(
-        session, conversation=found[0], author=USER, text="hi", at=ANY
+        session, conversation=found[0], author_id=7, text="hi", at=ANY
     )
     session.commit.assert_awaited_once_with()
 
@@ -724,7 +729,7 @@ async def test_reply_team_conversation_banned_allowed(
     await service.reply(user=user, slug="convslug", text="hi")
 
     calls.create_message.assert_awaited_once_with(
-        session, conversation=found[0], author=user, text="hi", at=ANY
+        session, conversation=found[0], author_id=7, text="hi", at=ANY
     )
     session.commit.assert_awaited_once_with()
 
@@ -733,7 +738,7 @@ async def test_reply_team_reopens_archived(service: ConversationService, calls: 
     found = _team_found(TeamState.ARCHIVED)
     calls.get_conversation.return_value = found
 
-    await service.reply(user=USER, slug="convslug", text="hi")
+    await service.reply(user=VIEWER, slug="convslug", text="hi")
 
     assert found[0].team_state == TeamState.IN_PROGRESS
 
@@ -742,7 +747,7 @@ async def test_reply_team_keeps_new(service: ConversationService, calls: Calls) 
     found = _team_found(TeamState.NEW)
     calls.get_conversation.return_value = found
 
-    await service.reply(user=USER, slug="convslug", text="hi")
+    await service.reply(user=VIEWER, slug="convslug", text="hi")
 
     assert found[0].team_state == TeamState.NEW
 
@@ -755,7 +760,7 @@ async def test_delete_message_team_conversation(
     calls.lock_message.return_value = _message(author=USER)
 
     with pytest.raises(NotAllowed):
-        await service.delete_message(user=USER, slug="convslug", message_slug="msgslug1")
+        await service.delete_message(user=VIEWER, slug="convslug", message_slug="msgslug1")
 
     calls.lock_message.assert_not_called()
     session.commit.assert_not_called()
@@ -765,7 +770,7 @@ async def test_conversation_team(service: ConversationService, calls: Calls) -> 
     found = _team_found()
     calls.get_conversation.return_value = found
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.conversation is found[0]
     assert view.other is None
@@ -780,7 +785,7 @@ async def test_user_view_drops_private_notes(service: ConversationService, calls
     note = _message("msgslug2", OTHER, text_html="<p>note</p>", team_kind=TeamKind.PRIVATE_NOTE)
     calls.list_messages.return_value = [own, note]
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.messages == [
         MessageView("msgslug1", AT, USER, own=True, deleted=False, text_html="<p>mine</p>")
@@ -795,7 +800,7 @@ async def test_user_view_team_message_has_no_author(
         _message("msgslug1", OTHER, text_html="<p>team</p>", team_kind=TeamKind.TEAM)
     ]
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.messages == [
         MessageView(
@@ -817,7 +822,7 @@ async def test_user_view_team_message_by_same_account(
     # a holder's team reply on the thread they started as a user
     calls.list_messages.return_value = [_message("msgslug1", USER, team_kind=TeamKind.TEAM)]
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.messages[0].author is None
     assert not view.messages[0].own
@@ -829,7 +834,7 @@ async def test_user_view_named_team_message(service: ConversationService, calls:
         _message("msgslug1", OTHER, text_html="<p>team</p>", team_kind=TeamKind.TEAM_NAMED)
     ]
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.messages == [
         MessageView(
@@ -852,7 +857,7 @@ async def test_user_view_named_deleted_moderator(
         _message("msgslug1", DELETED, team_kind=TeamKind.TEAM_NAMED)
     ]
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.messages[0].team_label == "Moderation team ([deleted])"
     assert view.messages[0].author is None
@@ -863,7 +868,7 @@ async def test_reply_locks_conversation(
 ) -> None:
     calls.get_conversation.return_value = _team_found()
 
-    await service.reply(user=USER, slug="convslug", text="hi")
+    await service.reply(user=VIEWER, slug="convslug", text="hi")
 
     calls.get_conversation.assert_awaited_once_with(
         session, slug="convslug", user_id=USER.id, lock=True
@@ -916,7 +921,7 @@ def test_appeal_target_subject_admin_deleted() -> None:
 async def test_appeal_target_post(
     service: ConversationService, session: MagicMock, calls: Calls
 ) -> None:
-    target = await service.appeal_target(USER, "PST12", None)
+    target = await service.appeal_target(VIEWER, "PST12", None)
 
     assert target == AppealTarget(calls.get_post.return_value, None, None)
     calls.get_post.assert_awaited_once_with(session, "PST12")
@@ -931,7 +936,7 @@ async def test_appeal_target_comment(
     post = _post()
     calls.get_post.return_value = post
 
-    target = await service.appeal_target(USER, "pst12", "CMT123")
+    target = await service.appeal_target(VIEWER, "pst12", "CMT123")
 
     assert target == AppealTarget(post, calls.get_comment.return_value, None)
     calls.get_comment.assert_awaited_once_with(session, post, "CMT123")
@@ -941,7 +946,7 @@ async def test_appeal_target_comment(
 async def test_appeal_target_existing(service: ConversationService, calls: Calls) -> None:
     calls.appeal_conversation_slug.return_value = "convslug"
 
-    target = await service.appeal_target(USER, "pst12", None)
+    target = await service.appeal_target(VIEWER, "pst12", None)
 
     assert target.existing_slug == "convslug"
 
@@ -951,11 +956,10 @@ async def test_appeal_target_not_author(service: ConversationService, calls: Cal
     calls.get_comment.return_value = _removed_comment(user_id=OTHER.id)
 
     with pytest.raises(NotAllowed):
-        await service.appeal_target(USER, "pst12", None)
+        await service.appeal_target(VIEWER, "pst12", None)
     # OTHER wrote the post, so it is visible only to remove-grant holders: a holder's appeal of
     # someone else's comment on it is refused too
-    holder = User(id=USER.id, username=USER.username)
-    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.POST_REMOVE)])
+    holder = replace(VIEWER, grants=frozenset({Grant.POST_REMOVE}))
     with pytest.raises(NotAllowed):
         await service.appeal_target(holder, "pst12", "cmt123")
     calls.appeal_conversation_slug.assert_not_called()
@@ -965,16 +969,16 @@ async def test_appeal_target_unknown(service: ConversationService, calls: Calls)
     calls.get_post.return_value = None
 
     with pytest.raises(PostNotFound):
-        await service.appeal_target(USER, "pst12", None)
+        await service.appeal_target(VIEWER, "pst12", None)
     with pytest.raises(PostNotFound):
-        await service.appeal_target(USER, "pst12", "cmt123")
+        await service.appeal_target(VIEWER, "pst12", "cmt123")
 
 
 async def test_appeal_target_unknown_comment(service: ConversationService, calls: Calls) -> None:
     calls.get_comment.return_value = None
 
     with pytest.raises(CommentNotFound):
-        await service.appeal_target(USER, "pst12", "cmt123")
+        await service.appeal_target(VIEWER, "pst12", "cmt123")
 
 
 async def test_appeal_target_not_removed(service: ConversationService, calls: Calls) -> None:
@@ -982,9 +986,9 @@ async def test_appeal_target_not_removed(service: ConversationService, calls: Ca
     calls.get_comment.return_value = _removed_comment(removed_at=None)
 
     with pytest.raises(PostNotFound):
-        await service.appeal_target(USER, "pst12", None)
+        await service.appeal_target(VIEWER, "pst12", None)
     with pytest.raises(CommentNotFound):
-        await service.appeal_target(USER, "pst12", "cmt123")
+        await service.appeal_target(VIEWER, "pst12", "cmt123")
 
 
 async def test_appeal_target_not_removed_checked_before_author(
@@ -993,19 +997,19 @@ async def test_appeal_target_not_removed_checked_before_author(
     calls.get_post.return_value = _post(user_id=OTHER.id)
 
     with pytest.raises(PostNotFound):
-        await service.appeal_target(USER, "pst12", None)
+        await service.appeal_target(VIEWER, "pst12", None)
 
 
 async def test_appeal_target_deleted(service: ConversationService, calls: Calls) -> None:
     calls.get_post.return_value = _removed_post(deleted_at=AT)
 
     with pytest.raises(PostNotFound):
-        await service.appeal_target(USER, "pst12", None)
+        await service.appeal_target(VIEWER, "pst12", None)
 
     calls.get_post.return_value = _post()
     calls.get_comment.return_value = _removed_comment(deleted_at=AT)
     with pytest.raises(CommentNotFound):
-        await service.appeal_target(USER, "pst12", "cmt123")
+        await service.appeal_target(VIEWER, "pst12", "cmt123")
 
 
 async def test_appeal_target_comment_post_hidden(
@@ -1016,7 +1020,7 @@ async def test_appeal_target_comment_post_hidden(
     for post in (_removed_post(user_id=OTHER.id), _post(user_id=OTHER.id, deleted_at=AT)):
         calls.get_post.return_value = post
 
-        target = await service.appeal_target(USER, "pst12", "cmt123")
+        target = await service.appeal_target(VIEWER, "pst12", "cmt123")
 
         assert target.comment is calls.get_comment.return_value
         assert target.item_url == "/~anime/pst12#comment-cmt123"
@@ -1028,7 +1032,7 @@ async def test_appeal_target_admin_deleted(
     post = _post(deleted_at=AT, admin_deleted=True)
     calls.get_post.return_value = post
 
-    target = await service.appeal_target(USER, "pst12", None)
+    target = await service.appeal_target(VIEWER, "pst12", None)
 
     assert target == AppealTarget(post, None, None)
     calls.appeal_conversation_slug.assert_awaited_once_with(session, post_id=30, comment_id=None)
@@ -1037,7 +1041,7 @@ async def test_appeal_target_admin_deleted(
     comment = _removed_comment(removed_at=None, deleted_at=AT, admin_deleted=True)
     calls.get_comment.return_value = comment
 
-    target = await service.appeal_target(USER, "pst12", "cmt123")
+    target = await service.appeal_target(VIEWER, "pst12", "cmt123")
 
     assert target.comment is comment
 
@@ -1048,12 +1052,12 @@ async def test_appeal_target_admin_deleted_purged(
     post = _post(title=None, deleted_at=AT, admin_deleted=True)
     calls.get_post.return_value = post
 
-    assert (await service.appeal_target(USER, "pst12", None)).post is post
+    assert (await service.appeal_target(VIEWER, "pst12", None)).post is post
 
     comment = _removed_comment(text=None, deleted_at=AT, admin_deleted=True)
     calls.get_comment.return_value = comment
 
-    assert (await service.appeal_target(USER, "pst12", "cmt123")).comment is comment
+    assert (await service.appeal_target(VIEWER, "pst12", "cmt123")).comment is comment
 
 
 async def test_appeal_target_admin_deleted_comment_post_not_visible(
@@ -1064,7 +1068,7 @@ async def test_appeal_target_admin_deleted_comment_post_not_visible(
     comment = _removed_comment(deleted_at=AT, admin_deleted=True)
     calls.get_comment.return_value = comment
 
-    assert (await service.appeal_target(USER, "pst12", "cmt123")).comment is comment
+    assert (await service.appeal_target(VIEWER, "pst12", "cmt123")).comment is comment
 
 
 async def test_appeal_target_admin_deleted_not_author(
@@ -1076,9 +1080,9 @@ async def test_appeal_target_admin_deleted_not_author(
     )
 
     with pytest.raises(NotAllowed):
-        await service.appeal_target(USER, "pst12", None)
+        await service.appeal_target(VIEWER, "pst12", None)
     with pytest.raises(NotAllowed):
-        await service.appeal_target(USER, "pst12", "cmt123")
+        await service.appeal_target(VIEWER, "pst12", "cmt123")
 
 
 async def test_appeal_target_author_deleted(service: ConversationService, calls: Calls) -> None:
@@ -1086,12 +1090,12 @@ async def test_appeal_target_author_deleted(service: ConversationService, calls:
     for post in (_post(deleted_at=AT), _removed_post(deleted_at=AT, title=None)):
         calls.get_post.return_value = post
         with pytest.raises(PostNotFound):
-            await service.appeal_target(USER, "pst12", None)
+            await service.appeal_target(VIEWER, "pst12", None)
 
     calls.get_post.return_value = _post()
     calls.get_comment.return_value = _removed_comment(removed_at=None, deleted_at=AT)
     with pytest.raises(CommentNotFound):
-        await service.appeal_target(USER, "pst12", "cmt123")
+        await service.appeal_target(VIEWER, "pst12", "cmt123")
 
 
 async def test_appeal_target_banned_author_allowed(
@@ -1105,7 +1109,7 @@ async def test_appeal_target_banned_author_allowed(
 async def _appeal(
     service: ConversationService,
     *,
-    user: User = USER,
+    user: Viewer = VIEWER,
     comment_slug: str | None = None,
     text: str = "Please reconsider\r\n",
 ) -> str:
@@ -1139,8 +1143,8 @@ async def test_appeal_creates_with_reference(
         call.begin_nested(),
         call.create_team_conversation(
             session,
-            user=USER,
-            creator=USER,
+            user_id=7,
+            creator_id=7,
             subject="Appeal: removed post",
             state=TeamState.NEW,
             at=ANY,
@@ -1148,7 +1152,7 @@ async def test_appeal_creates_with_reference(
             comment_id=None,
         ),
         call.create_message(
-            session, conversation=conversation, author=USER, text="Please reconsider", at=ANY
+            session, conversation=conversation, author_id=7, text="Please reconsider", at=ANY
         ),
         call.record_audit_event(
             session,
@@ -1257,7 +1261,7 @@ async def test_appeal_banned_author_allowed(
 
     await _appeal(service, user=user)
 
-    assert calls.create_team_conversation.call_args.kwargs["user"] is user
+    assert calls.create_team_conversation.call_args.kwargs["user_id"] == user.id
     session.commit.assert_awaited_once_with()
 
 
@@ -1307,7 +1311,7 @@ def _appeal_found(**values: object) -> tuple[Conversation, ConversationParticipa
 async def test_conversation_item_url(service: ConversationService, calls: Calls) -> None:
     calls.get_conversation.return_value = _appeal_found(post=_removed_post())
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert (view.item_url, view.item_deleted) == ("/~anime/pst12", False)
 
@@ -1317,7 +1321,7 @@ async def test_conversation_item_url_comment(service: ConversationService, calls
     set_committed_value(comment, "post", _post())
     calls.get_conversation.return_value = _appeal_found(comment=comment)
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert view.item_url == "/~anime/pst12/title#comment-cmt123"
     assert not view.item_deleted
@@ -1326,7 +1330,7 @@ async def test_conversation_item_url_comment(service: ConversationService, calls
 async def test_conversation_item_deleted(service: ConversationService, calls: Calls) -> None:
     calls.get_conversation.return_value = _appeal_found(post=_removed_post(deleted_at=AT))
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert (view.item_url, view.item_deleted) == (None, True)
 
@@ -1334,7 +1338,7 @@ async def test_conversation_item_deleted(service: ConversationService, calls: Ca
     set_committed_value(comment, "post", _post())
     calls.get_conversation.return_value = _appeal_found(comment=comment)
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert (view.item_url, view.item_deleted) == (None, True)
 
@@ -1344,7 +1348,7 @@ async def test_conversation_item_admin_deleted(service: ConversationService, cal
         post=_post(title=None, deleted_at=AT, admin_deleted=True)
     )
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert (view.item_url, view.item_deleted) == (None, True)
 
@@ -1352,6 +1356,6 @@ async def test_conversation_item_admin_deleted(service: ConversationService, cal
 async def test_conversation_no_item(service: ConversationService, calls: Calls) -> None:
     calls.get_conversation.return_value = _appeal_found()
 
-    view = await service.conversation(USER, "convslug")
+    view = await service.conversation(VIEWER, "convslug")
 
     assert (view.item_url, view.item_deleted) == (None, False)

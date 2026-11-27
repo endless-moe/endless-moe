@@ -32,6 +32,7 @@ from endless_moe.models.mod_note import (
 from endless_moe.models.post import Post
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 GENERAL_NEEDS_TEXT = "General notes need text."
 
@@ -79,7 +80,7 @@ class ModNoteService:
     async def add(
         self,
         *,
-        actor: User,
+        actor: Viewer,
         username: str,
         note_type: ModNoteType,
         text: str,
@@ -166,7 +167,7 @@ class ModNoteService:
         await self.session.commit()
         return note
 
-    async def history(self, viewer: User, username: str) -> tuple[User, list[ModNoteView]]:
+    async def history(self, viewer: Viewer, username: str) -> tuple[User, list[ModNoteView]]:
         """
         Return the user named `username` and the notes about them, newest first.
 
@@ -206,7 +207,7 @@ class ModNoteService:
             )
         return subject, views
 
-    async def delete(self, *, actor: User, username: str, slug: str, origin: Origin) -> User:
+    async def delete(self, *, actor: Viewer, username: str, slug: str, origin: Origin) -> User:
         """
         Delete the note with `slug` about the user named `username`; return that user.
 
@@ -244,7 +245,9 @@ class ModNoteService:
         await self.session.commit()
         return subject
 
-    async def summaries(self, viewer: User | None, user_ids: set[int]) -> dict[int, ModNoteSummary]:
+    async def summaries(
+        self, viewer: Viewer | None, user_ids: set[int]
+    ) -> dict[int, ModNoteSummary]:
         """
         Return the note summary of each of `user_ids` that has notes, keyed by user id.
 
@@ -265,6 +268,6 @@ class ModNoteService:
             for user_id, row in (await summarize_mod_notes(self.session, user_ids)).items()
         }
 
-    async def summary(self, viewer: User, user_id: int) -> ModNoteSummary | None:
+    async def summary(self, viewer: Viewer, user_id: int) -> ModNoteSummary | None:
         """Return user `user_id`'s note summary as `summaries` does; `None` without notes."""
         return (await self.summaries(viewer, {user_id})).get(user_id)

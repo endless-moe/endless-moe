@@ -14,6 +14,7 @@ from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.posts import PostNotFound, get_post
 from endless_moe.data.reports import close_open_reports
+from endless_moe.data.users import get_user
 from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
@@ -21,8 +22,8 @@ from endless_moe.models.mod_action import ModAction, validate_reason
 from endless_moe.models.post import DistinguishedAs, Post
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
-from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 
 class ModerationService:
@@ -30,7 +31,7 @@ class ModerationService:
         self.session = session
 
     async def set_post_removed(
-        self, *, actor: User, slug: str, removed: bool, reason: str, origin: Origin
+        self, *, actor: Viewer, slug: str, removed: bool, reason: str, origin: Origin
     ) -> Post:
         """
         Remove or restore the post with `slug`; return it with its group, author and remover.
@@ -55,7 +56,7 @@ class ModerationService:
             post.removed_at = now
             post.removed_by_id = actor.id
             post.removal_reason = normalized_reason
-            set_committed_value(post, "removed_by", actor)
+            set_committed_value(post, "removed_by", await get_user(self.session, actor.id))
             await close_open_reports(
                 self.session,
                 post_id=post.id,
@@ -95,7 +96,7 @@ class ModerationService:
         return post
 
     async def set_comment_removed(
-        self, *, actor: User, post: Post, slug: str, removed: bool, reason: str, origin: Origin
+        self, *, actor: Viewer, post: Post, slug: str, removed: bool, reason: str, origin: Origin
     ) -> Comment:
         """
         Remove or restore the comment on `post` with `slug`; return it with its author and
@@ -121,7 +122,7 @@ class ModerationService:
             comment.removed_at = now
             comment.removed_by_id = actor.id
             comment.removal_reason = normalized_reason
-            set_committed_value(comment, "removed_by", actor)
+            set_committed_value(comment, "removed_by", await get_user(self.session, actor.id))
             await close_open_reports(
                 self.session,
                 comment_id=comment.id,
@@ -155,7 +156,7 @@ class ModerationService:
         return comment
 
     async def set_post_locked(
-        self, *, actor: User, slug: str, locked: bool, reason: str, origin: Origin
+        self, *, actor: Viewer, slug: str, locked: bool, reason: str, origin: Origin
     ) -> Post:
         """
         Lock or unlock comments on the post with `slug`; return it with its group, author and
@@ -203,7 +204,7 @@ class ModerationService:
         return post
 
     async def set_comment_locked(
-        self, *, actor: User, post: Post, slug: str, locked: bool, reason: str, origin: Origin
+        self, *, actor: Viewer, post: Post, slug: str, locked: bool, reason: str, origin: Origin
     ) -> Comment:
         """
         Lock or unlock replies to the comment on `post` with `slug`; return it with its author
@@ -253,7 +254,7 @@ class ModerationService:
     async def set_post_distinguished(
         self,
         *,
-        actor: User,
+        actor: Viewer,
         slug: str,
         distinguished_as: DistinguishedAs | None,
         origin: Origin,
@@ -320,7 +321,7 @@ class ModerationService:
     async def set_comment_distinguished(
         self,
         *,
-        actor: User,
+        actor: Viewer,
         post: Post,
         slug: str,
         distinguished_as: DistinguishedAs | None,
@@ -390,7 +391,7 @@ class ModerationService:
         return comment
 
     async def admin_delete_post(
-        self, *, actor: User, slug: str, reason: str, origin: Origin
+        self, *, actor: Viewer, slug: str, reason: str, origin: Origin
     ) -> Post:
         """
         Mark the post with `slug` deleted by an admin; return it with its group, author and
@@ -445,7 +446,7 @@ class ModerationService:
         return post
 
     async def admin_delete_comment(
-        self, *, actor: User, post: Post, slug: str, reason: str, origin: Origin
+        self, *, actor: Viewer, post: Post, slug: str, reason: str, origin: Origin
     ) -> Comment:
         """
         Mark the comment on `post` with `slug` deleted by an admin; return it with its author

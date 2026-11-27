@@ -14,6 +14,7 @@ from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.lib.hashing import hash_secret, verify_secret
 from endless_moe.models import User
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import recovery as recovery_module
 from endless_moe.services.recovery import (
     INVALID_EMAIL,
@@ -39,6 +40,7 @@ SETTINGS = Settings(
 
 _PATCHED = (
     "authenticate",
+    "get_user",
     "has_email",
     "lock_user",
     "record_audit_event",
@@ -68,6 +70,7 @@ class Calls:
     """The functions `services.recovery` calls, each replaced by an autospecced mock."""
 
     authenticate: MagicMock
+    get_user: MagicMock
     has_email: MagicMock
     lock_user: MagicMock
     record_audit_event: MagicMock
@@ -92,8 +95,8 @@ class Calls:
 
 
 @pytest.fixture
-def user() -> User:
-    return User(id=7, username="MyUser", email_note="work")
+def user() -> Viewer:
+    return Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 
 
 @pytest.fixture
@@ -102,12 +105,13 @@ def locked() -> User:
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
+def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> Calls:
     mocks = {name: create_autospec(getattr(recovery_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
         monkeypatch.setattr(recovery_module, name, mock)
     calls = Calls(**mocks)
-    calls.authenticate.return_value = user
+    calls.authenticate.return_value = User(id=7, username="MyUser")
+    calls.get_user.return_value = User(id=7, username="MyUser", email_note="work")
     calls.has_email.return_value = True
     calls.lock_user.return_value = locked
     calls.record_audit_event.return_value = None
@@ -153,7 +157,7 @@ def service(session: MagicMock, redis: MagicMock, mailer: MagicMock) -> Recovery
 
 async def _request(
     service: RecoveryService,
-    user: User,
+    user: Viewer,
     *,
     email: str = EMAIL,
     note: str = " work ",
@@ -207,7 +211,7 @@ async def test_request_email_change(
     redis: MagicMock,
     mailer: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
 ) -> None:
     await _request(service, user)
 
@@ -222,7 +226,7 @@ async def test_request_email_change(
 
 
 async def test_request_email_change_mail_failed_cancels(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: User
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     mailer.send.side_effect = MailFailed()
 
@@ -251,7 +255,7 @@ async def test_request_email_change_invalid(
     service: RecoveryService,
     mailer: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
     fields: dict[str, str],
     errors: dict[str, str],
 ) -> None:
@@ -266,7 +270,7 @@ async def test_request_email_change_invalid(
 
 
 async def test_request_email_change_wrong_password(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: User
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.authenticate.return_value = None
 
@@ -280,7 +284,7 @@ async def test_request_email_change_wrong_password(
 
 
 async def test_request_email_change_failure_limited(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: User
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.attempt_count.return_value = 6
 
@@ -296,7 +300,7 @@ async def test_request_email_change_failure_limited(
 
 
 async def test_request_email_change_send_limited(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: User
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.attempt_count.side_effect = [0, 5]
 
@@ -318,7 +322,7 @@ async def test_remove_email(
     session: MagicMock,
     redis: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
     locked: User,
 ) -> None:
     order = MagicMock()
@@ -348,7 +352,7 @@ async def test_remove_email(
 
 
 async def test_remove_email_cancels_reset(
-    service: RecoveryService, redis: MagicMock, calls: Calls, user: User
+    service: RecoveryService, redis: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     await service.remove_email(user=user, password=PASSWORD, origin=ORIGIN)
 
@@ -360,7 +364,7 @@ async def test_remove_email_none_set(
     session: MagicMock,
     redis: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
     locked: User,
 ) -> None:
     locked.email_hash = None
@@ -375,7 +379,7 @@ async def test_remove_email_none_set(
 
 
 async def test_remove_email_wrong_password(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
+    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.authenticate.return_value = None
 
@@ -390,7 +394,7 @@ async def test_remove_email_wrong_password(
 
 
 async def test_remove_email_failure_limited(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
+    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.attempt_count.return_value = 6
 
@@ -505,7 +509,7 @@ async def test_email_status(
     session: MagicMock,
     redis: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
     has_email: bool,
     pending: bool,
 ) -> None:
@@ -515,6 +519,7 @@ async def test_email_status(
     assert await service.email_status(user) == EmailStatus(
         is_set=has_email, note="work", pending=pending
     )
+    calls.get_user.assert_awaited_once_with(session, 7)
     calls.has_email.assert_awaited_once_with(session, 7)
     calls.email_confirmation_pending.assert_awaited_once_with(redis, 7)
 

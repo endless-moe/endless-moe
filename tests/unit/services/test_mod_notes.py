@@ -12,11 +12,12 @@ from endless_moe.data.mod_notes import ModNoteNotFound, ModNoteSummaryRow
 from endless_moe.data.posts import PostNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, Group, ModActionEntry, ModNote, Post, User, UserGrant
+from endless_moe.models import Comment, Group, ModActionEntry, ModNote, Post, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import mod_notes as mod_notes_module
 from endless_moe.services.mod_notes import (
     ModNoteInvalid,
@@ -88,10 +89,8 @@ def service(session: MagicMock) -> ModNoteService:
     return ModNoteService(cast(AsyncSession, session))
 
 
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
-    user = User(id=user_id, username="Mod", is_admin=is_admin)
-    # the relationship is view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
+    user = Viewer(id=user_id, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=None)
     return user
 
 
@@ -114,7 +113,7 @@ def _comment(**values: object) -> Comment:
 
 async def _add(
     service: ModNoteService,
-    actor: User = HOLDER,
+    actor: Viewer = HOLDER,
     *,
     note_type: ModNoteType = ModNoteType.SPAM_WARNING,
     text: str = " links to spam ",
@@ -521,7 +520,7 @@ async def test_history_deletable_flags(service: ModNoteService, calls: Calls) ->
 # deleting
 
 
-async def _delete(service: ModNoteService, actor: User) -> User:
+async def _delete(service: ModNoteService, actor: Viewer) -> User:
     return await service.delete(actor=actor, username="subject", slug="NT1234", origin=ORIGIN)
 
 

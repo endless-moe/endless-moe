@@ -18,11 +18,12 @@ from endless_moe.data.posts import PostNotFound
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.reports import OpenItem, ReportNotFound, ReportReasonNotFound
 from endless_moe.errors import Banned, NotAllowed
-from endless_moe.models import Ban, Comment, Post, Report, ReportReason, User, UserGrant
+from endless_moe.models import Comment, Post, Report, ReportReason, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction, ModActionEntry
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import reports as reports_module
 from endless_moe.services.reports import (
     ALREADY_REPORTED,
@@ -44,7 +45,7 @@ from endless_moe.services.reports import (
 ORIGIN = Origin(ip="203.0.113.5", user_agent="Browser")
 EARLIER = datetime(2026, 11, 17, tzinfo=UTC)
 AUTHOR_ID = 7
-REPORTER = User(id=8, username="Reporter")
+REPORTER = Viewer(id=8, username="Reporter", is_admin=False, grants=frozenset(), ban=None)
 LIMIT_KEY = rate_limit_key("report", "8")
 SPAM = ReportReason(id=1, slug="spam", label="Spam", position=1)
 ABUSE = ReportReason(id=2, slug="abus", label="Harassment or abuse", position=2)
@@ -115,10 +116,8 @@ def _comment(**values: object) -> Comment:
     return comment
 
 
-def _holder(*grants: Grant) -> User:
-    user = User(id=8, username="Mod")
-    # the relationship is view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant) -> Viewer:
+    user = Viewer(id=8, username="Mod", is_admin=False, grants=frozenset(grants), ban=None)
     return user
 
 
@@ -178,7 +177,7 @@ def service(session: MagicMock, redis: MagicMock) -> ReportService:
 async def _submit(
     service: ReportService,
     *,
-    user: User = REPORTER,
+    user: Viewer = REPORTER,
     comment_slug: str | None = None,
     reason_slugs: list[str] | None = None,
     text: str = "",
@@ -224,8 +223,13 @@ async def test_submit_reasons_and_text(
 async def test_submit_banned(
     service: ReportService, session: MagicMock, calls: Calls, comment_slug: str | None
 ) -> None:
-    user = User(id=8, username="Reporter")
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    user = Viewer(
+        id=8,
+        username="Reporter",
+        is_admin=False,
+        grants=frozenset(),
+        ban=ViewerBan(id=1, expires_at=None),
+    )
 
     with pytest.raises(Banned):
         await _submit(service, user=user, comment_slug=comment_slug)
@@ -324,7 +328,7 @@ async def test_submit_unknown_reason(
 
 
 async def test_submit_own_content(service: ReportService, session: MagicMock, calls: Calls) -> None:
-    author = User(id=AUTHOR_ID, username="Author")
+    author = Viewer(id=AUTHOR_ID, username="Author", is_admin=False, grants=frozenset(), ban=None)
 
     with pytest.raises(NotAllowed):
         await _submit(service, user=author)
@@ -705,7 +709,7 @@ async def test_queue_reply_slugs(service: ReportService, session: MagicMock, cal
 
 
 async def _only_view(
-    service: ReportService, calls: Calls, viewer: User, report: Report
+    service: ReportService, calls: Calls, viewer: Viewer, report: Report
 ) -> ReportView:
     calls.list_open_items.return_value = [_item(report)]
     calls.list_item_reports.return_value = [report]
@@ -727,8 +731,7 @@ async def test_queue_reporter_revealed(service: ReportService, calls: Calls) -> 
 
 
 async def test_queue_admin_sees_reporter(service: ReportService, calls: Calls) -> None:
-    admin = User(id=1, username="Admin", is_admin=True)
-    set_committed_value(admin, "grant_rows", [])
+    admin = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
 
     view = await _only_view(service, calls, admin, _report(9, post=_queue_post()))
 
@@ -835,7 +838,7 @@ async def test_open_count_passthrough(
 
 
 async def _approve(
-    service: ReportService, actor: User | None = None, comment_slug: str | None = None
+    service: ReportService, actor: Viewer | None = None, comment_slug: str | None = None
 ) -> None:
     await service.approve(
         actor=actor or _holder(Grant.REPORTS),
@@ -1060,8 +1063,7 @@ async def test_item_reports_comment_not_listed(service: ReportService, calls: Ca
 
 
 async def test_item_reports_deleted_for_admin(service: ReportService, calls: Calls) -> None:
-    admin = User(id=1, username="Admin", is_admin=True)
-    set_committed_value(admin, "grant_rows", [])
+    admin = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
     post = _post(deleted_at=EARLIER)
     comment = _comment(deleted_at=EARLIER)
     calls.list_post_reports.return_value = [

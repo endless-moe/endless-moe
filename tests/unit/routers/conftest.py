@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
@@ -21,7 +20,8 @@ from endless_moe.deps import (
     get_report_service,
 )
 from endless_moe.main import app
-from endless_moe.models import Ban, Group, Post, User
+from endless_moe.models import Group, Post, User
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.comments import CommentService, Thread
@@ -186,18 +186,23 @@ def client(
 
 
 @pytest.fixture
-def logged_in(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser")
+def logged_in(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
 
 
 @pytest.fixture
-def banned(client: TestClient, auth: MagicMock) -> User:
+def banned(client: TestClient, auth: MagicMock) -> Viewer:
     """Log in MyUser with a permanent ban."""
-    user = User(id=7, username="MyUser")
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
+    user = Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=ViewerBan(id=1, expires_at=None),
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user

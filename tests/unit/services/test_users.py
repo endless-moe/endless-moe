@@ -12,6 +12,7 @@ from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import ReservedUsername, User
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import users as user_service_module
 from endless_moe.services.users import (
     NO_CONTENT_CHOICE,
@@ -67,8 +68,8 @@ class Calls:
 
 
 @pytest.fixture
-def user() -> User:
-    return User(id=7, username="MyUser")
+def user() -> Viewer:
+    return Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 
 
 @pytest.fixture
@@ -85,12 +86,12 @@ def locked() -> User:
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, user: User, locked: User) -> Calls:
+def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> Calls:
     mocks = {name: create_autospec(getattr(user_service_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
         monkeypatch.setattr(user_service_module, name, mock)
     calls = Calls(**mocks)
-    calls.authenticate.return_value = user
+    calls.authenticate.return_value = User(id=7, username="MyUser")
     calls.lock_user.return_value = locked
     calls.attempt_count.return_value = 0
     calls.count_attempt.return_value = 1
@@ -116,7 +117,7 @@ def service(session: MagicMock, redis: MagicMock) -> UserService:
 
 async def _delete(
     service: UserService,
-    user: User,
+    user: Viewer,
     *,
     username: str = "MyUser",
     password: str = PASSWORD,
@@ -141,7 +142,7 @@ def _reserved(session: MagicMock) -> ReservedUsername:
 
 
 async def test_delete_rate_limited(
-    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.attempt_count.return_value = 6
 
@@ -156,7 +157,7 @@ async def test_delete_rate_limited(
 
 
 async def test_delete_wrong_username(
-    service: UserService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
         await _delete(service, user, username="SomeoneElse")
@@ -169,7 +170,7 @@ async def test_delete_wrong_username(
 
 
 async def test_delete_username_case_insensitive(
-    service: UserService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     await _delete(service, user, username=" MYUSER ")
 
@@ -178,7 +179,7 @@ async def test_delete_username_case_insensitive(
 
 
 async def test_delete_no_content_choice(
-    service: UserService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
         await _delete(service, user, username="wrong", delete_content=None)
@@ -190,7 +191,7 @@ async def test_delete_no_content_choice(
 
 
 async def test_delete_wrong_password(
-    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     calls.authenticate.return_value = None
 
@@ -205,7 +206,7 @@ async def test_delete_wrong_password(
 
 
 async def test_delete_keeps_content(
-    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
 ) -> None:
     await _delete(service, user)
 
@@ -228,7 +229,7 @@ async def test_delete_keeps_content(
 
 
 async def test_delete_removes_grants(
-    service: UserService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.delete_user_grants, "delete_user_grants")
@@ -240,7 +241,7 @@ async def test_delete_removes_grants(
 
 
 async def test_delete_all_content(
-    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
 ) -> None:
     await _delete(service, user, delete_content=True)
 
@@ -250,7 +251,7 @@ async def test_delete_all_content(
 
 
 async def test_delete_account_closes_reports(
-    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.close_reports_on_user_content, "close_reports_on_user_content")
@@ -271,7 +272,7 @@ async def test_delete_account_closes_reports(
 
 
 async def test_delete_account_keep_content_leaves_reports(
-    service: UserService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     await _delete(service, user)
 
@@ -280,7 +281,7 @@ async def test_delete_account_keep_content_leaves_reports(
 
 
 async def test_delete_account_messages_choice_required(
-    service: UserService, calls: Calls, user: User
+    service: UserService, calls: Calls, user: Viewer
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
         await _delete(service, user, username="wrong", delete_content=None, delete_messages=None)
@@ -294,7 +295,7 @@ async def test_delete_account_messages_choice_required(
 
 
 async def test_delete_account_messages_deleted(
-    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.delete_user_grants, "delete_user_grants")
@@ -316,7 +317,7 @@ async def test_delete_account_messages_deleted(
 
 
 async def test_delete_account_messages_kept(
-    service: UserService, session: MagicMock, calls: Calls, user: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer
 ) -> None:
     await _delete(service, user, delete_content=True, delete_messages=False)
 
@@ -326,7 +327,7 @@ async def test_delete_account_messages_kept(
 
 
 async def test_delete_concurrently_deleted(
-    service: UserService, session: MagicMock, calls: Calls, user: User, locked: User
+    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
 ) -> None:
     locked.username = None
 
@@ -346,7 +347,7 @@ async def test_delete_records_event(
     service: UserService,
     session: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
     delete_content: bool,
     delete_messages: bool,
 ) -> None:
@@ -373,7 +374,7 @@ async def test_delete_clears_email(
     session: MagicMock,
     redis: MagicMock,
     calls: Calls,
-    user: User,
+    user: Viewer,
     locked: User,
 ) -> None:
     order = MagicMock()

@@ -21,12 +21,12 @@ from endless_moe.models import (
     Post,
     Report,
     User,
-    UserGrant,
 )
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import modmail as modmail_service_module
 from endless_moe.services.conversations import BLANK_TEXT
 from endless_moe.services.modmail import (
@@ -41,16 +41,15 @@ from endless_moe.services.modmail import (
 )
 
 
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
-    user = User(id=user_id, username="Mod", is_admin=is_admin)
-    # the relationship is view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
+    user = Viewer(id=user_id, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=None)
     return user
 
 
 HOLDER = _holder(Grant.MODMAIL)
 MEMBER = _holder(user_id=10)
 USER = User(id=7, username="MyUser")
+HOLDER_USER = User(id=9, username="Mod")
 DELETED = User(id=8, username=None, deleted_at=datetime(2026, 11, 1, tzinfo=UTC))
 ORIGIN = Origin(ip="203.0.113.5", user_agent="Browser")
 AT = datetime(2026, 11, 20, 12, tzinfo=UTC)
@@ -95,7 +94,7 @@ def _conversation(team_state: TeamState = TeamState.IN_PROGRESS) -> Conversation
 
 def _message(
     slug: str = "msgslug1",
-    author: User = HOLDER,
+    author: User = HOLDER_USER,
     team_kind: TeamKind | None = None,
     **values: object,
 ) -> Message:
@@ -143,7 +142,7 @@ def service(session: MagicMock) -> ModmailService:
 async def _reply(
     service: ModmailService,
     *,
-    actor: User = HOLDER,
+    actor: Viewer = HOLDER,
     text: str = "hi",
     kind: TeamKind = TeamKind.TEAM,
 ) -> Message:
@@ -153,7 +152,7 @@ async def _reply(
 async def _start(
     service: ModmailService,
     *,
-    actor: User = HOLDER,
+    actor: Viewer = HOLDER,
     username: str = "MyUser",
     subject: str = "Hello",
     text: str = "hi",
@@ -206,7 +205,7 @@ def _reported_comment(**values: object) -> Comment:
 async def _reply_to_report(
     service: ModmailService,
     *,
-    actor: User = REPORT_HOLDER,
+    actor: Viewer = REPORT_HOLDER,
     text: str = "Thanks",
     kind: TeamKind = TeamKind.TEAM,
 ) -> Conversation:
@@ -215,7 +214,7 @@ async def _reply_to_report(
     )
 
 
-def _operations(service: ModmailService, actor: User) -> list[Callable[[], Awaitable[object]]]:
+def _operations(service: ModmailService, actor: Viewer) -> list[Callable[[], Awaitable[object]]]:
     return [
         lambda: service.inbox(actor, TeamState.NEW, None),
         lambda: service.unread_count(actor),
@@ -242,7 +241,7 @@ async def test_team_routes_need_grant(
 
 
 @pytest.mark.parametrize("actor", [_holder(is_admin=True), _holder(Grant.ALL)])
-async def test_team_routes_allowed(service: ModmailService, calls: Calls, actor: User) -> None:
+async def test_team_routes_allowed(service: ModmailService, calls: Calls, actor: Viewer) -> None:
     for operation in _operations(service, actor):
         await operation()
 
@@ -252,7 +251,7 @@ async def test_conversation_marks_read_and_shows_private_notes(
 ) -> None:
     conversation = _conversation()
     calls.get_team_conversation.return_value = (conversation, USER)
-    other_holder = _holder(Grant.MODMAIL, user_id=11)
+    other_holder = User(id=11, username="Mod")
     deleted_at = datetime(2026, 11, 21, tzinfo=UTC)
     calls.list_messages.return_value = [
         _message("msgslug1", author=USER),
@@ -278,7 +277,7 @@ async def test_conversation_marks_read_and_shows_private_notes(
     assert view.can_send
     assert view.messages == [
         TeamMessageView("msgslug1", AT, None, USER, False, "<p>msgslug1</p>"),
-        TeamMessageView("msgslug2", AT, TeamKind.TEAM, HOLDER, False, "<p>msgslug2</p>"),
+        TeamMessageView("msgslug2", AT, TeamKind.TEAM, HOLDER_USER, False, "<p>msgslug2</p>"),
         TeamMessageView(
             "msgslug3", AT, TeamKind.PRIVATE_NOTE, other_holder, False, "<p>msgslug3</p>"
         ),
@@ -464,7 +463,7 @@ async def test_reference_item_not_visible(service: ModmailService, calls: Calls)
     ],
 )
 async def test_reference_item_deleted(
-    service: ModmailService, calls: Calls, holder: User, visible: bool
+    service: ModmailService, calls: Calls, holder: Viewer, visible: bool
 ) -> None:
     post = _reported_post(text_html="<p>x</p>", deleted_at=AT, admin_deleted=True)
     calls.get_team_conversation.return_value = (_referring(post=post), USER)
@@ -505,7 +504,7 @@ async def test_team_reply_kinds(
         call.create_message(
             session,
             conversation=conversation,
-            author=HOLDER,
+            author_id=HOLDER.id,
             text="one\ntwo",
             at=ANY,
             team_kind=kind,
@@ -691,8 +690,8 @@ async def test_start_from_team(
         call.get_user_by_username(session, "MyUser"),
         call.create_team_conversation(
             session,
-            user=USER,
-            creator=HOLDER,
+            user_id=USER.id,
+            creator_id=HOLDER.id,
             subject="Hello",
             state=TeamState.IN_PROGRESS,
             at=ANY,
@@ -700,7 +699,7 @@ async def test_start_from_team(
         call.create_message(
             session,
             conversation=conversation,
-            author=HOLDER,
+            author_id=HOLDER.id,
             text="one\ntwo",
             at=ANY,
             team_kind=kind,
@@ -735,7 +734,7 @@ async def test_start_private_note_kind_refused(
 
 
 async def test_start_self(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    calls.get_user_by_username.return_value = HOLDER
+    calls.get_user_by_username.return_value = HOLDER_USER
 
     with pytest.raises(NotAllowed):
         await _start(service, username="Mod")
@@ -827,8 +826,8 @@ async def test_reply_to_report(
         call.get_report(session, "rep12345", lock=True),
         call.create_team_conversation(
             session,
-            user=REPORTER,
-            creator=REPORT_HOLDER,
+            user_id=REPORTER.id,
+            creator_id=REPORT_HOLDER.id,
             subject=REPORT_REPLY_SUBJECT,
             state=TeamState.IN_PROGRESS,
             at=ANY,
@@ -837,7 +836,7 @@ async def test_reply_to_report(
         call.create_message(
             session,
             conversation=conversation,
-            author=REPORT_HOLDER,
+            author_id=REPORT_HOLDER.id,
             text=lead_in,
             at=ANY,
             team_kind=kind,
@@ -887,7 +886,7 @@ async def test_reply_twice_keeps_revealed_at(service: ModmailService, calls: Cal
     "actor", [_holder(Grant.MODMAIL), _holder(Grant.REPORTS), _holder(Grant.POST_REMOVE)]
 )
 async def test_reply_needs_both_grants(
-    service: ModmailService, session: MagicMock, calls: Calls, actor: User
+    service: ModmailService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     with pytest.raises(NotAllowed):
         await service.report_reply_target(actor, "rep12345")
@@ -911,7 +910,7 @@ async def test_reply_deleted_reporter(
 
 
 async def test_reply_own_report(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    calls.get_report.return_value = _report(reporter=REPORT_HOLDER)
+    calls.get_report.return_value = _report(reporter=User(id=REPORT_HOLDER.id, username="Mod"))
 
     with pytest.raises(NotAllowed):
         await _reply_to_report(service)

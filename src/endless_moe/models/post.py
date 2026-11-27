@@ -24,6 +24,7 @@ from endless_moe.models.group import Group
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 TITLE_MAX_LENGTH = 500
 LINK_MAX_LENGTH = 2000
@@ -165,7 +166,7 @@ class Post(
         title_slug = title_url_slug(self.title)
         return f"{path}/{title_slug}" if title_slug else path
 
-    def visible_to(self, viewer: User | None) -> bool:
+    def visible_to(self, viewer: Viewer | None) -> bool:
         """
         Return whether `viewer` may see the post's content.
 

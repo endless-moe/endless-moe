@@ -30,6 +30,7 @@ from endless_moe.models.post import TEXT_MAX_LENGTH, Post
 from endless_moe.models.tags import TAGS_MAX_COUNT
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 
 class Comment(
@@ -99,7 +100,7 @@ class Comment(
         Index("ix_comments_tags", "tags", postgresql_using="gin"),
     )
 
-    def visible_to(self, viewer: User | None) -> bool:
+    def visible_to(self, viewer: Viewer | None) -> bool:
         """
         Return whether `viewer` may see the comment's content.
 

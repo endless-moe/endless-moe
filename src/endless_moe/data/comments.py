@@ -9,7 +9,7 @@ from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.db import insert_with_slug
@@ -31,23 +31,26 @@ async def create_comment(
     session: AsyncSession,
     *,
     post: Post,
-    user: User,
+    user_id: int,
     parent: Comment | None,
     text: str,
     tags: list[str],
 ) -> Comment:
-    """Insert a comment; `post` and `user` are set on it as already loaded."""
+    """
+    Insert a comment by user `user_id`; `post` is set on it as already loaded, and its author
+    is loaded without grants or ban, for rendering the new comment.
+    """
     comment = await insert_with_slug(
         session,
         Comment,
         post_id=post.id,
-        user_id=user.id,
+        user_id=user_id,
         parent_id=None if parent is None else parent.id,
         text=text,
         tags=tags,
     )
     set_committed_value(comment, "post", post)
-    set_committed_value(comment, "user", user)
+    set_committed_value(comment, "user", await session.get(User, user_id))
     return comment
 
 
@@ -81,7 +84,7 @@ async def get_comment(
 ) -> Comment | None:
     """
     Return the comment on `post` with `slug`, case-insensitively; relations not loaded unless
-    `with_users`, which loads the author and the remover, each with grants and open ban.
+    `with_users`, which loads the author and the remover.
 
     With `lock`, the comment's row is locked until the transaction ends, and the returned
     comment has the row's current values even if the session already held it.
@@ -93,15 +96,8 @@ async def get_comment(
         return None
     query = select(Comment).where(Comment.post_id == post.id, Comment.slug == slug)
     if with_users:
-        # with populate_existing, a user reloaded without grant_rows and open_ban would leave
-        # them unloaded when that user is the current one
         query = query.options(
-            joinedload(Comment.user, innerjoin=True).options(
-                selectinload(User.grant_rows), selectinload(User.open_ban)
-            ),
-            joinedload(Comment.removed_by).options(
-                selectinload(User.grant_rows), selectinload(User.open_ban)
-            ),
+            joinedload(Comment.user, innerjoin=True), joinedload(Comment.removed_by)
         )
     if lock:
         # OF comments: the joined user rows stay unlocked, and Postgres can't lock the nullable

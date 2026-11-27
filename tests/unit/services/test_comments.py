@@ -5,15 +5,15 @@ from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.errors import Banned
-from endless_moe.models import Ban, Comment, CommentEdit, Post, PostEdit, User, UserGrant
+from endless_moe.models import Comment, CommentEdit, Post, PostEdit, User
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import comments as comment_service_module
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import (
@@ -28,13 +28,19 @@ from endless_moe.services.comments import (
 )
 
 USER = User(id=7, username="MyUser")
+VIEWER = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 PARENT = Comment(id=11, slug="k3x9qa", text="parent")
-ADMIN = User(id=1, username="Admin", is_admin=True)
+ADMIN = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
 
 
-def _banned() -> User:
-    user = User(id=USER.id, username=USER.username)
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
+def _banned() -> Viewer:
+    user = Viewer(
+        id=USER.id,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=ViewerBan(id=1, expires_at=None),
+    )
     return user
 
 
@@ -110,7 +116,9 @@ async def _submit(
     text: str = "Hi",
     tags: str = "",
 ) -> Comment:
-    return await service.submit(user=USER, post=post, parent_slug=parent_slug, text=text, tags=tags)
+    return await service.submit(
+        user=VIEWER, post=post, parent_slug=parent_slug, text=text, tags=tags
+    )
 
 
 async def test_submit_top_level(
@@ -127,7 +135,7 @@ async def test_submit_top_level(
     calls.create_comment.assert_awaited_once_with(
         session,
         post=post,
-        user=USER,
+        user_id=7,
         parent=None,
         text="one\ntwo",
         tags=["spoilers", "frieren"],
@@ -255,7 +263,7 @@ async def test_thread_post_without_text(service: CommentService, calls: Calls, p
 async def test_comment_html_stored(service: CommentService, calls: Calls) -> None:
     comment = Comment(id=1, slug="k3x9qa", text="x", text_html="<p>stored</p>")
 
-    assert await service.comment_html(comment, USER) == "<p>stored</p>"
+    assert await service.comment_html(comment, VIEWER) == "<p>stored</p>"
     calls.list_group_paths.assert_not_awaited()
     calls.render_markdown.assert_not_called()
 
@@ -263,7 +271,7 @@ async def test_comment_html_stored(service: CommentService, calls: Calls) -> Non
 async def test_comment_html_live(service: CommentService, session: MagicMock, calls: Calls) -> None:
     comment = Comment(id=1, slug="k3x9qa", text="words")
 
-    assert await service.comment_html(comment, USER) == "<p>html</p>"
+    assert await service.comment_html(comment, VIEWER) == "<p>html</p>"
     calls.list_group_paths.assert_awaited_once_with(session)
     calls.render_markdown.assert_called_once_with("words", "comment-k3x9qa", {"anime"})
     # rendered for this view only
@@ -274,7 +282,7 @@ async def test_comment_html_live(service: CommentService, session: MagicMock, ca
 async def test_comment_html_hidden(service: CommentService, calls: Calls) -> None:
     comment = _removed_comment()
 
-    assert await service.comment_html(comment, User(id=99, username="Other")) is None
+    assert await service.comment_html(comment, _holder(user_id=99)) is None
     calls.list_group_paths.assert_not_awaited()
     calls.render_markdown.assert_not_called()
 
@@ -311,7 +319,7 @@ async def test_delete_comment(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id)
     calls.get_comment.return_value = comment
 
-    assert await service.delete_comment(user=USER, post=post, slug="K3X9QA") is comment
+    assert await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA") is comment
 
     assert comment.deleted_at is not None
     assert not comment.admin_deleted
@@ -335,7 +343,7 @@ async def test_delete_comment_locks_row(
 ) -> None:
     calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", user_id=USER.id)
 
-    await service.delete_comment(user=USER, post=post, slug="K3X9QA")
+    await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA")
 
     # a concurrent report waits for the delete, then sees the comment deleted
     calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True)
@@ -350,7 +358,7 @@ async def test_delete_comment_closes_reports(
     order.attach_mock(calls.close_open_reports, "close_open_reports")
     order.attach_mock(session.commit, "commit")
 
-    await service.delete_comment(user=USER, post=post, slug="K3X9QA")
+    await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA")
 
     assert order.mock_calls == [
         call.close_open_reports(
@@ -370,7 +378,7 @@ async def test_delete_comment_unknown(
     calls.get_comment.return_value = None
 
     with pytest.raises(CommentNotFound):
-        await service.delete_comment(user=USER, post=post, slug="gone12")
+        await service.delete_comment(user=VIEWER, post=post, slug="gone12")
 
     session.commit.assert_not_awaited()
 
@@ -382,7 +390,7 @@ async def test_delete_comment_not_author(
     calls.get_comment.return_value = comment
 
     with pytest.raises(NotCommentAuthor):
-        await service.delete_comment(user=USER, post=post, slug="k3x9qa")
+        await service.delete_comment(user=VIEWER, post=post, slug="k3x9qa")
 
     assert comment.deleted_at is None
     calls.close_open_reports.assert_not_awaited()
@@ -395,7 +403,7 @@ async def test_delete_comment_already_deleted_is_noop(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id, deleted_at=DELETED_AT)
     calls.get_comment.return_value = comment
 
-    assert await service.delete_comment(user=USER, post=post, slug="k3x9qa") is comment
+    assert await service.delete_comment(user=VIEWER, post=post, slug="k3x9qa") is comment
 
     assert comment.deleted_at == DELETED_AT
     calls.close_open_reports.assert_not_awaited()
@@ -486,7 +494,7 @@ async def test_thread_keeps_noticed_admin_deleted(
     calls.list_comments.return_value = comments
 
     # the author: their own admin-deleted comment only
-    await service.thread(post, USER)
+    await service.thread(post, VIEWER)
     calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, {2})
 
     # a holder of the remove grant: every admin-deleted comment
@@ -495,7 +503,7 @@ async def test_thread_keeps_noticed_admin_deleted(
     calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, {2, 3})
 
     # another member, a holder of another grant, logged out: none
-    for viewer in (User(id=8, username="Other"), _holder(Grant.COMMENT_LOCK), None):
+    for viewer in (_holder(), _holder(Grant.COMMENT_LOCK), None):
         calls.prune_hidden.reset_mock()
         await service.thread(post, viewer)
         calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, set())
@@ -630,7 +638,7 @@ IN_GRACE = timedelta(minutes=1)
 async def _edit_comment(
     service: CommentService, post: Post, *, text: str = "new words", tags: str = "spoilers"
 ) -> Comment:
-    return await service.edit_comment(user=USER, post=post, slug="K3X9QA", text=text, tags=tags)
+    return await service.edit_comment(user=VIEWER, post=post, slug="K3X9QA", text=text, tags=tags)
 
 
 async def test_edit_comment_text_after_grace(
@@ -853,7 +861,7 @@ async def test_delete_comment_deleted_not_author(
 
     # not found, not a refusal that confirms it exists
     with pytest.raises(CommentNotFound) as caught:
-        await service.delete_comment(user=USER, post=post, slug="K3X9QA")
+        await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA")
 
     assert caught.value.slug == "K3X9QA"
     assert comment.deleted_at == DELETED_AT
@@ -920,10 +928,8 @@ async def test_comment_source_on_deleted_post(
 REMOVED_AT = datetime(2026, 11, 18, tzinfo=UTC)
 
 
-def _holder(*grants: Grant, user_id: int = 8) -> User:
-    user = User(id=user_id, username="Helper")
-    # the relationship is view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant, user_id: int = 8) -> Viewer:
+    user = Viewer(id=user_id, username="Helper", is_admin=False, grants=frozenset(grants), ban=None)
     return user
 
 
@@ -1092,7 +1098,7 @@ async def test_submit_reply_to_deleted_by_admin_refused(
 
 @pytest.mark.parametrize("viewer", [None, _holder(Grant.POST_REMOVE)])
 async def test_comment_source_removed_hidden(
-    service: CommentService, calls: Calls, post: Post, viewer: User | None
+    service: CommentService, calls: Calls, post: Post, viewer: Viewer | None
 ) -> None:
     calls.get_comment.return_value = _removed_comment()
 
@@ -1102,7 +1108,7 @@ async def test_comment_source_removed_hidden(
 
 @pytest.mark.parametrize("viewer", [_holder(user_id=USER.id), _holder(Grant.COMMENT_REMOVE)])
 async def test_comment_source_removed_visible(
-    service: CommentService, calls: Calls, post: Post, viewer: User
+    service: CommentService, calls: Calls, post: Post, viewer: Viewer
 ) -> None:
     calls.get_comment.return_value = _removed_comment()
 
@@ -1152,7 +1158,7 @@ async def test_submit_reply_post_locked(
     "user", [_holder(Grant.POST_LOCK), _holder(Grant.ALL), ADMIN], ids=["holder", "all", "admin"]
 )
 async def test_submit_post_locked_holder(
-    service: CommentService, session: MagicMock, calls: Calls, post: Post, user: User
+    service: CommentService, session: MagicMock, calls: Calls, post: Post, user: Viewer
 ) -> None:
     post.locked_at = LOCKED_AT
 
@@ -1177,7 +1183,7 @@ async def test_submit_parent_locked(
 
 @pytest.mark.parametrize("user", [_holder(Grant.COMMENT_LOCK), ADMIN], ids=["holder", "admin"])
 async def test_submit_parent_locked_holder(
-    service: CommentService, calls: Calls, post: Post, user: User
+    service: CommentService, calls: Calls, post: Post, user: Viewer
 ) -> None:
     parent = _locked_parent()
     calls.get_comment.return_value = parent
@@ -1265,7 +1271,7 @@ async def test_delete_comment_in_locked_post(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id, locked_at=LOCKED_AT)
     calls.get_comment.return_value = comment
 
-    await service.delete_comment(user=USER, post=post, slug="k3x9qa")
+    await service.delete_comment(user=VIEWER, post=post, slug="k3x9qa")
 
     assert comment.deleted_at is not None
     session.commit.assert_awaited_once_with()

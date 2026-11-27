@@ -5,7 +5,7 @@
   author. Absent unless the viewer holds a control for this post.
 -#}
 {% from "mod/_mod_note_macros.html" import mod_note_control with context %}
-{% set viewer = request.state.user %}
+{% set viewer = request.state.viewer %}
 {% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
 {% set can_lock = viewer and not post.deleted_at and viewer.may("post.lock") %}
 {# an admin deletes their own post with the author's control #}

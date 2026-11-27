@@ -24,6 +24,7 @@ from endless_moe.deps import (
 from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.viewer import Viewer
 from endless_moe.routers.auth import LOGIN_FAILED
 from endless_moe.services.auth import (
     INVITE_CODE_INVALID,
@@ -141,9 +142,9 @@ def client(
 
 
 @pytest.fixture
-def account(client: TestClient, auth: MagicMock) -> User:
+def account(client: TestClient, auth: MagicMock) -> Viewer:
     """Log `client` in: it sends a session cookie that the service resolves to this user."""
-    user = User(id=7, username="MyUser", password_hash="x")
+    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -629,7 +630,7 @@ def test_register_rate_limited(client: TestClient, auth: MagicMock) -> None:
     assert PASSWORD not in response.text
 
 
-def test_logout_ends_session(client: TestClient, auth: MagicMock, account: User) -> None:
+def test_logout_ends_session(client: TestClient, auth: MagicMock, account: Viewer) -> None:
     response = client.post("/logout")
 
     assert response.status_code == 303
@@ -660,13 +661,13 @@ def test_logout_get_not_allowed(client: TestClient) -> None:
     assert client.get("/logout").status_code == 405
 
 
-def test_current_user_from_cookie(client: TestClient, auth: MagicMock, account: User) -> None:
+def test_current_user_from_cookie(client: TestClient, auth: MagicMock, account: Viewer) -> None:
     client.get("/")
 
     auth.current_user.assert_awaited_once_with("token")
 
 
-def test_logged_in_sidebar(client: TestClient, account: User) -> None:
+def test_logged_in_sidebar(client: TestClient, account: Viewer) -> None:
     response = client.get("/")
 
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in response.text
@@ -675,7 +676,7 @@ def test_logged_in_sidebar(client: TestClient, account: User) -> None:
     assert 'href="/login"' not in response.text
 
 
-def test_logged_in_page_private(client: TestClient, account: User) -> None:
+def test_logged_in_page_private(client: TestClient, account: Viewer) -> None:
     assert client.get("/").headers["cache-control"] == "private, no-store"
 
 
@@ -691,15 +692,17 @@ def test_logged_out_header(client: TestClient) -> None:
     assert "<aside" not in response.text
 
 
-def test_logged_in_redirected_from_forms(client: TestClient, account: User) -> None:
+def test_logged_in_redirected_from_forms(client: TestClient, account: Viewer) -> None:
     for path in ("/login", "/register"):
         response = client.get(path)
         assert response.status_code == 303
         assert response.headers["location"] == "/"
 
 
-def test_sidebar_username_escaped(client: TestClient, auth: MagicMock, account: User) -> None:
-    auth.current_user.return_value = User(id=8, username="<b>x</b>", password_hash="x")
+def test_sidebar_username_escaped(client: TestClient, auth: MagicMock, account: Viewer) -> None:
+    auth.current_user.return_value = Viewer(
+        id=8, username="<b>x</b>", is_admin=False, grants=frozenset(), ban=None
+    )
 
     response = client.get("/")
 
@@ -846,7 +849,7 @@ def test_reset_request_form(client: TestClient) -> None:
     assert "Password reset needs a recovery email set on the account." in response.text
 
 
-def test_reset_request_form_logged_in(client: TestClient, account: User) -> None:
+def test_reset_request_form_logged_in(client: TestClient, account: Viewer) -> None:
     assert client.get("/password-reset").status_code == 200
 
 

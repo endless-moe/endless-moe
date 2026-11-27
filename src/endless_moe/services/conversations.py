@@ -58,6 +58,7 @@ from endless_moe.models.conversation import (
 )
 from endless_moe.models.post import Post, validate_text
 from endless_moe.models.user import User
+from endless_moe.models.viewer import Viewer
 
 CONVERSATIONS_PER_PAGE = 25
 
@@ -206,11 +207,11 @@ class ConversationService:
         self.redis = redis
         self.settings = settings
 
-    def may_send(self, sender: User, recipient: User) -> bool:
+    def may_send(self, sender: Viewer, recipient: User) -> bool:
         """Return whether `sender` may start a conversation with or reply to `recipient`."""
         return not sender.banned and sender.id != recipient.id and recipient.deleted_at is None
 
-    async def compose_target(self, user: User, username: str) -> User:
+    async def compose_target(self, user: Viewer, username: str) -> User:
         """
         Return the user named `username`, case-insensitively, for `user` to write to.
 
@@ -227,7 +228,7 @@ class ConversationService:
         return recipient
 
     async def start(
-        self, *, user: User, username: str, subject: str, text: str, origin: Origin
+        self, *, user: Viewer, username: str, subject: str, text: str, origin: Origin
     ) -> Conversation:
         """
         Start a conversation from `user` to the user named `username` with its first message.
@@ -245,10 +246,10 @@ class ConversationService:
 
         now = datetime.now(UTC)
         conversation = await create_conversation(
-            self.session, creator=user, recipient=recipient, subject=subject, at=now
+            self.session, creator_id=user.id, recipient=recipient, subject=subject, at=now
         )
         message = await create_message(
-            self.session, conversation=conversation, author=user, text=normalized_text, at=now
+            self.session, conversation=conversation, author_id=user.id, text=normalized_text, at=now
         )
         # needs the slug create_message assigns; flushed as an UPDATE by the commit
         message.text_html = render_markdown(
@@ -268,7 +269,7 @@ class ConversationService:
         return conversation
 
     async def start_with_team(
-        self, *, user: User, subject: str, text: str, origin: Origin
+        self, *, user: Viewer, subject: str, text: str, origin: Origin
     ) -> Conversation:
         """
         Start a conversation from `user` to the moderation team with its first message, in the
@@ -284,10 +285,15 @@ class ConversationService:
 
         now = datetime.now(UTC)
         conversation = await create_team_conversation(
-            self.session, user=user, creator=user, subject=subject, state=TeamState.NEW, at=now
+            self.session,
+            user_id=user.id,
+            creator_id=user.id,
+            subject=subject,
+            state=TeamState.NEW,
+            at=now,
         )
         message = await create_message(
-            self.session, conversation=conversation, author=user, text=normalized_text, at=now
+            self.session, conversation=conversation, author_id=user.id, text=normalized_text, at=now
         )
         # as in start
         message.text_html = render_markdown(
@@ -306,7 +312,7 @@ class ConversationService:
         return conversation
 
     async def appeal_target(
-        self, user: User, post_slug: str, comment_slug: str | None
+        self, user: Viewer, post_slug: str, comment_slug: str | None
     ) -> AppealTarget:
         """
         Return the post with `post_slug`, or its comment with `comment_slug`, for `user` to
@@ -344,7 +350,7 @@ class ConversationService:
     async def appeal(
         self,
         *,
-        user: User,
+        user: Viewer,
         post_slug: str,
         comment_slug: str | None,
         text: str,
@@ -386,8 +392,8 @@ class ConversationService:
             async with self.session.begin_nested():
                 conversation = await create_team_conversation(
                     self.session,
-                    user=user,
-                    creator=user,
+                    user_id=user.id,
+                    creator_id=user.id,
                     subject=target.subject,
                     state=TeamState.NEW,
                     at=now,
@@ -397,7 +403,7 @@ class ConversationService:
                 message = await create_message(
                     self.session,
                     conversation=conversation,
-                    author=user,
+                    author_id=user.id,
                     text=normalized_text,
                     at=now,
                 )
@@ -430,7 +436,7 @@ class ConversationService:
         await count_attempt(self.redis, limit_key)
         return conversation.slug
 
-    async def reply(self, *, user: User, slug: str, text: str) -> Message:
+    async def reply(self, *, user: Viewer, slug: str, text: str) -> Message:
         """
         Add a message by `user` to the conversation with `slug`.
 
@@ -464,7 +470,7 @@ class ConversationService:
         message = await create_message(
             self.session,
             conversation=conversation,
-            author=user,
+            author_id=user.id,
             text=normalized_text,
             at=datetime.now(UTC),
         )
@@ -477,7 +483,7 @@ class ConversationService:
         await self.session.commit()
         return message
 
-    async def delete_message(self, *, user: User, slug: str, message_slug: str) -> None:
+    async def delete_message(self, *, user: Viewer, slug: str, message_slug: str) -> None:
         """
         Delete the message with `message_slug` in the conversation with `slug`.
 
@@ -504,7 +510,7 @@ class ConversationService:
         message.deleted_at = datetime.now(UTC)
         await self.session.commit()
 
-    async def conversation(self, user: User, slug: str) -> ConversationView:
+    async def conversation(self, user: Viewer, slug: str) -> ConversationView:
         """
         Return the conversation with `slug` as `user` sees it, and mark it read for `user`.
 
@@ -577,7 +583,7 @@ class ConversationService:
         assert other is not None
         return ConversationView(conversation, other, views, self.may_send(user, other))
 
-    async def inbox(self, user: User, after: str | None) -> ConversationPage:
+    async def inbox(self, user: Viewer, after: str | None) -> ConversationPage:
         """
         Return a page of `user`'s conversations, most recently active first.
 
@@ -588,6 +594,6 @@ class ConversationService:
         )
         return ConversationPage(rows, next_after)
 
-    async def unread_count(self, user: User) -> int:
+    async def unread_count(self, user: Viewer) -> int:
         """Return how many of `user`'s conversations are unread for them."""
         return await count_unread_conversations(self.session, user.id)

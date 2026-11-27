@@ -1,7 +1,7 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentUser, ModNoteServiceDep, load_user
+from endless_moe.deps import CurrentViewer, ModNoteServiceDep, load_user
 from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user import User
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin, see_other
@@ -30,7 +30,7 @@ def _mod_notes_page(
 
 @router.get("/mod/notes/{username}")
 async def mod_notes(
-    request: Request, user: CurrentUser, mod_note_service: ModNoteServiceDep, username: str
+    request: Request, user: CurrentViewer, mod_note_service: ModNoteServiceDep, username: str
 ) -> Response:
     if user is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
@@ -45,7 +45,7 @@ async def mod_notes(
 @router.post("/mod/notes/{username}")
 async def add_mod_note(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     mod_note_service: ModNoteServiceDep,
     username: str,
     type: FormStr = "general",
@@ -127,7 +127,7 @@ async def add_mod_note(
 @router.post("/mod/notes/{username}/{note_slug}/delete")
 async def delete_mod_note(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     mod_note_service: ModNoteServiceDep,
     username: str,
     note_slug: str,

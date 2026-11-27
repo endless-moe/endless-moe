@@ -9,10 +9,11 @@ from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.mod_notes import ModNoteNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, Group, ModNote, Post, User, UserGrant
+from endless_moe.models import Comment, Group, ModNote, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.mod_notes import ModNoteInvalid, ModNoteSummary, ModNoteView
 
 # TestClient's request.client.host and default User-Agent
@@ -25,9 +26,10 @@ HTMX = {"hx-request": "true"}
 
 
 @pytest.fixture
-def holder(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.USER_MOD_NOTES)])
+def holder(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(
+        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.USER_MOD_NOTES}), ban=None
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -86,21 +88,23 @@ def test_logged_out_redirects(
 # history
 
 
-def test_history_refused(client: TestClient, logged_in: User, mod_note_service: MagicMock) -> None:
+def test_history_refused(
+    client: TestClient, logged_in: Viewer, mod_note_service: MagicMock
+) -> None:
     mod_note_service.history.side_effect = NotAllowed
 
     assert client.get("/mod/notes/SomeOne").status_code == 403
 
 
 def test_history_unknown_user(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.history.side_effect = UserNotFound("nobody")
 
     assert client.get("/mod/notes/nobody").status_code == 404
 
 
-def test_history_renders(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_history_renders(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     on_comment = _note(slug="nt0003", comment_id=11)
     on_post = _note(slug="nt0002", type="general", text="good catch", post_id=1, author_id=5)
     hidden = _note(slug="nt0001", type="retired_type", text=None, post_id=1)
@@ -142,7 +146,7 @@ def test_history_renders(client: TestClient, holder: User, mod_note_service: Mag
     mod_note_service.history.assert_awaited_once_with(holder, "SomeOne")
 
 
-def test_history_empty(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_history_empty(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.history.return_value = (SUBJECT, [])
 
     response = client.get("/mod/notes/SomeOne")
@@ -152,7 +156,7 @@ def test_history_empty(client: TestClient, holder: User, mod_note_service: Magic
 
 
 def test_history_redirects_to_canonical_case(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.history.return_value = (SUBJECT, [])
 
@@ -165,14 +169,14 @@ def test_history_redirects_to_canonical_case(
 # adding
 
 
-def test_add_unknown_type(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_add_unknown_type(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     response = client.post("/mod/notes/SomeOne", data={"type": "praise", "text": "x"})
 
     assert response.status_code == 422
     mod_note_service.add.assert_not_awaited()
 
 
-def test_add_passes_values(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_add_passes_values(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.add.return_value = _note()
 
     client.post("/mod/notes/someone", data={"type": "spam_warning", "text": " x ", "post": ""})
@@ -189,7 +193,7 @@ def test_add_passes_values(client: TestClient, holder: User, mod_note_service: M
 
 
 def test_add_defaults_to_general(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note()
 
@@ -199,7 +203,7 @@ def test_add_defaults_to_general(
 
 
 def test_add_redirects_to_history(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note()
 
@@ -210,7 +214,7 @@ def test_add_redirects_to_history(
 
 
 def test_add_redirects_to_post(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note(post=POST)
 
@@ -222,7 +226,7 @@ def test_add_redirects_to_post(
 
 
 def test_add_redirects_to_comment(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note(post=POST, comment=COMMENT)
 
@@ -234,13 +238,13 @@ def test_add_redirects_to_comment(
     assert mod_note_service.add.await_args.kwargs["comment_slug"] == "k3x9qa"
 
 
-def test_add_refused(client: TestClient, logged_in: User, mod_note_service: MagicMock) -> None:
+def test_add_refused(client: TestClient, logged_in: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.add.side_effect = NotAllowed
 
     assert client.post("/mod/notes/SomeOne", data={"type": "ban"}).status_code == 403
 
 
-def test_add_unknown_item(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_add_unknown_item(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.add.side_effect = CommentNotFound("k3x9qa")
 
     response = client.post(
@@ -251,7 +255,7 @@ def test_add_unknown_item(client: TestClient, holder: User, mod_note_service: Ma
 
 
 def test_add_invalid_rerenders_history(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.side_effect = _invalid(text="typed words", post="abc123", comment="k3x9qa")
     mod_note_service.history.return_value = (SUBJECT, [])
@@ -274,7 +278,7 @@ def test_add_invalid_rerenders_history(
     mod_note_service.history.assert_awaited_once_with(holder, "someone")
 
 
-def test_add_invalid_htmx(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.add.side_effect = _invalid(text="typed", post="abc123")
 
     response = client.post(
@@ -306,7 +310,7 @@ def test_add_invalid_htmx(client: TestClient, holder: User, mod_note_service: Ma
 )
 def test_add_htmx_success(
     client: TestClient,
-    holder: User,
+    holder: Viewer,
     mod_note_service: MagicMock,
     note: ModNote,
     data: dict[str, str],
@@ -336,7 +340,7 @@ def test_add_htmx_success(
 
 
 def test_add_htmx_badge_truncates(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note()
     long_text = "a" * 30 + " " + "b" * 30
@@ -350,7 +354,7 @@ def test_add_htmx_badge_truncates(
 
 
 def test_add_htmx_badge_without_text(
-    client: TestClient, holder: User, mod_note_service: MagicMock
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note()
     mod_note_service.summary.return_value = ModNoteSummary(1, "ban", "Ban", None, AT)
@@ -361,7 +365,9 @@ def test_add_htmx_badge_without_text(
     assert ">Ban</a>" in response.text
 
 
-def test_add_htmx_no_summary(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_add_htmx_no_summary(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+) -> None:
     mod_note_service.add.return_value = _note()
 
     response = client.post("/mod/notes/SomeOne", data={"type": "ban"}, headers=HTMX)
@@ -375,7 +381,7 @@ def test_add_htmx_no_summary(client: TestClient, holder: User, mod_note_service:
 # deleting
 
 
-def test_delete_redirects(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_delete_redirects(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.delete.return_value = SUBJECT
 
     response = client.post("/mod/notes/someone/NT1234/delete")
@@ -387,13 +393,13 @@ def test_delete_redirects(client: TestClient, holder: User, mod_note_service: Ma
     )
 
 
-def test_delete_refused(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_delete_refused(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.delete.side_effect = NotAllowed
 
     assert client.post("/mod/notes/SomeOne/nt1234/delete").status_code == 403
 
 
-def test_delete_unknown(client: TestClient, holder: User, mod_note_service: MagicMock) -> None:
+def test_delete_unknown(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
     mod_note_service.delete.side_effect = ModNoteNotFound("nt1234")
 
     assert client.post("/mod/notes/SomeOne/nt1234/delete").status_code == 404

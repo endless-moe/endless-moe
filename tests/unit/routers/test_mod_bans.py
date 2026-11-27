@@ -7,9 +7,10 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Ban, Comment, Group, Post, User, UserGrant
+from endless_moe.models import Ban, Comment, Group, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.bans import BanHistory, BanInvalid
 
 # TestClient's request.client.host and default User-Agent
@@ -20,9 +21,10 @@ MOD = User(id=8, username="ModUser")
 
 
 @pytest.fixture
-def holder(client: TestClient, auth: MagicMock) -> User:
-    user = User(id=7, username="MyUser")
-    set_committed_value(user, "grant_rows", [UserGrant(grant=Grant.USER_BAN)])
+def holder(client: TestClient, auth: MagicMock) -> Viewer:
+    user = Viewer(
+        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.USER_BAN}), ban=None
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -85,7 +87,7 @@ def test_logged_out_redirects(
 @pytest.mark.parametrize(("error", "status"), [(NotAllowed, 403), (UserNotFound, 404)])
 def test_page_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     ban_service: MagicMock,
     error: type[Exception],
     status: int,
@@ -98,7 +100,7 @@ def test_page_refused(
 
 
 def test_page_redirects_to_canonical_username(
-    client: TestClient, holder: User, ban_service: MagicMock
+    client: TestClient, holder: Viewer, ban_service: MagicMock
 ) -> None:
     response = client.get("/mod/bans/someone")
 
@@ -107,7 +109,7 @@ def test_page_redirects_to_canonical_username(
     ban_service.history.assert_awaited_once_with(holder, "someone")
 
 
-def test_page_without_ban(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_page_without_ban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     response = client.get("/mod/bans/SomeOne")
 
     assert response.status_code == 200
@@ -129,7 +131,7 @@ def test_page_without_ban(client: TestClient, holder: User, ban_service: MagicMo
     assert 'name="comment"' not in text
 
 
-def test_page_carries_item(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_page_carries_item(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     response = client.get("/mod/bans/SomeOne?post=ABC123&comment=K3X9QA")
 
     text = _text(response.text)
@@ -137,7 +139,7 @@ def test_page_carries_item(client: TestClient, holder: User, ban_service: MagicM
     assert '<input type="hidden" name="comment" value="k3x9qa">' in text
 
 
-def test_page_with_active_ban(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_page_with_active_ban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     post = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"))
     active = _ban(
         expires_at=AT + timedelta(days=7),
@@ -166,7 +168,7 @@ def test_page_with_active_ban(client: TestClient, holder: User, ban_service: Mag
 
 
 def test_page_active_permanent_from_hidden_post(
-    client: TestClient, holder: User, ban_service: MagicMock
+    client: TestClient, holder: Viewer, ban_service: MagicMock
 ) -> None:
     post = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"), removed_at=AT)
     ban_service.history.return_value = _history(_ban(post=post))
@@ -180,7 +182,7 @@ def test_page_active_permanent_from_hidden_post(
     assert "Internal reason</dt>" not in text
 
 
-def test_page_earlier_bans(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_page_earlier_bans(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     post = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"))
     expired = _ban(
         created_at=AT - timedelta(days=40),
@@ -222,7 +224,9 @@ def test_page_earlier_bans(client: TestClient, holder: User, ban_service: MagicM
     assert "Replace ban" not in text
 
 
-def test_page_conversation_links(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_page_conversation_links(
+    client: TestClient, holder: Viewer, ban_service: MagicMock
+) -> None:
     active = _ban(id=53, expires_at=AT + timedelta(days=7))
     lifted = _ban(id=52, lifted_at=AT - timedelta(days=5), lifted_by=MOD)
     # made before ban conversations existed
@@ -243,7 +247,7 @@ def test_page_conversation_links(client: TestClient, holder: User, ban_service: 
 
 
 def test_page_active_without_conversation(
-    client: TestClient, holder: User, ban_service: MagicMock
+    client: TestClient, holder: Viewer, ban_service: MagicMock
 ) -> None:
     ban_service.history.return_value = _history(_ban(expires_at=AT + timedelta(days=7)))
 
@@ -274,7 +278,11 @@ def _post_ban(client: TestClient, **data: str) -> object:
     ],
 )
 def test_ban_duration_parsing(
-    client: TestClient, holder: User, ban_service: MagicMock, data: dict[str, str], days: int | None
+    client: TestClient,
+    holder: Viewer,
+    ban_service: MagicMock,
+    data: dict[str, str],
+    days: int | None,
 ) -> None:
     response = client.post(
         "/mod/bans/SomeOne",
@@ -309,7 +317,7 @@ def test_ban_duration_parsing(
     ],
 )
 def test_ban_duration_refused(
-    client: TestClient, holder: User, ban_service: MagicMock, data: dict[str, str]
+    client: TestClient, holder: Viewer, ban_service: MagicMock, data: dict[str, str]
 ) -> None:
     response = client.post(
         "/mod/bans/SomeOne",
@@ -328,7 +336,7 @@ def test_ban_duration_refused(
 
 
 def test_ban_duration_refused_keeps_custom(
-    client: TestClient, holder: User, ban_service: MagicMock
+    client: TestClient, holder: Viewer, ban_service: MagicMock
 ) -> None:
     response = client.post("/mod/bans/SomeOne", data={"duration": "custom", "custom_days": "0"})
 
@@ -337,7 +345,7 @@ def test_ban_duration_refused_keeps_custom(
     assert 'name="custom_days" type="number" min="1" max="3650" value="0"' in text
 
 
-def test_ban_invalid(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_ban_invalid(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     ban_service.ban.side_effect = BanInvalid(
         SUBJECT,
         {"reason": "x\x01", "message": "m"},
@@ -360,7 +368,7 @@ def test_ban_invalid(client: TestClient, holder: User, ban_service: MagicMock) -
 
 @pytest.mark.parametrize(("error", "status"), [(NotAllowed, 403), (UserNotFound, 404)])
 def test_ban_refused(
-    client: TestClient, holder: User, ban_service: MagicMock, error: type[Exception], status: int
+    client: TestClient, holder: Viewer, ban_service: MagicMock, error: type[Exception], status: int
 ) -> None:
     ban_service.ban.side_effect = error("SomeOne")
 
@@ -369,7 +377,7 @@ def test_ban_refused(
     assert response.status_code == status
 
 
-def test_ban_htmx_redirects(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_ban_htmx_redirects(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     response = client.post(
         "/mod/bans/SomeOne", data={"duration": "7"}, headers={"hx-request": "true"}
     )
@@ -381,7 +389,7 @@ def test_ban_htmx_redirects(client: TestClient, holder: User, ban_service: Magic
 # unbanning
 
 
-def test_unban(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_unban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     response = client.post("/mod/bans/SomeOne/unban", data={"reason": "appeal accepted"})
 
     assert response.status_code == 303
@@ -400,7 +408,7 @@ def test_unban(client: TestClient, holder: User, ban_service: MagicMock) -> None
     ],
 )
 def test_unban_back(
-    client: TestClient, holder: User, ban_service: MagicMock, back: str, location: str
+    client: TestClient, holder: Viewer, ban_service: MagicMock, back: str, location: str
 ) -> None:
     response = client.post("/mod/bans/SomeOne/unban", data={"back": back})
 
@@ -408,13 +416,13 @@ def test_unban_back(
     assert response.headers["location"] == location
 
 
-def test_unban_no_reason(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_unban_no_reason(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     client.post("/mod/bans/SomeOne/unban")
 
     assert ban_service.unban.await_args.kwargs["reason"] == ""
 
 
-def test_unban_invalid_reason(client: TestClient, holder: User, ban_service: MagicMock) -> None:
+def test_unban_invalid_reason(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     ban_service.unban.side_effect = ValueError("Reasons may be at most 500 characters.")
     ban_service.history.return_value = _history(_ban())
 
@@ -430,7 +438,7 @@ def test_unban_invalid_reason(client: TestClient, holder: User, ban_service: Mag
 
 @pytest.mark.parametrize(("error", "status"), [(NotAllowed, 403), (UserNotFound, 404)])
 def test_unban_refused(
-    client: TestClient, holder: User, ban_service: MagicMock, error: type[Exception], status: int
+    client: TestClient, holder: Viewer, ban_service: MagicMock, error: type[Exception], status: int
 ) -> None:
     ban_service.unban.side_effect = error("SomeOne")
 

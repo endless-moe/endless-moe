@@ -93,7 +93,6 @@ async def test_create_post_sets_relations(
     session: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     group = Group(id=1, path="anime")
-    user = User(id=7, username="MyUser")
     inserted = Post(id=3, slug="abc123", title="Title")
     insert_with_slug = create_autospec(db.insert_with_slug, return_value=inserted)
     monkeypatch.setattr(posts, "insert_with_slug", insert_with_slug)
@@ -101,7 +100,7 @@ async def test_create_post_sets_relations(
     post = await create_post(
         cast(AsyncSession, session),
         group=group,
-        user=user,
+        user_id=7,
         title="Title",
         link=None,
         text="Body",
@@ -113,7 +112,6 @@ async def test_create_post_sets_relations(
     )
     assert post is inserted
     assert post.group is group
-    assert post.user is user
 
 
 async def test_get_post_lowercases_slug_and_loads_relations(session: MagicMock) -> None:
@@ -342,9 +340,8 @@ async def test_get_post_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert _sql(statement).endswith("FOR UPDATE OF posts")
     assert statement.get_execution_options()["populate_existing"] is True
-    # the author or remover may be the current user, whose grants the page reads after the reload
-    assert _loads_grants(statement)
-    assert _loads_grants(statement, "Post.removed_by")
+    assert not _loads_grants(statement)
+    assert not _loads_grants(statement, "Post.removed_by")
     sql = _sql(statement)
     assert "JOIN groups AS groups_1 ON groups_1.id = posts.group_id" in sql
     assert "JOIN users AS users_1 ON users_1.id = posts.user_id" in sql

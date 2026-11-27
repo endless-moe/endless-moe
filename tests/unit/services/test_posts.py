@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, call, create_autospec
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.config import Settings
 from endless_moe.data.groups import GroupNotFound
@@ -15,19 +14,18 @@ from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import (
-    Ban,
     Group,
     ModActionEntry,
     Post,
     PostLogEntry,
     User,
-    UserGrant,
 )
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
@@ -39,17 +37,24 @@ from endless_moe.services.posts import (
 )
 
 USER = User(id=7, username="MyUser")
+VIEWER = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 
 
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> User:
-    user = User(id=user_id, username="Helper", is_admin=is_admin)
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
+    user = Viewer(
+        id=user_id, username="Helper", is_admin=is_admin, grants=frozenset(grants), ban=None
+    )
     return user
 
 
-def _banned() -> User:
-    user = User(id=USER.id, username=USER.username)
-    set_committed_value(user, "open_ban", Ban(expires_at=None))
+def _banned() -> Viewer:
+    user = Viewer(
+        id=USER.id,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=ViewerBan(id=1, expires_at=None),
+    )
     return user
 
 
@@ -152,7 +157,7 @@ async def _submit(
     tags: str = "",
 ) -> Post:
     return await service.submit(
-        user=USER, group_path=group_path, title=title, link=link, text=text, tags=tags
+        user=VIEWER, group_path=group_path, title=title, link=link, text=text, tags=tags
     )
 
 
@@ -172,7 +177,7 @@ async def test_submit_creates_normalized_post(
     calls.create_post.assert_awaited_once_with(
         session,
         group=group,
-        user=USER,
+        user_id=7,
         title="Title",
         link="https://example.com/x",
         text="one\ntwo",
@@ -196,7 +201,7 @@ async def test_submit_empty_optional_fields_are_none(
     await _submit(service, link="  ", text=" \r\n ", tags="\r\n")
 
     calls.create_post.assert_awaited_once_with(
-        session, group=group, user=USER, title="Title", link=None, text=None, tags=[]
+        session, group=group, user_id=7, title="Title", link=None, text=None, tags=[]
     )
 
 
@@ -395,7 +400,7 @@ async def test_delete_post(
     post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
     calls.get_post.return_value = post
 
-    assert await service.delete_post(user=USER, slug="ABC12") is post
+    assert await service.delete_post(user=VIEWER, slug="ABC12") is post
 
     assert post.deleted_at is not None
     assert not post.admin_deleted
@@ -407,7 +412,7 @@ async def test_delete_post_locks_row(
 ) -> None:
     calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
 
-    await service.delete_post(user=USER, slug="ABC12")
+    await service.delete_post(user=VIEWER, slug="ABC12")
 
     # a concurrent report waits for the delete, then sees the post deleted
     calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
@@ -422,7 +427,7 @@ async def test_delete_post_closes_reports(
     order.attach_mock(calls.close_open_reports, "close_open_reports")
     order.attach_mock(session.commit, "commit")
 
-    await service.delete_post(user=USER, slug="ABC12")
+    await service.delete_post(user=VIEWER, slug="ABC12")
 
     assert order.mock_calls == [
         call.close_open_reports(
@@ -437,7 +442,7 @@ async def test_delete_post_leaves_comment_reports(
 ) -> None:
     calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
 
-    await service.delete_post(user=USER, slug="ABC12")
+    await service.delete_post(user=VIEWER, slug="ABC12")
 
     assert calls.close_open_reports.await_args is not None
     assert "comment_id" not in calls.close_open_reports.await_args.kwargs
@@ -445,7 +450,7 @@ async def test_delete_post_leaves_comment_reports(
 
 async def test_delete_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(PostNotFound):
-        await service.delete_post(user=USER, slug="gone1")
+        await service.delete_post(user=VIEWER, slug="gone1")
 
     session.commit.assert_not_awaited()
 
@@ -457,7 +462,7 @@ async def test_delete_post_not_author(
     calls.get_post.return_value = post
 
     with pytest.raises(NotPostAuthor):
-        await service.delete_post(user=USER, slug="abc12")
+        await service.delete_post(user=VIEWER, slug="abc12")
 
     assert post.deleted_at is None
     calls.close_open_reports.assert_not_awaited()
@@ -470,7 +475,7 @@ async def test_delete_post_already_deleted_is_noop(
     post = Post(id=3, slug="abc12", user_id=USER.id, deleted_at=DELETED_AT)
     calls.get_post.return_value = post
 
-    assert await service.delete_post(user=USER, slug="abc12") is post
+    assert await service.delete_post(user=VIEWER, slug="abc12") is post
 
     assert post.deleted_at == DELETED_AT
     calls.close_open_reports.assert_not_awaited()
@@ -521,7 +526,7 @@ async def _edit_post(
     text: str = "new words",
     tags: str = "spoilers",
 ) -> Post:
-    return await service.edit_post(user=USER, slug="ABC12", title=title, text=text, tags=tags)
+    return await service.edit_post(user=VIEWER, slug="ABC12", title=title, text=text, tags=tags)
 
 
 async def test_edit_post_text_after_grace(
@@ -783,7 +788,7 @@ async def test_delete_post_deleted_not_author(
 
     # not found, not a refusal that confirms it exists
     with pytest.raises(PostNotFound) as caught:
-        await service.delete_post(user=USER, slug="ABC12")
+        await service.delete_post(user=VIEWER, slug="ABC12")
 
     assert caught.value.slug == "ABC12"
     assert post.deleted_at == deleted_at
@@ -855,7 +860,7 @@ def _removed_post() -> Post:
 
 @pytest.mark.parametrize("viewer", [None, _holder(Grant.COMMENT_REMOVE, user_id=8)])
 async def test_post_source_removed_hidden(
-    service: PostService, calls: Calls, viewer: User | None
+    service: PostService, calls: Calls, viewer: Viewer | None
 ) -> None:
     calls.get_post.return_value = _removed_post()
 
@@ -867,7 +872,7 @@ async def test_post_source_removed_hidden(
     "viewer", [_holder(user_id=USER.id), _holder(Grant.POST_REMOVE, user_id=8)]
 )
 async def test_post_source_removed_visible_to_author(
-    service: PostService, calls: Calls, viewer: User
+    service: PostService, calls: Calls, viewer: Viewer
 ) -> None:
     calls.get_post.return_value = _removed_post()
 
@@ -1030,7 +1035,7 @@ def _others_post(group: Group, **values: object) -> Post:
 
 async def _grant_edit(
     service: PostService,
-    user: User,
+    user: Viewer,
     *,
     title: str | None = None,
     tags: str | None = None,
@@ -1344,9 +1349,14 @@ async def test_edit_by_grant_no_post_edit_row(
     assert post.edited_at is None
 
 
-def _title_holder() -> User:
-    holder = User(id=USER.id, username="MyUser")
-    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.EDIT_TITLE)])
+def _title_holder() -> Viewer:
+    holder = Viewer(
+        id=USER.id,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset({Grant.EDIT_TITLE}),
+        ban=None,
+    )
     return holder
 
 

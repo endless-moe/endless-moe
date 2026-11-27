@@ -8,21 +8,22 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.errors import Banned, NotAllowed
-from endless_moe.models import Comment, Post, Report, ReportReason, User, UserGrant
+from endless_moe.models import Comment, Post, Report, ReportReason, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import Thread
 from endless_moe.services.reports import ALREADY_REPORTED, ItemReports, ReportInvalid, ReportView
 
 COMMENTER = User(id=8, username="Commenter")
 REPORTER = User(id=9, username="Reporter")
+REPORTER_VIEWER = Viewer(id=9, username="Reporter", is_admin=False, grants=frozenset(), ban=None)
 POST_URL = "/~anime/abc123/report"
 COMMENT_URL = "/~anime/abc123/comments/k3x9qa/report"
 HTMX = {"HX-Request": "true"}
@@ -67,16 +68,14 @@ class _Ids(HTMLParser):
         self.ids.extend(value for name, value in attrs if name == "id" and value)
 
 
-def _log_in(client: TestClient, auth: MagicMock, user: User = REPORTER) -> User:
+def _log_in(client: TestClient, auth: MagicMock, user: Viewer = REPORTER_VIEWER) -> Viewer:
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
 
 
-def _holder(*grants: Grant) -> User:
-    user = User(id=9, username="Mod")
-    # the relationship is view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _holder(*grants: Grant) -> Viewer:
+    user = Viewer(id=9, username="Mod", is_admin=False, grants=frozenset(grants), ban=None)
     return user
 
 
@@ -98,7 +97,7 @@ def post(post_service: MagicMock, make_post: Callable[..., Post]) -> Post:
 
 
 @pytest.fixture
-def reporter(client: TestClient, auth: MagicMock) -> User:
+def reporter(client: TestClient, auth: MagicMock) -> Viewer:
     return _log_in(client, auth)
 
 
@@ -119,7 +118,7 @@ def test_report_logged_out(client: TestClient, report_service: MagicMock, url: s
 
 
 def test_report_post_calls_service(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     client.post(
         "/~other/ABC123/report",
@@ -139,7 +138,7 @@ def test_report_post_calls_service(
 
 
 def test_report_comment_calls_service(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     client.post(COMMENT_URL, data={})
 
@@ -154,7 +153,7 @@ def test_report_comment_calls_service(
 
 
 def test_control_lists_reasons(
-    client: TestClient, comment_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, comment_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     article = _article(client.get(post.url_path).text)
 
@@ -176,7 +175,7 @@ def test_control_lists_reasons(
 
 
 def test_form_without_reasons(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer
 ) -> None:
     article = _article(client.get(post.url_path).text)
 
@@ -199,7 +198,7 @@ def test_control_absent_for_banned(
     report_service: MagicMock,
     comment_service: MagicMock,
     post: Post,
-    banned: User,
+    banned: Viewer,
     reasons: object,
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "other1")])
@@ -216,7 +215,7 @@ def test_report_banned(
     client: TestClient,
     report_service: MagicMock,
     post: Post,
-    banned: User,
+    banned: Viewer,
     url: str,
     headers: dict[str, str],
 ) -> None:
@@ -229,7 +228,7 @@ def test_report_banned(
 
 
 def test_control_absent_on_own_post(
-    client: TestClient, report_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, report_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     post.user_id = logged_in.id
 
@@ -240,7 +239,9 @@ def test_control_absent_on_deleted_post(
     client: TestClient, auth: MagicMock, post: Post, reasons: object
 ) -> None:
     # an admin sees a deleted post
-    _log_in(client, auth, User(id=1, username="Admin", is_admin=True))
+    _log_in(
+        client, auth, Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
+    )
     post.deleted_at = EARLIER
 
     assert "report-form-post" not in client.get(post.url_path).text
@@ -257,7 +258,7 @@ def test_control_on_removed_post_for_holder(
 
 
 def test_control_on_comments(
-    client: TestClient, comment_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, comment_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     comment_service.thread.return_value = _thread(
         [
@@ -329,7 +330,7 @@ def test_post_article_fragment_without_report_control(
 
 
 def test_report_htmx_sent(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     response = client.post(COMMENT_URL, data={"reasons": "spam"}, headers=HTMX)
 
@@ -344,7 +345,7 @@ def test_report_sent(
     report_service: MagicMock,
     comment_service: MagicMock,
     post: Post,
-    reporter: User,
+    reporter: Viewer,
     reasons: object,
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "k3x9qa"), _comment(2, "other2")])
@@ -364,7 +365,7 @@ def test_report_sent(
 
 
 def test_report_post_sent(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     response = client.post(POST_URL, data={"text": "bad"})
 
@@ -374,7 +375,7 @@ def test_report_post_sent(
 
 
 def test_report_sent_post_gone(
-    client: TestClient, report_service: MagicMock, post_service: MagicMock, reporter: User
+    client: TestClient, report_service: MagicMock, post_service: MagicMock, reporter: Viewer
 ) -> None:
     # deleted and purged between the report and the page render
     post_service.post.return_value = None
@@ -383,7 +384,7 @@ def test_report_sent_post_gone(
 
 
 def test_report_invalid_htmx(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     report_service.submit.side_effect = ReportInvalid(
         {"text": "x" * 501, "reasons": ["spoi"]}, {"text": "Details may be at most 500 characters."}
@@ -412,7 +413,7 @@ def test_report_invalid(
     report_service: MagicMock,
     comment_service: MagicMock,
     post: Post,
-    reporter: User,
+    reporter: Viewer,
     reasons: object,
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "k3x9qa")])
@@ -436,7 +437,7 @@ def test_report_invalid(
 
 
 def test_report_invalid_post(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     report_service.submit.side_effect = ReportInvalid(
         {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
@@ -451,7 +452,7 @@ def test_report_invalid_post(
 
 
 def test_report_rate_limited_htmx(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     report_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
@@ -467,7 +468,7 @@ def test_report_rate_limited_htmx(
 
 
 def test_report_rate_limited(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     report_service.submit.side_effect = RateLimited(timedelta(minutes=1))
 
@@ -482,7 +483,7 @@ def test_report_rate_limited(
 
 
 def test_report_refused_post_gone(
-    client: TestClient, report_service: MagicMock, post_service: MagicMock, reporter: User
+    client: TestClient, report_service: MagicMock, post_service: MagicMock, reporter: Viewer
 ) -> None:
     report_service.submit.side_effect = ReportInvalid({"text": "", "reasons": []}, {"form": "x"})
     post_service.post.return_value = None
@@ -501,7 +502,7 @@ def test_report_refused_post_gone(
 def test_report_refused(
     client: TestClient,
     report_service: MagicMock,
-    reporter: User,
+    reporter: Viewer,
     error: Exception,
     status_code: int,
 ) -> None:
@@ -636,7 +637,9 @@ def test_item_reports_own_post_no_form(
 def test_item_reports_deleted_post_no_form(
     client: TestClient, auth: MagicMock, report_service: MagicMock, post: Post, reasons: object
 ) -> None:
-    _log_in(client, auth, User(id=1, username="Admin", is_admin=True))
+    _log_in(
+        client, auth, Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
+    )
     post.deleted_at = EARLIER
     report_service.item_reports.return_value = {"post": _history(0, 1)}
 
@@ -655,7 +658,10 @@ def test_item_reports_on_comments(
     reasons: object,
 ) -> None:
     holder = _log_in(client, auth, _holder(Grant.REPORTS))
-    comments = [_comment(1, "other1"), _comment(2, "own123", user=holder)]
+    comments = [
+        _comment(1, "other1"),
+        _comment(2, "own123", user=User(id=holder.id, username=holder.username)),
+    ]
     comment_service.thread.return_value = _thread(comments)
     report_service.item_reports.return_value = {
         "other1": _history(1, 0),
@@ -697,7 +703,7 @@ def test_item_reports_ids_unique(
 
 
 def test_item_reports_non_holder_markup(
-    client: TestClient, comment_service: MagicMock, post: Post, reporter: User, reasons: object
+    client: TestClient, comment_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     # the service returns {} for a non-holder whatever the item's reports; the page is the
     # plain control

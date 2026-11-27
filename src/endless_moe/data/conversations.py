@@ -13,7 +13,6 @@ from sqlalchemy import ColumnElement, CursorResult, and_, exists, func, or_, sel
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, joinedload, selectinload
-from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.util import AliasedClass
 
 from endless_moe.db import insert_with_slug
@@ -102,20 +101,23 @@ def _team_unread(
 
 
 async def create_conversation(
-    session: AsyncSession, *, creator: User, recipient: User, subject: str, at: datetime
+    session: AsyncSession, *, creator_id: int, recipient: User, subject: str, at: datetime
 ) -> Conversation:
-    """Insert a conversation created and last active at `at`, and a participant row per side."""
+    """
+    Insert a conversation created by user `creator_id` and last active at `at`, and a
+    participant row per side.
+    """
     conversation = await insert_with_slug(
         session,
         Conversation,
         subject=subject,
-        creator_id=creator.id,
+        creator_id=creator_id,
         created_at=at,
         last_activity_at=at,
     )
     session.add_all(
         [
-            ConversationParticipant(conversation_id=conversation.id, user_id=creator.id),
+            ConversationParticipant(conversation_id=conversation.id, user_id=creator_id),
             ConversationParticipant(conversation_id=conversation.id, user_id=recipient.id),
         ]
     )
@@ -125,8 +127,8 @@ async def create_conversation(
 async def create_team_conversation(
     session: AsyncSession,
     *,
-    user: User,
-    creator: User,
+    user_id: int,
+    creator_id: int,
     subject: str,
     state: TeamState,
     at: datetime,
@@ -136,15 +138,15 @@ async def create_team_conversation(
     comment_id: int | None = None,
 ) -> Conversation:
     """
-    Insert a team conversation with `user` in `state`, created by `creator` (`user` or a
-    holder) and last active at `at`, about report `report_id`, ban `ban_id`, post `post_id` or
-    comment `comment_id` if given, and the user-side participant row.
+    Insert a team conversation with user `user_id` in `state`, created by user `creator_id`
+    (`user_id` or a holder) and last active at `at`, about report `report_id`, ban `ban_id`,
+    post `post_id` or comment `comment_id` if given, and the user-side participant row.
     """
     conversation = await insert_with_slug(
         session,
         Conversation,
         subject=subject,
-        creator_id=creator.id,
+        creator_id=creator_id,
         created_at=at,
         last_activity_at=at,
         team_state=state,
@@ -153,7 +155,7 @@ async def create_team_conversation(
         post_id=post_id,
         comment_id=comment_id,
     )
-    session.add(ConversationParticipant(conversation_id=conversation.id, user_id=user.id))
+    session.add(ConversationParticipant(conversation_id=conversation.id, user_id=user_id))
     return conversation
 
 
@@ -161,27 +163,26 @@ async def create_message(
     session: AsyncSession,
     *,
     conversation: Conversation,
-    author: User,
+    author_id: int,
     text: str,
     at: datetime,
     team_kind: TeamKind | None = None,
 ) -> Message:
     """
-    Insert a message created at `at` and make `at` the conversation's last activity, except
-    for a private note; `author` is set on it as already loaded.
+    Insert a message by user `author_id` created at `at` and make `at` the conversation's last
+    activity, except for a private note.
     """
     message = await insert_with_slug(
         session,
         Message,
         conversation_id=conversation.id,
-        author_id=author.id,
+        author_id=author_id,
         text=text,
         created_at=at,
         team_kind=team_kind,
     )
     if team_kind != TeamKind.PRIVATE_NOTE:
         conversation.last_activity_at = at
-    set_committed_value(message, "author", author)
     return message
 
 
@@ -234,8 +235,7 @@ async def get_conversation(
     )
     if lock:
         # OF conversations: the joined rows stay unlocked, and Postgres can't lock the nullable
-        # side of an outer join. populate_existing reloads only the other user, never the
-        # caller, so grant_rows and open_ban need no load.
+        # side of an outer join.
         query = query.with_for_update(of=Conversation).execution_options(populate_existing=True)
     if with_item:
         query = query.options(
@@ -477,15 +477,8 @@ async def get_team_conversation(
         .where(Conversation.slug == slug, Conversation.team_state.is_not(None))
     )
     if lock:
-        # populate_existing reloads the user, who can be the acting holder writing to the team
-        # from their own account; a reload without grant_rows and open_ban would leave them
-        # unloaded for the page rendered afterwards. OF conversations: the joined rows stay
-        # unlocked.
-        query = (
-            query.options(selectinload(User.grant_rows), selectinload(User.open_ban))
-            .with_for_update(of=Conversation)
-            .execution_options(populate_existing=True)
-        )
+        # OF conversations: the joined rows stay unlocked
+        query = query.with_for_update(of=Conversation).execution_options(populate_existing=True)
     if with_reference:
         post_loads = (
             joinedload(Post.group, innerjoin=True),

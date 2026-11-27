@@ -7,14 +7,14 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.errors import Banned, NotAllowed
-from endless_moe.models import Comment, CommentEdit, Post, User, UserGrant
+from endless_moe.models import Comment, CommentEdit, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import DistinguishedAs
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import (
     CommentEditInvalid,
@@ -27,6 +27,7 @@ from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
 
 AUTHOR = User(id=8, username="Commenter")
+AUTHOR_VIEWER = Viewer(id=8, username="Commenter", is_admin=False, grants=frozenset(), ban=None)
 COMMENTS_URL = "/~anime/abc123/comments"
 
 
@@ -153,7 +154,7 @@ def test_comment_header(client: TestClient, comment_service: MagicMock, post: Po
 
 
 def test_comment_author_linked_logged_in(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "a")])
 
@@ -186,7 +187,7 @@ def test_logged_out_has_no_forms(
 
 
 def test_logged_in_forms(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
 
@@ -204,7 +205,7 @@ def test_logged_in_forms(
 
 
 def test_form_ids_unique(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "a"), _comment(2, "b")])
 
@@ -216,11 +217,11 @@ def test_form_ids_unique(
 
 
 def test_comment_and_reply_forms_absent_for_banned(
-    client: TestClient, comment_service: MagicMock, post: Post, banned: User
+    client: TestClient, comment_service: MagicMock, post: Post, banned: Viewer
 ) -> None:
     own = _comment(2, "own123")
     own.user_id = banned.id
-    own.user = banned
+    own.user = User(id=banned.id, username=banned.username)
     comment_service.thread.return_value = _thread([_comment(1, "a"), own])
 
     text = client.get(post.url_path).text
@@ -231,7 +232,7 @@ def test_comment_and_reply_forms_absent_for_banned(
 
 
 def test_form_labels_and_hints_match_fields(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "a")])
 
@@ -275,7 +276,7 @@ def test_comment_logged_out_redirects(
 
 
 def test_comment_unknown_post(
-    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post(COMMENTS_URL, data={"text": "Hi"})
 
@@ -285,7 +286,7 @@ def test_comment_unknown_post(
 
 
 def test_comment_top_level(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.return_value = _comment(1, "k3x9qa")
 
@@ -306,7 +307,7 @@ def test_comment_banned(
     client: TestClient,
     comment_service: MagicMock,
     post: Post,
-    banned: User,
+    banned: Viewer,
     headers: dict[str, str],
 ) -> None:
     comment_service.submit.side_effect = Banned
@@ -318,7 +319,7 @@ def test_comment_banned(
 
 
 def test_comment_missing_fields(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.return_value = _comment(1, "k3x9qa")
 
@@ -330,7 +331,7 @@ def test_comment_missing_fields(
 
 
 def test_comment_reply_passes_parent(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.return_value = _comment(2, "m4y8rb", 1)
 
@@ -341,7 +342,7 @@ def test_comment_reply_passes_parent(
 
 
 def test_comment_unknown_parent(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.side_effect = CommentNotFound("gone12")
 
@@ -351,7 +352,7 @@ def test_comment_unknown_parent(
 
 
 def test_comment_invalid_top_level(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "k3x9qa")])
     comment_service.submit.side_effect = CommentInvalid(
@@ -374,7 +375,7 @@ def test_comment_invalid_top_level(
 
 
 def test_comment_invalid_reply(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "k3x9qa"), _comment(2, "m4y8rb")])
     comment_service.submit.side_effect = CommentInvalid(
@@ -398,7 +399,7 @@ HTMX = {"HX-Request": "true"}
 
 
 def test_comment_htmx_top_level_created(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.return_value = _comment(2, "c1")
 
@@ -419,7 +420,7 @@ def test_comment_htmx_top_level_created(
 
 
 def test_comment_htmx_reply_created(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.return_value = _comment(2, "c2", 1)
 
@@ -438,7 +439,7 @@ def test_comment_htmx_reply_created(
 
 
 def test_comment_htmx_created_has_reply_form(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.return_value = _comment(1, "c1")
 
@@ -450,7 +451,7 @@ def test_comment_htmx_created_has_reply_form(
 
 
 def test_comment_htmx_invalid_returns_form(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.side_effect = CommentInvalid(
         "c1", {"text": "x <b>", "tags": ""}, {"text": "Too long."}
@@ -478,7 +479,7 @@ def test_comment_htmx_logged_out(
 
 
 def test_comment_htmx_unknown_post(
-    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: User
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: Viewer
 ) -> None:
     response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
 
@@ -487,7 +488,7 @@ def test_comment_htmx_unknown_post(
 
 
 def test_comment_forms_use_htmx(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "a"), _comment(2, "a1", 1)])
 
@@ -503,9 +504,9 @@ DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
 DELETE_URL = f"{COMMENTS_URL}/k3x9qa/delete"
 
 
-def _admin(client: TestClient, auth: MagicMock) -> User:
+def _admin(client: TestClient, auth: MagicMock) -> Viewer:
     client.cookies.set("session", "token")
-    admin = User(id=1, username="Admin", is_admin=True)
+    admin = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
     auth.current_user.return_value = admin
     return admin
 
@@ -525,7 +526,7 @@ def test_delete_comment(
     post_service: MagicMock,
     comment_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     comment_service.delete_comment.return_value = _comment(1, "k3x9qa")
 
@@ -540,7 +541,7 @@ def test_delete_comment(
 
 
 def test_delete_comment_unknown_post(
-    client: TestClient, comment_service: MagicMock, logged_in: User
+    client: TestClient, comment_service: MagicMock, logged_in: Viewer
 ) -> None:
     assert client.post(DELETE_URL).status_code == 404
     comment_service.delete_comment.assert_not_awaited()
@@ -553,7 +554,7 @@ def test_delete_comment_not_author(
     client: TestClient,
     comment_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
     error: Exception,
     status_code: int,
 ) -> None:
@@ -563,7 +564,7 @@ def test_delete_comment_not_author(
 
 
 def test_deleted_comment_placeholder(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     gone = _comment(1, "a", text_html="<p>secret</p>")
     gone.deleted_at = DELETED_AT
@@ -634,7 +635,7 @@ def _hidden_thread(comment: Comment) -> Thread:
     return Thread(None, flatten_tree(build_tree([comment], {comment.id: None})), 0)
 
 
-def _log_in(client: TestClient, auth: MagicMock, user: User) -> User:
+def _log_in(client: TestClient, auth: MagicMock, user: Viewer) -> Viewer:
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
     return user
@@ -643,7 +644,7 @@ def _log_in(client: TestClient, auth: MagicMock, user: User) -> User:
 def test_admin_deleted_comment_notice_author(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    _log_in(client, auth, AUTHOR)
+    _log_in(client, auth, AUTHOR_VIEWER)
     comment_service.thread.return_value = _hidden_thread(_admin_deleted_comment())
 
     section = _section(client.get(post.url_path).text)
@@ -672,8 +673,9 @@ def test_admin_deleted_comment_notice_admin(
 def test_admin_deleted_comment_notice_remove_holder(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    holder = User(id=9, username="Helper")
-    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.COMMENT_REMOVE)])
+    holder = Viewer(
+        id=9, username="Helper", is_admin=False, grants=frozenset({Grant.COMMENT_REMOVE}), ban=None
+    )
     _log_in(client, auth, holder)
     comment_service.thread.return_value = _hidden_thread(_admin_deleted_comment())
 
@@ -696,8 +698,7 @@ def test_admin_deleted_comment_notice_other_viewer(
     post: Post,
     grants: tuple[Grant, ...],
 ) -> None:
-    viewer = User(id=9, username="Helper")
-    set_committed_value(viewer, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+    viewer = Viewer(id=9, username="Helper", is_admin=False, grants=frozenset(grants), ban=None)
     _log_in(client, auth, viewer)
     # a reply keeps the placeholder in the tree for this viewer
     gone = _admin_deleted_comment()
@@ -716,7 +717,7 @@ def test_admin_deleted_comment_notice_other_viewer(
 def test_admin_deleted_comment_notice_author_deletion(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    _log_in(client, auth, AUTHOR)
+    _log_in(client, auth, AUTHOR_VIEWER)
     comment_service.thread.return_value = _hidden_thread(_admin_deleted_comment(admin=False))
 
     section = _section(client.get(post.url_path).text)
@@ -737,7 +738,7 @@ def _removed(comment: Comment, *, reason: str | None = "off topic") -> Comment:
 
 
 def test_removed_comment_placeholder(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     gone = _removed(_comment(1, "a", text_html="<p>secret</p>"))
     gone.tags = ["secret-tag"]
@@ -780,7 +781,7 @@ def test_removed_comment_author_sees_notice(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = AUTHOR
+    auth.current_user.return_value = AUTHOR_VIEWER
     comment = _removed(_comment(1, "a"))
     comment.user_id = AUTHOR.id
     comment_service.thread.return_value = _thread([comment])
@@ -800,8 +801,9 @@ def test_removed_comment_author_sees_notice(
 def test_removed_comment_holder_no_appeal_link(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    holder = User(id=9, username="Helper")
-    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.COMMENT_REMOVE)])
+    holder = Viewer(
+        id=9, username="Helper", is_admin=False, grants=frozenset({Grant.COMMENT_REMOVE}), ban=None
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = holder
     comment = _removed(_comment(1, "a"))
@@ -818,7 +820,7 @@ def test_comment_author_no_appeal_link_when_not_removed(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = AUTHOR
+    auth.current_user.return_value = AUTHOR_VIEWER
     comment = _comment(1, "a")
     comment.user_id = AUTHOR.id
     comment_service.thread.return_value = _thread([comment])
@@ -829,8 +831,7 @@ def test_comment_author_no_appeal_link_when_not_removed(
 def test_removed_deleted_comment_admin_author_no_appeal_link(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    admin = User(id=1, username="Admin", is_admin=True)
-    set_committed_value(admin, "grant_rows", [])
+    admin = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = admin
     comment = _removed(_comment(1, "a"))
@@ -847,8 +848,9 @@ def test_removed_deleted_comment_admin_author_no_appeal_link(
 def test_removed_comment_holder_sees_remover(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    holder = User(id=9, username="Helper")
-    set_committed_value(holder, "grant_rows", [UserGrant(grant=Grant.COMMENT_REMOVE)])
+    holder = Viewer(
+        id=9, username="Helper", is_admin=False, grants=frozenset({Grant.COMMENT_REMOVE}), ban=None
+    )
     client.cookies.set("session", "token")
     auth.current_user.return_value = holder
     comment_service.thread.return_value = _thread([_removed(_comment(1, "a"))])
@@ -888,7 +890,9 @@ def test_comment_delete_control_only_for_author(
     shown: bool,
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=user_id, username="Someone")
+    auth.current_user.return_value = Viewer(
+        id=user_id, username="Someone", is_admin=False, grants=frozenset(), ban=None
+    )
     comment = _comment(1, "a")
     comment.user_id = 8
     comment_service.thread.return_value = _thread([comment])
@@ -903,7 +907,7 @@ def test_comment_delete_control_only_for_author(
 
 
 def test_deleted_post_has_no_reply_forms(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     post.deleted_at = DELETED_AT
     comment_service.thread.return_value = _thread([_comment(1, "a")])
@@ -919,7 +923,7 @@ def test_deleted_post_comment_delete_control(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = AUTHOR
+    auth.current_user.return_value = AUTHOR_VIEWER
     post.deleted_at = DELETED_AT
     comment = _comment(1, "a")
     comment.user_id = AUTHOR.id
@@ -934,7 +938,7 @@ def test_deleted_post_comment_delete_control(
 
 
 def test_delete_comment_on_deleted_post(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     post.deleted_at = DELETED_AT
     comment_service.delete_comment.return_value = _comment(1, "k3x9qa")
@@ -951,9 +955,9 @@ def test_delete_comment_on_deleted_post(
 EDIT_URL = f"{COMMENTS_URL}/k3x9qa/edit"
 
 
-def _own(comment: Comment, user: User) -> Comment:
+def _own(comment: Comment, user: Viewer) -> Comment:
     comment.user_id = user.id
-    comment.user = user
+    comment.user = User(id=user.id, username=user.username)
     return comment
 
 
@@ -972,7 +976,7 @@ def test_edit_comment(
     post_service: MagicMock,
     comment_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
 
@@ -990,7 +994,7 @@ def test_edit_comment(
 
 
 def test_edit_comment_htmx_swaps_comment(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment = _own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in)
     comment.edited_at = datetime(2026, 10, 18, 14, 0, tzinfo=UTC)
@@ -1013,7 +1017,7 @@ def test_edit_comment_htmx_swaps_comment(
 
 
 def test_edit_removed_comment_htmx_has_appeal_link(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment = _removed(_own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in))
     comment_service.edit_comment.return_value = comment
@@ -1028,7 +1032,7 @@ def test_edit_removed_comment_htmx_has_appeal_link(
 
 
 def test_edit_comment_unknown_post(
-    client: TestClient, comment_service: MagicMock, logged_in: User
+    client: TestClient, comment_service: MagicMock, logged_in: Viewer
 ) -> None:
     assert client.post(EDIT_URL, data={"text": "x"}).status_code == 404
     comment_service.edit_comment.assert_not_awaited()
@@ -1041,7 +1045,7 @@ def test_edit_comment_refused(
     client: TestClient,
     comment_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
     error: Exception,
     status_code: int,
 ) -> None:
@@ -1051,7 +1055,7 @@ def test_edit_comment_refused(
 
 
 def test_edit_comment_invalid_htmx(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.edit_comment.side_effect = CommentEditInvalid(
         "k3x9qa", {"text": "", "tags": "a"}, {"text": "Comments can't be blank."}
@@ -1068,7 +1072,7 @@ def test_edit_comment_invalid_htmx(
 
 
 def test_edit_comment_invalid_no_js(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread(
         [_own(_comment(1, "k3x9qa"), logged_in), _own(_comment(2, "m4y8rb"), logged_in)]
@@ -1097,7 +1101,9 @@ def test_comment_edit_control_author_only(
     shown: bool,
 ) -> None:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = User(id=user_id, username="Someone")
+    auth.current_user.return_value = Viewer(
+        id=user_id, username="Someone", is_admin=False, grants=frozenset(), ban=None
+    )
     comment = _comment(1, "a")
     comment.user_id = 8
     comment.tags = ["x", "y"]
@@ -1112,7 +1118,7 @@ def test_comment_edit_control_author_only(
 
 
 def test_comment_edit_control_hidden_when_deleted(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment = _own(_comment(1, "a"), logged_in)
     comment.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
@@ -1162,7 +1168,7 @@ def test_comment_versions(client: TestClient, comment_service: MagicMock, post: 
 
 
 def test_comment_edited_partial_has_no_versions(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     # versions show to admins on page loads; the swapped-in comment has none
     comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
@@ -1305,7 +1311,7 @@ def test_comment_permalink_absent_on_placeholder(
 
 
 def test_comment_edited_partial_has_permalink_and_source(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
 
@@ -1324,7 +1330,7 @@ def _preview_body(html: str, field_id: str) -> str:
 
 
 def test_comment_forms_have_preview(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "a")])
 
@@ -1335,7 +1341,7 @@ def test_comment_forms_have_preview(
 
 
 def test_comment_edit_preview_fetched_on_open(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     # the stored HTML has the comment's element ids; a copy in the preview would repeat them
     comment_service.thread.return_value = _thread(
@@ -1354,7 +1360,7 @@ def test_comment_invalid_preview(
     comment_service: MagicMock,
     preview_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
     headers: dict[str, str],
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "c1")])
@@ -1376,7 +1382,7 @@ def test_comment_edit_invalid_preview(
     comment_service: MagicMock,
     preview_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
     headers: dict[str, str],
 ) -> None:
     comment_service.thread.return_value = _thread([_own(_comment(1, "k3x9qa"), logged_in)])
@@ -1395,9 +1401,8 @@ def test_comment_edit_invalid_preview(
 # moderation: removal
 
 
-def _log_in_holder(client: TestClient, auth: MagicMock, *grants: Grant) -> User:
-    holder = User(id=9, username="Helper")
-    set_committed_value(holder, "grant_rows", [UserGrant(grant=grant) for grant in grants])
+def _log_in_holder(client: TestClient, auth: MagicMock, *grants: Grant) -> Viewer:
+    holder = Viewer(id=9, username="Helper", is_admin=False, grants=frozenset(grants), ban=None)
     client.cookies.set("session", "token")
     auth.current_user.return_value = holder
     return holder
@@ -1482,7 +1487,7 @@ def test_moderate_comment_htmx_hidden_admin_deleted(
 
 def test_moderate_comment_htmx_hidden(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     moderation_service: MagicMock,
     comment_service: MagicMock,
     post: Post,
@@ -1570,14 +1575,14 @@ def test_moderate_comment_logged_out(
 
 
 def test_moderate_comment_unknown_post(
-    client: TestClient, logged_in: User, moderation_service: MagicMock
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock
 ) -> None:
     assert client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove").status_code == 404
     moderation_service.set_comment_removed.assert_not_awaited()
 
 
 def test_moderate_comment_not_allowed(
-    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock, post: Post
 ) -> None:
     moderation_service.set_comment_removed.side_effect = NotAllowed
 
@@ -1585,7 +1590,7 @@ def test_moderate_comment_not_allowed(
 
 
 def test_moderate_comment_invalid_reason(
-    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock, post: Post
 ) -> None:
     moderation_service.set_comment_removed.side_effect = ValueError("too long")
 
@@ -1658,7 +1663,7 @@ def _locked(comment: Comment, *, reason: str | None = "heated") -> Comment:
 
 
 def test_locked_post_member(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     post.locked_at = LOCKED_AT
     comment_service.thread.return_value = _thread([_comment(1, "a")])
@@ -1693,13 +1698,13 @@ def test_locked_post_holder(
 
 
 def test_unlocked_post_has_no_notice(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     assert "locked-label" not in _section(client.get(post.url_path).text)
 
 
 def test_comment_locked_refused(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.side_effect = CommentsLocked("abc123")
 
@@ -1709,7 +1714,7 @@ def test_comment_locked_refused(
 
 
 def test_comment_locked_refused_htmx(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.submit.side_effect = CommentsLocked("k3x9qa")
 
@@ -1737,7 +1742,7 @@ def test_locked_comment_marker_no_reason(
 
 
 def test_locked_comment_marker_on_hidden(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     gone = _locked(_removed(_comment(1, "a", text_html="<p>secret</p>")))
     reply = _comment(2, "a1", 1)
@@ -1751,7 +1756,7 @@ def test_locked_comment_marker_on_hidden(
 
 
 def test_locked_comment_no_reply_for_member(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.thread.return_value = _thread([_locked(_comment(1, "a")), _comment(2, "a1", 1)])
 
@@ -1843,7 +1848,7 @@ def test_moderate_comment_lock_htmx_hidden(
 
 
 def test_moderate_comment_lock_not_allowed(
-    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock, post: Post
 ) -> None:
     moderation_service.set_comment_locked.side_effect = NotAllowed
 
@@ -1851,7 +1856,7 @@ def test_moderate_comment_lock_not_allowed(
 
 
 def test_moderate_comment_lock_invalid_reason(
-    client: TestClient, logged_in: User, moderation_service: MagicMock, post: Post
+    client: TestClient, logged_in: Viewer, moderation_service: MagicMock, post: Post
 ) -> None:
     moderation_service.set_comment_locked.side_effect = ValueError("too long")
 
@@ -1993,7 +1998,7 @@ def test_moderate_comment_delete_htmx(
 )
 def test_moderate_comment_delete_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     moderation_service: MagicMock,
     post: Post,
     error: Exception,
@@ -2075,9 +2080,9 @@ NOTE_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 SPAM_NOTE = ModNoteSummary(2, "spam_warning", "Spam warning", "links to spam", NOTE_AT)
 
 
-def _by(comment: Comment, user: User) -> Comment:
+def _by(comment: Comment, user: User | Viewer) -> Comment:
     comment.user_id = user.id
-    comment.user = user
+    comment.user = user if isinstance(user, User) else User(id=user.id, username=user.username)
     return comment
 
 
@@ -2145,7 +2150,7 @@ def test_comment_notes_absent_for_member(
     comment_service: MagicMock,
     mod_note_service: MagicMock,
     post: Post,
-    logged_in: User,
+    logged_in: Viewer,
 ) -> None:
     comment_service.thread.return_value = _thread([_by(_comment(1, "k3x9qa"), AUTHOR)])
     mod_note_service.summaries.return_value = {AUTHOR.id: SPAM_NOTE}
@@ -2382,7 +2387,7 @@ def test_moderate_comment_distinguish_bad_value(
 @pytest.mark.parametrize(("error", "code"), [(NotAllowed(), 403), (CommentNotFound("k3x9qa"), 404)])
 def test_moderate_comment_distinguish_refused(
     client: TestClient,
-    logged_in: User,
+    logged_in: Viewer,
     moderation_service: MagicMock,
     post: Post,
     error: Exception,
@@ -2409,7 +2414,7 @@ def test_moderate_comment_distinguish_htmx(
             slug="ent111",
             created_at=datetime(2026, 11, 26, 12, 0, tzinfo=UTC),
             action="comment_distinguished",
-            actor=holder,
+            actor=User(id=holder.id, username=holder.username),
             is_op=False,
             description="marked a comment as official (Moderator)",
             reason=None,
@@ -2457,7 +2462,7 @@ def test_comment_distinguished_mark(
 
 @pytest.mark.parametrize("state", ["removed", "deleted"])
 def test_no_mark_on_placeholder_comment(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: User, state: str
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer, state: str
 ) -> None:
     gone = _comment(1, "a")
     gone.distinguished_as = "moderator"
@@ -2519,7 +2524,6 @@ def test_comment_distinguish_control_admin(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     admin = _admin(client, auth)
-    set_committed_value(admin, "grant_rows", [])
     comment_service.thread.return_value = _thread([_own(_comment(1, "a"), admin)])
 
     section = _section(client.get(post.url_path).text)
@@ -2559,8 +2563,7 @@ def test_comment_undistinguish_control_author(
 def test_comment_undistinguish_control_admin_on_others(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
-    admin = _admin(client, auth)
-    set_committed_value(admin, "grant_rows", [])
+    _admin(client, auth)
     marked = _theirs(_comment(1, "a"))
     marked.distinguished_as = "moderator"
     comment_service.thread.return_value = _thread([marked])
@@ -2589,7 +2592,6 @@ def test_comment_distinguish_controls_absent_on_deleted(
     client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
 ) -> None:
     admin = _admin(client, auth)
-    set_committed_value(admin, "grant_rows", [])
     marked = _theirs(_comment(1, "a"))
     marked.distinguished_as = "moderator"
     marked.deleted_at = DELETED_AT

@@ -1,7 +1,7 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import BanServiceDep, CurrentUser, load_user
+from endless_moe.deps import BanServiceDep, CurrentViewer, load_user
 from endless_moe.models.ban import BAN_MESSAGE_MAX_LENGTH
 from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
 from endless_moe.services.bans import BAN_DAYS_MAX, BanHistory, BanInvalid
@@ -40,7 +40,7 @@ def _bans_page(
 @router.get("/mod/bans/{username}")
 async def bans(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     ban_service: BanServiceDep,
     username: str,
     # the slugs of the post or comment the "Ban" link was on
@@ -60,7 +60,7 @@ async def bans(
 @router.post("/mod/bans/{username}")
 async def ban(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     ban_service: BanServiceDep,
     username: str,
     duration: FormStr = "",
@@ -125,7 +125,7 @@ async def ban(
 @router.post("/mod/bans/{username}/unban")
 async def unban(
     request: Request,
-    user: CurrentUser,
+    user: CurrentViewer,
     ban_service: BanServiceDep,
     username: str,
     reason: FormStr = "",

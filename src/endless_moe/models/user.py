@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
-from endless_moe.models.user_grant import Grant, UserGrant
+from endless_moe.models.user_grant import UserGrant
 
 if TYPE_CHECKING:
     # ban.py imports this module, so the relationship names `Ban` by string
@@ -80,13 +80,13 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     # account deletion; set once, never cleared. Users aren't purged, so no SoftDeleteMixin.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # loaded only where asked (`with_grants=True` in data.users); written through
+    # loaded with `with_grants=True` in data.users, for target users; written through
     # data.user_grants, so view-only
     grant_rows: Mapped[list[UserGrant]] = relationship(
         lazy="raise", foreign_keys="UserGrant.user_id", viewonly=True
     )
-    # the unlifted ban row, possibly expired; loaded wherever `grant_rows` is. Written through
-    # data.bans, so view-only.
+    # the unlifted ban row, possibly expired; loaded with `with_grants=True` in data.users, for
+    # target users. Written through data.bans, so view-only.
     open_ban: Mapped[Ban | None] = relationship(
         "Ban",
         lazy="raise",
@@ -125,13 +125,3 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     @property
     def banned(self) -> bool:
         return self.active_ban is not None
-
-    def may(self, grant: Grant) -> bool:
-        """
-        Return whether the user is an admin, holds `Grant.ALL`, or holds `grant`, and isn't
-        banned. A ban refuses every grant, admins' included.
-        """
-        if self.banned:
-            return False
-        grants = self.grants
-        return self.is_admin or Grant.ALL in grants or grant in grants

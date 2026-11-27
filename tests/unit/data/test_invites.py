@@ -74,7 +74,7 @@ async def test_create_invite_code_inserts_generated_code(
     invite = InviteCode(code="ABCDEFGHJKMNPQR")
     session.execute.side_effect = _insert_results(invite)
 
-    assert await create_invite_code(cast(AsyncSession, session), user=user) is invite
+    assert await create_invite_code(cast(AsyncSession, session), user_id=7) is invite
 
     statement = _statement(session.execute)
     sql = _sql(statement)
@@ -91,7 +91,7 @@ async def test_create_invite_code_retries_on_collision(
     invite = InviteCode(code="BCDEFGHJKMNPQRS")
     session.execute.side_effect = _insert_results(None, invite)
 
-    assert await create_invite_code(cast(AsyncSession, session), user=user) is invite
+    assert await create_invite_code(cast(AsyncSession, session), user_id=7) is invite
 
     assert codes.call_count == 2
     assert _params(_statement(session.execute))["code"] == "BCDEFGHJKMNPQRS"
@@ -103,7 +103,7 @@ async def test_create_invite_code_gives_up(
     session.execute.side_effect = _insert_results(*[None] * MAX_INVITE_CODE_ATTEMPTS)
 
     with pytest.raises(RuntimeError, match="no free invite code"):
-        await create_invite_code(cast(AsyncSession, session), user=user)
+        await create_invite_code(cast(AsyncSession, session), user_id=7)
 
     assert session.execute.await_count == MAX_INVITE_CODE_ATTEMPTS
 
@@ -137,7 +137,7 @@ async def test_list_live(session: MagicMock, user: User) -> None:
     rows = [InviteCode(code="ABCDEFGHJKMNPQR")]
     session.scalars.return_value = rows
 
-    found = await list_live_invite_codes(cast(AsyncSession, session), user=user, expiry=EXPIRY)
+    found = await list_live_invite_codes(cast(AsyncSession, session), user_id=7, expiry=EXPIRY)
 
     assert found == rows
     statement = _statement(session.scalars)
@@ -153,7 +153,7 @@ async def test_list_live(session: MagicMock, user: User) -> None:
 async def test_count_live(session: MagicMock, user: User) -> None:
     session.scalar.return_value = 3
 
-    count = await count_live_invite_codes(cast(AsyncSession, session), user=user, expiry=EXPIRY)
+    count = await count_live_invite_codes(cast(AsyncSession, session), user_id=7, expiry=EXPIRY)
 
     assert count == 3
     statement = _statement(session.scalar)
@@ -175,7 +175,7 @@ async def test_revoke_scoped_to_owner_and_unused(
     session.execute.return_value = result
 
     assert (
-        await revoke_invite_code(cast(AsyncSession, session), user=user, code="ABCDEFGHJKMNPQR")
+        await revoke_invite_code(cast(AsyncSession, session), user_id=7, code="ABCDEFGHJKMNPQR")
         is revoked
     )
 

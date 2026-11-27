@@ -16,15 +16,15 @@
   {% endif %}
 </dl>
 
-{% if request.state.user and request.state.user.id != profile_user.id and not request.state.user.banned %}
+{% if request.state.viewer and request.state.viewer.id != profile_user.id and not request.state.viewer.banned %}
 <a class="user-send-message" href="/messages/to/{{ profile_user.username }}">Send a message</a>
 {% endif %}
 
-{% if request.state.user.may("modmail") and request.state.user.id != profile_user.id %}
+{% if request.state.viewer.may("modmail") and request.state.viewer.id != profile_user.id %}
 <a class="user-send-message" href="/mod/mail/to/{{ profile_user.username }}">Message as moderators</a>
 {% endif %}
 
-{% if request.state.user.may("user.mod_notes") %}
+{% if request.state.viewer.may("user.mod_notes") %}
 <section class="user-mod-notes">
   <h2>Mod notes</h2>
   {{ mod_note_badge(profile_user.id, profile_user.username, "mod-note-badge-user") }}
@@ -33,7 +33,7 @@
 </section>
 {% endif %}
 
-{% if request.state.user.may("user.ban") %}
+{% if request.state.viewer.may("user.ban") %}
 <section class="user-bans">
   <h2>Bans</h2>
   {{ ban_marker(profile_user.id) }}
@@ -41,7 +41,7 @@
 </section>
 {% endif %}
 
-{% if request.state.user.is_admin %}
+{% if request.state.viewer.is_admin %}
 <p class="invite-count"><a href="/user/{{ profile_user.username }}/invite-tree">
   {{- "Invited %d account%s" | format(invite_count, "" if invite_count == 1 else "s") -}}
 </a></p>

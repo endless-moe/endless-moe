@@ -1,34 +1,29 @@
 from datetime import UTC, datetime
 
-import pytest
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.error_pages import banned_page, not_allowed_page
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Ban, User
+from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.templating import STATIC_DIR
 
 client = TestClient(app)
 
-# a ban with every field the banned user must not see
-BAN = Ban(
-    expires_at=datetime(2026, 12, 1, 9, 30, tzinfo=UTC), reason="R-secret", message="M-secret"
-)
+BAN = ViewerBan(id=1, expires_at=datetime(2026, 12, 1, 9, 30, tzinfo=UTC))
 
 
-def _banned_client(ban: Ban, conversation_slug: str | None = None) -> TestClient:
+def _banned_client(ban: ViewerBan, conversation_slug: str | None = None) -> TestClient:
     """Return a client for an app whose routes run as a user with `ban` open, then refuse."""
     banned_app = FastAPI(exception_handlers={NotAllowed: not_allowed_page, Banned: banned_page})
     banned_app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     def as_banned_user(request: Request) -> None:
-        user = User(id=7, username="MyUser")
-        set_committed_value(user, "open_ban", ban)
-        request.state.user = user
+        request.state.viewer = Viewer(
+            id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=ban
+        )
         if conversation_slug is not None:
             request.state.ban_conversation_slug = conversation_slug
 
@@ -90,16 +85,8 @@ def test_not_allowed_page_carries_notice() -> None:
     assert "Your account is banned until" in response.text
 
 
-@pytest.mark.parametrize("path", ["/banned", "/not-allowed"])
-def test_notice_has_no_reason_or_message(path: str) -> None:
-    response = _banned_client(BAN).post(path)
-
-    assert "R-secret" not in response.text
-    assert "M-secret" not in response.text
-
-
 def test_notice_permanent() -> None:
-    response = _banned_client(Ban(expires_at=None)).post("/banned")
+    response = _banned_client(ViewerBan(id=1, expires_at=None)).post("/banned")
 
     assert "Your account is banned permanently." in response.text
     assert "until" not in response.text

@@ -26,6 +26,7 @@ from endless_moe.models.post_log import (
 )
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
+from endless_moe.models.viewer import Viewer
 
 MOD_LOG_PER_PAGE = 50
 
@@ -177,7 +178,7 @@ class ModLogService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def post_log(self, post: Post, viewer: User | None) -> list[LogEntry]:
+    async def post_log(self, post: Post, viewer: Viewer | None) -> list[LogEntry]:
         """
         Return `post`'s log, newest first.
 
@@ -239,7 +240,7 @@ class ModLogService:
             )
         return entries
 
-    async def mod_log(self, viewer: User, after: str | None) -> ModLogPage:
+    async def mod_log(self, viewer: Viewer, after: str | None) -> ModLogPage:
         """
         Return a page of the moderation log, newest first, starting after the row with slug
         `after`.
@@ -313,7 +314,9 @@ class ModLogService:
             )
         return ModLogPage(entries, next_slug)
 
-    async def redact(self, *, actor: User, slug: str, reason: str, origin: Origin) -> PostLogEntry:
+    async def redact(
+        self, *, actor: Viewer, slug: str, reason: str, origin: Origin
+    ) -> PostLogEntry:
         """
         Blank the values of the post log entry with `slug`; return it with its post loaded.
 

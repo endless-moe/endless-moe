@@ -30,7 +30,7 @@ from endless_moe.data.users import authenticate, lock_user
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.reserved_username import RESERVED_REASON_DELETED, ReservedUsername
-from endless_moe.models.user import User
+from endless_moe.models.viewer import Viewer
 
 WRONG_USERNAME = "That isn't your username."
 NO_CONTENT_CHOICE = "Choose what happens to your posts and comments."
@@ -55,7 +55,7 @@ class UserService:
     async def delete(
         self,
         *,
-        user: User,
+        user: Viewer,
         password: str,
         username: str,
         delete_content: bool | None,

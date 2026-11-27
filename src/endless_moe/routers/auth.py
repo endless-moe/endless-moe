@@ -3,7 +3,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import PASSWORD_MIN_LENGTH
-from endless_moe.deps import AppSettings, Auth, CurrentUser, RecoveryServiceDep, load_user
+from endless_moe.deps import AppSettings, Auth, CurrentViewer, RecoveryServiceDep, load_user
 from endless_moe.lib.emails import EMAIL_MAX_LENGTH
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
 from endless_moe.login_cookie import (
@@ -81,7 +81,7 @@ def _login_page(
 
 
 @router.get("/register")
-async def register_form(request: Request, user: CurrentUser) -> Response:
+async def register_form(request: Request, user: CurrentViewer) -> Response:
     if user is not None:
         return _home()
     return _register_page(request)
@@ -139,7 +139,7 @@ async def register_complete(request: Request, confirm: str = "") -> HTMLResponse
 
 
 @router.get("/login")
-async def login_form(request: Request, user: CurrentUser) -> Response:
+async def login_form(request: Request, user: CurrentViewer) -> Response:
     if user is not None:
         return _home()
     return _login_page(request)

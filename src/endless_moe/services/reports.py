@@ -59,8 +59,8 @@ from endless_moe.models.report import (
     ReportReason,
     validate_report_text,
 )
-from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 ALREADY_REPORTED = "You already reported this."
 NEEDS_REASON_OR_TEXT = "Choose a reason or describe the problem."
@@ -185,7 +185,7 @@ class QueuePage:
     next_after: str | None
 
 
-def _report_view(report: Report, viewer: User, reply_slugs: dict[int, list[str]]) -> ReportView:
+def _report_view(report: Report, viewer: Viewer, reply_slugs: dict[int, list[str]]) -> ReportView:
     reporter = report.reporter
     # account deletion erases the username
     username = reporter.username if reporter.deleted_at is None else None
@@ -221,7 +221,7 @@ class ReportService:
     async def submit(
         self,
         *,
-        user: User,
+        user: Viewer,
         post_slug: str,
         comment_slug: str | None,
         reason_slugs: list[str],
@@ -320,7 +320,7 @@ class ReportService:
         await count_attempt(self.redis, limit_key)
         return report
 
-    async def queue(self, viewer: User, after: str | None) -> QueuePage:
+    async def queue(self, viewer: Viewer, after: str | None) -> QueuePage:
         """
         Return a page of the report queue for `viewer`: one entry per item with open reports,
         the one with the newest open report first, starting after the entry whose newest open
@@ -393,7 +393,7 @@ class ReportService:
             )
         return QueuePage(entries, next_after)
 
-    async def open_count(self, viewer: User) -> int:
+    async def open_count(self, viewer: Viewer) -> int:
         """Return how many entries `viewer`'s report queue has over every page."""
         return await count_open_items(
             self.session,
@@ -402,7 +402,7 @@ class ReportService:
         )
 
     async def item_reports(
-        self, viewer: User | None, post: Post, comments: list[Comment]
+        self, viewer: Viewer | None, post: Post, comments: list[Comment]
     ) -> dict[str, ItemReports]:
         """
         Return the reports on `post` and on `comments` (`post`'s), keyed `"post"` or the
@@ -448,7 +448,7 @@ class ReportService:
         }
 
     async def approve(
-        self, *, actor: User, post_slug: str, comment_slug: str | None, origin: Origin
+        self, *, actor: Viewer, post_slug: str, comment_slug: str | None, origin: Origin
     ) -> tuple[Post, Comment | None]:
         """
         Close the open reports on the post with `post_slug`, or on its comment with
@@ -500,7 +500,7 @@ class ReportService:
         await self.session.commit()
         return post, comment
 
-    async def reasons(self, actor: User) -> list[ReportReason]:
+    async def reasons(self, actor: Viewer) -> list[ReportReason]:
         """
         Return every reason, retired ones included, in order.
 
@@ -511,7 +511,7 @@ class ReportService:
         return await list_reasons(self.session, include_retired=True)
 
     async def _log_reason(
-        self, actor: User, action: ModAction, origin: Origin, details: dict[str, object]
+        self, actor: Viewer, action: ModAction, origin: Origin, details: dict[str, object]
     ) -> None:
         entry = await record_mod_action(
             self.session, action=action, actor_id=actor.id, details=details
@@ -527,7 +527,7 @@ class ReportService:
         await self.session.commit()
 
     async def add_reason(
-        self, *, actor: User, label: str, description: str, origin: Origin
+        self, *, actor: Viewer, label: str, description: str, origin: Origin
     ) -> ReportReason:
         """
         Add a reason after the last one.
@@ -544,7 +544,7 @@ class ReportService:
         return reason
 
     async def edit_reason(
-        self, *, actor: User, slug: str, label: str, description: str, origin: Origin
+        self, *, actor: Viewer, slug: str, label: str, description: str, origin: Origin
     ) -> ReportReason:
         """
         Set the label and description of the reason with `slug`, retired or not.
@@ -567,7 +567,7 @@ class ReportService:
         return reason
 
     async def set_reason_retired(
-        self, *, actor: User, slug: str, retired: bool, origin: Origin
+        self, *, actor: Viewer, slug: str, retired: bool, origin: Origin
     ) -> ReportReason:
         """
         Retire the reason with `slug`, hiding it from the form, or restore it.
@@ -589,7 +589,7 @@ class ReportService:
         await self._log_reason(actor, action, origin, {"label": reason.label})
         return reason
 
-    async def move_reason(self, *, actor: User, slug: str, up: bool, origin: Origin) -> None:
+    async def move_reason(self, *, actor: Viewer, slug: str, up: bool, origin: Origin) -> None:
         """
         Swap the position of the reason with `slug` with its neighbour above (`up`) or below,
         retired reasons included.

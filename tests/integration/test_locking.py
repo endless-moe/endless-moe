@@ -153,3 +153,15 @@ def test_lock_in_post_log(cast: Cast) -> None:
         assert cast.b.username not in log
         assert reason not in log
     assert f"Reason: {reason}" in cast.b.client.get("/mod/log").text
+
+
+def test_holder_htmx_edit_own_comment_keeps_controls(cast: Cast) -> None:
+    page = _new_post(cast.a.client, f"Own lock {secrets.token_hex(4)}")
+    slug = _comment_slug(_comment(cast.b.client, page, "before"))
+    response = cast.b.client.post(
+        f"{page.base}/comments/{slug}/edit",
+        data={"text": "after", "tags": ""},
+        headers={"HX-Request": "true"},
+    )
+    assert response.status_code == 200
+    assert f"/comments/{slug}/mod/lock" in response.text
