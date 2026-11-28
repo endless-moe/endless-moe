@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer
 from endless_moe.deps import (
+    current_viewer,
     get_auth,
     get_ban_service,
     get_comment_service,
@@ -28,7 +29,6 @@ from endless_moe.deps import (
     get_report_service,
     get_session,
     get_user_service,
-    load_user,
 )
 from endless_moe.login_cookie import cookie_name
 from endless_moe.models.user_grant import Grant
@@ -226,7 +226,7 @@ def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:
     assert recovery_service.mailer is mailer
 
 
-def _load_user_request(settings: Settings) -> Request:
+def _current_viewer_request(settings: Settings) -> Request:
     return cast(
         Request,
         SimpleNamespace(cookies={cookie_name(settings): "token"}, state=SimpleNamespace()),
@@ -237,7 +237,7 @@ def _viewer(grants: frozenset[str] = frozenset(), ban: ViewerBan | None = None) 
     return Viewer(id=7, username="MyUser", is_admin=False, grants=grants, ban=ban)
 
 
-async def test_load_user_sets_unread_count() -> None:
+async def test_current_viewer_sets_unread_count() -> None:
     settings = Settings(database_url="", redis_url="")
     user = _viewer()
     auth = create_autospec(AuthService, instance=True)
@@ -247,9 +247,11 @@ async def test_load_user_sets_unread_count() -> None:
     modmail = create_autospec(ModmailService, instance=True)
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
-    request = _load_user_request(settings)
+    request = _current_viewer_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
+    assert (
+        await current_viewer(request, auth, settings, conversations, modmail, reports, bans) is user
+    )
 
     auth.current_user.assert_awaited_once_with("token")
     conversations.unread_count.assert_awaited_once_with(user)
@@ -266,7 +268,7 @@ async def test_load_user_sets_unread_count() -> None:
     assert request.state.ban_conversation_slug is None
 
 
-async def test_load_user_sets_modmail_count_for_holder() -> None:
+async def test_current_viewer_sets_modmail_count_for_holder() -> None:
     settings = Settings(database_url="", redis_url="")
     user = _viewer(frozenset({Grant.MODMAIL}))
     auth = create_autospec(AuthService, instance=True)
@@ -277,15 +279,17 @@ async def test_load_user_sets_modmail_count_for_holder() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     modmail.unread_count.return_value = 2
-    request = _load_user_request(settings)
+    request = _current_viewer_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
+    assert (
+        await current_viewer(request, auth, settings, conversations, modmail, reports, bans) is user
+    )
 
     modmail.unread_count.assert_awaited_once_with(user)
     assert request.state.unread_modmail == 2
 
 
-async def test_load_user_logged_out_count_zero() -> None:
+async def test_current_viewer_logged_out_count_zero() -> None:
     settings = Settings(database_url="", redis_url="")
     auth = create_autospec(AuthService, instance=True)
     auth.current_user.return_value = None
@@ -293,9 +297,11 @@ async def test_load_user_logged_out_count_zero() -> None:
     modmail = create_autospec(ModmailService, instance=True)
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
-    request = _load_user_request(settings)
+    request = _current_viewer_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is None
+    assert (
+        await current_viewer(request, auth, settings, conversations, modmail, reports, bans) is None
+    )
 
     conversations.unread_count.assert_not_called()
     modmail.unread_count.assert_not_called()
@@ -320,15 +326,17 @@ async def test_nav_count_excludes_unseen() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     reports.open_count.return_value = 5
-    request = _load_user_request(settings)
+    request = _current_viewer_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
+    assert (
+        await current_viewer(request, auth, settings, conversations, modmail, reports, bans) is user
+    )
 
     reports.open_count.assert_awaited_once_with(user)
     assert request.state.open_reports == 5
 
 
-async def test_load_user_sets_ban_conversation_slug() -> None:
+async def test_current_viewer_sets_ban_conversation_slug() -> None:
     settings = Settings(database_url="", redis_url="")
     user = _viewer(ban=ViewerBan(id=51, expires_at=None))
     auth = create_autospec(AuthService, instance=True)
@@ -339,9 +347,11 @@ async def test_load_user_sets_ban_conversation_slug() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     bans.conversation_slug.return_value = "convaaaa"
-    request = _load_user_request(settings)
+    request = _current_viewer_request(settings)
 
-    assert await load_user(request, auth, settings, conversations, modmail, reports, bans) is user
+    assert (
+        await current_viewer(request, auth, settings, conversations, modmail, reports, bans) is user
+    )
 
     bans.conversation_slug.assert_awaited_once_with(user)
     assert request.state.ban_conversation_slug == "convaaaa"

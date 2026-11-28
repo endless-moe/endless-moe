@@ -165,7 +165,7 @@ def get_report_service(
 ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]
 
 
-async def load_user(
+async def current_viewer(
     request: Request,
     auth: Auth,
     settings: AppSettings,
@@ -187,19 +187,19 @@ async def load_user(
     - `ban_conversation_slug`: the slug of the conversation their active ban started; `None`
       when not banned or the ban has none
     """
-    user = await auth.current_user(read_login_token(request, settings))
-    request.state.viewer = user
-    request.state.unread_messages = await conversations.unread_count(user) if user else 0
+    viewer = await auth.current_user(read_login_token(request, settings))
+    request.state.viewer = viewer
+    request.state.unread_messages = await conversations.unread_count(viewer) if viewer else 0
     request.state.unread_modmail = (
-        await modmail.unread_count(user) if user and user.may(Grant.MODMAIL) else 0
+        await modmail.unread_count(viewer) if viewer and viewer.may(Grant.MODMAIL) else 0
     )
     request.state.open_reports = (
-        await reports.open_count(user) if user and user.may(Grant.REPORTS) else 0
+        await reports.open_count(viewer) if viewer and viewer.may(Grant.REPORTS) else 0
     )
     request.state.ban_conversation_slug = (
-        await bans.conversation_slug(user) if user and user.banned else None
+        await bans.conversation_slug(viewer) if viewer and viewer.banned else None
     )
-    return user
+    return viewer
 
 
-CurrentViewer = Annotated[Viewer | None, Depends(load_user)]
+CurrentViewer = Annotated[Viewer | None, Depends(current_viewer)]

@@ -1,7 +1,7 @@
 {#
   The notice a banned user sees on every page and on the banned 403 page. Never shows the
   ban's internal reason or the moderator's message; the message is only in the ban
-  conversation. request.state.ban_conversation_slug is set by deps.load_user; for a ban
+  conversation. request.state.ban_conversation_slug is set by deps.current_viewer; for a ban
   without a conversation the link goes to a new conversation with the moderators.
 #}
 {% macro ban_notice(ban) -%}

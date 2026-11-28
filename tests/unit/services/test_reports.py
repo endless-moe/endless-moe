@@ -177,13 +177,13 @@ def service(session: MagicMock, redis: MagicMock) -> ReportService:
 async def _submit(
     service: ReportService,
     *,
-    user: Viewer = REPORTER,
+    viewer: Viewer = REPORTER,
     comment_slug: str | None = None,
     reason_slugs: list[str] | None = None,
     text: str = "",
 ) -> Report:
     return await service.submit(
-        user=user,
+        actor=viewer,
         post_slug="abc12",
         comment_slug=comment_slug,
         reason_slugs=["spam"] if reason_slugs is None else reason_slugs,
@@ -223,7 +223,7 @@ async def test_submit_reasons_and_text(
 async def test_submit_banned(
     service: ReportService, session: MagicMock, calls: Calls, comment_slug: str | None
 ) -> None:
-    user = Viewer(
+    viewer = Viewer(
         id=8,
         username="Reporter",
         is_admin=False,
@@ -232,7 +232,7 @@ async def test_submit_banned(
     )
 
     with pytest.raises(Banned):
-        await _submit(service, user=user, comment_slug=comment_slug)
+        await _submit(service, viewer=viewer, comment_slug=comment_slug)
 
     calls.get_post.assert_not_awaited()
     calls.get_comment.assert_not_awaited()
@@ -331,9 +331,9 @@ async def test_submit_own_content(service: ReportService, session: MagicMock, ca
     author = Viewer(id=AUTHOR_ID, username="Author", is_admin=False, grants=frozenset(), ban=None)
 
     with pytest.raises(NotAllowed):
-        await _submit(service, user=author)
+        await _submit(service, viewer=author)
     with pytest.raises(NotAllowed):
-        await _submit(service, user=author, comment_slug="k3x9qa")
+        await _submit(service, viewer=author, comment_slug="k3x9qa")
 
     calls.attempt_count.assert_not_awaited()
     _nothing_written(session, calls)
@@ -391,8 +391,8 @@ async def test_submit_seen_removed(service: ReportService, calls: Calls) -> None
     calls.get_post.return_value = _post(removed_at=EARLIER)
     calls.get_comment.return_value = _comment(removed_at=EARLIER)
 
-    await _submit(service, user=_holder(Grant.POST_REMOVE))
-    await _submit(service, user=_holder(Grant.COMMENT_REMOVE), comment_slug="k3x9qa")
+    await _submit(service, viewer=_holder(Grant.POST_REMOVE))
+    await _submit(service, viewer=_holder(Grant.COMMENT_REMOVE), comment_slug="k3x9qa")
 
     assert calls.create_report.await_count == 2
 

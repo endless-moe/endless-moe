@@ -68,10 +68,10 @@ class _Ids(HTMLParser):
         self.ids.extend(value for name, value in attrs if name == "id" and value)
 
 
-def _log_in(client: TestClient, auth: MagicMock, user: Viewer = REPORTER_VIEWER) -> Viewer:
+def _log_in(client: TestClient, auth: MagicMock, viewer: Viewer = REPORTER_VIEWER) -> Viewer:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+    auth.current_user.return_value = viewer
+    return viewer
 
 
 def _holder(*grants: Grant) -> Viewer:
@@ -128,7 +128,7 @@ def test_report_post_calls_service(
 
     # found by slug only; the group in the URL is ignored
     report_service.submit.assert_awaited_once_with(
-        user=reporter,
+        actor=reporter,
         post_slug="ABC123",
         comment_slug=None,
         reason_slugs=["spam", "spoi"],
@@ -143,7 +143,7 @@ def test_report_comment_calls_service(
     client.post(COMMENT_URL, data={})
 
     report_service.submit.assert_awaited_once_with(
-        user=reporter,
+        actor=reporter,
         post_slug="abc123",
         comment_slug="k3x9qa",
         reason_slugs=[],

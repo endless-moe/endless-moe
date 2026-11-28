@@ -17,7 +17,7 @@ from endless_moe.deps import (
     PostServiceDep,
     PreviewServiceDep,
     ReportServiceDep,
-    load_user,
+    current_viewer,
 )
 from endless_moe.errors import Banned
 from endless_moe.models.group import Group
@@ -53,7 +53,7 @@ from endless_moe.services.posts import (
 from endless_moe.services.reports import ReportInvalid, ReportService
 from endless_moe.templating import templates
 
-router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 
 def _moved(path: str) -> RedirectResponse:
@@ -165,10 +165,10 @@ async def _post_page(
     )
 
 
-def _comments_context(post: Post, settings: Settings, user: Viewer | None) -> dict[str, object]:
+def _comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> dict[str, object]:
     """
     Return what the macros in comments/_comment_macros.html read, other than the request, as
-    `user` may use them.
+    `viewer` may use them.
     """
     return {
         "purge_retention": settings.purge_retention,
@@ -181,8 +181,8 @@ def _comments_context(post: Post, settings: Settings, user: Viewer | None) -> di
         # a deleted post can't have new comments or replies added; a locked one only by holders
         # of the post lock grant; a banned user adds none
         "comments_open": post.deleted_at is None
-        and not (user is not None and user.banned)
-        and (post.locked_at is None or (user is not None and user.may(Grant.POST_LOCK))),
+        and not (viewer is not None and viewer.banned)
+        and (post.locked_at is None or (viewer is not None and viewer.may(Grant.POST_LOCK))),
         "comments_locked": post.locked_at is not None and post.deleted_at is None,
         "text_max_length": TEXT_MAX_LENGTH,
         "tag_max_length": TAG_MAX_LENGTH,
@@ -234,8 +234,8 @@ async def _render_post(
     submitted_report: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    user = request.state.viewer
-    thread = await comment_service.thread(post, user)
+    viewer = request.state.viewer
+    thread = await comment_service.thread(post, viewer)
     author_ids = {post.user_id} | {
         token.node.comment.user_id for token in thread.tokens if token.node is not None
     }
@@ -245,22 +245,22 @@ async def _render_post(
         "post_edits": thread.post_edits,
         "thread": thread,
         "submit_url": _submit_url(post.group),
-        **_comments_context(post, settings, user),
+        **_comments_context(post, settings, viewer),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
         "submitted_grant_edit": submitted_grant_edit,
-        "post_log": await mod_log_service.post_log(post, user),
-        "mod_note_summaries": await mod_note_service.summaries(user, author_ids),
+        "post_log": await mod_log_service.post_log(post, viewer),
+        "mod_note_summaries": await mod_note_service.summaries(viewer, author_ids),
         # None: no Report control, for a logged-out or banned viewer
         "report_reasons": await report_service.form_reasons()
-        if user is not None and not user.banned
+        if viewer is not None and not viewer.banned
         else None,
         # the report form's target ("post" or a comment slug), and its values and errors or
         # "sent"; None on a normal view
         "submitted_report": submitted_report,
         "item_reports": await report_service.item_reports(
-            user,
+            viewer,
             post,
             [token.node.comment for token in thread.tokens if token.node is not None],
         ),
@@ -360,7 +360,7 @@ async def post_page_titled(
 @router.post("/~{group_path}/{post_slug}/comments")
 async def comment(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
@@ -373,7 +373,7 @@ async def comment(
     tags: FormStr = "",
     parent: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     post = await post_service.post(post_slug)
@@ -381,7 +381,7 @@ async def comment(
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     try:
         comment = await comment_service.submit(
-            user=user, post=post, parent_slug=parent or None, text=text, tags=tags
+            actor=viewer, post=post, parent_slug=parent or None, text=text, tags=tags
         )
     except CommentInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
@@ -391,7 +391,7 @@ async def comment(
                 request,
                 "comments/_comment_form.html",
                 {
-                    **_comments_context(post, settings, user),
+                    **_comments_context(post, settings, viewer),
                     "parent_slug": error.parent_slug,
                     "values": error.values,
                     "errors": error.errors,
@@ -423,12 +423,12 @@ async def comment(
             request,
             "comments/_comment_created.html",
             {
-                **_comments_context(post, settings, user),
+                **_comments_context(post, settings, viewer),
                 "submitted_comment": None,
                 "token": token,
                 # slugs are lowercase; submit found the parent case-insensitively
                 "parent_slug": parent.lower() or None,
-                "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
+                "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
             },
             status_code=status.HTTP_201_CREATED,
         )
@@ -437,7 +437,7 @@ async def comment(
 
 async def _report(
     request: Request,
-    user: Viewer,
+    viewer: Viewer,
     post_service: PostService,
     comment_service: CommentService,
     mod_log_service: ModLogService,
@@ -456,7 +456,7 @@ async def _report(
     limited: RateLimited | None = None
     try:
         await report_service.submit(
-            user=user,
+            actor=viewer,
             post_slug=post_slug,
             comment_slug=comment_slug,
             reason_slugs=reasons,
@@ -517,7 +517,7 @@ async def _report(
 @router.post("/~{group_path}/{post_slug}/report")
 async def report_post(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
@@ -528,12 +528,12 @@ async def report_post(
     reasons: Annotated[list[str] | None, Form()] = None,
     text: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     return await _report(
         request,
-        user,
+        viewer,
         post_service,
         comment_service,
         mod_log_service,
@@ -550,7 +550,7 @@ async def report_post(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/report")
 async def report_comment(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
@@ -562,12 +562,12 @@ async def report_comment(
     reasons: Annotated[list[str] | None, Form()] = None,
     text: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     return await _report(
         request,
-        user,
+        viewer,
         post_service,
         comment_service,
         mod_log_service,
@@ -583,12 +583,12 @@ async def report_comment(
 
 @router.post("/~{group_path}/{post_slug}/delete")
 async def delete_post(
-    request: Request, user: CurrentViewer, post_service: PostServiceDep, post_slug: str
+    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, post_slug: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
-    post = await post_service.delete_post(user=user, slug=post_slug)
+    post = await post_service.delete_post(actor=viewer, slug=post_slug)
     # slugless now that it's deleted
     return see_other(request, post.url_path)
 
@@ -596,26 +596,26 @@ async def delete_post(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/delete")
 async def delete_comment(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     post_slug: str,
     comment_slug: str,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    comment = await comment_service.delete_comment(user=user, post=post, slug=comment_slug)
+    comment = await comment_service.delete_comment(actor=viewer, post=post, slug=comment_slug)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
 @router.post("/~{group_path}/{post_slug}/edit")
 async def edit_post(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
@@ -629,12 +629,12 @@ async def edit_post(
     text: FormStr = "",
     tags: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         # found by slug only; the group in the URL is ignored
         post = await post_service.edit_post(
-            user=user, slug=post_slug, title=title, text=text, tags=tags
+            actor=viewer, slug=post_slug, title=title, text=text, tags=tags
         )
     except PostEditInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
@@ -684,13 +684,13 @@ async def edit_post(
                 "request": request,
                 "text_html": post.text_html,
                 "post_edits": [],
-                "mod_note_summaries": await mod_note_service.summaries(user, {post.user_id}),
+                "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
             }
         )
         post_log = templates.get_template("posts/_post_log.html").render(
             {
                 "request": request,
-                "post_log": await mod_log_service.post_log(post, user),
+                "post_log": await mod_log_service.post_log(post, viewer),
                 "oob": True,
             }
         )
@@ -705,7 +705,7 @@ async def edit_post(
 @router.post("/~{group_path}/{post_slug}/mod-edit")
 async def edit_post_by_grant(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     mod_log_service: ModLogServiceDep,
@@ -718,12 +718,12 @@ async def edit_post_by_grant(
     tags: Annotated[str | None, Form()] = None,
     reason: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         # found by slug only; the group in the URL is ignored
         post = await post_service.edit_post_by_grant(
-            user=user,
+            actor=viewer,
             slug=post_slug,
             title=title,
             tags=tags,
@@ -763,7 +763,7 @@ async def edit_post_by_grant(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/edit")
 async def edit_comment(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     comment_service: CommentServiceDep,
@@ -776,7 +776,7 @@ async def edit_comment(
     text: FormStr = "",
     tags: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     post = await post_service.post(post_slug)
@@ -784,12 +784,12 @@ async def edit_comment(
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     try:
         comment = await comment_service.edit_comment(
-            user=user, post=post, slug=comment_slug, text=text, tags=tags
+            actor=viewer, post=post, slug=comment_slug, text=text, tags=tags
         )
     except CommentEditInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
-            comments_context = _comments_context(post, settings, user)
+            comments_context = _comments_context(post, settings, viewer)
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
@@ -829,10 +829,10 @@ async def edit_comment(
             request,
             "comments/_comment_edited.html",
             {
-                **_comments_context(post, settings, user),
+                **_comments_context(post, settings, viewer),
                 "submitted_comment": None,
                 "token": token,
-                "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
+                "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
             },
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
@@ -870,7 +870,7 @@ def _distinguished_as(value: bool, as_: str) -> DistinguishedAs | None:
 @router.post("/~{group_path}/{post_slug}/mod/{action}")
 async def moderate_post(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     moderation_service: ModerationServiceDep,
     post_slug: str,
     action: str,
@@ -880,7 +880,7 @@ async def moderate_post(
     # see mod_back_url; else back to the post
     back: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     if action not in _MOD_ACTIONS:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -890,22 +890,22 @@ async def moderate_post(
         # found by slug only; the group in the URL is ignored
         if state == "removed":
             post = await moderation_service.set_post_removed(
-                actor=user, slug=post_slug, removed=value, reason=reason, origin=origin
+                actor=viewer, slug=post_slug, removed=value, reason=reason, origin=origin
             )
         elif state == "locked":
             post = await moderation_service.set_post_locked(
-                actor=user, slug=post_slug, locked=value, reason=reason, origin=origin
+                actor=viewer, slug=post_slug, locked=value, reason=reason, origin=origin
             )
         elif state == "distinguished":
             post = await moderation_service.set_post_distinguished(
-                actor=user,
+                actor=viewer,
                 slug=post_slug,
                 distinguished_as=_distinguished_as(value, as_),
                 origin=origin,
             )
         else:
             post = await moderation_service.admin_delete_post(
-                actor=user, slug=post_slug, reason=reason, origin=origin
+                actor=viewer, slug=post_slug, reason=reason, origin=origin
             )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
@@ -920,7 +920,7 @@ async def moderate_post(
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/mod/{action}")
 async def moderate_comment(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     comment_service: CommentServiceDep,
     moderation_service: ModerationServiceDep,
@@ -936,7 +936,7 @@ async def moderate_comment(
     # see mod_back_url; else back to the comment
     back: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     if action not in _MOD_ACTIONS:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -949,7 +949,7 @@ async def moderate_comment(
     try:
         if state == "removed":
             comment = await moderation_service.set_comment_removed(
-                actor=user,
+                actor=viewer,
                 post=post,
                 slug=comment_slug,
                 removed=value,
@@ -958,11 +958,16 @@ async def moderate_comment(
             )
         elif state == "locked":
             comment = await moderation_service.set_comment_locked(
-                actor=user, post=post, slug=comment_slug, locked=value, reason=reason, origin=origin
+                actor=viewer,
+                post=post,
+                slug=comment_slug,
+                locked=value,
+                reason=reason,
+                origin=origin,
             )
         elif state == "distinguished":
             comment = await moderation_service.set_comment_distinguished(
-                actor=user,
+                actor=viewer,
                 post=post,
                 slug=comment_slug,
                 distinguished_as=_distinguished_as(value, as_),
@@ -970,7 +975,7 @@ async def moderate_comment(
             )
         else:
             comment = await moderation_service.admin_delete_comment(
-                actor=user, post=post, slug=comment_slug, reason=reason, origin=origin
+                actor=viewer, post=post, slug=comment_slug, reason=reason, origin=origin
             )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
@@ -983,18 +988,18 @@ async def moderate_comment(
         # the comment without its replies, as after an edit; hidden when the actor can't see it
         token = TreeToken(
             kind="comment_start",
-            node=CommentNode(comment, await comment_service.comment_html(comment, user)),
+            node=CommentNode(comment, await comment_service.comment_html(comment, viewer)),
         )
         headers = {
             "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
             "hx-reswap": "outerHTML",
         }
         context = {
-            **_comments_context(post, settings, user),
+            **_comments_context(post, settings, viewer),
             "request": request,
             "submitted_comment": None,
             "token": token,
-            "mod_note_summaries": await mod_note_service.summaries(user, {comment.user_id}),
+            "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
         }
         if state != "distinguished":
             return templates.TemplateResponse(
@@ -1005,7 +1010,7 @@ async def moderate_comment(
         post_log = templates.get_template("posts/_post_log.html").render(
             {
                 "request": request,
-                "post_log": await mod_log_service.post_log(post, user),
+                "post_log": await mod_log_service.post_log(post, viewer),
                 "oob": True,
             }
         )
@@ -1015,11 +1020,11 @@ async def moderate_comment(
 
 @router.get("/submit")
 async def submit_form(
-    request: Request, user: CurrentViewer, post_service: PostServiceDep, group: str = ""
+    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, group: str = ""
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    if user.banned:
+    if viewer.banned:
         raise Banned
     return await _submit_page(request, post_service, values={"group": group.lower()})
 
@@ -1027,7 +1032,7 @@ async def submit_form(
 @router.post("/submit")
 async def submit(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     preview_service: PreviewServiceDep,
     group: FormStr = "",
@@ -1036,11 +1041,11 @@ async def submit(
     text: FormStr = "",
     tags: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         post = await post_service.submit(
-            user=user, group_path=group, title=title, link=link, text=text, tags=tags
+            actor=viewer, group_path=group, title=title, link=link, text=text, tags=tags
         )
     except SubmissionInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])

@@ -1,14 +1,14 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentViewer, ModNoteServiceDep, load_user
+from endless_moe.deps import CurrentViewer, ModNoteServiceDep, current_viewer
 from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user import User
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin, see_other
 from endless_moe.services.mod_notes import ModNoteInvalid, ModNoteView
 from endless_moe.templating import templates
 
-router = Router(tags=["mod_notes"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["mod_notes"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 
 def _mod_notes_page(
@@ -30,11 +30,11 @@ def _mod_notes_page(
 
 @router.get("/mod/notes/{username}")
 async def mod_notes(
-    request: Request, user: CurrentViewer, mod_note_service: ModNoteServiceDep, username: str
+    request: Request, viewer: CurrentViewer, mod_note_service: ModNoteServiceDep, username: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    subject, views = await mod_note_service.history(user, username)
+    subject, views = await mod_note_service.history(viewer, username)
     if subject.username != username:
         return RedirectResponse(
             f"/mod/notes/{subject.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
@@ -45,7 +45,7 @@ async def mod_notes(
 @router.post("/mod/notes/{username}")
 async def add_mod_note(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     mod_note_service: ModNoteServiceDep,
     username: str,
     type: FormStr = "general",
@@ -54,7 +54,7 @@ async def add_mod_note(
     post: FormStr = "",
     comment: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         note_type = ModNoteType(type)
@@ -66,7 +66,7 @@ async def add_mod_note(
     comment_slug = comment.lower() or None
     try:
         note = await mod_note_service.add(
-            actor=user,
+            actor=viewer,
             username=username,
             note_type=note_type,
             text=text,
@@ -88,7 +88,7 @@ async def add_mod_note(
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
-        subject, views = await mod_note_service.history(user, username)
+        subject, views = await mod_note_service.history(viewer, username)
         return _mod_notes_page(
             request,
             subject,
@@ -104,7 +104,7 @@ async def add_mod_note(
             badge_id = f"mod-note-badge-post-{note.post.slug}"
         else:
             badge_id = "mod-note-badge-user"
-        summary = await mod_note_service.summary(user, note.user_id)
+        summary = await mod_note_service.summary(viewer, note.user_id)
         return templates.TemplateResponse(
             request,
             "mod/_mod_note_added.html",
@@ -127,14 +127,14 @@ async def add_mod_note(
 @router.post("/mod/notes/{username}/{note_slug}/delete")
 async def delete_mod_note(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     mod_note_service: ModNoteServiceDep,
     username: str,
     note_slug: str,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     subject = await mod_note_service.delete(
-        actor=user, username=username, slug=note_slug, origin=request_origin(request)
+        actor=viewer, username=username, slug=note_slug, origin=request_origin(request)
     )
     return see_other(request, f"/mod/notes/{subject.username}")

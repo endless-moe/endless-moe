@@ -1,13 +1,13 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import BanServiceDep, CurrentViewer, load_user
+from endless_moe.deps import BanServiceDep, CurrentViewer, current_viewer
 from endless_moe.models.ban import BAN_MESSAGE_MAX_LENGTH
 from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
 from endless_moe.services.bans import BAN_DAYS_MAX, BanHistory, BanInvalid
 from endless_moe.templating import templates
 
-router = Router(tags=["mod_bans"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["mod_bans"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 # the duration select's fixed choices, in days
 DURATION_PRESETS = ("1", "3", "7", "30")
@@ -40,16 +40,16 @@ def _bans_page(
 @router.get("/mod/bans/{username}")
 async def bans(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     ban_service: BanServiceDep,
     username: str,
     # the slugs of the post or comment the "Ban" link was on
     post: str = "",
     comment: str = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    history = await ban_service.history(user, username)
+    history = await ban_service.history(viewer, username)
     if history.user.username != username:
         return RedirectResponse(
             f"/mod/bans/{history.user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
@@ -60,7 +60,7 @@ async def bans(
 @router.post("/mod/bans/{username}")
 async def ban(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     ban_service: BanServiceDep,
     username: str,
     duration: FormStr = "",
@@ -70,7 +70,7 @@ async def ban(
     post: FormStr = "",
     comment: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # slugs are lowercase; the re-rendered form keeps them
     values = {
@@ -92,7 +92,7 @@ async def ban(
         if (duration != "custom" and duration not in DURATION_PRESETS) or not (
             1 <= days <= BAN_DAYS_MAX
         ):
-            history = await ban_service.history(user, username)
+            history = await ban_service.history(viewer, username)
             return _bans_page(
                 request,
                 history,
@@ -102,7 +102,7 @@ async def ban(
             )
     try:
         await ban_service.ban(
-            actor=user,
+            actor=viewer,
             username=username,
             days=days,
             reason=reason,
@@ -114,7 +114,7 @@ async def ban(
     except BanInvalid as error:
         return _bans_page(
             request,
-            await ban_service.history(user, username),
+            await ban_service.history(viewer, username),
             values=values,
             errors=error.errors,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -125,23 +125,23 @@ async def ban(
 @router.post("/mod/bans/{username}/unban")
 async def unban(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     ban_service: BanServiceDep,
     username: str,
     reason: FormStr = "",
     # the reference block on a team conversation sends mail-<slug>; see mod_back_url
     back: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         await ban_service.unban(
-            actor=user, username=username, reason=reason, origin=request_origin(request)
+            actor=viewer, username=username, reason=reason, origin=request_origin(request)
         )
     except ValueError as error:
         return _bans_page(
             request,
-            await ban_service.history(user, username),
+            await ban_service.history(viewer, username),
             values={"unban_reason": reason},
             errors={"unban_reason": str(error)},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

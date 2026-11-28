@@ -148,7 +148,7 @@ class PostService:
         self.settings = settings
 
     async def submit(
-        self, *, user: Viewer, group_path: str, title: str, link: str, text: str, tags: str
+        self, *, actor: Viewer, group_path: str, title: str, link: str, text: str, tags: str
     ) -> Post:
         """
         Create and commit a post, raising `SubmissionInvalid` with every field error.
@@ -156,9 +156,9 @@ class PostService:
         Raises `Banned` for a banned user; then `RateLimited` without checking the fields once
         the user has created `post_user_limit` posts in the window.
         """
-        if user.banned:
+        if actor.banned:
             raise Banned
-        limit_key = rate_limit_key("post", str(user.id))
+        limit_key = rate_limit_key("post", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.post_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
 
@@ -182,7 +182,7 @@ class PostService:
         post = await create_post(
             self.session,
             group=group,
-            user_id=user.id,
+            user_id=actor.id,
             title=title,
             link=normalized_link,
             text=normalized_text,
@@ -198,21 +198,21 @@ class PostService:
         await count_attempt(self.redis, limit_key)
         return post
 
-    async def delete_post(self, *, user: Viewer, slug: str) -> Post:
+    async def delete_post(self, *, actor: Viewer, slug: str) -> Post:
         """
         Mark the post with `slug` deleted by its author, commit, and return it with its group.
 
         Deleting a deleted post changes nothing for its author. Raises `PostNotFound` for an
-        unknown `slug`, or a deleted post `user` didn't write; `NotPostAuthor` when `user` didn't
+        unknown `slug`, or a deleted post `actor` didn't write; `NotPostAuthor` when `actor` didn't
         write a live one. Deleting closes the post's open reports as `deleted`, with no closer;
         reports on its comments stay. The row stays locked until the commit, so a concurrent
         report waits and then sees the post deleted.
         """
         post = await get_post(self.session, slug, lock=True)
         # to anyone but its author, a deleted post is the same as one that never existed
-        if post is None or (post.deleted_at is not None and post.user_id != user.id):
+        if post is None or (post.deleted_at is not None and post.user_id != actor.id):
             raise PostNotFound(slug)
-        if post.user_id != user.id:
+        if post.user_id != actor.id:
             raise NotPostAuthor(post.slug)
         if post.deleted_at is None:
             now = datetime.now(UTC)
@@ -228,15 +228,15 @@ class PostService:
         return post
 
     async def edit_post(
-        self, *, user: Viewer, slug: str, title: str | None, text: str, tags: str
+        self, *, actor: Viewer, slug: str, title: str | None, text: str, tags: str
     ) -> Post:
         """
         Change the title, text and tags of the post with `slug` by its author, commit, and return
         it with its group. `title` `None` keeps the title.
 
-        Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `user` didn't
+        Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `actor` didn't
         write it, and `PostEditInvalid` with every field error, including a changed title
-        after the edit grace period unless `user` may edit titles, and tags that drop a pinned
+        after the edit grace period unless `actor` may edit titles, and tags that drop a pinned
         tag or add a barred one. Changing nothing commits nothing. After the grace period, a
         text change first saves the earlier text and tags and sets `edited_at`, and a tag added
         or removed or a title changed writes a post log entry. The
@@ -246,7 +246,7 @@ class PostService:
         # a deleted post can't be edited, the same as one that never existed
         if post is None or post.deleted_at is not None:
             raise PostNotFound(slug)
-        if post.user_id != user.id:
+        if post.user_id != actor.id:
             raise NotPostAuthor(post.slug)
         # only a purge empties the title, and purged posts are deleted
         assert post.title is not None
@@ -257,7 +257,7 @@ class PostService:
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
         _, errors = _validate(new_title, None, normalized_text, tag_list)
-        if new_title != post.title and not grace and not user.may(Grant.EDIT_TITLE):
+        if new_title != post.title and not grace and not actor.may(Grant.EDIT_TITLE):
             errors["title"] = title_locked(self.settings.edit_grace)
         if "tags" not in errors:
             tag_error = _locked_tag_error(post, tag_list)
@@ -284,7 +284,7 @@ class PostService:
                 await record_post_log_entry(
                     self.session,
                     action=PostLogAction.POST_TAGS_EDITED,
-                    actor_id=user.id,
+                    actor_id=actor.id,
                     post_id=post.id,
                     details={"old": list(post.tags), "new": tag_list},
                 )
@@ -292,7 +292,7 @@ class PostService:
                 await record_post_log_entry(
                     self.session,
                     action=PostLogAction.POST_TITLE_EDITED,
-                    actor_id=user.id,
+                    actor_id=actor.id,
                     post_id=post.id,
                     details={"old": post.title, "new": new_title},
                 )
@@ -315,7 +315,7 @@ class PostService:
     async def edit_post_by_grant(
         self,
         *,
-        user: Viewer,
+        actor: Viewer,
         slug: str,
         title: str | None,
         tags: str | None,
@@ -326,23 +326,23 @@ class PostService:
         Change the title and tags of the post with `slug` as a grant-holder, commit, and return
         it with its group. `None` means the form had no such field.
 
-        Raises `PostNotFound` for an unknown or deleted post, or a removed one `user` can't
-        see; `NotAllowed` when the post is `user`'s own, no field is given, or a field needs a
-        grant `user` lacks; and `PostEditInvalid` with every field error. Each changed field
+        Raises `PostNotFound` for an unknown or deleted post, or a removed one `actor` can't
+        see; `NotAllowed` when the post is `actor`'s own, no field is given, or a field needs a
+        grant `actor` lacks; and `PostEditInvalid` with every field error. Each changed field
         writes a post log entry, a `mod_actions` row linked to it holding `reason`, and an
         audit event naming that row. Added tags are pinned and removed ones barred. Changing
         nothing commits nothing. No version is saved and `edited_at` stays.
         """
         post = await get_post(self.session, slug, lock=True)
-        # as in edit_post; a removed post `user` can't see is unknown to them
-        if post is None or post.deleted_at is not None or not post.visible_to(user):
+        # as in edit_post; a removed post `actor` can't see is unknown to them
+        if post is None or post.deleted_at is not None or not post.visible_to(actor):
             raise PostNotFound(slug)
         # an author edits their own post through edit_post, grants or not
         if (
-            post.user_id == user.id
+            post.user_id == actor.id
             or (title is None and tags is None)
-            or (title is not None and not user.may(Grant.EDIT_TITLE))
-            or (tags is not None and not user.may(Grant.EDIT_TAGS))
+            or (title is not None and not actor.may(Grant.EDIT_TITLE))
+            or (tags is not None and not actor.may(Grant.EDIT_TAGS))
         ):
             raise NotAllowed(f"grant edit refused on post {post.slug}")
         # as in edit_post
@@ -411,14 +411,14 @@ class PostService:
             entry = await record_post_log_entry(
                 self.session,
                 action=log_action,
-                actor_id=user.id,
+                actor_id=actor.id,
                 post_id=post.id,
                 details=change,
             )
             action = await record_mod_action(
                 self.session,
                 action=mod_action,
-                actor_id=user.id,
+                actor_id=actor.id,
                 post_id=post.id,
                 post_log_entry_id=entry.id,
                 reason=normalized_reason,
@@ -427,7 +427,7 @@ class PostService:
                 self.session,
                 action=audit_action,
                 origin=origin,
-                actor_id=user.id,
+                actor_id=actor.id,
                 target_user_id=post.user_id,
                 details={"mod_action_id": action.id},
             )
@@ -466,13 +466,13 @@ class PostService:
         self, username: str, after: str | None, viewer: Viewer
     ) -> tuple[User, PostPage]:
         """
-        Return the user named `username`, case-insensitively, with their grants and open ban
-        loaded, and a page of their posts. Removed posts, and posts an admin deleted, are
-        included when `viewer` is that user or holds `Grant.POST_REMOVE`.
+        Return the user named `username`, case-insensitively, and a page of their posts. Removed
+        posts, and posts an admin deleted, are included when `viewer` is that user or holds
+        `Grant.POST_REMOVE`.
 
         Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
         """
-        user = await get_user_by_username(self.session, username, with_grants=True)
+        user = await get_user_by_username(self.session, username)
         if user is None:
             raise UserNotFound(username)
         moderated = viewer.id == user.id or viewer.may(Grant.POST_REMOVE)

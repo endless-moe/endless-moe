@@ -5,7 +5,6 @@ from unittest.mock import ANY, MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
@@ -20,7 +19,6 @@ from endless_moe.models import (
     ModActionEntry,
     Post,
     User,
-    UserGrant,
 )
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.ban import validate_ban_message
@@ -57,6 +55,7 @@ _PATCHED = (
     "list_group_paths",
     "mark_team_read",
     "team_conversation_slugs_for_bans",
+    "list_user_grants",
 )
 
 
@@ -82,19 +81,11 @@ class Calls:
     list_group_paths: MagicMock
     mark_team_read: MagicMock
     team_conversation_slugs_for_bans: MagicMock
+    list_user_grants: MagicMock
 
 
-def _user(
-    *grants: Grant,
-    user_id: int = TARGET_ID,
-    is_admin: bool = False,
-    open_ban: Ban | None = None,
-) -> User:
-    user = User(id=user_id, username=f"User{user_id}", is_admin=is_admin)
-    # the relationships are view-only
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
-    set_committed_value(user, "open_ban", open_ban)
-    return user
+def _user(*, user_id: int = TARGET_ID, is_admin: bool = False) -> User:
+    return User(id=user_id, username=f"User{user_id}", is_admin=is_admin)
 
 
 def _actor(*grants: Grant, is_admin: bool = False, ban: ViewerBan | None = None) -> Viewer:
@@ -139,6 +130,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> Calls:
     calls.list_group_paths.return_value = ["anime"]
     calls.mark_team_read.return_value = None
     calls.team_conversation_slugs_for_bans.return_value = {}
+    calls.list_user_grants.return_value = frozenset()
     return calls
 
 
@@ -217,7 +209,7 @@ async def test_ban_temporary(
 
     assert ban is calls.create_ban.return_value
     assert order.mock_calls == [
-        call.lock_user_by_username(session, "target", with_grants=True),
+        call.lock_user_by_username(session, "target"),
         call.lock_open_ban(session, TARGET_ID),
         call.create_ban(
             session,
@@ -465,14 +457,7 @@ async def test_ban_over_expired_row(service: BanService, calls: Calls) -> None:
 
 
 @pytest.mark.parametrize(
-    "refused",
-    [
-        _user(is_admin=True),
-        _user(user_id=ACTOR_ID),
-        _user(Grant.USER_BAN),
-        _user(Grant.ALL),
-    ],
-    ids=["admin", "self", "ban-holder", "all-holder"],
+    "refused", [_user(is_admin=True), _user(user_id=ACTOR_ID)], ids=["admin", "self"]
 )
 async def test_ban_refusals(
     service: BanService, session: MagicMock, calls: Calls, refused: User
@@ -482,6 +467,20 @@ async def test_ban_refusals(
     with pytest.raises(NotAllowed):
         await _ban_user(service)
 
+    session.commit.assert_awaited_once()
+    _nothing_written(calls)
+
+
+@pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
+async def test_ban_holder_refused(
+    service: BanService, session: MagicMock, calls: Calls, grant: Grant
+) -> None:
+    calls.list_user_grants.return_value = frozenset({grant})
+
+    with pytest.raises(NotAllowed):
+        await _ban_user(service)
+
+    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
     session.commit.assert_awaited_once()
     _nothing_written(calls)
 
@@ -496,29 +495,35 @@ async def test_ban_admin_by_admin(service: BanService, session: MagicMock, calls
 
 
 @pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
-async def test_ban_holder_by_admin(service: BanService, calls: Calls, grant: Grant) -> None:
-    calls.lock_user_by_username.return_value = _user(grant)
+async def test_admin_bans_holder_skips_grants_query(
+    service: BanService, calls: Calls, grant: Grant
+) -> None:
+    calls.list_user_grants.return_value = frozenset({grant})
 
     await _ban_user(service, ADMIN)
 
     calls.create_ban.assert_awaited_once()
+    calls.list_user_grants.assert_not_awaited()
 
 
 async def test_ban_user_with_other_grants(service: BanService, calls: Calls) -> None:
-    calls.lock_user_by_username.return_value = _user(Grant.POST_REMOVE, Grant.USER_MOD_NOTES)
+    calls.list_user_grants.return_value = frozenset({Grant.POST_REMOVE, Grant.USER_MOD_NOTES})
 
     await _ban_user(service)
 
     calls.create_ban.assert_awaited_once()
 
 
-async def test_ban_banned_holder_target_by_holder(service: BanService, calls: Calls) -> None:
+async def test_ban_banned_holder_target_by_holder(
+    service: BanService, session: MagicMock, calls: Calls
+) -> None:
     # may() is False for the banned holder; their grants still protect them
-    calls.lock_user_by_username.return_value = _user(Grant.USER_BAN, open_ban=_ban())
+    calls.list_user_grants.return_value = frozenset({Grant.USER_BAN})
 
     with pytest.raises(NotAllowed):
         await _ban_user(service)
 
+    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
     _nothing_written(calls)
 
 
@@ -669,7 +674,7 @@ async def test_unban(service: BanService, session: MagicMock, calls: Calls) -> N
     assert active.lifted_by_id == ACTOR_ID
     assert active.lifted_at is not None
     assert abs(datetime.now(UTC) - active.lifted_at) < timedelta(minutes=1)
-    calls.lock_user_by_username.assert_awaited_once_with(session, "target", with_grants=True)
+    calls.lock_user_by_username.assert_awaited_once_with(session, "target")
     calls.lock_open_ban.assert_awaited_once_with(session, TARGET_ID)
     assert order.mock_calls == [
         call.record_mod_action(
@@ -706,9 +711,7 @@ async def test_unban_permanent(service: BanService, calls: Calls) -> None:
 
 
 @pytest.mark.parametrize(
-    "refused",
-    [_user(Grant.USER_BAN), _user(Grant.ALL), _user(is_admin=True), _user(user_id=ACTOR_ID)],
-    ids=["ban-holder", "all-holder", "admin", "self"],
+    "refused", [_user(is_admin=True), _user(user_id=ACTOR_ID)], ids=["admin", "self"]
 )
 async def test_unban_refusals(
     service: BanService, session: MagicMock, calls: Calls, refused: User
@@ -722,15 +725,30 @@ async def test_unban_refusals(
     _nothing_written(calls)
 
 
+@pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
+async def test_unban_holder_refused(
+    service: BanService, session: MagicMock, calls: Calls, grant: Grant
+) -> None:
+    calls.list_user_grants.return_value = frozenset({grant})
+
+    with pytest.raises(NotAllowed):
+        await _unban(service)
+
+    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
+    session.commit.assert_awaited_once()
+    _nothing_written(calls)
+
+
 async def test_unban_holder_by_admin(service: BanService, calls: Calls) -> None:
     active = _ban()
-    calls.lock_user_by_username.return_value = _user(Grant.USER_BAN, open_ban=active)
+    calls.list_user_grants.return_value = frozenset({Grant.USER_BAN})
     calls.lock_open_ban.return_value = active
 
     await _unban(service, ADMIN)
 
     assert active.lifted_by_id == ACTOR_ID
     calls.record_mod_action.assert_awaited_once()
+    calls.list_user_grants.assert_not_awaited()
 
 
 async def test_unban_not_banned(service: BanService, session: MagicMock, calls: Calls) -> None:

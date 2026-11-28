@@ -261,7 +261,7 @@ async def test_invite_target(service: InviteService, session: MagicMock, calls: 
     target = await service.invite_target("someone")
 
     assert target is calls.get_user_by_username.return_value
-    calls.get_user_by_username.assert_awaited_once_with(session, "someone", with_grants=True)
+    calls.get_user_by_username.assert_awaited_once_with(session, "someone")
     calls.lock_user_by_username.assert_not_awaited()
     session.commit.assert_not_awaited()
 
@@ -286,7 +286,7 @@ async def test_set_invites_available(
 
     assert target is calls.lock_user_by_username.return_value
     assert target.invites_available == 3
-    calls.lock_user_by_username.assert_awaited_once_with(session, "someone", with_grants=True)
+    calls.lock_user_by_username.assert_awaited_once_with(session, "someone")
     assert order.mock_calls == [
         call.record(
             session,

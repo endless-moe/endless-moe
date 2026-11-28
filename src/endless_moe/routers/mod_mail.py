@@ -1,7 +1,7 @@
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.deps import CurrentViewer, ModmailServiceDep, PreviewServiceDep, load_user
+from endless_moe.deps import CurrentViewer, ModmailServiceDep, PreviewServiceDep, current_viewer
 from endless_moe.models.conversation import (
     PUBLIC_TEAM_KINDS,
     SUBJECT_MAX_LENGTH,
@@ -18,7 +18,7 @@ from endless_moe.services.modmail import (
 )
 from endless_moe.templating import templates
 
-router = Router(tags=["mod_mail"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["mod_mail"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 
 def _to_login() -> RedirectResponse:
@@ -53,7 +53,7 @@ def _compose_page(
 async def _conversation_page(
     request: Request,
     modmail: ModmailService,
-    user: Viewer,
+    viewer: Viewer,
     slug: str,
     *,
     values: dict[str, str] | None = None,
@@ -61,9 +61,9 @@ async def _conversation_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    view = await modmail.conversation(user, slug)
-    # load_user counted before this view marked the conversation read
-    request.state.unread_modmail = await modmail.unread_count(user)
+    view = await modmail.conversation(viewer, slug)
+    # current_viewer counted before this view marked the conversation read
+    request.state.unread_modmail = await modmail.unread_count(viewer)
     return templates.TemplateResponse(
         request,
         "mod/mail_conversation.html",
@@ -81,18 +81,18 @@ async def _conversation_page(
 @router.get("/mod/mail")
 async def inbox(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     modmail: ModmailServiceDep,
     state: str = TeamState.NEW,
     after: str | None = None,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
     try:
         team_state = TeamState(state)
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND) from None
-    page = await modmail.inbox(user, team_state, after)
+    page = await modmail.inbox(viewer, team_state, after)
     return templates.TemplateResponse(
         request,
         "mod/mail.html",
@@ -103,11 +103,11 @@ async def inbox(
 # before the /mod/mail/{slug} routes, so a username such as "reply" reaches these
 @router.get("/mod/mail/to/{username}")
 async def compose(
-    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, username: str
+    request: Request, viewer: CurrentViewer, modmail: ModmailServiceDep, username: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    recipient = await modmail.compose_target(user, username)
+    recipient = await modmail.compose_target(viewer, username)
     # compose_target never returns a deleted account, whose username is NULL
     return _compose_page(request, recipient.username or username)
 
@@ -115,7 +115,7 @@ async def compose(
 @router.post("/mod/mail/to/{username}")
 async def start(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     modmail: ModmailServiceDep,
     preview_service: PreviewServiceDep,
     username: str,
@@ -123,7 +123,7 @@ async def start(
     text: FormStr = "",
     kind: FormStr = TeamKind.TEAM,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # the form offers only the kinds the user sees
     if kind not in PUBLIC_TEAM_KINDS:
@@ -131,7 +131,7 @@ async def start(
     team_kind = TeamKind(kind)
     try:
         conversation = await modmail.start(
-            actor=user,
+            actor=viewer,
             username=username,
             subject=subject,
             text=text,
@@ -153,24 +153,24 @@ async def start(
 
 @router.get("/mod/mail/{slug}")
 async def conversation_page(
-    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, slug: str
+    request: Request, viewer: CurrentViewer, modmail: ModmailServiceDep, slug: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    return await _conversation_page(request, modmail, user, slug)
+    return await _conversation_page(request, modmail, viewer, slug)
 
 
 @router.post("/mod/mail/{slug}/reply")
 async def reply(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     modmail: ModmailServiceDep,
     preview_service: PreviewServiceDep,
     slug: str,
     text: FormStr = "",
     kind: FormStr = TeamKind.TEAM,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         team_kind = TeamKind(kind)
@@ -179,7 +179,7 @@ async def reply(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT) from None
     try:
         message = await modmail.reply(
-            actor=user, slug=slug, text=text, kind=team_kind, origin=request_origin(request)
+            actor=viewer, slug=slug, text=text, kind=team_kind, origin=request_origin(request)
         )
     except TeamMessageInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
@@ -200,7 +200,7 @@ async def reply(
         return await _conversation_page(
             request,
             modmail,
-            user,
+            viewer,
             slug,
             values=error.values,
             errors=error.errors,
@@ -216,19 +216,19 @@ async def reply(
 
 @router.post("/mod/mail/{slug}/archive")
 async def archive(
-    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, slug: str
+    request: Request, viewer: CurrentViewer, modmail: ModmailServiceDep, slug: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
-    conversation = await modmail.set_archived(actor=user, slug=slug, archived=True)
+    conversation = await modmail.set_archived(actor=viewer, slug=slug, archived=True)
     return see_other(request, f"/mod/mail/{conversation.slug}")
 
 
 @router.post("/mod/mail/{slug}/unarchive")
 async def unarchive(
-    request: Request, user: CurrentViewer, modmail: ModmailServiceDep, slug: str
+    request: Request, viewer: CurrentViewer, modmail: ModmailServiceDep, slug: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
-    conversation = await modmail.set_archived(actor=user, slug=slug, archived=False)
+    conversation = await modmail.set_archived(actor=viewer, slug=slug, archived=False)
     return see_other(request, f"/mod/mail/{conversation.slug}")

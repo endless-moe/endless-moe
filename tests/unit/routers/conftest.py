@@ -124,7 +124,7 @@ def mod_note_service() -> MagicMock:
 def ban_service() -> MagicMock:
     mock: MagicMock = create_autospec(BanService, instance=True)
     mock.markers.return_value = set()
-    # load_user renders the slug in a banned user's notice
+    # current_viewer renders the slug in a banned user's notice
     mock.conversation_slug.return_value = None
     return mock
 
@@ -132,7 +132,7 @@ def ban_service() -> MagicMock:
 @pytest.fixture
 def conversation_service() -> MagicMock:
     mock: MagicMock = create_autospec(ConversationService, instance=True)
-    # load_user renders the count in the header; the autospec default is a truthy mock
+    # current_viewer renders the count in the header; the autospec default is a truthy mock
     mock.unread_count.return_value = 0
     return mock
 
@@ -140,7 +140,7 @@ def conversation_service() -> MagicMock:
 @pytest.fixture
 def modmail_service() -> MagicMock:
     mock: MagicMock = create_autospec(ModmailService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     mock.unread_count.return_value = 0
     return mock
 
@@ -151,7 +151,7 @@ def report_service() -> MagicMock:
     mock.form_reasons.return_value = []
     mock.queue.return_value = QueuePage([], None)
     mock.item_reports.return_value = {}
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     mock.open_count.return_value = 0
     return mock
 

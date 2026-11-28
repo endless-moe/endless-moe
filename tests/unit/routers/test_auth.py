@@ -101,7 +101,7 @@ def mod_note_service() -> MagicMock:
 @pytest.fixture
 def conversation_service() -> MagicMock:
     mock: MagicMock = create_autospec(ConversationService, instance=True)
-    # load_user renders the count in the header; the autospec default is a truthy mock
+    # current_viewer renders the count in the header; the autospec default is a truthy mock
     mock.unread_count.return_value = 0
     return mock
 
@@ -109,7 +109,7 @@ def conversation_service() -> MagicMock:
 @pytest.fixture
 def modmail_service() -> MagicMock:
     mock: MagicMock = create_autospec(ModmailService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     mock.unread_count.return_value = 0
     return mock
 
@@ -129,7 +129,7 @@ def client(
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     report_service = create_autospec(ReportService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     report_service.open_count.return_value = 0
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service

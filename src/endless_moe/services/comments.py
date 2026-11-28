@@ -112,32 +112,36 @@ class CommentService:
         self.settings = settings
 
     async def submit(
-        self, *, user: Viewer, post: Post, parent_slug: str | None, text: str, tags: str
+        self, *, actor: Viewer, post: Post, parent_slug: str | None, text: str, tags: str
     ) -> Comment:
         """
         Create and commit a comment, raising `CommentInvalid` with every field error.
 
         Raises `Banned` for a banned user; then `CommentNotFound` without checking the fields
         when `parent_slug` isn't the slug
-        of a comment on `post` that is live, or removed and visible to `user`; then
+        of a comment on `post` that is live, or removed and visible to `actor`; then
         `CommentsClosed` when `post` is deleted; then `CommentsLocked` when `post` is locked
-        and `user` may not lock posts, or the parent is locked and `user` may not lock
+        and `actor` may not lock posts, or the parent is locked and `actor` may not lock
         comments.
         """
-        if user.banned:
+        if actor.banned:
             raise Banned
         parent = None
         if parent_slug is not None:
             parent = await get_comment(self.session, post, parent_slug)
-            # a deleted parent, or a removed one `user` can't see, can't be replied to, the
+            # a deleted parent, or a removed one `actor` can't see, can't be replied to, the
             # same as one that never existed
-            if parent is None or parent.deleted_at is not None or not parent.visible_to(user):
+            if parent is None or parent.deleted_at is not None or not parent.visible_to(actor):
                 raise CommentNotFound(parent_slug)
         if post.deleted_at is not None:
             raise CommentsClosed(post.slug)
-        if post.locked_at is not None and not user.may(Grant.POST_LOCK):
+        if post.locked_at is not None and not actor.may(Grant.POST_LOCK):
             raise CommentsLocked(post.slug)
-        if parent is not None and parent.locked_at is not None and not user.may(Grant.COMMENT_LOCK):
+        if (
+            parent is not None
+            and parent.locked_at is not None
+            and not actor.may(Grant.COMMENT_LOCK)
+        ):
             raise CommentsLocked(parent.slug)
 
         normalized_text = normalize_text(text)
@@ -161,7 +165,7 @@ class CommentService:
         comment = await create_comment(
             self.session,
             post=post,
-            user_id=user.id,
+            user_id=actor.id,
             parent=parent,
             text=normalized_text,
             tags=tag_list,
@@ -173,21 +177,21 @@ class CommentService:
         await self.session.commit()
         return comment
 
-    async def delete_comment(self, *, user: Viewer, post: Post, slug: str) -> Comment:
+    async def delete_comment(self, *, actor: Viewer, post: Post, slug: str) -> Comment:
         """
         Mark the comment on `post` with `slug` deleted by its author, commit, and return it.
 
         Deleting a deleted comment changes nothing for its author. Raises `CommentNotFound` for
-        an unknown `slug`, or a deleted comment `user` didn't write; `NotCommentAuthor` when
-        `user` didn't write a live one. Deleting closes the comment's open reports as `deleted`,
+        an unknown `slug`, or a deleted comment `actor` didn't write; `NotCommentAuthor` when
+        `actor` didn't write a live one. Deleting closes the comment's open reports as `deleted`,
         with no closer. The row stays locked until the commit, so a concurrent report waits and
         then sees the comment deleted.
         """
         comment = await get_comment(self.session, post, slug, lock=True)
         # to anyone but its author, a deleted comment is the same as one that never existed
-        if comment is None or (comment.deleted_at is not None and comment.user_id != user.id):
+        if comment is None or (comment.deleted_at is not None and comment.user_id != actor.id):
             raise CommentNotFound(slug)
-        if comment.user_id != user.id:
+        if comment.user_id != actor.id:
             raise NotCommentAuthor(comment.slug)
         if comment.deleted_at is None:
             now = datetime.now(UTC)
@@ -203,14 +207,14 @@ class CommentService:
         return comment
 
     async def edit_comment(
-        self, *, user: Viewer, post: Post, slug: str, text: str, tags: str
+        self, *, actor: Viewer, post: Post, slug: str, text: str, tags: str
     ) -> Comment:
         """
         Change the text and tags of the comment on `post` with `slug` by its author, commit, and
         return it with its author and remover loaded.
 
         Raises `CommentNotFound` for an unknown or deleted comment, `NotCommentAuthor` when
-        `user` didn't write it, and `CommentEditInvalid` with every field error. A deleted post
+        `actor` didn't write it, and `CommentEditInvalid` with every field error. A deleted post
         or parent doesn't block it. Changing nothing commits nothing. After the edit grace
         period, an edit first saves the earlier text and tags, and a text change sets
         `edited_at`. The row stays locked until the commit, so a concurrent delete waits
@@ -220,7 +224,7 @@ class CommentService:
         # a deleted comment can't be edited, the same as one that never existed
         if comment is None or comment.deleted_at is not None:
             raise CommentNotFound(slug)
-        if comment.user_id != user.id:
+        if comment.user_id != actor.id:
             raise NotCommentAuthor(comment.slug)
         now = datetime.now(UTC)
 

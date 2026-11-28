@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.users import UserNotFound
@@ -21,7 +20,7 @@ from endless_moe.deps import (
 )
 from endless_moe.errors import NotAllowed
 from endless_moe.main import app
-from endless_moe.models import Group, Post, User, UserGrant
+from endless_moe.models import Group, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
@@ -38,16 +37,14 @@ from endless_moe.services.reports import ReportService
 ORIGIN = Origin("testclient", "testclient")
 
 
-def _profile_user(*, is_admin: bool = False, grants: tuple[Grant, ...] = ()) -> User:
-    user = User(
+def _profile_user(*, is_admin: bool = False) -> User:
+    return User(
         id=3,
         username="SomeOne",
         created_at=datetime(2026, 10, 15, 1, 2, tzinfo=UTC),
         is_admin=is_admin,
         invites_available=2,
     )
-    set_committed_value(user, "grant_rows", [UserGrant(grant=grant) for grant in grants])
-    return user
 
 
 def _post() -> Post:
@@ -90,6 +87,7 @@ def invite_service() -> MagicMock:
 def grant_service() -> MagicMock:
     mock: MagicMock = create_autospec(GrantService, instance=True)
     mock.set_grants.return_value = _profile_user()
+    mock.site_grants.return_value = frozenset()
     return mock
 
 
@@ -103,7 +101,7 @@ def mod_note_service() -> MagicMock:
 @pytest.fixture
 def conversation_service() -> MagicMock:
     mock: MagicMock = create_autospec(ConversationService, instance=True)
-    # load_user renders the count in the header; the autospec default is a truthy mock
+    # current_viewer renders the count in the header; the autospec default is a truthy mock
     mock.unread_count.return_value = 0
     return mock
 
@@ -111,7 +109,7 @@ def conversation_service() -> MagicMock:
 @pytest.fixture
 def modmail_service() -> MagicMock:
     mock: MagicMock = create_autospec(ModmailService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     mock.unread_count.return_value = 0
     return mock
 
@@ -130,7 +128,7 @@ def client(
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     report_service = create_autospec(ReportService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     report_service.open_count.return_value = 0
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
@@ -565,12 +563,12 @@ def _checkbox(text: str, grant: Grant) -> str:
 )
 def test_user_page_role(
     client: TestClient,
-    post_service: MagicMock,
+    grant_service: MagicMock,
     logged_in: Viewer,
     grants: tuple[Grant, ...],
     role: str,
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(grants=grants), PostPage([], None))
+    grant_service.site_grants.return_value = frozenset(grants)
 
     assert f'<dd class="user-role">{role}</dd>' in client.get("/user/SomeOne").text
 
@@ -579,14 +577,13 @@ def test_user_page_role(
 def test_user_page_no_role(
     client: TestClient,
     post_service: MagicMock,
+    grant_service: MagicMock,
     logged_in: Viewer,
     is_admin: bool,
     grants: tuple[Grant, ...],
 ) -> None:
-    post_service.user_page.return_value = (
-        _profile_user(is_admin=is_admin, grants=grants),
-        PostPage([], None),
-    )
+    post_service.user_page.return_value = (_profile_user(is_admin=is_admin), PostPage([], None))
+    grant_service.site_grants.return_value = frozenset(grants)
 
     assert "user-role" not in client.get("/user/SomeOne").text
 
@@ -617,9 +614,8 @@ def test_grants_form_for_admin_target(
     assert 'name="grants"' not in client.get("/user/SomeOne").text
 
 
-def test_grants_form_one_held(client: TestClient, post_service: MagicMock, admin: Viewer) -> None:
-    profile_user = _profile_user(grants=(Grant.EDIT_TAGS,))
-    post_service.user_page.return_value = (profile_user, PostPage([], None))
+def test_grants_form_one_held(client: TestClient, grant_service: MagicMock, admin: Viewer) -> None:
+    grant_service.site_grants.return_value = frozenset({Grant.EDIT_TAGS})
 
     text = client.get("/user/SomeOne").text
 
@@ -629,10 +625,9 @@ def test_grants_form_one_held(client: TestClient, post_service: MagicMock, admin
 
 
 def test_grants_form_everything_held(
-    client: TestClient, post_service: MagicMock, admin: Viewer
+    client: TestClient, grant_service: MagicMock, admin: Viewer
 ) -> None:
-    profile_user = _profile_user(grants=(Grant.ALL,))
-    post_service.user_page.return_value = (profile_user, PostPage([], None))
+    grant_service.site_grants.return_value = frozenset({Grant.ALL})
 
     text = client.get("/user/SomeOne").text
 
@@ -702,10 +697,10 @@ def test_set_grants_admin_target_forbidden(
     assert client.post("/user/SomeOne/grants", data={"grants": "all"}).status_code == 403
 
 
-def test_set_grants_htmx_shows_saved(
+def test_set_grants_htmx_renders_saved_grants(
     client: TestClient, post_service: MagicMock, grant_service: MagicMock, admin: Viewer
 ) -> None:
-    grant_service.set_grants.return_value = _profile_user(grants=(Grant.ALL,))
+    grant_service.site_grants.return_value = frozenset({Grant.ALL})
 
     response = client.post("/user/someone/grants", data={"grants": "all"}, headers=HTMX)
 
@@ -716,18 +711,42 @@ def test_set_grants_htmx_shows_saved(
     assert "invites-saved" not in response.text
     assert _checkbox(response.text, Grant.ALL) == " checked"
     assert _checkbox(response.text, Grant.EDIT_TAGS) == " checked disabled"
+    grant_service.site_grants.assert_awaited_once_with(grant_service.set_grants.return_value)
     post_service.user_page.assert_not_awaited()
 
 
-def test_set_invites_htmx_keeps_grants(
-    client: TestClient, invite_service: MagicMock, admin: Viewer
+def test_set_invites_htmx_renders_grants(
+    client: TestClient, invite_service: MagicMock, grant_service: MagicMock, admin: Viewer
 ) -> None:
-    invite_service.set_invites_available.return_value = _profile_user(grants=(Grant.EDIT_TITLE,))
+    grant_service.site_grants.return_value = frozenset({Grant.EDIT_TAGS})
 
     response = client.post("/user/someone/invites", data={"invites_available": "5"}, headers=HTMX)
 
-    assert _checkbox(response.text, Grant.EDIT_TITLE) == " checked"
+    assert _checkbox(response.text, Grant.EDIT_TAGS) == " checked"
     assert "grants-saved" not in response.text
+    grant_service.site_grants.assert_awaited_once_with(
+        invite_service.set_invites_available.return_value
+    )
+
+
+def test_set_invites_invalid_htmx_renders_grants(
+    client: TestClient, invite_service: MagicMock, grant_service: MagicMock, admin: Viewer
+) -> None:
+    grant_service.site_grants.return_value = frozenset({Grant.EDIT_TAGS})
+
+    response = client.post("/user/someone/invites", data={"invites_available": "x"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert _checkbox(response.text, Grant.EDIT_TAGS) == " checked"
+    grant_service.site_grants.assert_awaited_once_with(invite_service.invite_target.return_value)
+
+
+def test_user_page_reads_profile_grants(
+    client: TestClient, post_service: MagicMock, grant_service: MagicMock, logged_in: Viewer
+) -> None:
+    client.get("/user/SomeOne")
+
+    grant_service.site_grants.assert_awaited_once_with(post_service.user_page.return_value[0])
 
 
 def _notes_holder(client: TestClient, auth: MagicMock, *, user_id: int = 7) -> Viewer:
@@ -888,10 +907,10 @@ def test_user_page_invite_count_on_admin_account(
     assert 'href="/user/SomeOne/invite-tree">Invited 3 accounts</a>' in text
 
 
-def _log_in_as(client: TestClient, auth: MagicMock, user: Viewer) -> Viewer:
+def _log_in_as(client: TestClient, auth: MagicMock, viewer: Viewer) -> Viewer:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+    auth.current_user.return_value = viewer
+    return viewer
 
 
 def _member_viewer() -> Viewer:

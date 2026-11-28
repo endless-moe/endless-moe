@@ -22,6 +22,7 @@ from endless_moe.data.invites import delete_unused_invite_codes
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.mod_notes import create_mod_note
 from endless_moe.data.posts import PostNotFound, get_post
+from endless_moe.data.user_grants import list_user_grants
 from endless_moe.data.users import UserNotFound, get_user_by_username, lock_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.markdown import render_markdown
@@ -96,20 +97,23 @@ class BanService:
 
     async def _lock_target(self, actor: Viewer, username: str) -> User:
         """
-        Return the user named `username`, locked, with grants and open ban.
+        Return the user named `username`, locked.
 
         Raises `UserNotFound` for an unknown or deleted user, and `NotAllowed` when `actor`
         may not ban or unban them: an admin, `actor`, or, unless `actor` is an admin, a holder
         of `Grant.USER_BAN` or `Grant.ALL`. A refusal commits first, releasing the lock.
         """
-        target = await lock_user_by_username(self.session, username, with_grants=True)
+        target = await lock_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
-        # target.grants, not target.may: may is False for a banned holder
+        # grant rows, not Viewer.may: a banned holder's rows still count
         if (
             target.is_admin
             or target.id == actor.id
-            or (not actor.is_admin and target.grants & {Grant.USER_BAN, Grant.ALL})
+            or (
+                not actor.is_admin
+                and await list_user_grants(self.session, target.id) & {Grant.USER_BAN, Grant.ALL}
+            )
         ):
             await self.session.commit()
             raise NotAllowed(f"ban refused on user {username}")
@@ -329,12 +333,12 @@ class BanService:
         )
         await self.session.commit()
 
-    async def conversation_slug(self, user: Viewer) -> str | None:
+    async def conversation_slug(self, viewer: Viewer) -> str | None:
         """
-        Return the slug of the conversation `user`'s active ban started; `None` without a query
-        when `user` isn't banned, and `None` for a ban without one.
+        Return the slug of the conversation `viewer`'s active ban started; `None` without a query
+        when `viewer` isn't banned, and `None` for a ban without one.
         """
-        ban = user.ban
+        ban = viewer.ban
         if ban is None:
             return None
         return (await team_conversation_slugs_for_bans(self.session, {ban.id})).get(ban.id)

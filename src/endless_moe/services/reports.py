@@ -221,7 +221,7 @@ class ReportService:
     async def submit(
         self,
         *,
-        user: Viewer,
+        actor: Viewer,
         post_slug: str,
         comment_slug: str | None,
         reason_slugs: list[str],
@@ -229,25 +229,25 @@ class ReportService:
         origin: Origin,
     ) -> Report:
         """
-        Report the post with `post_slug`, or its comment with `comment_slug`, for `user`.
+        Report the post with `post_slug`, or its comment with `comment_slug`, for `actor`.
 
         The item's row is locked first, so a report and the author's deletion serialize.
         Raises `Banned` for a banned user; `PostNotFound` / `CommentNotFound` for an unknown or
-        deleted item, or one `user` can't see (for a comment only the comment's own state
-        counts); `NotAllowed` when `user` wrote it; `RateLimited` once `user` has made
+        deleted item, or one `actor` can't see (for a comment only the comment's own state
+        counts); `NotAllowed` when `actor` wrote it; `RateLimited` once `actor` has made
         `report_user_limit` reports in the window; and `ReportInvalid` for a reason no longer
-        offered, invalid text, neither reason nor text, or an open report by `user` on the
+        offered, invalid text, neither reason nor text, or an open report by `actor` on the
         item. Writes an audit event naming the report.
         """
-        if user.banned:
+        if actor.banned:
             raise Banned
         post_id: int | None = None
         comment_id: int | None = None
         if comment_slug is None:
             post = await get_post(self.session, post_slug, lock=True)
-            if post is None or post.deleted_at is not None or not post.visible_to(user):
+            if post is None or post.deleted_at is not None or not post.visible_to(actor):
                 raise PostNotFound(post_slug)
-            if post.user_id == user.id:
+            if post.user_id == actor.id:
                 raise NotAllowed(f"report refused on own post {post_slug}")
             post_id = post.id
         else:
@@ -255,13 +255,13 @@ class ReportService:
             if post is None:
                 raise PostNotFound(post_slug)
             comment = await get_comment(self.session, post, comment_slug, lock=True)
-            if comment is None or comment.deleted_at is not None or not comment.visible_to(user):
+            if comment is None or comment.deleted_at is not None or not comment.visible_to(actor):
                 raise CommentNotFound(comment_slug)
-            if comment.user_id == user.id:
+            if comment.user_id == actor.id:
                 raise NotAllowed(f"report refused on own comment {comment_slug}")
             comment_id = comment.id
 
-        limit_key = rate_limit_key("report", str(user.id))
+        limit_key = rate_limit_key("report", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.report_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
 
@@ -286,7 +286,7 @@ class ReportService:
         if not reasons and normalized_text is None:
             raise ReportInvalid(values, {"form": NEEDS_REASON_OR_TEXT})
         if await has_open_report(
-            self.session, reporter_id=user.id, post_id=post_id, comment_id=comment_id
+            self.session, reporter_id=actor.id, post_id=post_id, comment_id=comment_id
         ):
             raise ReportInvalid(values, {"form": ALREADY_REPORTED})
 
@@ -295,7 +295,7 @@ class ReportService:
             async with self.session.begin_nested():
                 report = await create_report(
                     self.session,
-                    reporter_id=user.id,
+                    reporter_id=actor.id,
                     post_id=post_id,
                     comment_id=comment_id,
                     text=normalized_text,
@@ -312,7 +312,7 @@ class ReportService:
             self.session,
             action=AuditAction.REPORT_SUBMITTED,
             origin=origin,
-            actor_id=user.id,
+            actor_id=actor.id,
             details={"report_id": report.id},
         )
         await self.session.commit()

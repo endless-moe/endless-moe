@@ -22,7 +22,7 @@ def test_preview(client: TestClient, preview_service: MagicMock, logged_in: View
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert response.text == "<p><strong>b</strong></p>\n"
-    preview_service.preview_markdown.assert_awaited_once_with(user=logged_in, text="**b**")
+    preview_service.preview_markdown.assert_awaited_once_with(viewer=logged_in, text="**b**")
 
 
 def test_preview_ignores_other_fields(
@@ -33,7 +33,7 @@ def test_preview_ignores_other_fields(
         "/preview/markdown", data={"text": "x", "tags": "a", "title": "T", "parent": "abc123"}
     )
 
-    preview_service.preview_markdown.assert_awaited_once_with(user=logged_in, text="x")
+    preview_service.preview_markdown.assert_awaited_once_with(viewer=logged_in, text="x")
 
 
 def test_preview_blank(client: TestClient, preview_service: MagicMock, logged_in: Viewer) -> None:
@@ -43,7 +43,7 @@ def test_preview_blank(client: TestClient, preview_service: MagicMock, logged_in
 
     assert response.status_code == 200
     assert response.text == ""
-    preview_service.preview_markdown.assert_awaited_once_with(user=logged_in, text="")
+    preview_service.preview_markdown.assert_awaited_once_with(viewer=logged_in, text="")
 
 
 def test_preview_too_long(

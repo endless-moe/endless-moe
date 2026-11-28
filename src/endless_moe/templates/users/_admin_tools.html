@@ -20,7 +20,7 @@
   </form>
   {% set action = "/user/" ~ profile_user.username ~ "/grants" %}
   {# with "Everything" held the others show as held; disabled boxes aren't submitted #}
-  {% set holds_all = "all" in profile_user.grants %}
+  {% set holds_all = "all" in profile_grants %}
   <form method="post" action="{{ action }}" {{ form_attrs(action, target="#admin-tools") }} novalidate>
     <fieldset class="form-group form-choice">
       <legend class="form-label">Grants</legend>
@@ -28,7 +28,7 @@
       {% set implied = holds_all and grant != "all" %}
       <div class="form-check">
         <input id="grant-{{ grant }}" name="grants" type="checkbox" value="{{ grant }}"
-          {%- if implied or grant in profile_user.grants %} checked{% endif %}{% if implied %} disabled{% endif %}>
+          {%- if implied or grant in profile_grants %} checked{% endif %}{% if implied %} disabled{% endif %}>
         <label for="grant-{{ grant }}">{{ label }}</label>
       </div>
       {% endfor %}

@@ -40,20 +40,6 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
-def _loads_grants(statement: Any, relationship: str = "Post.user") -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options;
-    # the open ban loads beside the grants
-    return all(
-        any(
-            f"{relationship} -> Mapper[User(users)] -> User.{attribute}" in str(context.path)
-            and context.strategy == (("lazy", "selectin"),)
-            for option in statement._with_options
-            for context in option.context
-        )
-        for attribute in ("grant_rows", "open_ban")
-    )
-
-
 @pytest.mark.parametrize(
     ("raw", "link"),
     [
@@ -340,8 +326,6 @@ async def test_get_post_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert _sql(statement).endswith("FOR UPDATE OF posts")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert not _loads_grants(statement)
-    assert not _loads_grants(statement, "Post.removed_by")
     sql = _sql(statement)
     assert "JOIN groups AS groups_1 ON groups_1.id = posts.group_id" in sql
     assert "JOIN users AS users_1 ON users_1.id = posts.user_id" in sql
@@ -355,8 +339,6 @@ async def test_get_post_no_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert "FOR UPDATE" not in _sql(statement)
     assert "populate_existing" not in statement.get_execution_options()
-    assert not _loads_grants(statement)
-    assert not _loads_grants(statement, "Post.removed_by")
 
 
 def test_add_post_edit(session: MagicMock) -> None:

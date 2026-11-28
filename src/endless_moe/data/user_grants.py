@@ -29,3 +29,11 @@ async def replace_user_grants(
 async def delete_user_grants(session: AsyncSession, *, user_id: int) -> None:
     """Delete every grant row of user `user_id`."""
     await session.execute(delete(UserGrant).where(UserGrant.user_id == user_id))
+
+
+async def list_user_grants(session: AsyncSession, user_id: int) -> frozenset[str]:
+    """Return user `user_id`'s site-wide grant values; group-scoped rows are excluded."""
+    grants = await session.scalars(
+        select(UserGrant.grant).where(UserGrant.user_id == user_id, UserGrant.group_id.is_(None))
+    )
+    return frozenset(grants)

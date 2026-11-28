@@ -4,8 +4,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.mod_actions import record_mod_action
-from endless_moe.data.user_grants import replace_user_grants
-from endless_moe.data.users import UserNotFound, get_user_by_username, lock_user_by_username
+from endless_moe.data.user_grants import list_user_grants, replace_user_grants
+from endless_moe.data.users import UserNotFound, lock_user_by_username
 from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
@@ -22,15 +22,14 @@ class GrantService:
         self, *, actor: Viewer, username: str, grants: set[Grant], origin: Origin
     ) -> User:
         """
-        Make `grants` the site-wide grants of the user named `username`; return them with their
-        grants and open ban loaded.
+        Make `grants` the site-wide grants of the user named `username`; return them.
 
         The caller checks that `actor` is an admin. `Grant.ALL` among `grants` is stored alone.
         Raises `UserNotFound` if the target doesn't exist and `NotAllowed` if the target is an
         admin. Each grant added or removed gets a `mod_actions` row and an audit event naming
         that row; when the set is unchanged, nothing is written.
         """
-        target = await lock_user_by_username(self.session, username, with_grants=True)
+        target = await lock_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
         if target.is_admin:
@@ -41,6 +40,8 @@ class GrantService:
             self.session, user_id=target.id, grants=grants, granted_by_id=actor.id
         )
         if not added and not removed:
+            # ends the transaction, releasing the row lock; rollback would expire `target`
+            await self.session.commit()
             return target
         changes = [(ModAction.GRANT_ADDED, AuditAction.GRANT_ADDED, grant) for grant in added] + [
             (ModAction.GRANT_REMOVED, AuditAction.GRANT_REMOVED, grant) for grant in removed
@@ -62,9 +63,8 @@ class GrantService:
                 details={"mod_action_id": entry.id},
             )
         await self.session.commit()
-        # the rows replace_user_grants added aren't in target.grant_rows until reloaded
-        reloaded = await get_user_by_username(self.session, username, with_grants=True)
-        if reloaded is None:
-            # deleted by a concurrent request since the commit
-            raise UserNotFound(username)
-        return reloaded
+        return target
+
+    async def site_grants(self, user: User) -> frozenset[str]:
+        """Return the site-wide grant values of `user`; writes nothing."""
+        return await list_user_grants(self.session, user.id)

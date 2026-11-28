@@ -3,8 +3,9 @@ from datetime import datetime
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload, undefer
+from sqlalchemy.orm import undefer
 
+from endless_moe.data.user_grants import list_user_grants
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.emails import normalize_email
@@ -19,7 +20,6 @@ from endless_moe.lib.usernames import username_hash
 from endless_moe.models.ban import Ban
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
-from endless_moe.models.user_grant import UserGrant
 from endless_moe.models.viewer import Viewer, ViewerBan
 
 # NIST SP 800-63B floor without a second factor; no composition rules
@@ -130,41 +130,20 @@ async def create_user(session: AsyncSession, *, username: str, password_hash: st
         raise
 
 
-async def get_user(
-    session: AsyncSession, user_id: int, *, with_grants: bool = False
-) -> User | None:
-    """
-    Return user `user_id`.
-
-    With `with_grants`, for loading a target user, `grant_rows` and `open_ban` are loaded too,
-    reread even if the session already held the user.
-    """
-    if with_grants:
-        return await session.get(
-            User,
-            user_id,
-            options=[selectinload(User.grant_rows), selectinload(User.open_ban)],
-            populate_existing=True,
-        )
+async def get_user(session: AsyncSession, user_id: int) -> User | None:
+    """Return user `user_id`."""
     return await session.get(User, user_id)
 
 
-async def get_user_by_username(
-    session: AsyncSession, username: str, *, with_grants: bool = False
-) -> User | None:
-    """Return the user named `username`, case-insensitively; `with_grants` as in `get_user`."""
+async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
+    """Return the user named `username`, case-insensitively."""
     # skips the query for input no username matches, including NUL, which Postgres rejects
     # in text parameters
     try:
         validate_username(username)
     except ValueError:
         return None
-    query = select(User).where(_by_username(username))
-    if with_grants:
-        query = query.options(
-            selectinload(User.grant_rows), selectinload(User.open_ban)
-        ).execution_options(populate_existing=True)
-    return await session.scalar(query)
+    return await session.scalar(select(User).where(_by_username(username)))
 
 
 async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Viewer | None:
@@ -182,13 +161,6 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
     ).one_or_none()
     if user is None or user.deleted_at is not None:
         return None
-    grants = (
-        await session.execute(
-            select(UserGrant.grant).where(
-                UserGrant.user_id == user_id, UserGrant.group_id.is_(None)
-            )
-        )
-    ).scalars()
     # as Ban.active_at defines it
     ban = (
         await session.execute(
@@ -203,7 +175,7 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
         id=user.id,
         username=user.username,
         is_admin=user.is_admin,
-        grants=frozenset(grants),
+        grants=await list_user_grants(session, user_id),
         ban=None if ban is None else ViewerBan(id=ban.id, expires_at=ban.expires_at),
     )
 
@@ -225,24 +197,19 @@ async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: boo
     return (await session.execute(query)).scalar_one()
 
 
-async def lock_user_by_username(
-    session: AsyncSession, username: str, *, with_grants: bool = False
-) -> User | None:
+async def lock_user_by_username(session: AsyncSession, username: str) -> User | None:
     """As `get_user_by_username`, locked `FOR UPDATE` until the transaction ends, reloaded."""
     # as in get_user_by_username
     try:
         validate_username(username)
     except ValueError:
         return None
-    query = (
+    return await session.scalar(
         select(User)
         .where(_by_username(username))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if with_grants:
-        query = query.options(selectinload(User.grant_rows), selectinload(User.open_ban))
-    return await session.scalar(query)
 
 
 async def authenticate(session: AsyncSession, *, username: str, password: str) -> User | None:

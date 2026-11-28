@@ -228,7 +228,7 @@ def test_start_success(
     assert response.status_code == 303
     assert response.headers["location"] == "/messages/cv2abc34"
     conversation_service.start.assert_awaited_once_with(
-        user=logged_in,
+        actor=logged_in,
         username="SomeOne",
         subject="About the rewatch",
         text="Want to?",
@@ -361,7 +361,7 @@ def test_delete_message(
     assert response.status_code == 303
     assert response.headers["location"] == "/messages/cv2abc34"
     conversation_service.delete_message.assert_awaited_once_with(
-        user=logged_in, slug="CV2ABC34", message_slug="MS1ABCDE"
+        actor=logged_in, slug="CV2ABC34", message_slug="MS1ABCDE"
     )
 
 
@@ -406,7 +406,7 @@ def test_conversation_page_header_count_after_read(
     client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:
     conversation_service.conversation.return_value = _view(logged_in)
-    # load_user's count, then the page's after marking read
+    # current_viewer's count, then the page's after marking read
     conversation_service.unread_count.side_effect = [3, 2]
 
     text = client.get("/messages/cv2abc34").text
@@ -467,7 +467,7 @@ def test_reply_success(
     assert response.status_code == 303
     assert response.headers["location"] == "/messages/cv2abc34#message-ms3abcde"
     conversation_service.reply.assert_awaited_once_with(
-        user=logged_in, slug="CV2ABC34", text="Sure."
+        actor=logged_in, slug="CV2ABC34", text="Sure."
     )
 
 
@@ -576,7 +576,7 @@ def test_start_team_success(
     assert response.status_code == 303
     assert response.headers["location"] == "/messages/cv2abc34"
     conversation_service.start_with_team.assert_awaited_once_with(
-        user=logged_in, subject="Help", text="A question", origin=ORIGIN
+        actor=logged_in, subject="Help", text="A question", origin=ORIGIN
     )
 
 
@@ -733,7 +733,7 @@ def test_reply_kind_not_read(
 
     assert response.status_code == 303
     conversation_service.reply.assert_awaited_once_with(
-        user=logged_in, slug="cv2abc34", text="Sure."
+        actor=logged_in, slug="cv2abc34", text="Sure."
     )
 
 
@@ -848,7 +848,7 @@ def test_start_appeal_success(
     assert response.status_code == 303
     assert response.headers["location"] == "/messages/cv2abc34"
     conversation_service.appeal.assert_awaited_once_with(
-        user=logged_in, post_slug="pst12", comment_slug="cmt123", text="Please", origin=ORIGIN
+        actor=logged_in, post_slug="pst12", comment_slug="cmt123", text="Please", origin=ORIGIN
     )
 
 
@@ -862,7 +862,7 @@ def test_start_appeal_post_success_htmx(
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/messages/cv2abc34"
     conversation_service.appeal.assert_awaited_once_with(
-        user=logged_in, post_slug="pst12", comment_slug=None, text="Please", origin=ORIGIN
+        actor=logged_in, post_slug="pst12", comment_slug=None, text="Please", origin=ORIGIN
     )
 
 

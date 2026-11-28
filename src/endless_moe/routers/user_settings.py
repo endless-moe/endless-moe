@@ -11,7 +11,7 @@ from endless_moe.deps import (
     InviteServiceDep,
     RecoveryServiceDep,
     UserServiceDep,
-    load_user,
+    current_viewer,
 )
 from endless_moe.lib.emails import EMAIL_MAX_LENGTH
 from endless_moe.lib.invite_codes import normalize_invite_code
@@ -33,7 +33,9 @@ from endless_moe.services.recovery import EmailChangeInvalid, RecoveryService
 from endless_moe.services.users import UserDeletionInvalid
 from endless_moe.templating import templates
 
-router = Router(tags=["user settings"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(
+    tags=["user settings"], include_in_schema=False, dependencies=[Depends(current_viewer)]
+)
 
 NO_INVITES_LEFT = "You have no invites remaining."
 EMAIL_CONFIRM_SENT = "Check your inbox for a confirm link. It expires in 24 hours."
@@ -55,7 +57,7 @@ async def _user_settings_page(
     request: Request,
     invite_service: InviteService,
     recovery_service: RecoveryService,
-    user: Viewer,
+    viewer: Viewer,
     *,
     section: str = "invites",
     context: dict[str, object] | None = None,
@@ -70,12 +72,12 @@ async def _user_settings_page(
     htmx = is_htmx(request)
     data: dict[str, object] = {}
     if not htmx or section == "invites":
-        data["overview"] = await invite_service.overview(user)
+        data["overview"] = await invite_service.overview(viewer)
         data["invite_expiry"] = invite_service.expiry
     if not htmx or section == "password":
         data["password_min_length"] = PASSWORD_MIN_LENGTH
     if not htmx or section == "recovery":
-        data["email_status"] = await recovery_service.email_status(user)
+        data["email_status"] = await recovery_service.email_status(viewer)
         data["email_max_length"] = EMAIL_MAX_LENGTH
         data["email_note_max_length"] = EMAIL_NOTE_MAX_LENGTH
     return templates.TemplateResponse(
@@ -89,77 +91,77 @@ async def _user_settings_page(
 @router.get("/settings")
 async def user_settings_page(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    return await _user_settings_page(request, invite_service, recovery_service, user)
+    return await _user_settings_page(request, invite_service, recovery_service, viewer)
 
 
 @router.post("/settings/invites")
 async def generate_invite(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
-        await invite_service.generate(user, request_origin(request))
+        await invite_service.generate(viewer, request_origin(request))
     except NoInvitesLeft:
         return await _user_settings_page(
             request,
             invite_service,
             recovery_service,
-            user,
+            viewer,
             context={"invite_error": NO_INVITES_LEFT},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     if is_htmx(request):
-        return await _user_settings_page(request, invite_service, recovery_service, user)
+        return await _user_settings_page(request, invite_service, recovery_service, viewer)
     return _to_user_settings("invites")
 
 
 @router.post("/settings/invites/revoke")
 async def revoke_invite(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
     code: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # a malformed code can't match any stored one
     normalized = normalize_invite_code(code)
     if normalized is not None:
-        await invite_service.revoke(user, normalized, request_origin(request))
+        await invite_service.revoke(viewer, normalized, request_origin(request))
     if is_htmx(request):
-        return await _user_settings_page(request, invite_service, recovery_service, user)
+        return await _user_settings_page(request, invite_service, recovery_service, viewer)
     return _to_user_settings("invites")
 
 
 @router.post("/settings/email")
 async def set_email(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
     email: FormStr = "",
     email_note: FormStr = "",
     password: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     # the typed email is never echoed back; htmx-forms.js restores it after an error swap
     context: dict[str, object] = {"email_note_value": email_note.strip()}
     status_code = status.HTTP_200_OK
     try:
         await recovery_service.request_email_change(
-            user=user, email=email, note=email_note, password=password
+            actor=viewer, email=email, note=email_note, password=password
         )
     except EmailChangeInvalid as error:
         context["email_errors"] = error.errors
@@ -170,7 +172,7 @@ async def set_email(
             request,
             invite_service,
             recovery_service,
-            user,
+            viewer,
             section="recovery",
             context=context,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -187,7 +189,7 @@ async def set_email(
         request,
         invite_service,
         recovery_service,
-        user,
+        viewer,
         section="recovery",
         context=context,
         status_code=status_code,
@@ -197,18 +199,18 @@ async def set_email(
 @router.post("/settings/email/remove")
 async def remove_email(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     recovery_service: RecoveryServiceDep,
     password: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     context: dict[str, object] = {}
     status_code = status.HTTP_200_OK
     try:
         await recovery_service.remove_email(
-            user=user, password=password, origin=request_origin(request)
+            actor=viewer, password=password, origin=request_origin(request)
         )
     except EmailChangeInvalid as error:
         context["remove_errors"] = error.errors
@@ -219,7 +221,7 @@ async def remove_email(
             request,
             invite_service,
             recovery_service,
-            user,
+            viewer,
             section="recovery",
             context=context,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -233,7 +235,7 @@ async def remove_email(
         request,
         invite_service,
         recovery_service,
-        user,
+        viewer,
         section="recovery",
         context=context,
         status_code=status_code,
@@ -243,7 +245,7 @@ async def remove_email(
 @router.post("/settings/password")
 async def change_password(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     auth: Auth,
     settings: AppSettings,
     invite_service: InviteServiceDep,
@@ -253,14 +255,14 @@ async def change_password(
     password_confirm: FormStr = "",
     end_other_sessions: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     ending_others = end_other_sessions != ""
     # the typed passwords are never echoed back; htmx-forms.js restores them after an error swap
     context: dict[str, object] = {"end_other_sessions_checked": ending_others}
     try:
         token = await auth.change_password(
-            user=user,
+            actor=viewer,
             current_password=current_password,
             password=password,
             password_confirm=password_confirm,
@@ -274,7 +276,7 @@ async def change_password(
             request,
             invite_service,
             recovery_service,
-            user,
+            viewer,
             section="password",
             context=context,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -285,7 +287,7 @@ async def change_password(
             request,
             invite_service,
             recovery_service,
-            user,
+            viewer,
             section="password",
             context=context,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -298,7 +300,7 @@ async def change_password(
             request,
             invite_service,
             recovery_service,
-            user,
+            viewer,
             section="password",
             context={"password_message": message},
         )
@@ -351,8 +353,8 @@ def _delete_account_page(
 
 
 @router.get("/settings/delete-account")
-async def delete_account_form(request: Request, user: CurrentViewer) -> Response:
-    if user is None:
+async def delete_account_form(request: Request, viewer: CurrentViewer) -> Response:
+    if viewer is None:
         return _to_login()
     return _delete_account_page(request)
 
@@ -360,7 +362,7 @@ async def delete_account_form(request: Request, user: CurrentViewer) -> Response
 @router.post("/settings/delete-account")
 async def delete_account(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     user_service: UserServiceDep,
     auth: Auth,
     settings: AppSettings,
@@ -369,7 +371,7 @@ async def delete_account(
     content: FormStr = "",
     messages: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
     # radio buttons send nothing until one is chosen
     values: dict[str, object] = {
@@ -379,7 +381,7 @@ async def delete_account(
     }
     try:
         await user_service.delete(
-            user=user,
+            actor=viewer,
             password=password,
             username=username,
             delete_content={"delete": True, "keep": False}.get(content),

@@ -3,7 +3,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import PASSWORD_MIN_LENGTH
-from endless_moe.deps import AppSettings, Auth, CurrentViewer, RecoveryServiceDep, load_user
+from endless_moe.deps import AppSettings, Auth, CurrentViewer, RecoveryServiceDep, current_viewer
 from endless_moe.lib.emails import EMAIL_MAX_LENGTH
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH
 from endless_moe.login_cookie import (
@@ -25,7 +25,7 @@ from endless_moe.services.auth import RegistrationInvalid
 from endless_moe.services.recovery import PasswordResetExpired, PasswordResetInvalid
 from endless_moe.templating import templates
 
-router = Router(tags=["auth"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["auth"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 LOGIN_FAILED = "Incorrect username or password."
 
@@ -81,8 +81,8 @@ def _login_page(
 
 
 @router.get("/register")
-async def register_form(request: Request, user: CurrentViewer) -> Response:
-    if user is not None:
+async def register_form(request: Request, viewer: CurrentViewer) -> Response:
+    if viewer is not None:
         return _home()
     return _register_page(request)
 
@@ -139,8 +139,8 @@ async def register_complete(request: Request, confirm: str = "") -> HTMLResponse
 
 
 @router.get("/login")
-async def login_form(request: Request, user: CurrentViewer) -> Response:
-    if user is not None:
+async def login_form(request: Request, viewer: CurrentViewer) -> Response:
+    if viewer is not None:
         return _home()
     return _login_page(request)
 

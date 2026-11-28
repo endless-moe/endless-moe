@@ -62,7 +62,7 @@ async def test_form_preview_at_cap(service: PreviewService, calls: dict[str, Mag
 async def test_preview(
     service: PreviewService, redis: MagicMock, calls: dict[str, MagicMock]
 ) -> None:
-    assert await service.preview_markdown(user=USER, text="hi \r\n") == "<p>html</p>"
+    assert await service.preview_markdown(viewer=USER, text="hi \r\n") == "<p>html</p>"
 
     calls["attempt_count"].assert_awaited_once_with(redis, LIMIT_KEY)
     calls["count_attempt"].assert_awaited_once_with(redis, LIMIT_KEY, window=PREVIEW_RATE_WINDOW)
@@ -70,7 +70,7 @@ async def test_preview(
 
 
 async def test_preview_blank(service: PreviewService, calls: dict[str, MagicMock]) -> None:
-    assert await service.preview_markdown(user=USER, text=" \r\n ") == ""
+    assert await service.preview_markdown(viewer=USER, text=" \r\n ") == ""
 
     calls["count_attempt"].assert_awaited_once()
     calls["render_markdown"].assert_not_called()
@@ -78,7 +78,7 @@ async def test_preview_blank(service: PreviewService, calls: dict[str, MagicMock
 
 async def test_preview_too_long(service: PreviewService, calls: dict[str, MagicMock]) -> None:
     with pytest.raises(PreviewInvalid) as caught:
-        await service.preview_markdown(user=USER, text="x" * (TEXT_MAX_LENGTH + 1))
+        await service.preview_markdown(viewer=USER, text="x" * (TEXT_MAX_LENGTH + 1))
 
     assert caught.value.message == f"Text may not exceed {TEXT_MAX_LENGTH} characters."
     calls["count_attempt"].assert_awaited_once()
@@ -91,7 +91,7 @@ async def test_preview_at_limit(
     calls["attempt_count"].return_value = 60
 
     with pytest.raises(RateLimited) as caught:
-        await service.preview_markdown(user=USER, text="hi")
+        await service.preview_markdown(viewer=USER, text="hi")
 
     assert caught.value.retry_after == timedelta(seconds=30)
     calls["retry_after"].assert_awaited_once_with(redis, LIMIT_KEY)
@@ -105,7 +105,7 @@ async def test_preview_matches_render(
     monkeypatch.setattr(previews_module, "render_markdown", render_markdown)
     text = "<script>x</script> ~anime **b** ||spoiler||"
 
-    html = await service.preview_markdown(user=USER, text=text)
+    html = await service.preview_markdown(viewer=USER, text=text)
 
     assert html == render_markdown(text, "preview", {"anime"})
     assert "<script>" not in html

@@ -31,19 +31,6 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
-def _loads_author_grants(statement: Any) -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options;
-    # the open ban loads beside the grants
-    return all(
-        any(
-            f"User.{attribute}" in str(context.path) and context.strategy == (("lazy", "selectin"),)
-            for option in statement._with_options
-            for context in option.context
-        )
-        for attribute in ("grant_rows", "open_ban")
-    )
-
-
 @pytest.fixture
 def insert_with_slug(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     mock: MagicMock = create_autospec(
@@ -141,7 +128,6 @@ async def test_lock_post_log_entry(session: MagicMock) -> None:
     assert "LEFT OUTER" not in sql
     assert sql.endswith("FOR UPDATE OF post_log_entries")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert not _loads_author_grants(statement)
 
 
 @pytest.mark.parametrize("slug", ["", "ab\x00c", "o0"])

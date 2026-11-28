@@ -948,7 +948,7 @@ def _member() -> User:
 async def _change_password(
     auth: AuthService,
     *,
-    user: Viewer | None = None,
+    viewer: Viewer | None = None,
     current_password: str = PASSWORD,
     password: str = NEW_PASSWORD,
     password_confirm: str | None = None,
@@ -956,10 +956,10 @@ async def _change_password(
     old_token: str | None = "old-token",
 ) -> str:
     return await auth.change_password(
-        user=(
+        actor=(
             Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
-            if user is None
-            else user
+            if viewer is None
+            else viewer
         ),
         current_password=current_password,
         password=password,

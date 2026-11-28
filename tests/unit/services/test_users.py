@@ -68,7 +68,7 @@ class Calls:
 
 
 @pytest.fixture
-def user() -> Viewer:
+def actor() -> Viewer:
     return Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
 
 
@@ -117,7 +117,7 @@ def service(session: MagicMock, redis: MagicMock) -> UserService:
 
 async def _delete(
     service: UserService,
-    user: Viewer,
+    actor: Viewer,
     *,
     username: str = "MyUser",
     password: str = PASSWORD,
@@ -125,7 +125,7 @@ async def _delete(
     delete_messages: bool | None = False,
 ) -> None:
     await service.delete(
-        user=user,
+        actor=actor,
         password=password,
         username=username,
         delete_content=delete_content,
@@ -142,12 +142,12 @@ def _reserved(session: MagicMock) -> ReservedUsername:
 
 
 async def test_delete_rate_limited(
-    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     calls.attempt_count.return_value = 6
 
     with pytest.raises(RateLimited) as raised:
-        await _delete(service, user, username="wrong")
+        await _delete(service, actor, username="wrong")
 
     assert raised.value.retry_after == timedelta(minutes=20)
     calls.attempt_count.assert_awaited_once_with(redis, FAILURES_KEY)
@@ -157,10 +157,10 @@ async def test_delete_rate_limited(
 
 
 async def test_delete_wrong_username(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
-        await _delete(service, user, username="SomeoneElse")
+        await _delete(service, actor, username="SomeoneElse")
 
     assert raised.value.errors == {"username": WRONG_USERNAME}
     calls.authenticate.assert_not_awaited()
@@ -170,19 +170,19 @@ async def test_delete_wrong_username(
 
 
 async def test_delete_username_case_insensitive(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
-    await _delete(service, user, username=" MYUSER ")
+    await _delete(service, actor, username=" MYUSER ")
 
     calls.authenticate.assert_awaited_once_with(session, username="MyUser", password=PASSWORD)
     session.commit.assert_awaited_once()
 
 
 async def test_delete_no_content_choice(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
-        await _delete(service, user, username="wrong", delete_content=None)
+        await _delete(service, actor, username="wrong", delete_content=None)
 
     assert raised.value.errors == {"username": WRONG_USERNAME, "content": NO_CONTENT_CHOICE}
     calls.authenticate.assert_not_awaited()
@@ -191,12 +191,12 @@ async def test_delete_no_content_choice(
 
 
 async def test_delete_wrong_password(
-    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, redis: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     calls.authenticate.return_value = None
 
     with pytest.raises(UserDeletionInvalid) as raised:
-        await _delete(service, user, password="wrong", delete_content=True)
+        await _delete(service, actor, password="wrong", delete_content=True)
 
     assert raised.value.errors == {"password": WRONG_PASSWORD}
     calls.count_attempt.assert_awaited_once_with(redis, FAILURES_KEY)
@@ -206,9 +206,9 @@ async def test_delete_wrong_password(
 
 
 async def test_delete_keeps_content(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer, locked: User
 ) -> None:
-    await _delete(service, user)
+    await _delete(service, actor)
 
     calls.lock_user.assert_awaited_once_with(session, 7)
     reserved = _reserved(session)
@@ -229,21 +229,21 @@ async def test_delete_keeps_content(
 
 
 async def test_delete_removes_grants(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.delete_user_grants, "delete_user_grants")
     order.attach_mock(session.commit, "commit")
 
-    await _delete(service, user)
+    await _delete(service, actor)
 
     assert order.mock_calls == [call.delete_user_grants(session, user_id=7), call.commit()]
 
 
 async def test_delete_all_content(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer, locked: User
 ) -> None:
-    await _delete(service, user, delete_content=True)
+    await _delete(service, actor, delete_content=True)
 
     calls.delete_user_posts.assert_awaited_once_with(session, user=locked, at=locked.deleted_at)
     calls.delete_user_comments.assert_awaited_once_with(session, user=locked, at=locked.deleted_at)
@@ -251,7 +251,7 @@ async def test_delete_all_content(
 
 
 async def test_delete_account_closes_reports(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer, locked: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.close_reports_on_user_content, "close_reports_on_user_content")
@@ -259,7 +259,7 @@ async def test_delete_account_closes_reports(
     order.attach_mock(calls.delete_user_comments, "delete_user_comments")
     order.attach_mock(session.commit, "commit")
 
-    await _delete(service, user, delete_content=True)
+    await _delete(service, actor, delete_content=True)
 
     # before the content is marked deleted: it closes reports only on content not yet deleted
     at = locked.deleted_at
@@ -272,19 +272,19 @@ async def test_delete_account_closes_reports(
 
 
 async def test_delete_account_keep_content_leaves_reports(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
-    await _delete(service, user)
+    await _delete(service, actor)
 
     calls.close_reports_on_user_content.assert_not_awaited()
     session.commit.assert_awaited_once()
 
 
 async def test_delete_account_messages_choice_required(
-    service: UserService, calls: Calls, user: Viewer
+    service: UserService, calls: Calls, actor: Viewer
 ) -> None:
     with pytest.raises(UserDeletionInvalid) as raised:
-        await _delete(service, user, username="wrong", delete_content=None, delete_messages=None)
+        await _delete(service, actor, username="wrong", delete_content=None, delete_messages=None)
 
     assert raised.value.errors == {
         "username": WRONG_USERNAME,
@@ -295,7 +295,7 @@ async def test_delete_account_messages_choice_required(
 
 
 async def test_delete_account_messages_deleted(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer, locked: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.delete_user_grants, "delete_user_grants")
@@ -303,7 +303,7 @@ async def test_delete_account_messages_deleted(
     order.attach_mock(calls.delete_user_subjects, "delete_user_subjects")
     order.attach_mock(session.commit, "commit")
 
-    await _delete(service, user, delete_messages=True)
+    await _delete(service, actor, delete_messages=True)
 
     at = locked.deleted_at
     assert order.mock_calls == [
@@ -317,9 +317,9 @@ async def test_delete_account_messages_deleted(
 
 
 async def test_delete_account_messages_kept(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
-    await _delete(service, user, delete_content=True, delete_messages=False)
+    await _delete(service, actor, delete_content=True, delete_messages=False)
 
     calls.delete_user_messages.assert_not_awaited()
     calls.delete_user_subjects.assert_not_awaited()
@@ -327,11 +327,11 @@ async def test_delete_account_messages_kept(
 
 
 async def test_delete_concurrently_deleted(
-    service: UserService, session: MagicMock, calls: Calls, user: Viewer, locked: User
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer, locked: User
 ) -> None:
     locked.username = None
 
-    await _delete(service, user)
+    await _delete(service, actor)
 
     session.add.assert_not_called()
     calls.delete_unused_invite_codes.assert_not_awaited()
@@ -347,7 +347,7 @@ async def test_delete_records_event(
     service: UserService,
     session: MagicMock,
     calls: Calls,
-    user: Viewer,
+    actor: Viewer,
     delete_content: bool,
     delete_messages: bool,
 ) -> None:
@@ -355,7 +355,7 @@ async def test_delete_records_event(
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
-    await _delete(service, user, delete_content=delete_content, delete_messages=delete_messages)
+    await _delete(service, actor, delete_content=delete_content, delete_messages=delete_messages)
 
     assert order.mock_calls == [
         call.record(
@@ -374,7 +374,7 @@ async def test_delete_clears_email(
     session: MagicMock,
     redis: MagicMock,
     calls: Calls,
-    user: Viewer,
+    actor: Viewer,
     locked: User,
 ) -> None:
     order = MagicMock()
@@ -382,7 +382,7 @@ async def test_delete_clears_email(
     order.attach_mock(calls.cancel_email_confirmation, "cancel_email_confirmation")
     order.attach_mock(calls.cancel_password_reset, "cancel_password_reset")
 
-    await _delete(service, user)
+    await _delete(service, actor)
 
     assert locked.email_hash is None
     assert locked.email_note is None

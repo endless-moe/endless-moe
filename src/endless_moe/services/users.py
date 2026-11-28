@@ -55,7 +55,7 @@ class UserService:
     async def delete(
         self,
         *,
-        user: Viewer,
+        actor: Viewer,
         password: str,
         username: str,
         delete_content: bool | None,
@@ -63,7 +63,7 @@ class UserService:
         origin: Origin,
     ) -> None:
         """
-        Delete `user`'s account and commit; with `delete_content`, their posts and comments too;
+        Delete `actor`'s account and commit; with `delete_content`, their posts and comments too;
         with `delete_messages`, their messages and the subjects of conversations they started.
 
         The username, case-insensitively, and the password must match. `delete_content` and
@@ -81,12 +81,12 @@ class UserService:
         as `deleted`, with no closer. Records an `account_deleted` audit event
         only when the account is deleted. The caller ends the login session.
         """
-        failures = rate_limit_key("reauth-failure", str(user.id))
+        failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
 
         # a logged-in user always has a username
-        current_username = user.username or ""
+        current_username = actor.username or ""
         errors = {}
         if username.strip().lower() != current_username.lower():
             errors["username"] = WRONG_USERNAME
@@ -101,7 +101,7 @@ class UserService:
             raise UserDeletionInvalid({"password": WRONG_PASSWORD})
 
         now = datetime.now(UTC)
-        locked = await lock_user(self.session, user.id)
+        locked = await lock_user(self.session, actor.id)
         if locked.username is None:
             # deleted by a concurrent request since the password check
             return

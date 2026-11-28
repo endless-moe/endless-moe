@@ -104,19 +104,6 @@ def _executed(session: MagicMock, index: int = -1) -> Any:
     return session.execute.await_args_list[index].args[0]
 
 
-def _loads_grants(statement: Any) -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options;
-    # the open ban loads beside the grants
-    return all(
-        any(
-            f"User.{attribute}" in str(context.path) and context.strategy == (("lazy", "selectin"),)
-            for option in statement._with_options
-            for context in option.context
-        )
-        for attribute in ("grant_rows", "open_ban")
-    )
-
-
 @pytest.fixture
 def insert_with_slug(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     mock: MagicMock = create_autospec(db.insert_with_slug)
@@ -296,7 +283,6 @@ async def test_get_conversation_lock(session: MagicMock) -> None:
         "WHERE conversations.slug = %(slug_2)s::VARCHAR FOR UPDATE OF conversations"
     )
     assert statement.get_execution_options()["populate_existing"] is True
-    assert not _loads_grants(statement)
 
 
 async def test_get_conversation_non_participant(session: MagicMock) -> None:
@@ -811,7 +797,6 @@ async def test_get_team_conversation(session: MagicMock) -> None:
     )
     assert _params(statement) == {"slug_2": "abcd2345"}
     assert "populate_existing" not in statement.get_execution_options()
-    assert not _loads_grants(statement)
 
 
 async def test_get_team_conversation_ignores_ordinary(session: MagicMock) -> None:
@@ -833,7 +818,6 @@ async def test_get_team_conversation_lock(session: MagicMock) -> None:
     statement = _executed(session)
     assert _sql(statement).endswith("FOR UPDATE OF conversations")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert not _loads_grants(statement)
 
 
 @pytest.mark.parametrize("slug", ["", "to", "ab\x00c"])
@@ -864,8 +848,6 @@ async def test_get_team_conversation_with_reference(session: MagicMock) -> None:
     assert "Conversation.ban" in paths
     assert "Conversation.report Report.reporter" in paths
     assert "Conversation.report Report.reasons" in paths
-    # no user's grants
-    assert not any("grant_rows" in path or "open_ban" in path for path in paths)
     assert "populate_existing" not in statement.get_execution_options()
 
 

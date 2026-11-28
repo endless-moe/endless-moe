@@ -94,7 +94,7 @@ def recovery_service() -> MagicMock:
 @pytest.fixture
 def conversation_service() -> MagicMock:
     mock: MagicMock = create_autospec(ConversationService, instance=True)
-    # load_user renders the count in the header; the autospec default is a truthy mock
+    # current_viewer renders the count in the header; the autospec default is a truthy mock
     mock.unread_count.return_value = 0
     return mock
 
@@ -102,7 +102,7 @@ def conversation_service() -> MagicMock:
 @pytest.fixture
 def modmail_service() -> MagicMock:
     mock: MagicMock = create_autospec(ModmailService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     mock.unread_count.return_value = 0
     return mock
 
@@ -121,7 +121,7 @@ def client(
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     report_service = create_autospec(ReportService, instance=True)
-    # load_user renders the count in the header for holders
+    # current_viewer renders the count in the header for holders
     report_service.open_count.return_value = 0
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
@@ -413,7 +413,7 @@ def test_set_email_redirects(
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#recovery"
     recovery_service.request_email_change.assert_awaited_once_with(
-        user=logged_in, email=TYPED_EMAIL, note=" work ", password="mai waifu"
+        actor=logged_in, email=TYPED_EMAIL, note=" work ", password="mai waifu"
     )
 
 
@@ -486,7 +486,7 @@ def test_remove_email_redirects(
     assert response.status_code == 303
     assert response.headers["location"] == "/settings#recovery"
     recovery_service.remove_email.assert_awaited_once_with(
-        user=logged_in, password="mai waifu", origin=ORIGIN
+        actor=logged_in, password="mai waifu", origin=ORIGIN
     )
 
 
@@ -629,7 +629,7 @@ def test_delete_account(
     assert response.status_code == 303
     assert response.headers["location"] == "/account-deleted"
     user_service.delete.assert_awaited_once_with(
-        user=logged_in,
+        actor=logged_in,
         password="mai waifu",
         username="MyUser",
         delete_content=False,
@@ -810,7 +810,7 @@ def test_change_password_redirect_sets_cookie(
     assert response.headers["location"] == "/settings#password"
     assert "session=new-session" in response.headers["set-cookie"]
     auth.change_password.assert_awaited_once_with(
-        user=logged_in,
+        actor=logged_in,
         current_password=CURRENT_PASSWORD,
         password=NEW_PASSWORD,
         password_confirm=CONFIRM_PASSWORD,

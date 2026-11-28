@@ -150,18 +150,18 @@ class RecoveryService:
         self.settings = settings
         self.mailer = mailer
 
-    async def email_status(self, user: Viewer) -> EmailStatus:
-        row = await get_user(self.session, user.id)
+    async def email_status(self, viewer: Viewer) -> EmailStatus:
+        row = await get_user(self.session, viewer.id)
         # the row the Viewer was built from earlier in this request
         assert row is not None
         return EmailStatus(
-            is_set=await has_email(self.session, user.id),
+            is_set=await has_email(self.session, viewer.id),
             note=row.email_note,
-            pending=await email_confirmation_pending(self.redis, user.id),
+            pending=await email_confirmation_pending(self.redis, viewer.id),
         )
 
     async def request_email_change(
-        self, *, user: Viewer, email: str, note: str, password: str
+        self, *, actor: Viewer, email: str, note: str, password: str
     ) -> None:
         """
         Mail a confirm link for `email` to it; the address takes effect when the link is used.
@@ -173,7 +173,7 @@ class RecoveryService:
         `email_confirm_send_limit` links were sent in the window; `MailFailed` if the mail
         isn't sent.
         """
-        failures = rate_limit_key("reauth-failure", str(user.id))
+        failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
 
@@ -190,13 +190,13 @@ class RecoveryService:
 
         # a logged-in user always has a username
         if (
-            await authenticate(self.session, username=user.username or "", password=password)
+            await authenticate(self.session, username=actor.username or "", password=password)
             is None
         ):
             await count_attempt(self.redis, failures)
             raise EmailChangeInvalid({"password": WRONG_PASSWORD})
 
-        sends = rate_limit_key("email-confirm-send", str(user.id))
+        sends = rate_limit_key("email-confirm-send", str(actor.id))
         if await attempt_count(self.redis, sends) >= self.settings.email_confirm_send_limit:
             raise RateLimited(await retry_after(self.redis, sends))
         await count_attempt(self.redis, sends)
@@ -204,32 +204,32 @@ class RecoveryService:
             self.redis,
             self.mailer,
             self.settings,
-            user_id=user.id,
-            username=user.username or "",
+            user_id=actor.id,
+            username=actor.username or "",
             email=email,
             note=validated_note,
         )
 
-    async def remove_email(self, *, user: Viewer, password: str, origin: Origin) -> None:
+    async def remove_email(self, *, actor: Viewer, password: str, origin: Origin) -> None:
         """
-        Clear `user`'s recovery email and note, and commit.
+        Clear `actor`'s recovery email and note, and commit.
 
         Password checks and their limit as in `request_email_change`. Records an `email_set`
         audit event with the old hash when an email was set. Cancels any pending email and any
         live password reset either way.
         """
-        failures = rate_limit_key("reauth-failure", str(user.id))
+        failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
         # as in request_email_change
         if (
-            await authenticate(self.session, username=user.username or "", password=password)
+            await authenticate(self.session, username=actor.username or "", password=password)
             is None
         ):
             await count_attempt(self.redis, failures)
             raise EmailChangeInvalid({"password": WRONG_PASSWORD})
 
-        locked = await lock_user(self.session, user.id, with_email_hash=True)
+        locked = await lock_user(self.session, actor.id, with_email_hash=True)
         if locked.email_hash is not None:
             record_audit_event(
                 self.session,
@@ -241,8 +241,8 @@ class RecoveryService:
             locked.email_hash = None
             locked.email_note = None
             await self.session.commit()
-        await cancel_email_confirmation(self.redis, user.id)
-        await cancel_password_reset(self.redis, user.id)
+        await cancel_email_confirmation(self.redis, actor.id)
+        await cancel_password_reset(self.redis, actor.id)
 
     async def email_confirmation_live(self, token: str) -> bool:
         """Return whether `token` would confirm a pending email, without using it."""

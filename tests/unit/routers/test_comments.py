@@ -298,7 +298,7 @@ def test_comment_top_level(
     assert response.status_code == 303
     assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
     comment_service.submit.assert_awaited_once_with(
-        user=logged_in, post=post, parent_slug=None, text="Hi", tags="a"
+        actor=logged_in, post=post, parent_slug=None, text="Hi", tags="a"
     )
 
 
@@ -326,7 +326,7 @@ def test_comment_missing_fields(
     client.post(COMMENTS_URL)
 
     comment_service.submit.assert_awaited_once_with(
-        user=logged_in, post=post, parent_slug=None, text="", tags=""
+        actor=logged_in, post=post, parent_slug=None, text="", tags=""
     )
 
 
@@ -536,7 +536,7 @@ def test_delete_comment(
     assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
     post_service.post.assert_awaited_once_with("abc123")
     comment_service.delete_comment.assert_awaited_once_with(
-        user=logged_in, post=post, slug="K3X9QA"
+        actor=logged_in, post=post, slug="K3X9QA"
     )
 
 
@@ -635,10 +635,10 @@ def _hidden_thread(comment: Comment) -> Thread:
     return Thread(None, flatten_tree(build_tree([comment], {comment.id: None})), 0)
 
 
-def _log_in(client: TestClient, auth: MagicMock, user: Viewer) -> Viewer:
+def _log_in(client: TestClient, auth: MagicMock, viewer: Viewer) -> Viewer:
     client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+    auth.current_user.return_value = viewer
+    return viewer
 
 
 def test_admin_deleted_comment_notice_author(
@@ -948,16 +948,16 @@ def test_delete_comment_on_deleted_post(
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime/abc123#comment-k3x9qa"
     comment_service.delete_comment.assert_awaited_once_with(
-        user=logged_in, post=post, slug="k3x9qa"
+        actor=logged_in, post=post, slug="k3x9qa"
     )
 
 
 EDIT_URL = f"{COMMENTS_URL}/k3x9qa/edit"
 
 
-def _own(comment: Comment, user: Viewer) -> Comment:
-    comment.user_id = user.id
-    comment.user = User(id=user.id, username=user.username)
+def _own(comment: Comment, viewer: Viewer) -> Comment:
+    comment.user_id = viewer.id
+    comment.user = User(id=viewer.id, username=viewer.username)
     return comment
 
 
@@ -989,7 +989,7 @@ def test_edit_comment(
     assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
     post_service.post.assert_awaited_once_with("abc123")
     comment_service.edit_comment.assert_awaited_once_with(
-        user=logged_in, post=post, slug="K3X9QA", text="words", tags="a"
+        actor=logged_in, post=post, slug="K3X9QA", text="words", tags="a"
     )
 
 

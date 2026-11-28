@@ -65,20 +65,20 @@ class InviteService:
         self.session = session
         self.expiry = timedelta(days=settings.invite_expiry_days)
 
-    async def overview(self, user: Viewer) -> InviteOverview:
-        """Return `user`'s live codes and remaining allowance; writes nothing."""
-        codes = await list_live_invite_codes(self.session, user_id=user.id, expiry=self.expiry)
-        if user.is_admin:
+    async def overview(self, viewer: Viewer) -> InviteOverview:
+        """Return `viewer`'s live codes and remaining allowance; writes nothing."""
+        codes = await list_live_invite_codes(self.session, user_id=viewer.id, expiry=self.expiry)
+        if viewer.is_admin:
             return InviteOverview(codes, None)
-        row = await get_user(self.session, user.id)
+        row = await get_user(self.session, viewer.id)
         # the row the Viewer was built from earlier in this request
         assert row is not None
         # an allowance lowered below the live count leaves those codes working
         return InviteOverview(codes, max(0, row.invites_available - len(codes)))
 
-    async def generate(self, user: Viewer, origin: Origin) -> InviteCode:
+    async def generate(self, actor: Viewer, origin: Origin) -> InviteCode:
         """
-        Create and commit a code for `user`, raising `Banned` for a banned user and
+        Create and commit a code for `actor`, raising `Banned` for a banned user and
         `NoInvitesLeft` if they're at their allowance.
 
         Locks the user's row first, so concurrent generates are checked one at a time against
@@ -86,9 +86,9 @@ class InviteService:
         raising, so the lock isn't held while the caller renders its error. Records an
         `invite_generated` audit event only when a code is created.
         """
-        if user.banned:
+        if actor.banned:
             raise Banned
-        locked = await lock_user(self.session, user.id)
+        locked = await lock_user(self.session, actor.id)
         if not locked.is_admin:
             live = await count_live_invite_codes(
                 self.session, user_id=locked.id, expiry=self.expiry
@@ -107,19 +107,19 @@ class InviteService:
         await self.session.commit()
         return invite
 
-    async def revoke(self, user: Viewer, code: str, origin: Origin) -> None:
+    async def revoke(self, actor: Viewer, code: str, origin: Origin) -> None:
         """
-        Delete `code` if `user` created it and it's unused, and commit; otherwise no-op.
+        Delete `code` if `actor` created it and it's unused, and commit; otherwise no-op.
 
         `code` is in stored form, from `lib.invite_codes.normalize_invite_code`. Records an
         `invite_revoked` audit event only when a code was deleted.
         """
-        if await revoke_invite_code(self.session, user_id=user.id, code=code):
+        if await revoke_invite_code(self.session, user_id=actor.id, code=code):
             record_audit_event(
                 self.session,
                 action=AuditAction.INVITE_REVOKED,
                 origin=origin,
-                actor_id=user.id,
+                actor_id=actor.id,
                 details={"code": code},
             )
         await self.session.commit()
@@ -129,7 +129,7 @@ class InviteService:
         Return the user named `username` (case-insensitive) for the admin invites form; writes
         nothing. Raises `UserNotFound` if they don't exist.
         """
-        target = await get_user_by_username(self.session, username, with_grants=True)
+        target = await get_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
         return target
@@ -172,7 +172,7 @@ class InviteService:
         `NotAllowed` if the target is an admin. Records an `invites_set` audit event, with `actor`
         as the actor, only when the value is set.
         """
-        target = await lock_user_by_username(self.session, username, with_grants=True)
+        target = await lock_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
         if target.is_admin:

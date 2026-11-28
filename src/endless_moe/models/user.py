@@ -1,18 +1,12 @@
 import re
 import unicodedata
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from datetime import datetime
 
 from sqlalchemy import CheckConstraint, DateTime, Index, String, false, func, text
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
-from endless_moe.models.user_grant import UserGrant
-
-if TYPE_CHECKING:
-    # ban.py imports this module, so the relationship names `Ban` by string
-    from endless_moe.models.ban import Ban
 
 # \A and \Z, not ^ and $: Python's $ matches before a trailing newline
 _USERNAME_RE = re.compile(rf"\A{USERNAME_PATTERN}\Z")
@@ -80,21 +74,6 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
     # account deletion; set once, never cleared. Users aren't purged, so no SoftDeleteMixin.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # loaded with `with_grants=True` in data.users, for target users; written through
-    # data.user_grants, so view-only
-    grant_rows: Mapped[list[UserGrant]] = relationship(
-        lazy="raise", foreign_keys="UserGrant.user_id", viewonly=True
-    )
-    # the unlifted ban row, possibly expired; loaded with `with_grants=True` in data.users, for
-    # target users. Written through data.bans, so view-only.
-    open_ban: Mapped[Ban | None] = relationship(
-        "Ban",
-        lazy="raise",
-        viewonly=True,
-        uselist=False,
-        primaryjoin="and_(Ban.user_id == User.id, Ban.lifted_at.is_(None))",
-    )
-
     __table_args__ = (
         CheckConstraint(text(rf"username ~ '\A{USERNAME_PATTERN}\Z'"), name="username_shape"),
         Index(USERNAME_UNIQUE_INDEX, func.lower(username), unique=True),
@@ -108,20 +87,3 @@ class User(IdMixin, SlugMixin, TimestampMixin, Base):
             name="deleted_identity",
         ),
     )
-
-    @property
-    def grants(self) -> frozenset[str]:
-        """The user's site-wide grant values; empty for a user built but never loaded."""
-        return frozenset(row.grant for row in self.grant_rows if row.group_id is None)
-
-    @property
-    def active_ban(self) -> Ban | None:
-        """`open_ban` if it hasn't expired, else `None`."""
-        ban = self.open_ban
-        if ban is not None and ban.active_at(datetime.now(UTC)):
-            return ban
-        return None
-
-    @property
-    def banned(self) -> bool:
-        return self.active_ban is not None

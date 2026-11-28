@@ -117,7 +117,7 @@ async def _submit(
     tags: str = "",
 ) -> Comment:
     return await service.submit(
-        user=VIEWER, post=post, parent_slug=parent_slug, text=text, tags=tags
+        actor=VIEWER, post=post, parent_slug=parent_slug, text=text, tags=tags
     )
 
 
@@ -151,7 +151,7 @@ async def test_submit_top_level(
 
 async def test_submit_banned(service: CommentService, calls: Calls, post: Post) -> None:
     with pytest.raises(Banned):
-        await service.submit(user=_banned(), post=post, parent_slug="k3x9qa", text="Hi", tags="")
+        await service.submit(actor=_banned(), post=post, parent_slug="k3x9qa", text="Hi", tags="")
 
     calls.get_comment.assert_not_awaited()
     calls.create_comment.assert_not_awaited()
@@ -319,7 +319,7 @@ async def test_delete_comment(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id)
     calls.get_comment.return_value = comment
 
-    assert await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA") is comment
+    assert await service.delete_comment(actor=VIEWER, post=post, slug="K3X9QA") is comment
 
     assert comment.deleted_at is not None
     assert not comment.admin_deleted
@@ -332,7 +332,7 @@ async def test_delete_comment_banned_allowed(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id)
     calls.get_comment.return_value = comment
 
-    assert await service.delete_comment(user=_banned(), post=post, slug="K3X9QA") is comment
+    assert await service.delete_comment(actor=_banned(), post=post, slug="K3X9QA") is comment
 
     assert comment.deleted_at is not None
     session.commit.assert_awaited_once_with()
@@ -343,7 +343,7 @@ async def test_delete_comment_locks_row(
 ) -> None:
     calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", user_id=USER.id)
 
-    await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA")
+    await service.delete_comment(actor=VIEWER, post=post, slug="K3X9QA")
 
     # a concurrent report waits for the delete, then sees the comment deleted
     calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True)
@@ -358,7 +358,7 @@ async def test_delete_comment_closes_reports(
     order.attach_mock(calls.close_open_reports, "close_open_reports")
     order.attach_mock(session.commit, "commit")
 
-    await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA")
+    await service.delete_comment(actor=VIEWER, post=post, slug="K3X9QA")
 
     assert order.mock_calls == [
         call.close_open_reports(
@@ -378,7 +378,7 @@ async def test_delete_comment_unknown(
     calls.get_comment.return_value = None
 
     with pytest.raises(CommentNotFound):
-        await service.delete_comment(user=VIEWER, post=post, slug="gone12")
+        await service.delete_comment(actor=VIEWER, post=post, slug="gone12")
 
     session.commit.assert_not_awaited()
 
@@ -390,7 +390,7 @@ async def test_delete_comment_not_author(
     calls.get_comment.return_value = comment
 
     with pytest.raises(NotCommentAuthor):
-        await service.delete_comment(user=VIEWER, post=post, slug="k3x9qa")
+        await service.delete_comment(actor=VIEWER, post=post, slug="k3x9qa")
 
     assert comment.deleted_at is None
     calls.close_open_reports.assert_not_awaited()
@@ -403,7 +403,7 @@ async def test_delete_comment_already_deleted_is_noop(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id, deleted_at=DELETED_AT)
     calls.get_comment.return_value = comment
 
-    assert await service.delete_comment(user=VIEWER, post=post, slug="k3x9qa") is comment
+    assert await service.delete_comment(actor=VIEWER, post=post, slug="k3x9qa") is comment
 
     assert comment.deleted_at == DELETED_AT
     calls.close_open_reports.assert_not_awaited()
@@ -638,7 +638,7 @@ IN_GRACE = timedelta(minutes=1)
 async def _edit_comment(
     service: CommentService, post: Post, *, text: str = "new words", tags: str = "spoilers"
 ) -> Comment:
-    return await service.edit_comment(user=VIEWER, post=post, slug="K3X9QA", text=text, tags=tags)
+    return await service.edit_comment(actor=VIEWER, post=post, slug="K3X9QA", text=text, tags=tags)
 
 
 async def test_edit_comment_text_after_grace(
@@ -861,7 +861,7 @@ async def test_delete_comment_deleted_not_author(
 
     # not found, not a refusal that confirms it exists
     with pytest.raises(CommentNotFound) as caught:
-        await service.delete_comment(user=VIEWER, post=post, slug="K3X9QA")
+        await service.delete_comment(actor=VIEWER, post=post, slug="K3X9QA")
 
     assert caught.value.slug == "K3X9QA"
     assert comment.deleted_at == DELETED_AT
@@ -1073,7 +1073,7 @@ async def test_submit_reply_to_removed_by_holder(
     calls.get_comment.return_value = parent
 
     await service.submit(
-        user=_holder(Grant.COMMENT_REMOVE, user_id=5),
+        actor=_holder(Grant.COMMENT_REMOVE, user_id=5),
         post=post,
         parent_slug="r5t6yu",
         text="Hi",
@@ -1091,7 +1091,7 @@ async def test_submit_reply_to_deleted_by_admin_refused(
     calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", text="x", deleted_at=DELETED_AT)
 
     with pytest.raises(CommentNotFound):
-        await service.submit(user=ADMIN, post=post, parent_slug="k3x9qa", text="Hi", tags="")
+        await service.submit(actor=ADMIN, post=post, parent_slug="k3x9qa", text="Hi", tags="")
 
     calls.create_comment.assert_not_awaited()
 
@@ -1155,14 +1155,14 @@ async def test_submit_reply_post_locked(
 
 
 @pytest.mark.parametrize(
-    "user", [_holder(Grant.POST_LOCK), _holder(Grant.ALL), ADMIN], ids=["holder", "all", "admin"]
+    "viewer", [_holder(Grant.POST_LOCK), _holder(Grant.ALL), ADMIN], ids=["holder", "all", "admin"]
 )
 async def test_submit_post_locked_holder(
-    service: CommentService, session: MagicMock, calls: Calls, post: Post, user: Viewer
+    service: CommentService, session: MagicMock, calls: Calls, post: Post, viewer: Viewer
 ) -> None:
     post.locked_at = LOCKED_AT
 
-    await service.submit(user=user, post=post, parent_slug=None, text="Hi", tags="")
+    await service.submit(actor=viewer, post=post, parent_slug=None, text="Hi", tags="")
 
     calls.create_comment.assert_awaited_once()
     session.commit.assert_awaited_once()
@@ -1181,14 +1181,14 @@ async def test_submit_parent_locked(
     session.commit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("user", [_holder(Grant.COMMENT_LOCK), ADMIN], ids=["holder", "admin"])
+@pytest.mark.parametrize("viewer", [_holder(Grant.COMMENT_LOCK), ADMIN], ids=["holder", "admin"])
 async def test_submit_parent_locked_holder(
-    service: CommentService, calls: Calls, post: Post, user: Viewer
+    service: CommentService, calls: Calls, post: Post, viewer: Viewer
 ) -> None:
     parent = _locked_parent()
     calls.get_comment.return_value = parent
 
-    await service.submit(user=user, post=post, parent_slug="k3x9qa", text="Hi", tags="")
+    await service.submit(actor=viewer, post=post, parent_slug="k3x9qa", text="Hi", tags="")
 
     assert calls.create_comment.await_args is not None
     assert calls.create_comment.await_args.kwargs["parent"] is parent
@@ -1216,7 +1216,7 @@ async def test_submit_both_locks_need_both_grants(
 
     with pytest.raises(CommentsLocked):
         await service.submit(
-            user=_holder(grant, user_id=5), post=post, parent_slug="k3x9qa", text="Hi", tags=""
+            actor=_holder(grant, user_id=5), post=post, parent_slug="k3x9qa", text="Hi", tags=""
         )
 
     calls.create_comment.assert_not_awaited()
@@ -1229,7 +1229,7 @@ async def test_submit_both_locks_with_both_grants(
     calls.get_comment.return_value = _locked_parent()
 
     await service.submit(
-        user=_holder(Grant.POST_LOCK, Grant.COMMENT_LOCK, user_id=5),
+        actor=_holder(Grant.POST_LOCK, Grant.COMMENT_LOCK, user_id=5),
         post=post,
         parent_slug="k3x9qa",
         text="Hi",
@@ -1271,7 +1271,7 @@ async def test_delete_comment_in_locked_post(
     comment = Comment(id=11, slug="k3x9qa", user_id=USER.id, locked_at=LOCKED_AT)
     calls.get_comment.return_value = comment
 
-    await service.delete_comment(user=VIEWER, post=post, slug="k3x9qa")
+    await service.delete_comment(actor=VIEWER, post=post, slug="k3x9qa")
 
     assert comment.deleted_at is not None
     session.commit.assert_awaited_once_with()

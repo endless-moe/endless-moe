@@ -11,18 +11,19 @@ from endless_moe.deps import (
     InviteServiceDep,
     ModNoteServiceDep,
     PostServiceDep,
-    load_user,
+    current_viewer,
 )
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin
 from endless_moe.services.bans import BanService
+from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import PostService
 from endless_moe.templating import templates
 
-router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 INVITES_INVALID = f"Enter a whole number from 0 to {INVITES_AVAILABLE_MAX}."
 
@@ -31,6 +32,7 @@ async def _user_page(
     request: Request,
     mod_note_service: ModNoteService,
     ban_service: BanService,
+    grant_service: GrantService,
     profile_user: User,
     page: PostPage,
     *,
@@ -44,6 +46,7 @@ async def _user_page(
         "users/user.html",
         {
             "profile_user": profile_user,
+            "profile_grants": await grant_service.site_grants(profile_user),
             "invite_count": invite_count,
             "posts": page.posts,
             "next_after": page.next_after,
@@ -60,8 +63,9 @@ async def _user_page(
     )
 
 
-def _admin_tools(
+async def _admin_tools(
     request: Request,
+    grant_service: GrantService,
     target: User,
     *,
     invites_value: str | None = None,
@@ -75,6 +79,7 @@ def _admin_tools(
         "users/_admin_tools.html",
         {
             "profile_user": target,
+            "profile_grants": await grant_service.site_grants(target),
             "invites_value": invites_value,
             "invites_error": invites_error,
             "invites_saved": invites_saved,
@@ -92,6 +97,7 @@ async def _invites_invalid_page(
     invite_service: InviteService,
     mod_note_service: ModNoteService,
     ban_service: BanService,
+    grant_service: GrantService,
     username: str,
     submitted: str,
 ) -> HTMLResponse:
@@ -101,8 +107,9 @@ async def _invites_invalid_page(
     htmx requests get the admin tools alone, without loading the user's posts.
     """
     if is_htmx(request):
-        return _admin_tools(
+        return await _admin_tools(
             request,
+            grant_service,
             await invite_service.invite_target(username),
             invites_value=submitted.strip(),
             invites_error=INVITES_INVALID,
@@ -113,6 +120,7 @@ async def _invites_invalid_page(
         request,
         mod_note_service,
         ban_service,
+        grant_service,
         profile_user,
         page,
         # the caller checked the viewer is an admin
@@ -126,40 +134,49 @@ async def _invites_invalid_page(
 @router.get("/user/{username}")
 async def user_page(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     post_service: PostServiceDep,
     invite_service: InviteServiceDep,
     mod_note_service: ModNoteServiceDep,
     ban_service: BanServiceDep,
+    grant_service: GrantServiceDep,
     username: str,
     after: str | None = None,
 ) -> Response:
     # logged out, every username is a 404, so the page can't confirm a username exists
-    if user is None:
+    if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    profile_user, page = await post_service.user_page(username, after, user)
+    profile_user, page = await post_service.user_page(username, after, viewer)
     if profile_user.username != username:
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
-    invite_count = await invite_service.invitee_count(user, profile_user) if user.is_admin else None
+    invite_count = (
+        await invite_service.invitee_count(viewer, profile_user) if viewer.is_admin else None
+    )
     return await _user_page(
-        request, mod_note_service, ban_service, profile_user, page, invite_count=invite_count
+        request,
+        mod_note_service,
+        ban_service,
+        grant_service,
+        profile_user,
+        page,
+        invite_count=invite_count,
     )
 
 
 @router.get("/user/{username}/invite-tree")
 async def invite_tree(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     mod_note_service: ModNoteServiceDep,
     username: str,
 ) -> Response:
     # logged out, as on the user page, so the response can't confirm a username exists
-    if user is None:
+    if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    tree = await invite_service.invite_tree(user, username)
+    tree = await invite_service.invite_tree(viewer, username)
     if tree.user.username != username:
         return RedirectResponse(
             f"/user/{tree.user.username}/invite-tree",
@@ -171,26 +188,27 @@ async def invite_tree(
     return templates.TemplateResponse(
         request,
         "users/invite_tree.html",
-        {"tree": tree, "mod_note_summaries": await mod_note_service.summaries(user, user_ids)},
+        {"tree": tree, "mod_note_summaries": await mod_note_service.summaries(viewer, user_ids)},
     )
 
 
 @router.post("/user/{username}/invites")
 async def set_invites_available(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     invite_service: InviteServiceDep,
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
     ban_service: BanServiceDep,
+    grant_service: GrantServiceDep,
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
     # logged out, as on the user page, so the response can't confirm a username exists
-    if user is None:
+    if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     # before parsing, so a non-admin gets 403 whatever they submit
-    if not user.is_admin:
+    if not viewer.is_admin:
         raise HTTPException(status.HTTP_403_FORBIDDEN)
     try:
         # int() strips whitespace; ValueError past 4300 digits as well as for non-integers
@@ -202,6 +220,7 @@ async def set_invites_available(
             invite_service,
             mod_note_service,
             ban_service,
+            grant_service,
             username,
             invites_available,
         )
@@ -212,31 +231,32 @@ async def set_invites_available(
             invite_service,
             mod_note_service,
             ban_service,
+            grant_service,
             username,
             invites_available,
         )
     target = await invite_service.set_invites_available(
-        actor=user, username=username, value=value, origin=request_origin(request)
+        actor=viewer, username=username, value=value, origin=request_origin(request)
     )
     if is_htmx(request):
-        return _admin_tools(request, target, invites_saved=True)
+        return await _admin_tools(request, grant_service, target, invites_saved=True)
     return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/user/{username}/grants")
 async def set_grants(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     grant_service: GrantServiceDep,
     username: str,
     # None when no box is ticked: browsers send nothing for unticked checkboxes
     grants: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
     # logged out, as on the user page, so the response can't confirm a username exists
-    if user is None:
+    if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     # before parsing, so a non-admin gets 403 whatever they submit
-    if not user.is_admin:
+    if not viewer.is_admin:
         raise HTTPException(status.HTTP_403_FORBIDDEN)
     try:
         parsed = {Grant(value) for value in grants or []}
@@ -244,8 +264,8 @@ async def set_grants(
         # the form offers only valid values
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT) from None
     target = await grant_service.set_grants(
-        actor=user, username=username, grants=parsed, origin=request_origin(request)
+        actor=viewer, username=username, grants=parsed, origin=request_origin(request)
     )
     if is_htmx(request):
-        return _admin_tools(request, target, grants_saved=True)
+        return await _admin_tools(request, grant_service, target, grants_saved=True)
     return RedirectResponse(f"/user/{target.username}", status_code=status.HTTP_303_SEE_OTHER)

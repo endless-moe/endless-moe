@@ -157,7 +157,7 @@ class SecurityHeaders:
                     if name == "content-security-policy" and scope["path"] in self.csp_exempt_paths:
                         continue
                     headers.setdefault(name, value)
-                # read at response time: load_user sets it while the app runs
+                # read at response time: current_viewer sets it while the app runs
                 if scope.get("state", {}).get("viewer") is not None:
                     headers.setdefault("cache-control", "private, no-store")
             await send(message)

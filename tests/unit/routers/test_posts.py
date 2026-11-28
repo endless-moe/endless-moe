@@ -369,7 +369,7 @@ def test_submit_redirects_to_post(
     assert response.headers["location"] == post.url_path
     # normalization is the service's job
     post_service.submit.assert_awaited_once_with(
-        user=logged_in,
+        actor=logged_in,
         group_path="anime",
         title="NGNL season 2 announced",
         link="example.com",
@@ -403,7 +403,7 @@ def test_submit_missing_fields_reach_service(
 
     assert response.status_code == 422
     post_service.submit.assert_awaited_once_with(
-        user=logged_in, group_path="", title="Only a title", link="", text="", tags=""
+        actor=logged_in, group_path="", title="Only a title", link="", text="", tags=""
     )
 
 
@@ -551,7 +551,7 @@ def test_delete_post(
 
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime/abc123"
-    post_service.delete_post.assert_awaited_once_with(user=logged_in, slug="ABC123")
+    post_service.delete_post.assert_awaited_once_with(actor=logged_in, slug="ABC123")
 
 
 def test_delete_post_not_author(
@@ -1055,7 +1055,7 @@ def test_edit_post(
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime/abc123/new"
     post_service.edit_post.assert_awaited_once_with(
-        user=logged_in, slug="ABC123", title="New", text="words", tags="a\nb"
+        actor=logged_in, slug="ABC123", title="New", text="words", tags="a\nb"
     )
 
 
@@ -1581,7 +1581,7 @@ def test_grant_edit(
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime/abc123/new"
     post_service.edit_post_by_grant.assert_awaited_once_with(
-        user=user,
+        actor=user,
         slug="ABC123",
         title="New",
         tags="a\nb",

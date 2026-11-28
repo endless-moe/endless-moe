@@ -157,7 +157,7 @@ async def _submit(
     tags: str = "",
 ) -> Post:
     return await service.submit(
-        user=VIEWER, group_path=group_path, title=title, link=link, text=text, tags=tags
+        actor=VIEWER, group_path=group_path, title=title, link=link, text=text, tags=tags
     )
 
 
@@ -188,7 +188,7 @@ async def test_submit_creates_normalized_post(
 async def test_submit_banned(service: PostService, calls: Calls) -> None:
     with pytest.raises(Banned):
         await service.submit(
-            user=_banned(), group_path="anime", title="Title", link="", text="", tags=""
+            actor=_banned(), group_path="anime", title="Title", link="", text="", tags=""
         )
 
     calls.attempt_count.assert_not_called()
@@ -337,7 +337,7 @@ async def test_user_page(service: PostService, session: MagicMock, calls: Calls)
         USER,
         calls.list_posts.return_value,
     )
-    calls.get_user_by_username.assert_awaited_once_with(session, "myuser", with_grants=True)
+    calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
@@ -400,7 +400,7 @@ async def test_delete_post(
     post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
     calls.get_post.return_value = post
 
-    assert await service.delete_post(user=VIEWER, slug="ABC12") is post
+    assert await service.delete_post(actor=VIEWER, slug="ABC12") is post
 
     assert post.deleted_at is not None
     assert not post.admin_deleted
@@ -412,7 +412,7 @@ async def test_delete_post_locks_row(
 ) -> None:
     calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
 
-    await service.delete_post(user=VIEWER, slug="ABC12")
+    await service.delete_post(actor=VIEWER, slug="ABC12")
 
     # a concurrent report waits for the delete, then sees the post deleted
     calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
@@ -427,7 +427,7 @@ async def test_delete_post_closes_reports(
     order.attach_mock(calls.close_open_reports, "close_open_reports")
     order.attach_mock(session.commit, "commit")
 
-    await service.delete_post(user=VIEWER, slug="ABC12")
+    await service.delete_post(actor=VIEWER, slug="ABC12")
 
     assert order.mock_calls == [
         call.close_open_reports(
@@ -442,7 +442,7 @@ async def test_delete_post_leaves_comment_reports(
 ) -> None:
     calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
 
-    await service.delete_post(user=VIEWER, slug="ABC12")
+    await service.delete_post(actor=VIEWER, slug="ABC12")
 
     assert calls.close_open_reports.await_args is not None
     assert "comment_id" not in calls.close_open_reports.await_args.kwargs
@@ -450,7 +450,7 @@ async def test_delete_post_leaves_comment_reports(
 
 async def test_delete_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(PostNotFound):
-        await service.delete_post(user=VIEWER, slug="gone1")
+        await service.delete_post(actor=VIEWER, slug="gone1")
 
     session.commit.assert_not_awaited()
 
@@ -462,7 +462,7 @@ async def test_delete_post_not_author(
     calls.get_post.return_value = post
 
     with pytest.raises(NotPostAuthor):
-        await service.delete_post(user=VIEWER, slug="abc12")
+        await service.delete_post(actor=VIEWER, slug="abc12")
 
     assert post.deleted_at is None
     calls.close_open_reports.assert_not_awaited()
@@ -475,7 +475,7 @@ async def test_delete_post_already_deleted_is_noop(
     post = Post(id=3, slug="abc12", user_id=USER.id, deleted_at=DELETED_AT)
     calls.get_post.return_value = post
 
-    assert await service.delete_post(user=VIEWER, slug="abc12") is post
+    assert await service.delete_post(actor=VIEWER, slug="abc12") is post
 
     assert post.deleted_at == DELETED_AT
     calls.close_open_reports.assert_not_awaited()
@@ -526,7 +526,7 @@ async def _edit_post(
     text: str = "new words",
     tags: str = "spoilers",
 ) -> Post:
-    return await service.edit_post(user=VIEWER, slug="ABC12", title=title, text=text, tags=tags)
+    return await service.edit_post(actor=VIEWER, slug="ABC12", title=title, text=text, tags=tags)
 
 
 async def test_edit_post_text_after_grace(
@@ -562,7 +562,7 @@ async def test_edit_post_banned_allowed(
     post = _own_post(group, age=IN_GRACE)
     calls.get_post.return_value = post
 
-    await service.edit_post(user=_banned(), slug="ABC12", title=None, text="new", tags="")
+    await service.edit_post(actor=_banned(), slug="ABC12", title=None, text="new", tags="")
 
     assert post.text == "new"
     session.commit.assert_awaited_once_with()
@@ -788,7 +788,7 @@ async def test_delete_post_deleted_not_author(
 
     # not found, not a refusal that confirms it exists
     with pytest.raises(PostNotFound) as caught:
-        await service.delete_post(user=VIEWER, slug="ABC12")
+        await service.delete_post(actor=VIEWER, slug="ABC12")
 
     assert caught.value.slug == "ABC12"
     assert post.deleted_at == deleted_at
@@ -1035,14 +1035,14 @@ def _others_post(group: Group, **values: object) -> Post:
 
 async def _grant_edit(
     service: PostService,
-    user: Viewer,
+    viewer: Viewer,
     *,
     title: str | None = None,
     tags: str | None = None,
     reason: str = "",
 ) -> Post:
     return await service.edit_post_by_grant(
-        user=user, slug="ABC12", title=title, tags=tags, reason=reason, origin=GRANT_ORIGIN
+        actor=viewer, slug="ABC12", title=title, tags=tags, reason=reason, origin=GRANT_ORIGIN
     )
 
 
@@ -1370,7 +1370,7 @@ async def test_edit_post_title_after_grace_with_grant(
     order.attach_mock(session.commit, "commit")
 
     await service.edit_post(
-        user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
+        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
     )
 
     assert post.title == "New title"
@@ -1397,7 +1397,7 @@ async def test_edit_post_title_and_tags_after_grace_with_grant(
     calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
 
     await service.edit_post(
-        user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="frieren"
+        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="frieren"
     )
 
     calls.add_post_edit.assert_not_called()
@@ -1414,7 +1414,7 @@ async def test_edit_post_title_in_grace_with_grant_no_log(
     calls.get_post.return_value = post
 
     await service.edit_post(
-        user=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
+        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
     )
 
     assert post.title == "New title"

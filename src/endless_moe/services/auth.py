@@ -287,7 +287,7 @@ class AuthService:
     async def change_password(
         self,
         *,
-        user: Viewer,
+        actor: Viewer,
         current_password: str,
         password: str,
         password_confirm: str,
@@ -296,7 +296,7 @@ class AuthService:
         origin: Origin,
     ) -> str:
         """
-        Set `user`'s password, commit, and return a new login session token for them.
+        Set `actor`'s password, commit, and return a new login session token for them.
 
         Raises `RateLimited`, checking nothing, once the user has failed `reauth_failure_limit`
         current-password checks in the window, a count shared with the other settings forms
@@ -309,7 +309,7 @@ class AuthService:
         failure counts from every client and from this client's network, and cancels any live
         password reset and any pending recovery email.
         """
-        failures = rate_limit_key("reauth-failure", str(user.id))
+        failures = rate_limit_key("reauth-failure", str(actor.id))
         await self._check_failures(failures, self.settings.reauth_failure_limit)
 
         password = normalize_secret(password)
@@ -324,14 +324,14 @@ class AuthService:
             raise PasswordChangeInvalid(errors)
 
         # a logged-in user always has a username
-        username = user.username or ""
+        username = actor.username or ""
         if await authenticate(self.session, username=username, password=current_password) is None:
             await count_attempt(self.redis, failures)
             raise PasswordChangeInvalid({"current_password": WRONG_PASSWORD})
 
         # hashed before the lock, so the lock isn't held through the hash
         password_hash = await hash_secret(password)
-        locked = await lock_user(self.session, user.id)
+        locked = await lock_user(self.session, actor.id)
         if locked.deleted_at is not None:
             # deleted by a concurrent request since the password check
             raise PasswordChangeInvalid({"current_password": WRONG_PASSWORD})
@@ -340,16 +340,16 @@ class AuthService:
             self.session,
             action=AuditAction.PASSWORD_CHANGED,
             origin=origin,
-            actor_id=user.id,
+            actor_id=actor.id,
             details={"other_sessions_ended": end_other_sessions},
         )
         await self.session.commit()
 
         if old_token is not None:
             await delete_login_session(self.redis, old_token)
-        new_token = await create_login_session(self.redis, user.id)
+        new_token = await create_login_session(self.redis, actor.id)
         if end_other_sessions:
-            await end_other_login_sessions(self.redis, user.id, keep_token=new_token)
+            await end_other_login_sessions(self.redis, actor.id, keep_token=new_token)
         username_lower = username.lower()
         network = client_network(origin.ip or "")
         await clear_attempts(
@@ -357,8 +357,8 @@ class AuthService:
             rate_limit_key("login-failure-username", username_lower),
             rate_limit_key("login-failure", f"{network}\n{username_lower}"),
         )
-        await cancel_password_reset(self.redis, user.id)
-        await cancel_email_confirmation(self.redis, user.id)
+        await cancel_password_reset(self.redis, actor.id)
+        await cancel_email_confirmation(self.redis, actor.id)
         return new_token
 
     async def current_user(self, token: str | None) -> Viewer | None:

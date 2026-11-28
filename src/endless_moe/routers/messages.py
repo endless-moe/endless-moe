@@ -2,7 +2,12 @@ from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
-from endless_moe.deps import ConversationServiceDep, CurrentViewer, PreviewServiceDep, load_user
+from endless_moe.deps import (
+    ConversationServiceDep,
+    CurrentViewer,
+    PreviewServiceDep,
+    current_viewer,
+)
 from endless_moe.models.conversation import SUBJECT_MAX_LENGTH
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.viewer import Viewer
@@ -24,7 +29,7 @@ from endless_moe.services.conversations import (
 )
 from endless_moe.templating import templates
 
-router = Router(tags=["messages"], include_in_schema=False, dependencies=[Depends(load_user)])
+router = Router(tags=["messages"], include_in_schema=False, dependencies=[Depends(current_viewer)])
 
 
 def _to_login() -> RedirectResponse:
@@ -107,7 +112,7 @@ def _appeal_page(
 async def _conversation_page(
     request: Request,
     conversations: ConversationService,
-    user: Viewer,
+    viewer: Viewer,
     slug: str,
     *,
     values: dict[str, str] | None = None,
@@ -115,9 +120,9 @@ async def _conversation_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    view = await conversations.conversation(user, slug)
-    # load_user counted before this view marked the conversation read
-    request.state.unread_messages = await conversations.unread_count(user)
+    view = await conversations.conversation(viewer, slug)
+    # current_viewer counted before this view marked the conversation read
+    request.state.unread_messages = await conversations.unread_count(viewer)
     return templates.TemplateResponse(
         request,
         "messages/conversation.html",
@@ -135,21 +140,21 @@ async def _conversation_page(
 @router.get("/messages")
 async def message_list(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     after: str | None = None,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    page = await conversations.inbox(user, after)
+    page = await conversations.inbox(viewer, after)
     return templates.TemplateResponse(
         request, "messages/list.html", {"rows": page.rows, "next_after": page.next_after}
     )
 
 
 @router.get("/messages/mods")
-async def compose_team(request: Request, user: CurrentViewer) -> Response:
-    if user is None:
+async def compose_team(request: Request, viewer: CurrentViewer) -> Response:
+    if viewer is None:
         return _to_login()
     return _compose_page(request, None)
 
@@ -157,17 +162,17 @@ async def compose_team(request: Request, user: CurrentViewer) -> Response:
 @router.post("/messages/mods")
 async def start_team(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     subject: FormStr = "",
     text: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         conversation = await conversations.start_with_team(
-            user=user, subject=subject, text=text, origin=request_origin(request)
+            actor=viewer, subject=subject, text=text, origin=request_origin(request)
         )
     except ConversationInvalid as error:
         return _compose_page(
@@ -194,14 +199,14 @@ async def start_team(
 @router.get("/messages/appeal/{post_slug}/{comment_slug}")
 async def compose_appeal(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     post_slug: str,
     comment_slug: str | None = None,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    target = await conversations.appeal_target(user, post_slug, comment_slug)
+    target = await conversations.appeal_target(viewer, post_slug, comment_slug)
     if target.existing_slug is not None:
         return RedirectResponse(
             f"/messages/{target.existing_slug}", status_code=status.HTTP_303_SEE_OTHER
@@ -213,18 +218,18 @@ async def compose_appeal(
 @router.post("/messages/appeal/{post_slug}/{comment_slug}")
 async def start_appeal(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     post_slug: str,
     comment_slug: str | None = None,
     text: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         slug = await conversations.appeal(
-            user=user,
+            actor=viewer,
             post_slug=post_slug,
             comment_slug=comment_slug,
             text=text,
@@ -234,7 +239,7 @@ async def start_appeal(
         # the page names the item; appeal raises ConversationInvalid only after finding it
         return _appeal_page(
             request,
-            await conversations.appeal_target(user, post_slug, comment_slug),
+            await conversations.appeal_target(viewer, post_slug, comment_slug),
             values=error.values,
             errors=error.errors,
             preview_html=await preview_service.form_preview(error.values["text"]),
@@ -244,7 +249,7 @@ async def start_appeal(
         # a second form (another tab) sent after the first created the conversation
         return _appeal_page(
             request,
-            await conversations.appeal_target(user, post_slug, comment_slug),
+            await conversations.appeal_target(viewer, post_slug, comment_slug),
             values={"text": text},
             existing_slug=error.slug,
             preview_html=await preview_service.form_preview(text),
@@ -253,7 +258,7 @@ async def start_appeal(
     except RateLimited as error:
         page = _appeal_page(
             request,
-            await conversations.appeal_target(user, post_slug, comment_slug),
+            await conversations.appeal_target(viewer, post_slug, comment_slug),
             values={"text": text},
             form_error=too_many_attempts(error),
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -264,11 +269,11 @@ async def start_appeal(
 
 @router.get("/messages/to/{username}")
 async def compose(
-    request: Request, user: CurrentViewer, conversations: ConversationServiceDep, username: str
+    request: Request, viewer: CurrentViewer, conversations: ConversationServiceDep, username: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    recipient = await conversations.compose_target(user, username)
+    recipient = await conversations.compose_target(viewer, username)
     # compose_target never returns a deleted account, whose username is NULL
     return _compose_page(request, recipient.username or username)
 
@@ -276,18 +281,18 @@ async def compose(
 @router.post("/messages/to/{username}")
 async def start(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     username: str,
     subject: FormStr = "",
     text: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
         conversation = await conversations.start(
-            user=user,
+            actor=viewer,
             username=username,
             subject=subject,
             text=text,
@@ -319,26 +324,26 @@ async def start(
 
 @router.get("/messages/{slug}")
 async def conversation_page(
-    request: Request, user: CurrentViewer, conversations: ConversationServiceDep, slug: str
+    request: Request, viewer: CurrentViewer, conversations: ConversationServiceDep, slug: str
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return _to_login()
-    return await _conversation_page(request, conversations, user, slug)
+    return await _conversation_page(request, conversations, viewer, slug)
 
 
 @router.post("/messages/{slug}/reply")
 async def reply(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     preview_service: PreviewServiceDep,
     slug: str,
     text: FormStr = "",
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
     try:
-        message = await conversations.reply(user=user, slug=slug, text=text)
+        message = await conversations.reply(actor=viewer, slug=slug, text=text)
     except MessageInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
@@ -358,7 +363,7 @@ async def reply(
         return await _conversation_page(
             request,
             conversations,
-            user,
+            viewer,
             slug,
             values=error.values,
             errors=error.errors,
@@ -375,12 +380,12 @@ async def reply(
 @router.post("/messages/{slug}/{message_slug}/delete")
 async def delete_message(
     request: Request,
-    user: CurrentViewer,
+    viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     slug: str,
     message_slug: str,
 ) -> Response:
-    if user is None:
+    if viewer is None:
         return see_other(request, "/login")
-    await conversations.delete_message(user=user, slug=slug, message_slug=message_slug)
+    await conversations.delete_message(actor=viewer, slug=slug, message_slug=message_slug)
     return see_other(request, f"/messages/{slug.lower()}")

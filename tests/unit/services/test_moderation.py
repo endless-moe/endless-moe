@@ -1156,8 +1156,8 @@ def _author(*grants: Grant, is_admin: bool = False) -> Viewer:
     return _holder(*grants, user_id=AUTHOR_ID, is_admin=is_admin)
 
 
-def _banned(user: Viewer) -> Viewer:
-    return replace(user, ban=ViewerBan(id=1, expires_at=None))
+def _banned(viewer: Viewer) -> Viewer:
+    return replace(viewer, ban=ViewerBan(id=1, expires_at=None))
 
 
 def _set_item(calls: Calls, kind: str, **values: object) -> Post | Comment:

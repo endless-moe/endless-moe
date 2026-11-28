@@ -233,7 +233,7 @@ def test_nav_link_absent_for_member(
 
 def test_conversation_page(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.conversation.return_value = _view()
-    # the first count is load_user's, before the view marked the conversation read
+    # the first count is current_viewer's, before the view marked the conversation read
     modmail_service.unread_count.side_effect = [3, 2]
 
     response = client.get("/mod/mail/cv2abc34")

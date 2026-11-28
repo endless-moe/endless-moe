@@ -20,7 +20,7 @@ ADMIN = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=No
 
 _PATCHED = (
     "lock_user_by_username",
-    "get_user_by_username",
+    "list_user_grants",
     "replace_user_grants",
     "record_mod_action",
     "record_audit_event",
@@ -32,7 +32,7 @@ class Calls:
     """The functions `GrantService` calls, each replaced by an autospecced mock."""
 
     lock_user_by_username: MagicMock
-    get_user_by_username: MagicMock
+    list_user_grants: MagicMock
     replace_user_grants: MagicMock
     record_mod_action: MagicMock
     record_audit_event: MagicMock
@@ -44,18 +44,13 @@ def target() -> User:
 
 
 @pytest.fixture
-def reloaded() -> User:
-    return User(id=3, username="SomeOne", is_admin=False)
-
-
-@pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, target: User, reloaded: User) -> Calls:
+def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> Calls:
     mocks = {name: create_autospec(getattr(grant_service_module, name)) for name in _PATCHED}
     for name, mock in mocks.items():
         monkeypatch.setattr(grant_service_module, name, mock)
     calls = Calls(**mocks)
     calls.lock_user_by_username.return_value = target
-    calls.get_user_by_username.return_value = reloaded
+    calls.list_user_grants.return_value = frozenset()
     calls.replace_user_grants.return_value = ([], [])
     calls.record_mod_action.side_effect = [ModActionEntry(id=11), ModActionEntry(id=12)]
     calls.record_audit_event.return_value = None
@@ -76,19 +71,18 @@ def _order(session: MagicMock, calls: Calls) -> MagicMock:
     order.attach_mock(calls.record_mod_action, "record_mod_action")
     order.attach_mock(calls.record_audit_event, "record_audit_event")
     order.attach_mock(session.commit, "commit")
-    order.attach_mock(calls.get_user_by_username, "get_user_by_username")
     return order
 
 
 async def test_set_grants_adds(
-    service: GrantService, session: MagicMock, calls: Calls, reloaded: User
+    service: GrantService, session: MagicMock, calls: Calls, target: User
 ) -> None:
     calls.replace_user_grants.return_value = ([Grant.EDIT_TAGS, Grant.EDIT_TITLE], [])
     order = _order(session, calls)
 
-    assert await _set(service, {Grant.EDIT_TAGS, Grant.EDIT_TITLE}) is reloaded
+    assert await _set(service, {Grant.EDIT_TAGS, Grant.EDIT_TITLE}) is target
 
-    calls.lock_user_by_username.assert_awaited_once_with(session, "someone", with_grants=True)
+    calls.lock_user_by_username.assert_awaited_once_with(session, "someone")
     calls.replace_user_grants.assert_awaited_once_with(
         session, user_id=3, grants={Grant.EDIT_TAGS, Grant.EDIT_TITLE}, granted_by_id=1
     )
@@ -124,7 +118,6 @@ async def test_set_grants_adds(
             details={"mod_action_id": 12},
         ),
         call.commit(),
-        call.get_user_by_username(session, "someone", with_grants=True),
     ]
 
 
@@ -193,15 +186,15 @@ async def test_set_grants_empty_removes_all(
     session.commit.assert_awaited_once()
 
 
-async def test_set_grants_unchanged_commits_nothing(
+async def test_set_grants_unchanged_records_nothing(
     service: GrantService, session: MagicMock, calls: Calls, target: User
 ) -> None:
     assert await _set(service, {Grant.EDIT_TAGS}) is target
 
     calls.record_mod_action.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
-    session.commit.assert_not_awaited()
-    calls.get_user_by_username.assert_not_awaited()
+    # the commit releases the target's row lock
+    session.commit.assert_awaited_once()
 
 
 async def test_set_grants_unknown_user(
@@ -229,13 +222,8 @@ async def test_set_grants_target_admin(
     session.commit.assert_not_awaited()
 
 
-async def test_set_grants_deleted_after_commit(
-    service: GrantService, session: MagicMock, calls: Calls
-) -> None:
-    calls.replace_user_grants.return_value = ([Grant.EDIT_TAGS], [])
-    calls.get_user_by_username.return_value = None
+async def test_site_grants(service: GrantService, session: MagicMock, calls: Calls) -> None:
+    calls.list_user_grants.return_value = frozenset({"post.lock"})
 
-    with pytest.raises(UserNotFound):
-        await _set(service, {Grant.EDIT_TAGS})
-
-    session.commit.assert_awaited_once()
+    assert await service.site_grants(User(id=3, username="someone")) == frozenset({"post.lock"})
+    calls.list_user_grants.assert_awaited_once_with(session, 3)

@@ -14,7 +14,7 @@
   <script src="{{ url_for('static', path='js/spoilers.js') }}" defer></script>
 </head>
 <body>
-{# set by the load_user dependency; undefined (falsy) on routes without it #}
+{# set by the current_viewer dependency; undefined (falsy) on routes without it #}
 {% set viewer = request.state.viewer %}
 <header id="site-header">
   <a class="site-header-logo" href="/">{{ site_name }}</a>
@@ -47,18 +47,18 @@
   <div class="logged-in-user">
     <a class="logged-in-user-username" href="/user/{{ viewer.username }}">{{ viewer.username }}</a>
     <a class="logged-in-user-settings" href="/settings">Settings</a>
-    {# unread_messages is set with viewer by load_user; the span keeps the count beside the link #}
+    {# unread_messages is set with viewer by current_viewer; the span keeps the count beside the link #}
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
     {# grants lists a banned user's rows; may() refuses them #}
     {% if (viewer.is_admin or viewer.grants) and not viewer.banned %}
     <a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>
     {% endif %}
     {% if viewer.may("modmail") %}
-    {# unread_modmail is set with viewer by load_user #}
+    {# unread_modmail is set with viewer by current_viewer #}
     <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count">{{ request.state.unread_modmail }}</span>{% endif %}</span>
     {% endif %}
     {% if viewer.may("reports") %}
-    {# open_reports is set with viewer by load_user #}
+    {# open_reports is set with viewer by current_viewer #}
     <span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>{% if request.state.open_reports %} <span class="unread-count">{{ request.state.open_reports }}</span>{% endif %}</span>
     {% endif %}
     {# POST so a link or prefetch can't log anyone out #}

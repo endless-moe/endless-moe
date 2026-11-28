@@ -74,20 +74,6 @@ def _rows(session: MagicMock, rows: list[Any]) -> None:
     session.execute.return_value = result
 
 
-def _loads_reporter_grants(statement: Any) -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options;
-    # the open ban loads beside the grants
-    return all(
-        any(
-            f"Report.reporter -> Mapper[User(users)] -> User.{attribute}" in str(context.path)
-            and context.strategy == (("lazy", "selectin"),)
-            for option in statement._with_options
-            for context in option.context
-        )
-        for attribute in ("grant_rows", "open_ban")
-    )
-
-
 @pytest.fixture
 def insert_with_slug(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     mock: MagicMock = create_autospec(db.insert_with_slug)
@@ -589,7 +575,6 @@ async def test_get_report(session: MagicMock) -> None:
     assert _sql(statement).endswith(REPORT_JOINS)
     assert _params(statement) == {"slug_5": "abcd2345"}
     assert "populate_existing" not in statement.get_execution_options()
-    assert not _loads_reporter_grants(statement)
     # reasons load in a second query
     assert any(
         "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)
@@ -607,7 +592,6 @@ async def test_get_report_lock(session: MagicMock) -> None:
     statement = session.scalar.await_args.args[0]
     assert _sql(statement).endswith(REPORT_JOINS + " FOR UPDATE OF reports")
     assert statement.get_execution_options()["populate_existing"] is True
-    assert not _loads_reporter_grants(statement)
 
 
 @pytest.mark.parametrize("slug", ["", "o0", "ab\x00c"])

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.data.user_grants import delete_user_grants, replace_user_grants
+from endless_moe.data.user_grants import delete_user_grants, list_user_grants, replace_user_grants
 from endless_moe.models import UserGrant
 from endless_moe.models.user_grant import Grant
 
@@ -95,3 +95,14 @@ async def test_delete_user_grants(session: MagicMock) -> None:
         "DELETE FROM user_grants WHERE user_grants.user_id = 7"
     )
     session.commit.assert_not_awaited()
+
+
+async def test_list_user_grants(session: MagicMock) -> None:
+    session.scalars.return_value = ["post.lock", "all"]
+
+    assert await list_user_grants(cast(AsyncSession, session), 7) == frozenset({"post.lock", "all"})
+
+    assert session.scalars.await_args is not None
+    statement = session.scalars.await_args.args[0]
+    assert [d["name"] for d in statement.column_descriptions] == ["grant"]
+    assert "WHERE user_grants.user_id = 7 AND user_grants.group_id IS NULL" in _sql(statement)

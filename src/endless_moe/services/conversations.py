@@ -211,45 +211,49 @@ class ConversationService:
         """Return whether `sender` may start a conversation with or reply to `recipient`."""
         return not sender.banned and sender.id != recipient.id and recipient.deleted_at is None
 
-    async def compose_target(self, user: Viewer, username: str) -> User:
+    async def compose_target(self, viewer: Viewer, username: str) -> User:
         """
-        Return the user named `username`, case-insensitively, for `user` to write to.
+        Return the user named `username`, case-insensitively, for `viewer` to write to.
 
         Raises `Banned` for a banned user; `UserNotFound` for an unknown or deleted account;
-        `NotAllowed` when `user` may not send to them.
+        `NotAllowed` when `viewer` may not send to them.
         """
-        if user.banned:
+        if viewer.banned:
             raise Banned
         recipient = await get_user_by_username(self.session, username)
         if recipient is None:
             raise UserNotFound(username)
-        if not self.may_send(user, recipient):
+        if not self.may_send(viewer, recipient):
             raise NotAllowed(f"messages to {username} refused")
         return recipient
 
     async def start(
-        self, *, user: Viewer, username: str, subject: str, text: str, origin: Origin
+        self, *, actor: Viewer, username: str, subject: str, text: str, origin: Origin
     ) -> Conversation:
         """
-        Start a conversation from `user` to the user named `username` with its first message.
+        Start a conversation from `actor` to the user named `username` with its first message.
 
         Raises what `compose_target` raises; `RateLimited` without checking the fields once
-        `user` has started `conversation_user_limit` conversations in the window; and
+        `actor` has started `conversation_user_limit` conversations in the window; and
         `ConversationInvalid` with every field error. Writes an audit event naming the
         conversation.
         """
-        recipient = await self.compose_target(user, username)
-        limit_key = rate_limit_key("conversation", str(user.id))
+        recipient = await self.compose_target(actor, username)
+        limit_key = rate_limit_key("conversation", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
         subject, normalized_text = _start_fields(recipient, subject, text)
 
         now = datetime.now(UTC)
         conversation = await create_conversation(
-            self.session, creator_id=user.id, recipient=recipient, subject=subject, at=now
+            self.session, creator_id=actor.id, recipient=recipient, subject=subject, at=now
         )
         message = await create_message(
-            self.session, conversation=conversation, author_id=user.id, text=normalized_text, at=now
+            self.session,
+            conversation=conversation,
+            author_id=actor.id,
+            text=normalized_text,
+            at=now,
         )
         # needs the slug create_message assigns; flushed as an UPDATE by the commit
         message.text_html = render_markdown(
@@ -259,7 +263,7 @@ class ConversationService:
             self.session,
             action=AuditAction.CONVERSATION_STARTED,
             origin=origin,
-            actor_id=user.id,
+            actor_id=actor.id,
             target_user_id=recipient.id,
             details={"conversation_id": conversation.id},
         )
@@ -269,16 +273,16 @@ class ConversationService:
         return conversation
 
     async def start_with_team(
-        self, *, user: Viewer, subject: str, text: str, origin: Origin
+        self, *, actor: Viewer, subject: str, text: str, origin: Origin
     ) -> Conversation:
         """
-        Start a conversation from `user` to the moderation team with its first message, in the
+        Start a conversation from `actor` to the moderation team with its first message, in the
         New state.
 
         Raises `RateLimited` as `start` does, counted with `start`; and `ConversationInvalid`
         with every field error. Writes an audit event naming the conversation.
         """
-        limit_key = rate_limit_key("conversation", str(user.id))
+        limit_key = rate_limit_key("conversation", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
         subject, normalized_text = _start_fields(None, subject, text)
@@ -286,14 +290,18 @@ class ConversationService:
         now = datetime.now(UTC)
         conversation = await create_team_conversation(
             self.session,
-            user_id=user.id,
-            creator_id=user.id,
+            user_id=actor.id,
+            creator_id=actor.id,
             subject=subject,
             state=TeamState.NEW,
             at=now,
         )
         message = await create_message(
-            self.session, conversation=conversation, author_id=user.id, text=normalized_text, at=now
+            self.session,
+            conversation=conversation,
+            author_id=actor.id,
+            text=normalized_text,
+            at=now,
         )
         # as in start
         message.text_html = render_markdown(
@@ -303,7 +311,7 @@ class ConversationService:
             self.session,
             action=AuditAction.CONVERSATION_STARTED,
             origin=origin,
-            actor_id=user.id,
+            actor_id=actor.id,
             details={"conversation_id": conversation.id, "team": True},
         )
         await self.session.commit()
@@ -312,16 +320,16 @@ class ConversationService:
         return conversation
 
     async def appeal_target(
-        self, user: Viewer, post_slug: str, comment_slug: str | None
+        self, viewer: Viewer, post_slug: str, comment_slug: str | None
     ) -> AppealTarget:
         """
-        Return the post with `post_slug`, or its comment with `comment_slug`, for `user` to
+        Return the post with `post_slug`, or its comment with `comment_slug`, for `viewer` to
         appeal its removal or admin deletion.
 
         An admin-deleted item is a target, purged or not. Otherwise raises `PostNotFound` for
         an unknown post, or (without `comment_slug`) one that is deleted or not removed;
         `CommentNotFound` for an unknown comment, or one that is deleted or not removed; then
-        `NotAllowed` when `user` didn't write the item. A comment's post may be in any state.
+        `NotAllowed` when `viewer` didn't write the item. A comment's post may be in any state.
         Never raises `Banned`.
         """
         post = await get_post(self.session, post_slug)
@@ -330,7 +338,7 @@ class ConversationService:
         if comment_slug is None:
             if not post.admin_deleted and (post.deleted_at is not None or post.removed_at is None):
                 raise PostNotFound(post_slug)
-            if post.user_id != user.id:
+            if post.user_id != viewer.id:
                 raise NotAllowed(f"appeal refused for post {post.slug}")
             existing = await appeal_conversation_slug(
                 self.session, post_id=post.id, comment_id=None
@@ -342,7 +350,7 @@ class ConversationService:
             and (comment.deleted_at is not None or comment.removed_at is None)
         ):
             raise CommentNotFound(comment_slug)
-        if comment.user_id != user.id:
+        if comment.user_id != viewer.id:
             raise NotAllowed(f"appeal refused for comment {comment.slug}")
         existing = await appeal_conversation_slug(self.session, post_id=None, comment_id=comment.id)
         return AppealTarget(post, comment, existing)
@@ -350,14 +358,14 @@ class ConversationService:
     async def appeal(
         self,
         *,
-        user: Viewer,
+        actor: Viewer,
         post_slug: str,
         comment_slug: str | None,
         text: str,
         origin: Origin,
     ) -> str:
         """
-        Start `user`'s appeal of the item `appeal_target` names, as a team conversation about
+        Start `actor`'s appeal of the item `appeal_target` names, as a team conversation about
         it with a fixed subject, in the New state; return the conversation's slug.
 
         Raises what `appeal_target` raises. When a conversation about the item exists, sends
@@ -366,12 +374,12 @@ class ConversationService:
         `ConversationInvalid` for blank or invalid text; writes an audit event naming the
         conversation.
         """
-        target = await self.appeal_target(user, post_slug, comment_slug)
+        target = await self.appeal_target(actor, post_slug, comment_slug)
         if target.existing_slug is not None:
             if normalize_text(text) is not None:
                 raise AppealExists(target.existing_slug)
             return target.existing_slug
-        limit_key = rate_limit_key("conversation", str(user.id))
+        limit_key = rate_limit_key("conversation", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
         normalized_text = normalize_text(text)
@@ -392,8 +400,8 @@ class ConversationService:
             async with self.session.begin_nested():
                 conversation = await create_team_conversation(
                     self.session,
-                    user_id=user.id,
-                    creator_id=user.id,
+                    user_id=actor.id,
+                    creator_id=actor.id,
                     subject=target.subject,
                     state=TeamState.NEW,
                     at=now,
@@ -403,7 +411,7 @@ class ConversationService:
                 message = await create_message(
                     self.session,
                     conversation=conversation,
-                    author_id=user.id,
+                    author_id=actor.id,
                     text=normalized_text,
                     at=now,
                 )
@@ -428,7 +436,7 @@ class ConversationService:
             self.session,
             action=AuditAction.CONVERSATION_STARTED,
             origin=origin,
-            actor_id=user.id,
+            actor_id=actor.id,
             details={"conversation_id": conversation.id, "team": True},
         )
         await self.session.commit()
@@ -436,27 +444,27 @@ class ConversationService:
         await count_attempt(self.redis, limit_key)
         return conversation.slug
 
-    async def reply(self, *, user: Viewer, slug: str, text: str) -> Message:
+    async def reply(self, *, actor: Viewer, slug: str, text: str) -> Message:
         """
-        Add a message by `user` to the conversation with `slug`.
+        Add a message by `actor` to the conversation with `slug`.
 
-        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't on the
+        Raises `ConversationNotFound` for an unknown conversation or one `actor` isn't on the
         user side of; `Banned` for a banned user in an ordinary conversation (a banned user
-        writes to the team); `NotAllowed` when `user` may not send to the other participant;
+        writes to the team); `NotAllowed` when `actor` may not send to the other participant;
         `MessageInvalid` for blank or invalid text. A reply to an archived team conversation
         moves it to In progress.
         """
         # locked so a holder's archive can't interleave with a reply to a team conversation
-        found = await get_conversation(self.session, slug=slug, user_id=user.id, lock=True)
+        found = await get_conversation(self.session, slug=slug, user_id=actor.id, lock=True)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, _, other = found
         if conversation.team_state is None:
             # every ordinary conversation has a user on each side
             assert other is not None
-            if user.banned:
+            if actor.banned:
                 raise Banned
-            if not self.may_send(user, other):
+            if not self.may_send(actor, other):
                 raise NotAllowed(f"reply refused in conversation {conversation.slug}")
 
         normalized_text = normalize_text(text)
@@ -470,7 +478,7 @@ class ConversationService:
         message = await create_message(
             self.session,
             conversation=conversation,
-            author_id=user.id,
+            author_id=actor.id,
             text=normalized_text,
             at=datetime.now(UTC),
         )
@@ -483,16 +491,16 @@ class ConversationService:
         await self.session.commit()
         return message
 
-    async def delete_message(self, *, user: Viewer, slug: str, message_slug: str) -> None:
+    async def delete_message(self, *, actor: Viewer, slug: str, message_slug: str) -> None:
         """
         Delete the message with `message_slug` in the conversation with `slug`.
 
-        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't in;
-        `MessageNotFound` for a message not in that conversation; `NotAllowed` when `user`
+        Raises `ConversationNotFound` for an unknown conversation or one `actor` isn't in;
+        `MessageNotFound` for a message not in that conversation; `NotAllowed` when `actor`
         didn't write it or it is in a team conversation. A message already deleted stays as it
         is. The conversation's last-activity time doesn't change.
         """
-        found = await get_conversation(self.session, slug=slug, user_id=user.id)
+        found = await get_conversation(self.session, slug=slug, user_id=actor.id)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, _, _ = found
@@ -503,24 +511,24 @@ class ConversationService:
         )
         if message is None:
             raise MessageNotFound(message_slug)
-        if message.author_id != user.id:
+        if message.author_id != actor.id:
             raise NotAllowed(f"delete refused for message {message.slug}")
         if message.deleted_at is not None:
             return
         message.deleted_at = datetime.now(UTC)
         await self.session.commit()
 
-    async def conversation(self, user: Viewer, slug: str) -> ConversationView:
+    async def conversation(self, actor: Viewer, slug: str) -> ConversationView:
         """
-        Return the conversation with `slug` as `user` sees it, and mark it read for `user`.
+        Return the conversation with `slug` as `actor` sees it, and mark it read for `actor`.
 
         In a team conversation, private notes are left out, and team messages carry the label
         the user sees in place of their author.
 
-        Raises `ConversationNotFound` for an unknown conversation or one `user` isn't on the
+        Raises `ConversationNotFound` for an unknown conversation or one `actor` isn't on the
         user side of.
         """
-        found = await get_conversation(self.session, slug=slug, user_id=user.id, with_item=True)
+        found = await get_conversation(self.session, slug=slug, user_id=actor.id, with_item=True)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, participant, other = found
@@ -539,7 +547,7 @@ class ConversationService:
                         slug=message.slug,
                         created_at=message.created_at,
                         author=message.author,
-                        own=message.author_id == user.id,
+                        own=message.author_id == actor.id,
                         deleted=deleted,
                         text_html=text_html,
                     )
@@ -581,19 +589,19 @@ class ConversationService:
             )
         # as in reply
         assert other is not None
-        return ConversationView(conversation, other, views, self.may_send(user, other))
+        return ConversationView(conversation, other, views, self.may_send(actor, other))
 
-    async def inbox(self, user: Viewer, after: str | None) -> ConversationPage:
+    async def inbox(self, viewer: Viewer, after: str | None) -> ConversationPage:
         """
-        Return a page of `user`'s conversations, most recently active first.
+        Return a page of `viewer`'s conversations, most recently active first.
 
-        Raises `ConversationNotFound` for an unknown `after` or one `user` isn't in.
+        Raises `ConversationNotFound` for an unknown `after` or one `viewer` isn't in.
         """
         rows, next_after = await list_conversations(
-            self.session, user_id=user.id, limit=CONVERSATIONS_PER_PAGE, after=after
+            self.session, user_id=viewer.id, limit=CONVERSATIONS_PER_PAGE, after=after
         )
         return ConversationPage(rows, next_after)
 
-    async def unread_count(self, user: Viewer) -> int:
-        """Return how many of `user`'s conversations are unread for them."""
-        return await count_unread_conversations(self.session, user.id)
+    async def unread_count(self, viewer: Viewer) -> int:
+        """Return how many of `viewer`'s conversations are unread for them."""
+        return await count_unread_conversations(self.session, viewer.id)

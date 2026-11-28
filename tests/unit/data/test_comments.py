@@ -34,20 +34,6 @@ def _params(statement: Any) -> dict[str, Any]:
     return params
 
 
-def _loads_grants(statement: Any, relationship: str) -> bool:
-    # selectinload runs its own query after the main one, so it shows only in the loader options;
-    # the open ban loads beside the grants
-    return all(
-        any(
-            f"{relationship} -> Mapper[User(users)] -> User.{attribute}" in str(context.path)
-            and context.strategy == (("lazy", "selectin"),)
-            for option in statement._with_options
-            for context in option.context
-        )
-        for attribute in ("grant_rows", "open_ban")
-    )
-
-
 def test_comment_not_found_keeps_slug() -> None:
     assert CommentNotFound("k3x9qa").slug == "k3x9qa"
 
@@ -175,8 +161,6 @@ async def test_get_comment_with_users(session: MagicMock) -> None:
     assert "JOIN users AS users_1 ON users_1.id = comments.user_id" in sql
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in sql
     assert sql.endswith("FOR UPDATE OF comments")
-    assert not _loads_grants(statement, "Comment.user")
-    assert not _loads_grants(statement, "Comment.removed_by")
 
 
 async def test_get_comment_no_lock(session: MagicMock) -> None:

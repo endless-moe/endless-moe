@@ -45,15 +45,15 @@ class PreviewService:
         self.redis = redis
         self.settings = settings
 
-    async def preview_markdown(self, *, user: Viewer, text: str) -> str:
+    async def preview_markdown(self, *, viewer: Viewer, text: str) -> str:
         """
         Return Markdown `text` rendered by `render_markdown`, for a form's live preview.
 
-        Every request counts toward `user`'s limit; at the limit, raises `RateLimited` without
+        Every request counts toward `viewer`'s limit; at the limit, raises `RateLimited` without
         rendering. Raises `PreviewInvalid` for text `validate_text` rejects: too long, or with
         control characters.
         """
-        limit_key = rate_limit_key("preview", str(user.id))
+        limit_key = rate_limit_key("preview", str(viewer.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.preview_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
         await count_attempt(self.redis, limit_key, window=PREVIEW_RATE_WINDOW)

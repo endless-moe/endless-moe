@@ -1,13 +1,10 @@
-from datetime import UTC, datetime, timedelta
-
 import pytest
 from sqlalchemy import String, Table
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.schema import CreateTable
 
 from endless_moe.lib.usernames import USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, USERNAME_PATTERN
-from endless_moe.models import Ban, Base, User, UserGrant
+from endless_moe.models import Base, User
 from endless_moe.models.user import (
     EMAIL_NOTE_MAX_LENGTH,
     USERNAME_UNIQUE_INDEX,
@@ -147,61 +144,6 @@ def test_identity_nullable_once_deleted() -> None:
     assert check in _ddl()
 
 
-def _user_with(*rows: UserGrant, is_admin: bool = False, open_ban: Ban | None = None) -> User:
-    user = User(is_admin=is_admin)
-    # the relationships are view-only
-    set_committed_value(user, "grant_rows", list(rows))
-    set_committed_value(user, "open_ban", open_ban)
-    return user
-
-
-def test_grant_rows_never_lazy_load() -> None:
-    relationship = User.__mapper__.relationships["grant_rows"]
-    assert relationship.lazy == "raise"
-    assert relationship.viewonly
-
-
-def test_grants() -> None:
-    user = _user_with(UserGrant(grant="all"), UserGrant(grant="post.edit_tags"))
-
-    assert user.grants == frozenset({"all", "post.edit_tags"})
-
-
-def test_grants_ignores_group_rows() -> None:
-    user = _user_with(UserGrant(grant="post.edit_tags", group_id=3))
-
-    assert user.grants == frozenset()
-
-
-def test_grants_empty_on_new_user() -> None:
-    assert User().grants == frozenset()
-
-
-def test_open_ban_never_lazy_loads() -> None:
-    relationship = User.__mapper__.relationships["open_ban"]
-    assert relationship.lazy == "raise"
-    assert relationship.viewonly
-    assert not relationship.uselist
-    assert str(relationship.primaryjoin) == "bans.user_id = users.id AND bans.lifted_at IS NULL"
-
-
-def test_active_ban_none() -> None:
-    user = _user_with()
-
-    assert user.active_ban is None
-    assert not user.banned
-
-
-def test_active_ban_skips_expired() -> None:
-    user = _user_with(open_ban=Ban(expires_at=datetime.now(UTC) - timedelta(seconds=1)))
-
-    assert user.active_ban is None
-    assert not user.banned
-
-
-def test_banned() -> None:
-    ban = Ban(expires_at=datetime.now(UTC) + timedelta(days=1))
-    user = _user_with(open_ban=ban)
-
-    assert user.active_ban is ban
-    assert user.banned
+def test_no_relationships() -> None:
+    # auth state is read by column queries (data.users.load_viewer, data.user_grants)
+    assert not User.__mapper__.relationships
