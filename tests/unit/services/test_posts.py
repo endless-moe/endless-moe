@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.groups import GroupNotFound
-from endless_moe.data.posts import PostNotFound, PostPage
+from endless_moe.data.posts import PostNotFound, PostPage, PostSort
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
@@ -29,6 +29,7 @@ from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
+    ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
     PostService,
@@ -306,18 +307,71 @@ async def test_submit_refused_values_normalized(service: PostService, calls: Cal
     }
 
 
-async def test_front_page(service: PostService, session: MagicMock, calls: Calls) -> None:
-    assert await service.front_page("p2") is calls.list_posts.return_value
-    calls.list_posts.assert_awaited_once_with(session, limit=POSTS_PER_PAGE, after="p2")
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 
 
-async def test_group_page(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+@pytest.fixture
+def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    clock = create_autospec(datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr(post_service_module, "datetime", clock)
+    return NOW
+
+
+async def test_front_page_passes_sort_and_since(
+    service: PostService, session: MagicMock, calls: Calls, frozen_now: datetime
 ) -> None:
-    assert await service.group_page("Anime", None) == (group, calls.list_posts.return_value)
+    page = await service.front_page("p2", PostSort.COMMENTS, ListingPeriod.THREE_DAYS)
+
+    assert page is calls.list_posts.return_value
+    calls.list_posts.assert_awaited_once_with(
+        session,
+        limit=POSTS_PER_PAGE,
+        after="p2",
+        sort=PostSort.COMMENTS,
+        since=frozen_now - timedelta(days=3),
+    )
+
+
+async def test_front_page_all_time_no_since(
+    service: PostService, session: MagicMock, calls: Calls
+) -> None:
+    await service.front_page(None, PostSort.NEW, ListingPeriod.ALL)
+
+    calls.list_posts.assert_awaited_once_with(
+        session, limit=POSTS_PER_PAGE, after=None, sort=PostSort.NEW, since=None
+    )
+
+
+async def test_group_page_passes_sort_and_since(
+    service: PostService, session: MagicMock, calls: Calls, group: Group, frozen_now: datetime
+) -> None:
+    result = await service.group_page("Anime", None, PostSort.OLD, ListingPeriod.WEEK)
+
+    assert result == (group, calls.list_posts.return_value)
     calls.get_group.assert_awaited_once_with(session, "Anime")
     calls.list_posts.assert_awaited_once_with(
-        session, limit=POSTS_PER_PAGE, group=group, after=None
+        session,
+        limit=POSTS_PER_PAGE,
+        group=group,
+        after=None,
+        sort=PostSort.OLD,
+        since=frozen_now - timedelta(days=7),
+    )
+
+
+async def test_group_page_all_time_no_since(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    await service.group_page("Anime", "p2", PostSort.ACTIVITY, ListingPeriod.ALL)
+
+    calls.list_posts.assert_awaited_once_with(
+        session,
+        limit=POSTS_PER_PAGE,
+        group=group,
+        after="p2",
+        sort=PostSort.ACTIVITY,
+        since=None,
     )
 
 
@@ -325,7 +379,7 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
-        await service.group_page("nope", None)
+        await service.group_page("nope", None, PostSort.NEW, ListingPeriod.ALL)
 
     calls.list_posts.assert_not_awaited()
 

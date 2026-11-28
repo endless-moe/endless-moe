@@ -232,3 +232,9 @@ def test_visible_to_removed_and_deleted(viewer: str) -> None:
 @pytest.mark.parametrize("viewer", VIEWERS)
 def test_visible_to_purged(viewer: str) -> None:
     assert _comment(purged=True).visible_to(_viewer(viewer)) is False
+
+
+def test_depth_required() -> None:
+    depth = _comments().c.depth
+    assert depth.nullable is False
+    assert depth.server_default is None

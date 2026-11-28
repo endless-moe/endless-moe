@@ -33,6 +33,7 @@ _PATCHED = (
     "record_audit_event",
     "close_open_reports",
     "get_user",
+    "refresh_post_activity",
 )
 
 
@@ -47,6 +48,7 @@ class Calls:
     record_audit_event: MagicMock
     close_open_reports: MagicMock
     get_user: MagicMock
+    refresh_post_activity: MagicMock
 
 
 @pytest.fixture
@@ -62,6 +64,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.record_audit_event.return_value = None
     calls.close_open_reports.return_value = 0
     calls.get_user.return_value = User(id=9, username="Mod")
+    calls.refresh_post_activity.return_value = None
     return calls
 
 
@@ -104,6 +107,7 @@ def _nothing_written(session: MagicMock, calls: Calls) -> None:
     calls.record_mod_action.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
     calls.close_open_reports.assert_not_awaited()
+    calls.refresh_post_activity.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
@@ -112,6 +116,7 @@ def _order(session: MagicMock, calls: Calls) -> MagicMock:
     order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
     order.attach_mock(calls.record_mod_action, "record_mod_action")
     order.attach_mock(calls.record_audit_event, "record_audit_event")
+    order.attach_mock(calls.refresh_post_activity, "refresh_post_activity")
     order.attach_mock(session.commit, "commit")
     return order
 
@@ -337,8 +342,33 @@ async def test_set_comment_removed(
             target_user_id=AUTHOR_ID,
             details={"mod_action_id": 31},
         ),
+        call.refresh_post_activity(session, {3}),
         call.commit(),
     ]
+
+
+async def test_set_comment_removed_refreshes(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_comment.return_value = _comment()
+    await _remove_comment(service, _holder(Grant.COMMENT_REMOVE))
+    calls.refresh_post_activity.assert_awaited_once_with(session, {3})
+
+    calls.refresh_post_activity.reset_mock()
+    calls.get_comment.return_value = _comment(**_removed())
+    await _remove_comment(service, _holder(Grant.COMMENT_REMOVE), removed=False)
+    calls.refresh_post_activity.assert_awaited_once_with(session, {3})
+
+
+@pytest.mark.parametrize(("removed", "state"), [(True, _removed()), (False, {})])
+async def test_set_comment_removed_unchanged_skips_refresh(
+    service: ModerationService, calls: Calls, removed: bool, state: dict[str, object]
+) -> None:
+    calls.get_comment.return_value = _comment(**state)
+
+    await _remove_comment(service, _holder(Grant.COMMENT_REMOVE), removed=removed)
+
+    calls.refresh_post_activity.assert_not_awaited()
 
 
 async def test_set_comment_removed_log_has_post_and_comment(
@@ -946,6 +976,7 @@ async def test_admin_delete_comment(
             target_user_id=AUTHOR_ID,
             details={"mod_action_id": 31},
         ),
+        call.refresh_post_activity(session, {3}),
         call.commit(),
     ]
     calls.record_post_log_entry.assert_not_awaited()
@@ -962,6 +993,26 @@ async def test_admin_delete_removed_comment(
     assert comment.deleted_at is not None
     assert (comment.removed_at, comment.removed_by_id, comment.removal_reason) == (EARLIER, 4, "a")
     session.commit.assert_awaited_once()
+
+
+async def test_admin_delete_comment_refreshes(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    calls.get_comment.return_value = _comment()
+
+    await _delete_comment(service, ADMIN)
+
+    calls.refresh_post_activity.assert_awaited_once_with(session, {3})
+
+
+async def test_admin_delete_comment_already_deleted_skips_refresh(
+    service: ModerationService, calls: Calls
+) -> None:
+    calls.get_comment.return_value = _comment(deleted_at=EARLIER)
+
+    await _delete_comment(service, ADMIN)
+
+    calls.refresh_post_activity.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

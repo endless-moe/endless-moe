@@ -13,6 +13,7 @@ from endless_moe.data import posts
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
+    PostSort,
     add_post_edit,
     create_post,
     delete_user_posts,
@@ -23,6 +24,7 @@ from endless_moe.data.posts import (
     normalize_text,
     purge_deleted_posts,
     purge_post_edits,
+    refresh_post_activity,
 )
 from endless_moe.models import Group, Post, PostEdit, User
 
@@ -136,6 +138,8 @@ async def _list(
     user: User | None = None,
     after: str | None = None,
     include_removed: bool = False,
+    sort: PostSort = PostSort.NEW,
+    since: datetime | None = None,
 ) -> PostPage:
     return await list_posts(
         cast(AsyncSession, session),
@@ -144,6 +148,8 @@ async def _list(
         user=user,
         after=after,
         include_removed=include_removed,
+        sort=sort,
+        since=since,
     )
 
 
@@ -168,6 +174,57 @@ async def test_list_posts_first_page(session: MagicMock) -> None:
     session.execute.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("sort", "order"),
+    [
+        (PostSort.ACTIVITY, "ORDER BY posts.last_activity_at DESC, posts.id DESC"),
+        (PostSort.COMMENTS, "ORDER BY posts.comment_count DESC, posts.id DESC"),
+        (PostSort.NEW, "ORDER BY posts.created_at DESC, posts.id DESC"),
+        (PostSort.OLD, "ORDER BY posts.created_at ASC, posts.id ASC"),
+    ],
+)
+async def test_list_posts_sort_order(session: MagicMock, sort: PostSort, order: str) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, sort=sort)
+
+    assert order in _sql(_listed(session))
+
+
+@pytest.mark.parametrize(
+    ("sort", "column", "comparison"),
+    [
+        (PostSort.ACTIVITY, "posts.last_activity_at", "<"),
+        (PostSort.COMMENTS, "posts.comment_count", "<"),
+        (PostSort.NEW, "posts.created_at", "<"),
+        (PostSort.OLD, "posts.created_at", ">"),
+    ],
+)
+async def test_list_posts_sort_after(
+    session: MagicMock, sort: PostSort, column: str, comparison: str
+) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
+    session.scalars.return_value = []
+
+    await _list(session, after="p2", sort=sort)
+
+    assert session.execute.await_args is not None
+    cursor_sql = _sql(session.execute.await_args.args[0])
+    assert f"SELECT {column} AS value, posts.id" in cursor_sql
+    assert f"({column}, posts.id) {comparison} (" in _sql(_listed(session))
+
+
+async def test_list_posts_since(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, since=CREATED)
+    assert "posts.created_at >= " in _sql(_listed(session))
+    assert CREATED in _params(_listed(session)).values()
+
+    await _list(session)
+    assert ">=" not in _sql(_listed(session))
+
+
 async def test_list_posts_excludes_removed(session: MagicMock) -> None:
     session.scalars.return_value = []
 
@@ -187,7 +244,7 @@ async def test_list_posts_include_removed(session: MagicMock) -> None:
 
 
 async def test_list_posts_after_removed_cursor(session: MagicMock) -> None:
-    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
     session.scalars.return_value = []
 
     await _list(session, after="p2")
@@ -199,7 +256,7 @@ async def test_list_posts_after_removed_cursor(session: MagicMock) -> None:
 
 
 async def test_list_posts_excludes_deleted(session: MagicMock) -> None:
-    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
     session.scalars.return_value = []
 
     await _list(session, group=Group(id=4, path="anime"), user=User(id=7), after="p2")
@@ -245,7 +302,7 @@ async def test_list_posts_by_user(session: MagicMock) -> None:
 
 
 async def test_list_posts_after(session: MagicMock) -> None:
-    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
     session.scalars.return_value = []
 
     await _list(session, after="P2")
@@ -382,3 +439,35 @@ async def test_purge_post_edits(session: MagicMock) -> None:
         "DELETE FROM post_edits WHERE post_edits.created_at < %(created_at_1)s"
     )
     assert _params(statement) == {"created_at_1": before}
+
+
+async def test_refresh_post_activity_locks_then_updates(session: MagicMock) -> None:
+    await refresh_post_activity(cast(AsyncSession, session), {9, 4})
+
+    lock, update_ = (c.args[0] for c in session.execute.await_args_list)
+    lock_sql = _sql(lock)
+    assert "FOR NO KEY UPDATE" in lock_sql
+    assert "ORDER BY posts.id" in lock_sql
+    assert "posts.id IN" in lock_sql
+    assert _sql(update_).startswith("UPDATE posts SET")
+
+
+async def test_refresh_post_activity_predicates(session: MagicMock) -> None:
+    await refresh_post_activity(cast(AsyncSession, session), {4})
+
+    statement = session.execute.await_args_list[1].args[0]
+    sql = _sql(statement)
+    assert "comments.deleted_at IS NULL" in sql
+    assert "comments.removed_at IS NULL" in sql
+    assert "comments.depth <" in sql
+    assert 5 in _params(statement).values()
+    assert "greatest(" in sql
+    assert "coalesce(" in sql
+    assert "count(" in sql
+    assert "parent_id" not in sql
+
+
+async def test_refresh_post_activity_empty(session: MagicMock) -> None:
+    await refresh_post_activity(cast(AsyncSession, session), set())
+
+    session.execute.assert_not_awaited()

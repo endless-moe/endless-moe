@@ -5,6 +5,8 @@ from collections.abc import Callable
 import httpx2
 import pytest
 
+from tests.integration.conftest import Member
+
 # random per run: the account outlives the run, and may be on a deployed stack
 PASSWORD = secrets.token_urlsafe(18)
 SEED_GROUP_PATHS = (
@@ -189,3 +191,65 @@ def test_user_page_lists_own_posts(
 
 def test_user_page_unknown(member: httpx2.Client) -> None:
     assert member.get("/user/nobody-here").status_code == 404
+
+
+def _comment(client: httpx2.Client, post_path: str) -> str:
+    # /~group/slug/title_slug
+    _, group, slug, _ = post_path.split("/")
+    response = client.post(f"/{group}/{slug}/comments", data={"text": "Hi", "tags": ""})
+    assert response.status_code == 303
+    return response.headers["location"].rpartition("#comment-")[2]
+
+
+def _title_order(html: str, first: str, second: str) -> bool:
+    return html.index(first) < html.index(second)
+
+
+def test_activity_sort_bumps_commented_post(member: httpx2.Client) -> None:
+    title_a, title_b = _title(), _title()
+    path_a = _submit(member, title=title_a).headers["location"]
+    _submit(member, title=title_b)
+
+    _comment(member, path_a)
+
+    for path in ("/", "/~anime"):
+        assert _title_order(member.get(path).text, title_a, title_b)
+    assert _title_order(member.get("/?sort=new").text, title_b, title_a)
+
+
+def test_removed_comment_unbumps(
+    member: httpx2.Client, admin_client: httpx2.Client, register: Callable[[], Member]
+) -> None:
+    mod = register()
+    grant = admin_client.post(f"/user/{mod.username}/grants", data={"grants": ["comment.remove"]})
+    assert grant.status_code == 303
+    title_a, title_b = _title(), _title()
+    path_a = _submit(member, title=title_a).headers["location"]
+    _submit(member, title=title_b)
+    comment = _comment(member, path_a)
+    assert _title_order(member.get("/").text, title_a, title_b)
+
+    group_slug = path_a.rpartition("/")[0]
+    removed = mod.client.post(f"{group_slug}/comments/{comment}/mod/remove", data={"reason": ""})
+
+    assert removed.status_code == 303
+    assert _title_order(member.get("/").text, title_b, title_a)
+
+
+def test_comments_sort_and_count(member: httpx2.Client) -> None:
+    title_a, title_b = _title(), _title()
+    # no other test posts to ~sports, so earlier runs' commented posts don't fill the first page
+    path_a = _submit(member, group="sports", title=title_a).headers["location"]
+    _submit(member, group="sports", title=title_b)
+    _comment(member, path_a)
+    _comment(member, path_a)
+
+    page = member.get("/~sports?sort=comments&period=24h").text
+
+    assert _title_order(page, title_a, title_b)
+    assert f'<a href="{path_a}#comments">2 comments</a>' in page
+
+
+def test_unknown_sort_404(member: httpx2.Client) -> None:
+    assert member.get("/?sort=votes").status_code == 404
+    assert member.get("/~anime?period=1y").status_code == 404

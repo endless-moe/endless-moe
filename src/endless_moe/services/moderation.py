@@ -12,7 +12,7 @@ from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import CommentNotFound, get_comment
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
-from endless_moe.data.posts import PostNotFound, get_post
+from endless_moe.data.posts import PostNotFound, get_post, refresh_post_activity
 from endless_moe.data.reports import close_open_reports
 from endless_moe.data.users import get_user
 from endless_moe.errors import NotAllowed
@@ -152,6 +152,7 @@ class ModerationService:
             target_user_id=comment.user_id,
             details={"mod_action_id": action.id},
         )
+        await refresh_post_activity(self.session, {post.id})
         await self.session.commit()
         return comment
 
@@ -497,5 +498,6 @@ class ModerationService:
             target_user_id=comment.user_id,
             details={"mod_action_id": action.id},
         )
+        await refresh_post_activity(self.session, {post.id})
         await self.session.commit()
         return comment

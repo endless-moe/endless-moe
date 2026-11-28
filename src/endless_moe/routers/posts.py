@@ -5,7 +5,7 @@ from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.config import Settings
-from endless_moe.data.posts import PostPage
+from endless_moe.data.posts import PostPage, PostSort
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     AppSettings,
@@ -46,6 +46,7 @@ from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, Co
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import (
+    ListingPeriod,
     PostEditInvalid,
     PostService,
     SubmissionInvalid,
@@ -65,8 +66,20 @@ def _submit_url(group: Group | None) -> str:
     return f"/submit?group={group.path}" if group is not None else "/submit"
 
 
+def _parse_listing(sort: str, period: str) -> tuple[PostSort, ListingPeriod]:
+    try:
+        return PostSort(sort), ListingPeriod(period)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND) from None
+
+
 async def _listing_page(
-    request: Request, mod_note_service: ModNoteService, page: PostPage, group: Group | None = None
+    request: Request,
+    mod_note_service: ModNoteService,
+    page: PostPage,
+    sort: PostSort,
+    period: ListingPeriod,
+    group: Group | None = None,
 ) -> HTMLResponse:
     summaries = await mod_note_service.summaries(
         request.state.viewer, {post.user_id for post in page.posts}
@@ -78,6 +91,8 @@ async def _listing_page(
             "posts": page.posts,
             "next_after": page.next_after,
             "group": group,
+            "sort": sort,
+            "period": period,
             "submit_url": _submit_url(group),
             "mod_note_summaries": summaries,
         },
@@ -124,9 +139,12 @@ async def front_page(
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
     after: str | None = None,
+    sort: str = "activity",
+    period: str = "all",
 ) -> Response:
-    page = await post_service.front_page(after)
-    return await _listing_page(request, mod_note_service, page)
+    post_sort, listing_period = _parse_listing(sort, period)
+    page = await post_service.front_page(after, post_sort, listing_period)
+    return await _listing_page(request, mod_note_service, page, post_sort, listing_period)
 
 
 @router.get("/~{group_path}")
@@ -136,11 +154,15 @@ async def group_page(
     mod_note_service: ModNoteServiceDep,
     group_path: str,
     after: str | None = None,
+    sort: str = "activity",
+    period: str = "all",
 ) -> Response:
-    group, page = await post_service.group_page(group_path, after)
+    post_sort, listing_period = _parse_listing(sort, period)
+    group, page = await post_service.group_page(group_path, after, post_sort, listing_period)
     if group.path != group_path:
-        return _moved(f"/~{group.path}")
-    return await _listing_page(request, mod_note_service, page, group)
+        query = request.url.query
+        return _moved(f"/~{group.path}?{query}" if query else f"/~{group.path}")
+    return await _listing_page(request, mod_note_service, page, post_sort, listing_period, group)
 
 
 async def _post_page(

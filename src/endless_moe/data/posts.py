@@ -5,11 +5,13 @@ Also the versions edits save: adding, listing and purging them.
 """
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, or_, select, tuple_, update
+from sqlalchemy import CursorResult, delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -17,6 +19,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.slug import is_slug
+from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
@@ -29,6 +32,24 @@ _RELATIONS = (
     joinedload(Post.user, innerjoin=True),
     joinedload(Post.removed_by),
 )
+
+# comments at this depth or deeper don't count as post activity
+ACTIVITY_MAX_DEPTH = 5
+
+
+class PostSort(StrEnum):
+    ACTIVITY = "activity"
+    NEW = "new"
+    OLD = "old"
+    COMMENTS = "comments"
+
+
+_SORT_COLUMNS = {
+    PostSort.ACTIVITY: Post.last_activity_at,
+    PostSort.NEW: Post.created_at,
+    PostSort.OLD: Post.created_at,
+    PostSort.COMMENTS: Post.comment_count,
+}
 
 # RFC 3986 scheme followed by "://"; a bare "://" check also matches inside a query string
 _SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
@@ -180,9 +201,11 @@ async def list_posts(
     after: str | None = None,
     include_removed: bool = False,
     include_admin_deleted: bool = False,
+    sort: PostSort = PostSort.NEW,
+    since: datetime | None = None,
 ) -> PostPage:
     """
-    Return up to `limit` posts, newest first, with group, author and remover loaded; removed
+    Return up to `limit` posts ordered by `sort`, with group, author and remover loaded; removed
     posts are left out unless `include_removed`, and deleted posts unless
     `include_admin_deleted` and an admin deleted them (purged or not). Posts their author
     deleted are left out for every viewer.
@@ -191,9 +214,15 @@ async def list_posts(
     `anime.episodes`). With `user`, only that user's posts. `after` is a post slug,
     case-insensitive: the page starts with the post ordered right after it, deleted or removed
     or not.
-    Ties on `created_at` break on `id`, so every post has one position.
+    `sort` orders by last activity, comment count or creation time, descending, except `OLD`,
+    which is creation time ascending. Ties break on `id` in the same direction, so every post
+    has one position. When the cursor post's `last_activity_at` or `comment_count` changed since
+    the previous page was served, the next page starts from its new position, so posts can
+    repeat or be skipped. With `since`, only posts created at or after it.
     Raises `PostNotFound` for an unknown `after`.
     """
+    column = _SORT_COLUMNS[sort]
+    ascending = sort is PostSort.OLD
     # one extra row tells whether a next page exists
     query = (
         select(Post)
@@ -203,9 +232,13 @@ async def list_posts(
             else Post.deleted_at.is_(None)
         )
         .options(*_RELATIONS)
-        .order_by(Post.created_at.desc(), Post.id.desc())
+        .order_by(
+            *((column.asc(), Post.id.asc()) if ascending else (column.desc(), Post.id.desc()))
+        )
         .limit(limit + 1)
     )
+    if since is not None:
+        query = query.where(Post.created_at >= since)
     if not include_removed:
         query = query.where(Post.removed_at.is_(None))
     if group is not None:
@@ -227,13 +260,54 @@ async def list_posts(
         # as in get_post
         if is_slug(slug):
             cursor = (
-                await session.execute(select(Post.created_at, Post.id).where(Post.slug == slug))
+                await session.execute(
+                    select(column.label("value"), Post.id).where(Post.slug == slug)
+                )
             ).one_or_none()
         if cursor is None:
             raise PostNotFound(after)
-        query = query.where(tuple_(Post.created_at, Post.id) < tuple_(cursor.created_at, cursor.id))
+        position = tuple_(column, Post.id)
+        cursor_position = tuple_(cursor.value, cursor.id)
+        query = query.where(position > cursor_position if ascending else position < cursor_position)
 
     rows = list(await session.scalars(query))
     if len(rows) > limit:
         return PostPage(rows[:limit], rows[limit - 1].slug)
     return PostPage(rows, None)
+
+
+async def refresh_post_activity(session: AsyncSession, post_ids: Collection[int]) -> None:
+    """
+    Recompute `comment_count` and `last_activity_at` of the posts in `post_ids` from their
+    comments.
+
+    Every path that changes a comment's visibility (creating, deleting, removing or restoring
+    one) must call it, in the same transaction. Locks the post rows, in id order, before the
+    recompute; callers hold their comment row locks first.
+    """
+    if not post_ids:
+        return
+    ids = sorted(post_ids)
+    await session.execute(
+        select(Post.id).where(Post.id.in_(ids)).order_by(Post.id).with_for_update(key_share=True)
+    )
+    visible = (
+        (Comment.post_id == Post.id) & Comment.deleted_at.is_(None) & Comment.removed_at.is_(None)
+    )
+    await session.execute(
+        update(Post)
+        .where(Post.id.in_(ids))
+        .values(
+            comment_count=select(func.count(Comment.id)).where(visible).scalar_subquery(),
+            last_activity_at=func.greatest(
+                Post.created_at,
+                func.coalesce(
+                    select(func.max(Comment.created_at))
+                    .where(visible, Comment.depth < ACTIVITY_MAX_DEPTH)
+                    .scalar_subquery(),
+                    Post.created_at,
+                ),
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )

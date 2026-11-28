@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.engine import CursorResult
+from sqlalchemy.engine import CursorResult, Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe import db
@@ -38,12 +38,17 @@ def test_comment_not_found_keeps_slug() -> None:
     assert CommentNotFound("k3x9qa").slug == "k3x9qa"
 
 
-@pytest.mark.parametrize(("parent", "parent_id"), [(Comment(id=11), 11), (None, None)])
+@pytest.mark.parametrize(
+    ("parent", "parent_id", "depth"),
+    [(Comment(id=11, depth=4), 11, 5), (None, None, 0)],
+    ids=["reply", "top_level"],
+)
 async def test_create_comment(
     session: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
     parent: Comment | None,
     parent_id: int | None,
+    depth: int,
 ) -> None:
     post = Post(id=3, slug="abc12")
     user = User(id=7, username="MyUser")
@@ -58,7 +63,14 @@ async def test_create_comment(
     )
 
     insert_with_slug.assert_awaited_once_with(
-        session, Comment, post_id=3, user_id=7, parent_id=parent_id, text="Hi", tags=["a"]
+        session,
+        Comment,
+        post_id=3,
+        user_id=7,
+        parent_id=parent_id,
+        depth=depth,
+        text="Hi",
+        tags=["a"],
     )
     assert comment is inserted
     assert comment.post is post
@@ -100,25 +112,6 @@ async def test_list_comments_order_and_load(session: MagicMock) -> None:
     # the remover is NULL on a comment that isn't removed
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in sql
     assert 3 in _params(statement).values()
-
-
-async def test_delete_user_comments(session: MagicMock) -> None:
-    at = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
-
-    await delete_user_comments(
-        cast(AsyncSession, session), user=User(id=7, username="MyUser"), at=at
-    )
-
-    assert session.execute.await_args is not None
-    statement = session.execute.await_args.args[0]
-    sql = _sql(statement)
-    assert sql.startswith("UPDATE comments SET ")
-    assert "deleted_at=%(deleted_at)s" in sql
-    assert "WHERE comments.user_id = " in sql
-    assert "AND comments.deleted_at IS NULL" in sql
-    params = _params(statement)
-    assert params["deleted_at"] == at
-    assert 7 in params.values()
 
 
 async def test_purge_deleted_comments(session: MagicMock) -> None:
@@ -224,3 +217,27 @@ async def test_purge_comment_edits(session: MagicMock) -> None:
         "DELETE FROM comment_edits WHERE comment_edits.created_at < %(created_at_1)s"
     )
     assert _params(statement) == {"created_at_1": before}
+
+
+async def test_delete_user_comments_returns_post_ids(session: MagicMock) -> None:
+    result = create_autospec(Result, instance=True)
+    result.scalars.return_value = [4, 4, 9]
+    session.execute.return_value = result
+    at = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
+
+    post_ids = await delete_user_comments(
+        cast(AsyncSession, session), user=User(id=7, username="MyUser"), at=at
+    )
+
+    assert post_ids == {4, 9}
+    assert session.execute.await_args is not None
+    statement = session.execute.await_args.args[0]
+    sql = _sql(statement)
+    assert sql.startswith("UPDATE comments SET ")
+    assert "deleted_at=%(deleted_at)s" in sql
+    assert "WHERE comments.user_id = " in sql
+    assert "AND comments.deleted_at IS NULL" in sql
+    assert "RETURNING comments.post_id" in sql
+    params = _params(statement)
+    assert params["deleted_at"] == at
+    assert 7 in params.values()

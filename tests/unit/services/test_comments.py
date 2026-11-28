@@ -57,6 +57,7 @@ _PATCHED = (
     "prune_hidden",
     "flatten_tree",
     "close_open_reports",
+    "refresh_post_activity",
 )
 
 
@@ -76,6 +77,7 @@ class Calls:
     prune_hidden: MagicMock
     flatten_tree: MagicMock
     close_open_reports: MagicMock
+    refresh_post_activity: MagicMock
 
 
 @pytest.fixture
@@ -100,6 +102,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.prune_hidden.return_value = []
     calls.flatten_tree.return_value = []
     calls.close_open_reports.return_value = 0
+    calls.refresh_post_activity.return_value = None
     return calls
 
 
@@ -147,6 +150,18 @@ async def test_submit_top_level(
         call.commit(),
     ]
     assert comment.text_html == "<p>html</p>"
+
+
+async def test_submit_refreshes_post_activity(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.refresh_post_activity, "refresh_post_activity")
+    order.attach_mock(session.commit, "commit")
+
+    await _submit(service, post)
+
+    assert order.mock_calls == [call.refresh_post_activity(session, {3}), call.commit()]
 
 
 async def test_submit_banned(service: CommentService, calls: Calls, post: Post) -> None:
@@ -324,6 +339,31 @@ async def test_delete_comment(
     assert comment.deleted_at is not None
     assert not comment.admin_deleted
     session.commit.assert_awaited_once_with()
+
+
+async def test_delete_comment_refreshes_post_activity(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    calls.get_comment.return_value = Comment(id=11, slug="k3x9qa", user_id=USER.id)
+    order = MagicMock()
+    order.attach_mock(calls.refresh_post_activity, "refresh_post_activity")
+    order.attach_mock(session.commit, "commit")
+
+    await service.delete_comment(actor=VIEWER, post=post, slug="k3x9qa")
+
+    assert order.mock_calls == [call.refresh_post_activity(session, {3}), call.commit()]
+
+
+async def test_delete_comment_already_deleted_skips_refresh(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    calls.get_comment.return_value = Comment(
+        id=11, slug="k3x9qa", user_id=USER.id, deleted_at=DELETED_AT
+    )
+
+    await service.delete_comment(actor=VIEWER, post=post, slug="k3x9qa")
+
+    calls.refresh_post_activity.assert_not_awaited()
 
 
 async def test_delete_comment_banned_allowed(

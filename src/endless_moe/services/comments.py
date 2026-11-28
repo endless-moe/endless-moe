@@ -21,7 +21,7 @@ from endless_moe.data.comments import (
     list_comments,
 )
 from endless_moe.data.groups import list_group_paths
-from endless_moe.data.posts import list_post_edits, normalize_text
+from endless_moe.data.posts import list_post_edits, normalize_text, refresh_post_activity
 from endless_moe.data.reports import close_open_reports
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.markdown import render_markdown
@@ -174,6 +174,7 @@ class CommentService:
         comment.text_html = render_markdown(
             comment.text or "", comment.markdown_id_prefix, await list_group_paths(self.session)
         )
+        await refresh_post_activity(self.session, {post.id})
         await self.session.commit()
         return comment
 
@@ -203,6 +204,7 @@ class CommentService:
                 closed_by_id=None,
                 at=now,
             )
+            await refresh_post_activity(self.session, {post.id})
             await self.session.commit()
         return comment
 

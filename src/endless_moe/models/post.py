@@ -5,7 +5,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from pydantic import AnyUrl, TypeAdapter, UrlConstraints, ValidationError
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, false
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, false, func
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -125,6 +125,13 @@ class Post(
     # a `DistinguishedAs` value, or NULL when not distinguished; no check constraint, so adding a
     # value only needs enum update
     distinguished_as: Mapped[str | None] = mapped_column(String)
+    # the later of `created_at` and the newest `created_at` among the comments that count as
+    # activity; equals `created_at` within the insert's transaction
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # comments not deleted and not removed, at any depth
+    comment_count: Mapped[int] = mapped_column(server_default="0")
 
     # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
     group: Mapped[Group] = relationship(lazy="raise")
@@ -199,3 +206,14 @@ class Post(
 # defined after the class: the mixin columns only exist on the mapped class
 Index("ix_posts_created_at_id", Post.created_at.desc(), Post.id.desc())
 Index("ix_posts_group_id_created_at_id", Post.group_id, Post.created_at.desc(), Post.id.desc())
+Index("ix_posts_last_activity_at_id", Post.last_activity_at.desc(), Post.id.desc())
+Index(
+    "ix_posts_group_id_last_activity_at_id",
+    Post.group_id,
+    Post.last_activity_at.desc(),
+    Post.id.desc(),
+)
+Index("ix_posts_comment_count_id", Post.comment_count.desc(), Post.id.desc())
+Index(
+    "ix_posts_group_id_comment_count_id", Post.group_id, Post.comment_count.desc(), Post.id.desc()
+)

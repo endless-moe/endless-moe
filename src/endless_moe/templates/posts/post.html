@@ -22,7 +22,7 @@
 {% include "posts/_post_article.html" %}
 {% endif %}
 
-<section class="comments">
+<section class="comments" id="comments">
   {# htmx-forms.js counts up from data-comment-count when it inserts a comment #}
   <h2 data-comment-count="{{ thread.count }}">{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
   {% if thread.tokens %}

@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -45,6 +46,8 @@ class Comment(
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     # NULL for a top-level comment
     parent_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    # 0 for a top-level comment, otherwise the parent's depth + 1
+    depth: Mapped[int] = mapped_column(SmallInteger)
     # Markdown source; NULL only after being purged
     text: Mapped[str | None] = mapped_column(Text)
     # `text` rendered when submitted; NULL renders live on view

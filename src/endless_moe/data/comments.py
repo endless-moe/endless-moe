@@ -46,6 +46,7 @@ async def create_comment(
         post_id=post.id,
         user_id=user_id,
         parent_id=None if parent is None else parent.id,
+        depth=0 if parent is None else parent.depth + 1,
         text=text,
         tags=tags,
     )
@@ -54,13 +55,18 @@ async def create_comment(
     return comment
 
 
-async def delete_user_comments(session: AsyncSession, *, user: User, at: datetime) -> None:
-    """Mark every comment by `user` not already deleted as deleted at `at`."""
-    await session.execute(
+async def delete_user_comments(session: AsyncSession, *, user: User, at: datetime) -> set[int]:
+    """
+    Mark every comment by `user` not already deleted as deleted at `at`; return the ids of the
+    posts they were on.
+    """
+    result = await session.execute(
         update(Comment)
         .where(Comment.user_id == user.id, Comment.deleted_at.is_(None))
         .values(deleted_at=at)
+        .returning(Comment.post_id)
     )
+    return set(result.scalars())
 
 
 async def purge_deleted_comments(session: AsyncSession, *, before: datetime) -> int:

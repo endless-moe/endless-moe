@@ -16,7 +16,7 @@ from endless_moe.data.conversations import delete_user_messages, delete_user_sub
 from endless_moe.data.email_confirmations import cancel_email_confirmation
 from endless_moe.data.invites import delete_unused_invite_codes
 from endless_moe.data.password_resets import cancel_password_reset
-from endless_moe.data.posts import delete_user_posts
+from endless_moe.data.posts import delete_user_posts, refresh_post_activity
 from endless_moe.data.rate_limits import (
     RateLimited,
     attempt_count,
@@ -123,8 +123,9 @@ class UserService:
         await delete_unused_invite_codes(self.session, user=locked)
         if delete_content:
             await close_reports_on_user_content(self.session, user=locked, at=now)
+            post_ids = await delete_user_comments(self.session, user=locked, at=now)
+            await refresh_post_activity(self.session, post_ids)
             await delete_user_posts(self.session, user=locked, at=now)
-            await delete_user_comments(self.session, user=locked, at=now)
         if delete_messages:
             await delete_user_messages(self.session, user=locked, at=now)
             await delete_user_subjects(self.session, user=locked, at=now)

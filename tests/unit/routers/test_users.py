@@ -53,6 +53,7 @@ def _post() -> Post:
         slug="abc123",
         title="Houseki no Kuni season 2 announced",
         tags=[],
+        comment_count=0,
         created_at=datetime(2026, 10, 18, 12, 0, tzinfo=UTC),
         group=Group(id=1, path="anime"),
         user=_profile_user(),
@@ -177,6 +178,17 @@ def test_user_page_lists_posts(
     assert "<title>SomeOne - endless.moe</title>" in response.text
     assert f'href="{post.url_path}"' in response.text
     post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
+
+
+def test_user_page_has_no_sort_links(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], "p2"))
+
+    text = client.get("/user/SomeOne").text
+
+    assert "listing-controls" not in text
+    assert 'href="?after=p2" rel="next"' in text
 
 
 def test_user_page_removed_marker(

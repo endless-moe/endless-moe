@@ -10,6 +10,7 @@ Successful posting is rate limited per user; two concurrent submits can exceed t
 """
 
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +23,7 @@ from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
+    PostSort,
     add_post_edit,
     create_post,
     get_post,
@@ -58,6 +60,26 @@ from endless_moe.models.viewer import Viewer
 from endless_moe.services.tags import normalize_tags
 
 POSTS_PER_PAGE = 25
+
+
+class ListingPeriod(StrEnum):
+    DAY = "24h"
+    THREE_DAYS = "3d"
+    WEEK = "7d"
+    ALL = "all"
+
+    @property
+    def window(self) -> timedelta | None:
+        """How far back posts are listed; `None` for no limit."""
+        return _PERIOD_WINDOWS[self]
+
+
+_PERIOD_WINDOWS = {
+    ListingPeriod.DAY: timedelta(days=1),
+    ListingPeriod.THREE_DAYS: timedelta(days=3),
+    ListingPeriod.WEEK: timedelta(days=7),
+    ListingPeriod.ALL: None,
+}
 
 NO_GROUP = "Choose a group to post in."
 
@@ -446,20 +468,37 @@ class PostService:
             raise PostNotFound(slug)
         return post, post.text
 
-    async def front_page(self, after: str | None) -> PostPage:
-        """Return a page of every group's posts; raises `PostNotFound` for an unknown `after`."""
-        return await list_posts(self.session, limit=POSTS_PER_PAGE, after=after)
-
-    async def group_page(self, path: str, after: str | None) -> tuple[Group, PostPage]:
+    async def front_page(
+        self, after: str | None, sort: PostSort, period: ListingPeriod
+    ) -> PostPage:
         """
-        Return the group at `path` and a page of its posts, subgroups included.
+        Return a page of every group's posts ordered by `sort`, created within `period`.
+
+        Raises `PostNotFound` for an unknown `after`.
+        """
+        window = period.window
+        since = None if window is None else datetime.now(UTC) - window
+        return await list_posts(
+            self.session, limit=POSTS_PER_PAGE, after=after, sort=sort, since=since
+        )
+
+    async def group_page(
+        self, path: str, after: str | None, sort: PostSort, period: ListingPeriod
+    ) -> tuple[Group, PostPage]:
+        """
+        Return the group at `path` and a page of its posts, subgroups included, ordered by
+        `sort`, created within `period`.
 
         Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after`.
         """
         group = await get_group(self.session, path)
         if group is None:
             raise GroupNotFound(path)
-        page = await list_posts(self.session, limit=POSTS_PER_PAGE, group=group, after=after)
+        window = period.window
+        since = None if window is None else datetime.now(UTC) - window
+        page = await list_posts(
+            self.session, limit=POSTS_PER_PAGE, group=group, after=after, sort=sort, since=since
+        )
         return group, page
 
     async def user_page(

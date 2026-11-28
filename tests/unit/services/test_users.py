@@ -35,6 +35,7 @@ _PATCHED = (
     "close_reports_on_user_content",
     "delete_user_posts",
     "delete_user_comments",
+    "refresh_post_activity",
     "delete_user_messages",
     "delete_user_subjects",
     "attempt_count",
@@ -57,6 +58,7 @@ class Calls:
     close_reports_on_user_content: MagicMock
     delete_user_posts: MagicMock
     delete_user_comments: MagicMock
+    refresh_post_activity: MagicMock
     delete_user_messages: MagicMock
     delete_user_subjects: MagicMock
     attempt_count: MagicMock
@@ -100,6 +102,8 @@ def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> Calls:
     calls.cancel_email_confirmation.return_value = None
     calls.cancel_password_reset.return_value = None
     calls.close_reports_on_user_content.return_value = None
+    calls.delete_user_comments.return_value = set()
+    calls.refresh_post_activity.return_value = None
     return calls
 
 
@@ -250,14 +254,16 @@ async def test_delete_all_content(
     session.commit.assert_awaited_once()
 
 
-async def test_delete_account_closes_reports(
+async def test_delete_account_with_content_order(
     service: UserService, session: MagicMock, calls: Calls, actor: Viewer, locked: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.close_reports_on_user_content, "close_reports_on_user_content")
     order.attach_mock(calls.delete_user_posts, "delete_user_posts")
     order.attach_mock(calls.delete_user_comments, "delete_user_comments")
+    order.attach_mock(calls.refresh_post_activity, "refresh_post_activity")
     order.attach_mock(session.commit, "commit")
+    calls.delete_user_comments.return_value = {4, 9}
 
     await _delete(service, actor, delete_content=True)
 
@@ -265,10 +271,19 @@ async def test_delete_account_closes_reports(
     at = locked.deleted_at
     assert order.mock_calls == [
         call.close_reports_on_user_content(session, user=locked, at=at),
-        call.delete_user_posts(session, user=locked, at=at),
         call.delete_user_comments(session, user=locked, at=at),
+        call.refresh_post_activity(session, {4, 9}),
+        call.delete_user_posts(session, user=locked, at=at),
         call.commit(),
     ]
+
+
+async def test_delete_account_without_content_skips_refresh(
+    service: UserService, calls: Calls, actor: Viewer
+) -> None:
+    await _delete(service, actor)
+
+    calls.refresh_post_activity.assert_not_awaited()
 
 
 async def test_delete_account_keep_content_leaves_reports(

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
-from endless_moe.data.posts import PostNotFound, PostPage
+from endless_moe.data.posts import PostNotFound, PostPage, PostSort
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
@@ -23,6 +23,7 @@ from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import (
+    ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
     SubmissionInvalid,
@@ -36,7 +37,7 @@ def test_front_page_empty(client: TestClient, post_service: MagicMock) -> None:
 
     assert response.status_code == 200
     assert "No posts yet." in response.text
-    post_service.front_page.assert_awaited_once_with(None)
+    post_service.front_page.assert_awaited_once_with(None, PostSort.ACTIVITY, ListingPeriod.ALL)
 
 
 def test_front_page_link_post(
@@ -69,10 +70,100 @@ def test_front_page_text_post_links_to_post(
     assert "nofollow" not in text
 
 
+def test_front_page_sort_and_period(client: TestClient, post_service: MagicMock) -> None:
+    client.get("/?sort=comments&period=3d")
+
+    post_service.front_page.assert_awaited_once_with(
+        None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS
+    )
+
+
+def test_group_page_sort_and_period(client: TestClient, post_service: MagicMock) -> None:
+    client.get("/~anime?sort=old")
+
+    post_service.group_page.assert_awaited_once_with("anime", None, PostSort.OLD, ListingPeriod.ALL)
+
+
+@pytest.mark.parametrize("path", ["/", "/~anime"])
+@pytest.mark.parametrize("query", ["sort=votes", "period=1y", "sort="])
+def test_listing_unknown_sort_or_period_404(
+    client: TestClient, post_service: MagicMock, path: str, query: str
+) -> None:
+    response = client.get(f"{path}?{query}")
+
+    assert response.status_code == 404
+    post_service.front_page.assert_not_awaited()
+    post_service.group_page.assert_not_awaited()
+
+
+def test_listing_next_link_keeps_params(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.front_page.return_value = PostPage([make_post()], "p2")
+
+    text = client.get("/?sort=comments&period=7d").text
+
+    match = re.search(r'<a href="([^"]*)" rel="next">', text)
+    assert match is not None
+    assert match.group(1) == "?sort=comments&amp;period=7d&amp;after=p2"
+    assert re.search(r'href="\?after=p2" rel="next"', client.get("/").text)
+
+
+def test_listing_sort_links(client: TestClient) -> None:
+    text = client.get("/?period=3d").text
+
+    assert '<a href="?period=3d" aria-current="page">Activity</a>' in text
+    assert '<a href="?sort=new&amp;period=3d">New</a>' in text
+    assert '<a href="?sort=old&amp;period=3d">Old</a>' in text
+    assert '<a href="?sort=comments&amp;period=3d">Comments</a>' in text
+
+
+def test_listing_period_links(client: TestClient) -> None:
+    text = client.get("/?sort=new").text
+
+    assert '<a href="?sort=new">All time</a>' not in text
+    assert '<a href="?sort=new" aria-current="page">All time</a>' in text
+    assert '<a href="?sort=new&amp;period=24h">24 hours</a>' in text
+    assert '<a href="?sort=new&amp;period=3d">3 days</a>' in text
+    assert '<a href="?sort=new&amp;period=7d">7 days</a>' in text
+    assert '<a href="?sort=new" aria-current="page">New</a>' in text
+
+
+def test_listing_period_link_to_all(client: TestClient) -> None:
+    text = client.get("/?sort=new&period=3d").text
+
+    assert '<a href="?sort=new">All time</a>' in text
+    assert '<a href="?sort=new&amp;period=3d" aria-current="page">3 days</a>' in text
+
+
+@pytest.mark.parametrize(("count", "label"), [(1, "1 comment"), (3, "3 comments")])
+def test_listing_comment_count(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    count: int,
+    label: str,
+) -> None:
+    post = make_post(comment_count=count)
+    post_service.front_page.return_value = PostPage([post], None)
+
+    text = client.get("/").text
+
+    assert f'<a href="{post.url_path}#comments">{label}</a>' in text
+
+
+@pytest.mark.parametrize(
+    ("query", "copy"),
+    [("period=3d", "No posts in this period."), ("period=all", "No posts yet.")],
+)
+def test_listing_empty_copy(client: TestClient, query: str, copy: str) -> None:
+    assert copy in client.get(f"/?{query}").text
+
+
 def test_front_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/?after=xyz789")
 
-    post_service.front_page.assert_awaited_once_with("xyz789")
+    post_service.front_page.assert_awaited_once_with("xyz789", PostSort.ACTIVITY, ListingPeriod.ALL)
 
 
 def test_next_page_link(
@@ -118,13 +209,17 @@ def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     assert '<h1 class="heading-main">~anime</h1>' in response.text
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
-    post_service.group_page.assert_awaited_once_with("anime", None)
+    post_service.group_page.assert_awaited_once_with(
+        "anime", None, PostSort.ACTIVITY, ListingPeriod.ALL
+    )
 
 
 def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?after=xyz789")
 
-    post_service.group_page.assert_awaited_once_with("anime", "xyz789")
+    post_service.group_page.assert_awaited_once_with(
+        "anime", "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL
+    )
 
 
 def test_group_page_redirects_to_canonical_case(client: TestClient) -> None:
@@ -132,6 +227,13 @@ def test_group_page_redirects_to_canonical_case(client: TestClient) -> None:
 
     assert response.status_code == 301
     assert response.headers["location"] == "/~anime"
+
+
+def test_group_page_redirect_keeps_query(client: TestClient) -> None:
+    response = client.get("/~Anime?sort=new&period=3d&after=p2")
+
+    assert response.status_code == 301
+    assert response.headers["location"] == "/~anime?sort=new&period=3d&after=p2"
 
 
 @pytest.mark.parametrize("error", [GroupNotFound("nope"), PostNotFound("gone")])

@@ -46,6 +46,7 @@ def make_post() -> Callable[..., Post]:
         link: str | None = None,
         text: str | None = None,
         tags: list[str] | None = None,
+        comment_count: int = 0,
     ) -> Post:
         return Post(
             id=1,
@@ -54,6 +55,7 @@ def make_post() -> Callable[..., Post]:
             link=link,
             text=text,
             tags=tags or [],
+            comment_count=comment_count,
             created_at=datetime(2026, 10, 18, 12, 0, tzinfo=UTC),
             group=Group(id=1, path="anime", short_description="Japanese animation"),
             user=User(id=7, username="MyUser"),

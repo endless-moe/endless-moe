@@ -135,7 +135,7 @@
 {%- endmacro %}
 
 {# hidden: the post is deleted and the viewer may not see it; only group and time show #}
-{% macro post_meta(post, hidden=false) %}
+{% macro post_meta(post, hidden=false, listing=false) %}
 <div class="post-meta">
   <a href="/~{{ post.group.path }}">~{{ post.group.path }}</a>
   {% if hidden %}
@@ -152,6 +152,9 @@
   <time datetime="{{ post.created_at.isoformat() }}"
     title="{{ post.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ post.created_at | age }}</time>
   {% if not hidden %}{{ edited_marker(post) }}{% endif %}
+  {% if not hidden and listing %}
+  <a href="{{ post.url_path }}#comments">{{ post.comment_count }} comment{% if post.comment_count != 1 %}s{% endif %}</a>
+  {% endif %}
 </div>
 {% if post.tags and not hidden %}
 <ul class="post-tags">
@@ -180,7 +183,7 @@
     {% if post.deleted_at %}<span class="deleted-label">Deleted by an admin</span>
     {% elif post.removed_at %}<span class="removed-label">Removed</span>{% endif %}
   </h2>
-  {{ post_meta(post, hidden=hidden) }}
+  {{ post_meta(post, hidden=hidden, listing=true) }}
   <a class="post-permalink" href="{{ post.url_path }}">View post</a>
 </article>
 {% endmacro %}

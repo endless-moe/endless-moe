@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% from "posts/_post_macros.html" import post_listing_item with context %}
 
+{# the query string for a listing link; values at their default are left out #}
+{% macro listing_query(sort_value, period_value, after=none) -%}
+?{{ (([("sort", sort_value)] if sort_value != "activity" else [])
+  + ([("period", period_value)] if period_value != "all" else [])
+  + ([("after", after)] if after else [])) | urlencode }}
+{%- endmacro %}
+
 {% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
 
 {% block main_heading %}{% if group %}~{{ group.path }}{% endif %}{% endblock %}
@@ -10,15 +17,30 @@
 <p class="group-description">{{ group.short_description }}</p>
 {% endif %}
 
+{% if sort is defined %}
+<nav class="listing-controls" aria-label="Sort and period">
+  <ul class="listing-sorts">
+    {% for value, label in [("activity", "Activity"), ("new", "New"), ("old", "Old"), ("comments", "Comments")] %}
+    <li><a href="{{ listing_query(value, period.value) }}"{% if sort.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+  <ul class="listing-periods">
+    {% for value, label in [("24h", "24 hours"), ("3d", "3 days"), ("7d", "7 days"), ("all", "All time")] %}
+    <li><a href="{{ listing_query(sort.value, value) }}"{% if period.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+{% endif %}
+
 {% if posts %}
 <ol class="post-listing">
   {% for post in posts %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
 </ol>
 {% else %}
-<p>No posts yet.</p>
+<p>{% if period is defined and period.value != "all" %}No posts in this period.{% else %}No posts yet.{% endif %}</p>
 {% endif %}
 
 {% if next_after %}
-<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
+<nav class="pagination"><a href="{{ listing_query(sort.value, period.value, next_after) if sort is defined else "?after=" ~ next_after }}" rel="next">Next</a></nav>
 {% endif %}
 {% endblock %}

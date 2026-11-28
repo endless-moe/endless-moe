@@ -203,6 +203,13 @@ def test_column_types() -> None:
         ("ix_posts_created_at_id", "(created_at DESC, id DESC)"),
         ("ix_posts_group_id_created_at_id", "(group_id, created_at DESC, id DESC)"),
         ("ix_posts_user_id", "(user_id)"),
+        ("ix_posts_last_activity_at_id", "(last_activity_at DESC, id DESC)"),
+        (
+            "ix_posts_group_id_last_activity_at_id",
+            "(group_id, last_activity_at DESC, id DESC)",
+        ),
+        ("ix_posts_comment_count_id", "(comment_count DESC, id DESC)"),
+        ("ix_posts_group_id_comment_count_id", "(group_id, comment_count DESC, id DESC)"),
     ],
 )
 def test_listing_indexes(name: str, columns: str) -> None:
@@ -342,3 +349,9 @@ def test_visible_to_removed_and_deleted(viewer: str) -> None:
 @pytest.mark.parametrize("viewer", VIEWERS)
 def test_visible_to_purged(viewer: str) -> None:
     assert _post(purged=True).visible_to(_viewer(viewer)) is False
+
+
+def test_sort_columns() -> None:
+    ddl = _ddl(CreateTable(_posts()))
+    assert "last_activity_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in ddl
+    assert "comment_count INTEGER DEFAULT '0' NOT NULL" in ddl
