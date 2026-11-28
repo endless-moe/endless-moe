@@ -18,7 +18,9 @@ STATIC_DIR = PACKAGE_DIR / "static"
 
 def _site(request: Request) -> dict[str, object]:
     # read per render, not at import: settings need the environment, which the CLI may not have
-    return {"site_name": get_settings().site_name}
+    settings = get_settings()
+    # an image built without the GIT_COMMIT arg has it set to ""
+    return {"site_name": settings.site_name, "git_commit": settings.git_commit or None}
 
 
 # explicit autoescape: Starlette's default only escapes .html/.htm/.xml by extension

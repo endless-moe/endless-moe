@@ -77,7 +77,8 @@
 
 <footer id="site-footer">
   <ul class="site-footer-links">
-    <li><a href="https://github.com/durinthal/endless-moe">Source code</a></li>
+    {# links the source of the running build, which AGPL section 13 requires offering #}
+    <li><a href="https://github.com/endless-moe/endless-moe{% if git_commit %}/tree/{{ git_commit }}{% endif %}">Source code</a></li>
   </ul>
 </footer>
 </body>

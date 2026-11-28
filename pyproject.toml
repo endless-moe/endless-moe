@@ -3,6 +3,8 @@ name = "endless-moe"
 version = "0.1.0"
 description = "An anime-focused link sharing and discussion site"
 requires-python = ">=3.14"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.141",
     "uvicorn[standard]>=0.52",
