@@ -32,6 +32,7 @@ _PATCHED = (
     "lock_user",
     "delete_unused_invite_codes",
     "delete_user_grants",
+    "delete_user_notifications",
     "close_reports_on_user_content",
     "delete_user_posts",
     "delete_user_comments",
@@ -55,6 +56,7 @@ class Calls:
     lock_user: MagicMock
     delete_unused_invite_codes: MagicMock
     delete_user_grants: MagicMock
+    delete_user_notifications: MagicMock
     close_reports_on_user_content: MagicMock
     delete_user_posts: MagicMock
     delete_user_comments: MagicMock
@@ -242,6 +244,21 @@ async def test_delete_removes_grants(
     await _delete(service, actor)
 
     assert order.mock_calls == [call.delete_user_grants(session, user_id=7), call.commit()]
+
+
+async def test_delete_account_removes_notifications(
+    service: UserService, session: MagicMock, calls: Calls, actor: Viewer
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.delete_user_notifications, "delete_user_notifications")
+    order.attach_mock(session.commit, "commit")
+
+    await _delete(service, actor)
+
+    assert order.mock_calls == [
+        call.delete_user_notifications(session, recipient_id=7),
+        call.commit(),
+    ]
 
 
 async def test_delete_all_content(

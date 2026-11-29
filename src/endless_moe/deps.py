@@ -20,6 +20,7 @@ from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.moderation import ModerationService
 from endless_moe.services.modmail import ModmailService
+from endless_moe.services.notifications import NotificationService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
@@ -165,6 +166,13 @@ def get_report_service(
 ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]
 
 
+def get_notification_service(session: DbSession) -> NotificationService:
+    return NotificationService(session)
+
+
+NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
+
+
 async def current_viewer(
     request: Request,
     auth: Auth,
@@ -173,6 +181,7 @@ async def current_viewer(
     modmail: ModmailServiceDep,
     reports: ReportServiceDep,
     bans: BanServiceDep,
+    notifications: NotificationServiceDep,
 ) -> Viewer | None:
     """
     Return a Viewer for the logged-in user, or `None`.
@@ -183,6 +192,7 @@ async def current_viewer(
     - `viewer`: the user, or `None`
     - `unread_messages`: their unread conversation count; 0 when logged out
     - `unread_modmail`: their unread team conversation count; 0 without the modmail grant
+    - `unread_notifications`: their unread notification count; 0 when logged out
     - `open_reports`: their report queue's entry count; 0 without the reports grant
     - `ban_conversation_slug`: the slug of the conversation their active ban started; `None`
       when not banned or the ban has none
@@ -190,6 +200,7 @@ async def current_viewer(
     viewer = await auth.current_user(read_login_token(request, settings))
     request.state.viewer = viewer
     request.state.unread_messages = await conversations.unread_count(viewer) if viewer else 0
+    request.state.unread_notifications = await notifications.unread_count(viewer) if viewer else 0
     request.state.unread_modmail = (
         await modmail.unread_count(viewer) if viewer and viewer.may(Grant.MODMAIL) else 0
     )

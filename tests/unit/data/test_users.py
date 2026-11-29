@@ -27,6 +27,7 @@ from endless_moe.data.users import (
     get_email_hash,
     get_user,
     get_user_by_username,
+    get_users_by_usernames,
     has_email,
     load_viewer,
     lock_user,
@@ -281,6 +282,47 @@ async def test_get_user_by_username_folds_case(session: MagicMock) -> None:
 async def test_get_user_by_username_not_a_username(session: MagicMock, username: str) -> None:
     assert await get_user_by_username(cast(AsyncSession, session), username) is None
     session.scalar.assert_not_awaited()
+
+
+async def test_get_users_by_usernames_folds_case(session: MagicMock) -> None:
+    users = [User(username="MyUser"), User(username="Other")]
+    session.scalars.return_value = users
+
+    assert await get_users_by_usernames(cast(AsyncSession, session), ["MYUSER", "other"]) == users
+
+    assert session.scalars.await_args is not None
+    sql = _sql(session.scalars.await_args.args[0])
+    assert "WHERE lower(users.username) IN ('myuser', 'other')" in sql
+
+
+async def test_get_users_by_usernames_drops_invalid_names(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await get_users_by_usernames(
+        cast(AsyncSession, session), ["", "x", "my\x00user", "-myuser", "a" * 26, "MyUser"]
+    )
+
+    assert session.scalars.await_args is not None
+    assert "IN ('myuser')" in _sql(session.scalars.await_args.args[0])
+
+
+async def test_get_users_by_usernames_excludes_deleted(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await get_users_by_usernames(cast(AsyncSession, session), ["MyUser"])
+
+    assert session.scalars.await_args is not None
+    sql = _sql(session.scalars.await_args.args[0])
+    # a deleted account's username is NULL, so the one condition can't match it
+    assert sql.endswith("FROM users \nWHERE lower(users.username) IN ('myuser')")
+
+
+@pytest.mark.parametrize("usernames", [[], ["", "x", "my\x00user"]])
+async def test_get_users_by_usernames_no_valid_names(
+    session: MagicMock, usernames: list[str]
+) -> None:
+    assert await get_users_by_usernames(cast(AsyncSession, session), usernames) == []
+    session.scalars.assert_not_awaited()
 
 
 async def test_lock_user_for_update(session: MagicMock) -> None:

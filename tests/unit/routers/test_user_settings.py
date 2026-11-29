@@ -14,6 +14,7 @@ from endless_moe.deps import (
     get_conversation_service,
     get_invite_service,
     get_modmail_service,
+    get_notification_service,
     get_recovery_service,
     get_report_service,
     get_user_service,
@@ -116,8 +117,10 @@ def client(
     conversation_service: MagicMock,
     modmail_service: MagicMock,
     ban_service: MagicMock,
+    notification_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     report_service = create_autospec(ReportService, instance=True)

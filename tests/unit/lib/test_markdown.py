@@ -3,7 +3,7 @@ from html.parser import HTMLParser
 import pytest
 
 from endless_moe.lib import markdown as markdown_module
-from endless_moe.lib.markdown import MAX_NESTING, render_markdown
+from endless_moe.lib.markdown import MAX_NESTING, linked_usernames, render_markdown
 
 PREFIX = "post-abc12"
 GROUP_PATHS = {"anime", "anime.seasonal", "meta", "a" * 64}
@@ -169,7 +169,7 @@ def _structure(html: str) -> list[tuple[str, list[tuple[str, str | None]]]]:
 def test_sanitizer_removes_nothing() -> None:
     # compares tags and attributes, not strings: nh3 reserializes text and void tags
     unsanitized = markdown_module._md.render(
-        EVERY_CONSTRUCT, {"docId": PREFIX, "group_paths": GROUP_PATHS}
+        EVERY_CONSTRUCT, {"docId": PREFIX, "group_paths": GROUP_PATHS, "mentions": []}
     )
 
     assert _structure(_render(EVERY_CONSTRUCT)) == _structure(unsanitized)
@@ -425,3 +425,57 @@ def test_bare_url_is_one_link() -> None:
 def test_markdown_cannot_produce_mark(source: str) -> None:
     # raw HTML is escaped to text: no element carries a class
     assert all(not attrs for _, attrs in _structure(_render(source)))
+
+
+def test_linked_usernames_plain() -> None:
+    assert linked_usernames("hi @alice and @bob.") == ["alice", "bob"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "- @alice",
+        "> @alice",
+        "1. text\n   - @alice",
+        "||@alice||",
+        ">!@alice!<",
+        ">!@alice\n\ntext",
+    ],
+)
+def test_linked_usernames_in_list_blockquote_spoiler(source: str) -> None:
+    assert linked_usernames(source) == ["alice"]
+
+
+def test_linked_usernames_in_table_cell() -> None:
+    assert linked_usernames("| a | b |\n|---|---|\n| @alice | x @bob |") == ["alice", "bob"]
+
+
+def test_linked_usernames_code_span() -> None:
+    assert linked_usernames("`@alice` @bob") == ["bob"]
+
+
+def test_linked_usernames_code_block() -> None:
+    assert linked_usernames("```\n@alice\n```\n\n    @bob\n\n@carol") == ["carol"]
+
+
+def test_linked_usernames_inside_link_text() -> None:
+    assert linked_usernames("[@alice](https://x.test) [hi @bob](https://x.test) @carol") == [
+        "carol"
+    ]
+
+
+def test_linked_usernames_email_like() -> None:
+    assert linked_usernames("a@bob.test x@alice") == []
+
+
+def test_linked_usernames_double_at() -> None:
+    assert linked_usernames("@@alice") == []
+
+
+def test_linked_usernames_duplicates_and_case_kept() -> None:
+    assert linked_usernames("@Alice @alice @ALICE") == ["Alice", "alice", "ALICE"]
+
+
+@pytest.mark.parametrize("source", ["", "  \n"])
+def test_linked_usernames_blank_text(source: str) -> None:
+    assert linked_usernames(source) == []

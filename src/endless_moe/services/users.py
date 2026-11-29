@@ -15,6 +15,7 @@ from endless_moe.data.comments import delete_user_comments
 from endless_moe.data.conversations import delete_user_messages, delete_user_subjects
 from endless_moe.data.email_confirmations import cancel_email_confirmation
 from endless_moe.data.invites import delete_unused_invite_codes
+from endless_moe.data.notifications import delete_user_notifications
 from endless_moe.data.password_resets import cancel_password_reset
 from endless_moe.data.posts import delete_user_posts, refresh_post_activity
 from endless_moe.data.rate_limits import (
@@ -76,10 +77,10 @@ class UserService:
         settings forms that check the current password.
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
-        email and its note, admin role, invites and unused invite codes go, and so do any
-        pending email confirmation and password reset. Deleting content closes its open reports
-        as `deleted`, with no closer. Records an `account_deleted` audit event
-        only when the account is deleted. The caller ends the login session.
+        email and its note, admin role, invites, unused invite codes and notifications go, and so
+        do any pending email confirmation and password reset. Deleting content closes its open
+        reports as `deleted`, with no closer. Records an `account_deleted` audit event only when
+        the account is deleted. The caller ends the login session.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
@@ -121,6 +122,7 @@ class UserService:
         # needs username and deleted_at to change together
         await delete_user_grants(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
+        await delete_user_notifications(self.session, recipient_id=locked.id)
         if delete_content:
             await close_reports_on_user_content(self.session, user=locked, at=now)
             post_ids = await delete_user_comments(self.session, user=locked, at=now)

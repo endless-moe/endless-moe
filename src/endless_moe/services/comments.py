@@ -34,6 +34,7 @@ from endless_moe.models.tags import validate_tags
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.comment_tree import TreeToken, build_tree, flatten_tree, prune_hidden
+from endless_moe.services.notifications import notify_comment, sync_comment_mentions
 from endless_moe.services.tags import normalize_tags
 
 BLANK_TEXT = "Comments can't be blank."
@@ -128,7 +129,7 @@ class CommentService:
             raise Banned
         parent = None
         if parent_slug is not None:
-            parent = await get_comment(self.session, post, parent_slug)
+            parent = await get_comment(self.session, post, parent_slug, with_users=True)
             # a deleted parent, or a removed one `actor` can't see, can't be replied to, the
             # same as one that never existed
             if parent is None or parent.deleted_at is not None or not parent.visible_to(actor):
@@ -175,6 +176,7 @@ class CommentService:
             comment.text or "", comment.markdown_id_prefix, await list_group_paths(self.session)
         )
         await refresh_post_activity(self.session, {post.id})
+        await notify_comment(self.session, comment=comment, post=post, parent=parent)
         await self.session.commit()
         return comment
 
@@ -261,6 +263,7 @@ class CommentService:
             comment.text_html = render_markdown(
                 normalized_text, comment.markdown_id_prefix, await list_group_paths(self.session)
             )
+            await sync_comment_mentions(self.session, comment=comment)
         await self.session.commit()
         return comment
 

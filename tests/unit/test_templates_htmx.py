@@ -9,6 +9,7 @@ from endless_moe.deps import (
     get_ban_service,
     get_conversation_service,
     get_modmail_service,
+    get_notification_service,
     get_report_service,
 )
 from endless_moe.main import app
@@ -16,6 +17,7 @@ from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.modmail import ModmailService
+from endless_moe.services.notifications import NotificationService
 from endless_moe.services.reports import ReportService
 from endless_moe.templating import templates
 
@@ -35,6 +37,9 @@ def client() -> Iterator[TestClient]:
         ReportService, instance=True
     )
     app.dependency_overrides[get_ban_service] = lambda: create_autospec(BanService, instance=True)
+    app.dependency_overrides[get_notification_service] = lambda: create_autospec(
+        NotificationService, instance=True
+    )
     yield TestClient(app)
     app.dependency_overrides.clear()
 

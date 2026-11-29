@@ -749,6 +749,27 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   font-weight: bold;
 }
 
+.notification {
+  padding: 0.4rem 0;
+}
+
+.notification + .notification {
+  border-top: 1px solid var(--border);
+}
+
+.notification-header time {
+  color: var(--foreground-secondary);
+}
+
+.notification-new {
+  font-weight: bold;
+}
+
+.notification.new {
+  border-left: 3px solid var(--primary);
+  padding-left: 0.5rem;
+}
+
 .conversation-list,
 .message-list {
   margin: 0;

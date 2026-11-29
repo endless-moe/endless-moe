@@ -78,6 +78,8 @@ _PATCHED = (
     "record_mod_action",
     "record_audit_event",
     "close_open_reports",
+    "notify_post",
+    "sync_post_mentions",
 )
 
 
@@ -101,6 +103,8 @@ class Calls:
     record_mod_action: MagicMock
     record_audit_event: MagicMock
     close_open_reports: MagicMock
+    notify_post: MagicMock
+    sync_post_mentions: MagicMock
 
 
 @pytest.fixture
@@ -129,6 +133,8 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.record_mod_action.side_effect = [ModActionEntry(id=31), ModActionEntry(id=32)]
     calls.record_audit_event.return_value = None
     calls.close_open_reports.return_value = 0
+    calls.notify_post.return_value = None
+    calls.sync_post_mentions.return_value = None
     return calls
 
 
@@ -222,6 +228,27 @@ async def test_submit_commits_then_counts(
         call.commit(),
         call.count_attempt(redis, LIMIT_KEY),
     ]
+
+
+async def test_submit_notifies_before_commit(
+    service: PostService, session: MagicMock, calls: Calls
+) -> None:
+    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="x")
+    order = MagicMock()
+    order.attach_mock(calls.render_markdown, "render_markdown")
+    order.attach_mock(calls.notify_post, "notify_post")
+    order.attach_mock(session.commit, "commit")
+
+    post = await _submit(service, text="x")
+
+    assert [c[0] for c in order.mock_calls] == ["render_markdown", "notify_post", "commit"]
+    calls.notify_post.assert_awaited_once_with(session, post=post)
+
+
+async def test_submit_post_without_text_skips_notify(service: PostService, calls: Calls) -> None:
+    await _submit(service)
+
+    calls.notify_post.assert_not_awaited()
 
 
 async def test_submit_stores_rendered_text(
@@ -620,6 +647,64 @@ async def test_edit_post_banned_allowed(
 
     assert post.text == "new"
     session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_syncs_mentions_before_commit(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+    order = MagicMock()
+    order.attach_mock(calls.render_markdown, "render_markdown")
+    order.attach_mock(calls.sync_post_mentions, "sync_post_mentions")
+    order.attach_mock(session.commit, "commit")
+
+    await _edit_post(service)
+
+    assert [c[0] for c in order.mock_calls] == ["render_markdown", "sync_post_mentions", "commit"]
+    calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
+    assert post.text == "new words"
+
+
+async def test_edit_post_adds_text_syncs(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE, text=None)
+    calls.get_post.return_value = post
+
+    await _edit_post(service)
+
+    calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
+
+
+async def test_edit_post_clear_text_syncs(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+
+    await _edit_post(service, text=" \n")
+
+    calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
+
+
+async def test_edit_without_text_change_skips_sync(
+    service: PostService, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+
+    # tags only
+    await _edit_post(service, text="old words", tags="Frieren")
+    # nothing changed
+    await _edit_post(service, text="old words", tags="Frieren")
+    # title only, in the grace period
+    post = _own_post(group, age=timedelta(minutes=1))
+    calls.get_post.return_value = post
+    await _edit_post(service, title="New title", text="old words")
+
+    assert post.title == "New title"
+    calls.sync_post_mentions.assert_not_awaited()
 
 
 async def test_edit_post_text_in_grace(
@@ -1151,6 +1236,15 @@ async def test_edit_by_grant_tags(
         ),
         call.commit(),
     ]
+
+
+async def test_edit_by_grant_skips_sync(service: PostService, calls: Calls, group: Group) -> None:
+    calls.get_post.return_value = _others_post(group)
+
+    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nSpoilers", reason="mark it")
+
+    calls.notify_post.assert_not_awaited()
+    calls.sync_post_mentions.assert_not_awaited()
 
 
 async def test_edit_by_grant_reverses_pin_and_bar(

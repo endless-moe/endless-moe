@@ -57,6 +57,7 @@ from endless_moe.models.tags import validate_tags
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
+from endless_moe.services.notifications import notify_post, sync_post_mentions
 from endless_moe.services.tags import normalize_tags
 
 POSTS_PER_PAGE = 25
@@ -215,6 +216,7 @@ class PostService:
             post.text_html = render_markdown(
                 post.text, post.markdown_id_prefix, await list_group_paths(self.session)
             )
+            await notify_post(self.session, post=post)
         await self.session.commit()
         # after the commit so only saved posts count toward the limit
         await count_attempt(self.redis, limit_key)
@@ -331,6 +333,7 @@ class PostService:
                     await list_group_paths(self.session),
                 )
             )
+            await sync_post_mentions(self.session, post=post)
         await self.session.commit()
         return post
 

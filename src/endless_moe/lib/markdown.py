@@ -260,6 +260,8 @@ def _group_and_user_links(state: StateInline, silent: bool) -> bool:
             return False
         href = f"/user/{match[1]}"
         end = match.end()
+        if not silent:
+            state.env["mentions"].append(match[1])
     else:
         return False
     if not silent:
@@ -401,4 +403,17 @@ def render_markdown(text: str, id_prefix: str, group_paths: Collection[str]) -> 
     """
     if not text.strip():
         return ""
-    return _sanitize(_md.render(text, {"docId": id_prefix, "group_paths": group_paths}))
+    env: EnvType = {"docId": id_prefix, "group_paths": group_paths, "mentions": []}
+    return _sanitize(_md.render(text, env))
+
+
+def linked_usernames(text: str) -> list[str]:
+    """
+    Return the names of the `@name` user links the renderer makes for `text`, in order.
+
+    Names are as written, without the `@`, and repeats are kept.
+    """
+    env: EnvType = {"docId": "", "group_paths": (), "mentions": []}
+    _md.parse(text, env)
+    mentions: list[str] = env["mentions"]
+    return mentions

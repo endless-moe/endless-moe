@@ -146,6 +146,22 @@ async def get_user_by_username(session: AsyncSession, username: str) -> User | N
     return await session.scalar(select(User).where(_by_username(username)))
 
 
+async def get_users_by_usernames(session: AsyncSession, usernames: list[str]) -> list[User]:
+    """Return the live users named in `usernames`, case-insensitively, in no set order."""
+    # as in get_user_by_username
+    names = []
+    for username in usernames:
+        try:
+            validate_username(username)
+        except ValueError:
+            continue
+        names.append(username.lower())
+    if not names:
+        return []
+    # a deleted user has no username, so the query can't find one
+    return list(await session.scalars(select(User).where(func.lower(User.username).in_(names))))
+
+
 async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Viewer | None:
     """
     Return user `user_id` as a `Viewer`, or `None` if they don't exist or are deleted.

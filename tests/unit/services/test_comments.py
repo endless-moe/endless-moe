@@ -58,6 +58,8 @@ _PATCHED = (
     "flatten_tree",
     "close_open_reports",
     "refresh_post_activity",
+    "notify_comment",
+    "sync_comment_mentions",
 )
 
 
@@ -78,6 +80,8 @@ class Calls:
     flatten_tree: MagicMock
     close_open_reports: MagicMock
     refresh_post_activity: MagicMock
+    notify_comment: MagicMock
+    sync_comment_mentions: MagicMock
 
 
 @pytest.fixture
@@ -103,6 +107,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.flatten_tree.return_value = []
     calls.close_open_reports.return_value = 0
     calls.refresh_post_activity.return_value = None
+    calls.notify_comment.return_value = None
+    calls.sync_comment_mentions.return_value = None
     return calls
 
 
@@ -177,9 +183,43 @@ async def test_submit_reply(
 ) -> None:
     await _submit(service, post, parent_slug="K3X9QA")
 
-    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA")
+    # with_users: the parent's author is notified
+    calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", with_users=True)
     assert calls.create_comment.await_args is not None
     assert calls.create_comment.await_args.kwargs["parent"] is PARENT
+
+
+async def test_submit_notifies_before_commit(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.create_comment, "create_comment")
+    order.attach_mock(calls.notify_comment, "notify_comment")
+    order.attach_mock(session.commit, "commit")
+
+    comment = await _submit(service, post, parent_slug="K3X9QA")
+
+    assert [c[0] for c in order.mock_calls] == ["create_comment", "notify_comment", "commit"]
+    calls.notify_comment.assert_awaited_once_with(
+        session, comment=comment, post=post, parent=PARENT
+    )
+
+
+async def test_submit_top_level_notifies_without_parent(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    comment = await _submit(service, post)
+
+    calls.notify_comment.assert_awaited_once_with(session, comment=comment, post=post, parent=None)
+
+
+async def test_submit_refused_does_not_notify(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    with pytest.raises(CommentInvalid):
+        await _submit(service, post, text="")
+
+    calls.notify_comment.assert_not_awaited()
 
 
 async def test_submit_unknown_parent(
@@ -707,6 +747,42 @@ async def test_edit_comment_text_after_grace(
     assert comment.text == "new words"
     calls.render_markdown.assert_called_once_with("new words", "comment-k3x9qa", {"anime"})
     assert comment.text_html == "<p>html</p>"
+
+
+async def test_edit_comment_syncs_mentions_before_commit(
+    service: CommentService, session: MagicMock, calls: Calls, post: Post
+) -> None:
+    comment = _own_comment(age=AFTER_GRACE)
+    calls.get_comment.return_value = comment
+    order = MagicMock()
+    order.attach_mock(calls.render_markdown, "render_markdown")
+    order.attach_mock(calls.sync_comment_mentions, "sync_comment_mentions")
+    order.attach_mock(session.commit, "commit")
+
+    await _edit_comment(service, post)
+
+    assert [c[0] for c in order.mock_calls] == [
+        "render_markdown",
+        "sync_comment_mentions",
+        "commit",
+    ]
+    calls.sync_comment_mentions.assert_awaited_once_with(session, comment=comment)
+    # the sync sees the new text
+    assert comment.text == "new words"
+
+
+async def test_edit_without_text_change_skips_sync(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    comment = _own_comment(age=AFTER_GRACE)
+    calls.get_comment.return_value = comment
+
+    # tags only
+    await _edit_comment(service, post, text="old words", tags="Frieren")
+    # nothing changed
+    await _edit_comment(service, post, text="old words", tags="Frieren")
+
+    calls.sync_comment_mentions.assert_not_awaited()
 
 
 async def test_edit_comment_text_in_grace(

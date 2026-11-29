@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "posts/_post_macros.html" import official_label %}
+
+{% block title %}Notifications{% endblock %}
+
+{% block main_heading %}Notifications{% endblock %}
+
+{# the viewer is always logged in here, so names link to user pages #}
+{% macro notification_entry(entry) %}
+{% set viewer = request.state.viewer %}
+{% set comment = entry.comment %}
+{% set author = comment.user if comment else entry.post.user %}
+{% set author_class = "comment-author" if comment else "post-author" %}
+<article class="notification{% if entry.new %} new{% endif %}">
+  <div class="notification-header">
+    {% if entry.new %}<span class="notification-new">New</span>{% endif %}
+    {% if author.deleted_at %}
+    <span class="{{ author_class }}">{% if viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}</span>
+    {% else %}
+    <a class="{{ author_class }}" href="/user/{{ author.username }}">{{ author.username }}</a>
+    {% endif %}
+    {% if comment %}{{ official_label(comment) }}{% endif %}
+    {{ entry.text }}
+    {% if entry.post_visible %}<a class="notification-post" href="{{ entry.post.url_path }}">{{ entry.post.title }}</a>{% else %}<span class="notification-post">{% if entry.post.deleted_at %}[deleted]{% else %}[removed]{% endif %}</span>{% endif %}
+    <time datetime="{{ entry.created_at.isoformat() }}"
+      title="{{ entry.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ entry.created_at | age }}</time>
+  </div>
+  {% if comment and comment.tags %}
+  <ul class="post-tags">{% for tag in comment.tags %}<li>{{ tag }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if entry.content_html %}
+  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  <div class="notification-text comment-text{% if comment and comment.distinguished_as %} official official-{{ comment.distinguished_as }}{% endif %}" hx-ignore>{{ entry.content_html | safe }}</div>
+  {% endif %}
+  <div class="actions">
+    <a class="permalink" href="{{ entry.url }}">Link</a>
+  </div>
+</article>
+{% endmacro %}
+
+{% block content %}
+{% if page.unread %}
+<section class="notifications-unread" aria-label="Unread">
+  {% for entry in page.unread %}{{ notification_entry(entry) }}{% endfor %}
+</section>
+{% endif %}
+{% if page.read %}
+<section class="notifications-read" aria-label="Read">
+  {% for entry in page.read %}{{ notification_entry(entry) }}{% endfor %}
+</section>
+{% endif %}
+{% if not page.unread and not page.read %}
+<p>Nothing yet.</p>
+{% endif %}
+
+{% if page.next_after %}
+<nav class="pagination"><a href="?after={{ page.next_after }}" rel="next">Next</a></nav>
+{% endif %}
+{% endblock %}

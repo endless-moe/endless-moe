@@ -15,6 +15,7 @@ from endless_moe.deps import (
     get_mod_note_service,
     get_moderation_service,
     get_modmail_service,
+    get_notification_service,
     get_post_service,
     get_preview_service,
     get_report_service,
@@ -30,6 +31,7 @@ from endless_moe.services.mod_log import ModLogPage, ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.moderation import ModerationService
 from endless_moe.services.modmail import ModmailService
+from endless_moe.services.notifications import NotificationPage, NotificationService
 from endless_moe.services.posts import PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.reports import QueuePage, ReportService
@@ -148,6 +150,15 @@ def modmail_service() -> MagicMock:
 
 
 @pytest.fixture
+def notification_service() -> MagicMock:
+    mock: MagicMock = create_autospec(NotificationService, instance=True)
+    mock.page.return_value = NotificationPage([], [], None)
+    # current_viewer renders the count in the header; the autospec default is a truthy mock
+    mock.unread_count.return_value = 0
+    return mock
+
+
+@pytest.fixture
 def report_service() -> MagicMock:
     mock: MagicMock = create_autospec(ReportService, instance=True)
     mock.form_reasons.return_value = []
@@ -171,6 +182,7 @@ def client(
     conversation_service: MagicMock,
     modmail_service: MagicMock,
     report_service: MagicMock,
+    notification_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
@@ -183,6 +195,7 @@ def client(
     app.dependency_overrides[get_comment_service] = lambda: comment_service
     app.dependency_overrides[get_preview_service] = lambda: preview_service
     app.dependency_overrides[get_report_service] = lambda: report_service
+    app.dependency_overrides[get_notification_service] = lambda: notification_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
