@@ -200,6 +200,8 @@ def _comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> 
         "post_slug": post.slug,
         # canonical, for comment permalinks; a title edit redirects the old path here
         "post_path": post.url_path,
+        # a comment's gate leaves out what the post's gate covers
+        "post_tags": post.tags,
         # a deleted post can't have new comments or replies added; a locked one only by holders
         # of the post lock grant; a banned user adds none
         "comments_open": post.deleted_at is None

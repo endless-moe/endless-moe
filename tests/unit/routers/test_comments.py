@@ -1016,6 +1016,22 @@ def test_edit_comment_htmx_swaps_comment(
     comment_service.thread.assert_not_awaited()
 
 
+def test_comment_edited_partial_reads_post_tags(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    post.tags = ["spoiler.frieren"]
+    comment = _own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in)
+    comment.tags = ["spoiler.oshi no ko"]
+    comment_service.edit_comment.return_value = comment
+
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert '<li class="tag-spoiler">spoiler.oshi no ko</li>' in response.text
+    # the viewer wrote the comment
+    assert 'class="concealed' not in response.text
+
+
 def test_edit_removed_comment_htmx_has_appeal_link(
     client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
@@ -1459,6 +1475,29 @@ def test_moderate_comment_htmx_visible(
     assert "<p>words</p>" in response.text
     assert "<summary>Restore</summary>" in response.text
     assert "post-log" not in response.text
+
+
+@pytest.mark.parametrize(("post_tags", "gated"), [(["spoiler.frieren"], False), ([], True)])
+def test_moderate_comment_htmx_reads_post_tags(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    post_tags: list[str],
+    gated: bool,
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    post.tags = post_tags
+    comment = _removed(_comment(1, "k3x9qa"), reason=None)
+    comment.tags = ["spoiler.frieren"]
+    moderation_service.set_comment_removed.return_value = comment
+    comment_service.comment_html.return_value = "<p>words</p>"
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers=HTMX)
+
+    assert response.status_code == 200
+    assert ('<details class="concealed">' in response.text) is gated
 
 
 def test_moderate_comment_htmx_hidden_admin_deleted(

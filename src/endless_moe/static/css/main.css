@@ -12,6 +12,8 @@
   --spoiler-background: #bbb;
   --official-moderator: #2e7d32;
   --official-admin: #c25e00;
+  --tag-spoiler: #c25400;
+  --tag-nsfw: #c62828;
 
   --main-max-width: 50rem;
   --sidebar-width: 18rem;
@@ -31,6 +33,8 @@
     --primary-foreground: #fff;
     --error: #ef6b6b;
     --spoiler-background: #4a4f57;
+    --tag-spoiler: #b35a00;
+    --tag-nsfw: #b3261e;
   }
 }
 
@@ -411,6 +415,78 @@ main {
 .post-tags li {
   padding: 0 0.3rem;
   border: 1px solid var(--border);
+}
+
+.post-tags li.tag-spoiler,
+.post-tags li.tag-nsfw {
+  border-color: var(--tag-color);
+  background: var(--tag-color);
+  color: #fff;
+}
+
+.post-tags li.tag-spoiler {
+  --tag-color: var(--tag-spoiler);
+}
+
+.post-tags li.tag-nsfw {
+  --tag-color: var(--tag-nsfw);
+}
+
+/* a spoiler or NSFW gate: closed until the viewer opens it; summary reads "<label> Show/Hide" */
+details.concealed {
+  --gate-color: var(--tag-spoiler);
+  margin: 0.4rem 0;
+  border: 1px solid var(--gate-color);
+}
+
+details.concealed-nsfw {
+  --gate-color: var(--tag-nsfw);
+}
+
+details.concealed > summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.3rem 0.6rem;
+  background: var(--gate-color);
+  color: #fff;
+  font-size: 0.9rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+details.concealed > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.concealed[open]::details-content {
+  padding: 0.4rem 0.6rem;
+}
+
+details.concealed > summary .concealed-hide,
+details.concealed[open] > summary .concealed-show {
+  display: none;
+}
+
+details.concealed[open] > summary .concealed-hide {
+  display: inline;
+}
+
+/* while the post gate is closed the comment tree is hidden and this line shows in its place;
+   a tree holding the URL fragment's target stays shown */
+.comments-concealed {
+  display: none;
+}
+
+body:has(#post > details.concealed:not([open])) .comment-tree:not(:has(:target)) {
+  display: none;
+}
+
+body:has(#post > details.concealed:not([open]))
+  .comments:not(:has(.comment-tree :target))
+  > .comments-concealed {
+  display: block;
 }
 
 .post-link,

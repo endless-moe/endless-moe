@@ -172,6 +172,12 @@ document.addEventListener("htmx:after:request", (event) => {
     tree.append(newItem);
   }
 
+  // a closed post gate hides the tree; opening it shows the new comment
+  const postGate = document.querySelector("#post > details.concealed");
+  if (postGate) {
+    postGate.open = true;
+  }
+
   form.replaceWith(freshForm);
   htmx.process(newItem);
   htmx.process(freshForm);

@@ -43,7 +43,7 @@
     <textarea class="form-input" id="tags" name="tags" rows="4"
       aria-describedby="tags-hint{% if errors.tags %} tags-error{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="tags-hint">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.frieren</i>.</p>
+    <p class="form-hint" id="tags-hint">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.frieren</i>.</p>
     {{ field_error("tags") }}
   </div>
 

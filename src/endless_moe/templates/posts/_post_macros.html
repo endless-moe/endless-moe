@@ -1,5 +1,6 @@
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
+{% from "macros/tags.html" import tag_list %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge with context %}
 
 {# "(edited <age>)" for a post or comment whose text changed after the grace period #}
@@ -22,7 +23,7 @@
     <li>
       <p class="edit-version-meta">Replaced <time datetime="{{ edit.created_at.isoformat() }}"
         title="{{ edit.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ edit.created_at | age }}</time> · purges {{ (edit.created_at + purge_retention).strftime('%b %-d') }}</p>
-      {% if edit.tags %}<ul class="post-tags">{% for tag in edit.tags %}<li>{{ tag }}</li>{% endfor %}</ul>{% endif %}
+      {{ tag_list(edit.tags) }}
       <pre class="markdown-source">{{ edit.text or "" }}</pre>
     </li>
     {% endfor %}
@@ -73,7 +74,7 @@
     <textarea class="form-input" id="edit-tags-post" name="tags" rows="4"
       aria-describedby="edit-tags-hint-post{% if post.pinned_tags %} edit-tags-pinned-post{% endif %}{% if errors.tags %} edit-tags-error-post{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="edit-tags-hint-post">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.frieren</i>.</p>
+    <p class="form-hint" id="edit-tags-hint-post">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.frieren</i>.</p>
     {% if post.pinned_tags %}<p class="form-hint" id="edit-tags-pinned-post">Added by a moderator and can't be removed: {{ post.pinned_tags | join(", ") }}.</p>{% endif %}
     {% if errors.tags %}<p class="form-error" id="edit-tags-error-post">{{ errors.tags }}</p>{% endif %}
   </div>
@@ -156,11 +157,7 @@
   <a href="{{ post.url_path }}#comments">{{ post.comment_count }} comment{% if post.comment_count != 1 %}s{% endif %}</a>
   {% endif %}
 </div>
-{% if post.tags and not hidden %}
-<ul class="post-tags">
-  {% for tag in post.tags %}<li>{{ tag }}</li>{% endfor %}
-</ul>
-{% endif %}
+{% if not hidden %}{{ tag_list(post.tags) }}{% endif %}
 {% endmacro %}
 
 {#

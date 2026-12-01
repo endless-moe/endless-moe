@@ -56,7 +56,7 @@ def test_post_log_shows_tag_edit(
     )
     assert edited.status_code == 303
 
-    description = "added tag &#39;spoilers&#39; and removed tag &#39;news&#39;"
+    description = "added tag &#39;spoiler&#39; and removed tag &#39;news&#39;"
     for viewer in (author.client, client):
         log = _flat(_post_log(viewer.get(post_path).text))
         assert "Post log (1)" in log
