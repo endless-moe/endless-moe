@@ -88,7 +88,7 @@ def test_comment_markdown_and_tags(member: httpx2.Client) -> None:
     section = _section(member.get(post_path).text)
     assert "<strong>bold</strong>" in section
     assert 'class="spoiler"' in section
-    assert "<li>spoilers.frieren</li>" in section
+    assert '<li class="tag-spoiler">spoiler.frieren</li>' in section
 
 
 def test_reply_parent_case_insensitive(member: httpx2.Client) -> None:

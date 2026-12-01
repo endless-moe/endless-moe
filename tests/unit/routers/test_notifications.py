@@ -23,6 +23,7 @@ def _post(**values: object) -> Post:
         "title": "NGNL season 2 announced",
         "user_id": 7,
         "text": "Body",
+        "tags": [],
         "group": Group(id=1, path="anime"),
         "user": User(id=7, username="MyUser"),
     }
@@ -352,3 +353,100 @@ def test_header_count_gone_when_all_shown(
     _page(notification_service, unread=[_comment_view(new=True)])
 
     assert "unread-count" not in client.get("/notifications").text
+
+
+def _post_mention_view(post: Post) -> NotificationView:
+    return NotificationView(
+        kind="mention",
+        text="mentioned you",
+        created_at=AT,
+        new=False,
+        post=post,
+        post_visible=True,
+        comment=None,
+        content_html="<p>Hello MyUser from the post</p>\n",
+        url=post.url_path,
+    )
+
+
+def _gate(text: str) -> str:
+    return text.split('<details class="concealed', 1)[1].split("</details>", 1)[0]
+
+
+def test_notification_post_mention_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(user_id=8, user=User(id=8, username="Poster"), tags=["spoiler.frieren"])
+    _page(notification_service, read=[_post_mention_view(post)])
+
+    gate = _gate(client.get("/notifications").text)
+
+    assert '<span class="concealed-label">Spoiler: frieren</span>' in gate
+    assert "<p>Hello MyUser from the post</p>" in gate
+
+
+def test_notification_comment_on_tagged_post_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(user_id=9, user=User(id=9, username="Poster"), tags=["spoiler.frieren"])
+    _page(notification_service, read=[_comment_view(post=post)])
+
+    gate = _gate(client.get("/notifications").text)
+
+    assert '<span class="concealed-label">Spoiler: frieren</span>' in gate
+    assert "<p>Nice reply</p>" in gate
+
+
+def test_notification_comment_tags_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    _page(notification_service, read=[_comment_view(tags=["nsfw"])])
+
+    text = client.get("/notifications").text
+    gate = _gate(text)
+
+    assert '<details class="concealed concealed-nsfw">' in text
+    assert '<span class="concealed-label">NSFW</span>' in gate
+    assert "<p>Nice reply</p>" in gate
+    assert '<li class="tag-nsfw">nsfw</li>' not in gate
+
+
+def test_notification_shared_tag_label_once(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(user_id=9, user=User(id=9, username="Poster"), tags=["spoiler.frieren"])
+    _page(notification_service, read=[_comment_view(post=post, tags=["spoiler.frieren"])])
+
+    gate = _gate(client.get("/notifications").text)
+
+    assert '<span class="concealed-label">Spoiler: frieren</span>' in gate
+
+
+def test_notification_post_author_covered_comment_not_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(tags=["spoiler.frieren"])
+    _page(notification_service, read=[_comment_view(post=post, tags=["spoiler.frieren"])])
+
+    assert "<details" not in client.get("/notifications").text
+
+
+def test_notification_post_author_uncovered_comment_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(tags=["spoiler.frieren"])
+    _page(notification_service, read=[_comment_view(post=post, tags=["spoiler.oshi no ko"])])
+
+    gate = _gate(client.get("/notifications").text)
+
+    assert '<span class="concealed-label">Spoiler: oshi no ko</span>' in gate
+    assert "<p>Nice reply</p>" in gate
+
+
+def test_notification_untagged_not_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(user_id=8, user=User(id=8, username="Poster"))
+    _page(notification_service, read=[_post_mention_view(post), _comment_view()])
+
+    assert "<details" not in client.get("/notifications").text

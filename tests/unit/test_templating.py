@@ -62,3 +62,8 @@ def test_source_link_with_commit(monkeypatch: pytest.MonkeyPatch) -> None:
 
     link = f'<a href="https://github.com/endless-moe/endless-moe/tree/{commit}">Source code</a>'
     assert link in text
+
+
+def test_tag_globals_registered() -> None:
+    for name in ["tag_kind", "concealing_tags", "covers", "gate_label"]:
+        assert name in templates.env.globals

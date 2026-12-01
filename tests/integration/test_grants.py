@@ -105,14 +105,14 @@ def test_tag_edit_pins_and_bars(
     # inside the grace period too: the author's edits are checked against pins and bars
     dropped = author.client.post(f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "x"})
     assert dropped.status_code == 422
-    assert "Tag &#34;spoilers&#34; was added by a moderator" in dropped.text
+    assert "Tag &#34;spoiler&#34; was added by a moderator" in dropped.text
     re_added = author.client.post(
         f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "x\nspoilers\nnews"}
     )
     assert re_added.status_code == 422
     assert "Tag &#34;news&#34; was removed by a moderator" in re_added.text
     page = author.client.get(post_path).text
-    assert "can't be removed: spoilers.</p>" in page
+    assert "can't be removed: spoiler.</p>" in page
 
 
 def test_title_edit_needs_grant(

@@ -89,7 +89,7 @@ def test_post_page(member: httpx2.Client) -> None:
     assert "<strong>bold</strong>" in page.text
     assert '<a href="/~anime/wiki" rel="nofollow ugc">~anime/wiki</a>' in page.text
     assert " ~no_such_group</p>" in page.text
-    assert "<li>spoilers.frieren</li>" in page.text
+    assert '<li class="tag-spoiler">spoiler.frieren</li>' in page.text
     assert "<li>season 2</li>" in page.text
 
 

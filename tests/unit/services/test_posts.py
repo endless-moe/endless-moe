@@ -176,7 +176,7 @@ async def test_submit_creates_normalized_post(
         title="  Title  ",
         link="example.com/x",
         text="one\r\ntwo\r\n",
-        tags="Spoilers\r\nFrieren",
+        tags="Spoiler\r\nFrieren",
     )
 
     assert post is calls.create_post.return_value
@@ -188,7 +188,7 @@ async def test_submit_creates_normalized_post(
         title="Title",
         link="https://example.com/x",
         text="one\ntwo",
-        tags=["spoilers", "frieren"],
+        tags=["spoiler", "frieren"],
     )
 
 
@@ -593,7 +593,7 @@ def _own_post(
         link=link,
         text=text,
         text_html="<p>stored</p>",
-        tags=["spoilers"],
+        tags=["spoiler"],
         pinned_tags=[],
         barred_tags=[],
         created_at=datetime.now(UTC) - age,
@@ -605,7 +605,7 @@ async def _edit_post(
     *,
     title: str | None = "Old title",
     text: str = "new words",
-    tags: str = "spoilers",
+    tags: str = "spoiler",
 ) -> Post:
     return await service.edit_post(actor=VIEWER, slug="ABC12", title=title, text=text, tags=tags)
 
@@ -847,7 +847,7 @@ async def test_edit_post_noop(
     calls.get_post.return_value = post
 
     assert (
-        await _edit_post(service, title=" Old title", text="old words\r\n", tags="Spoilers") is post
+        await _edit_post(service, title=" Old title", text="old words\r\n", tags="Spoiler") is post
     )
 
     calls.add_post_edit.assert_not_called()
@@ -1027,17 +1027,17 @@ async def test_edit_post_missing_pinned_tag(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     post = _own_post(group, age=AFTER_GRACE)
-    post.tags = ["x", "spoilers"]
-    post.pinned_tags = ["spoilers"]
+    post.tags = ["x", "spoiler"]
+    post.pinned_tags = ["spoiler"]
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
         await _edit_post(service, tags="x")
 
     assert caught.value.errors == {
-        "tags": 'Tag "spoilers" was added by a moderator and can\'t be removed.'
+        "tags": 'Tag "spoiler" was added by a moderator and can\'t be removed.'
     }
-    assert post.tags == ["x", "spoilers"]
+    assert post.tags == ["x", "spoiler"]
     calls.record_post_log_entry.assert_not_awaited()
     session.commit.assert_not_awaited()
 
@@ -1046,12 +1046,12 @@ async def test_edit_post_barred_tag(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     post = _own_post(group, age=AFTER_GRACE)
-    post.pinned_tags = ["spoilers"]
+    post.pinned_tags = ["spoiler"]
     post.barred_tags = ["news"]
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
-        await _edit_post(service, tags="spoilers\nnews")
+        await _edit_post(service, tags="spoiler\nnews")
 
     assert caught.value.errors == {
         "tags": 'Tag "news" was removed by a moderator and can\'t be added.'
@@ -1063,7 +1063,7 @@ async def test_edit_post_pins_apply_in_grace(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     post = _own_post(group, age=IN_GRACE)
-    post.pinned_tags = ["spoilers"]
+    post.pinned_tags = ["spoiler"]
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1080,9 +1080,9 @@ async def test_edit_post_barred_exact_match_only(
     post.barred_tags = ["a.b"]
     calls.get_post.return_value = post
 
-    await _edit_post(service, tags="spoilers\na")
+    await _edit_post(service, tags="spoiler\na")
 
-    assert post.tags == ["spoilers", "a"]
+    assert post.tags == ["spoiler", "a"]
     session.commit.assert_awaited_once_with()
 
 
@@ -1090,7 +1090,7 @@ async def test_edit_post_invalid_tags_skip_lock_check(
     service: PostService, calls: Calls, group: Group
 ) -> None:
     post = _own_post(group, age=AFTER_GRACE)
-    post.pinned_tags = ["spoilers"]
+    post.pinned_tags = ["spoiler"]
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1108,7 +1108,7 @@ async def test_edit_post_logs_tag_change_after_grace(
     order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
     order.attach_mock(session.commit, "commit")
 
-    await _edit_post(service, text="old words", tags="spoilers\nfrieren")
+    await _edit_post(service, text="old words", tags="spoiler\nfrieren")
 
     assert order.mock_calls == [
         call.record_post_log_entry(
@@ -1116,7 +1116,7 @@ async def test_edit_post_logs_tag_change_after_grace(
             action=PostLogAction.POST_TAGS_EDITED,
             actor_id=USER.id,
             post_id=3,
-            details={"old": ["spoilers"], "new": ["spoilers", "frieren"]},
+            details={"old": ["spoiler"], "new": ["spoiler", "frieren"]},
         ),
         call.commit(),
     ]
@@ -1133,7 +1133,7 @@ async def test_edit_post_no_log_in_grace(service: PostService, calls: Calls, gro
     calls.record_post_log_entry.assert_not_awaited()
 
 
-@pytest.mark.parametrize("tags", ["spoilers", "Spoilers"])
+@pytest.mark.parametrize("tags", ["spoiler", "Spoiler"])
 async def test_edit_post_text_only_no_log(
     service: PostService, session: MagicMock, calls: Calls, group: Group, tags: str
 ) -> None:
@@ -1204,11 +1204,11 @@ async def test_edit_by_grant_tags(
     order.attach_mock(calls.record_audit_event, "record_audit_event")
     order.attach_mock(session.commit, "commit")
 
-    assert await _grant_edit(service, holder, tags="x\nSpoilers", reason=" mark it ") is post
+    assert await _grant_edit(service, holder, tags="x\nSpoiler", reason=" mark it ") is post
 
     calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
-    assert post.tags == ["x", "spoilers"]
-    assert post.pinned_tags == ["spoilers"]
+    assert post.tags == ["x", "spoiler"]
+    assert post.pinned_tags == ["spoiler"]
     assert post.barred_tags == ["news"]
     assert order.mock_calls == [
         call.record_post_log_entry(
@@ -1216,7 +1216,7 @@ async def test_edit_by_grant_tags(
             action=PostLogAction.POST_TAGS_EDITED,
             actor_id=9,
             post_id=3,
-            details={"old": ["news", "x"], "new": ["x", "spoilers"]},
+            details={"old": ["news", "x"], "new": ["x", "spoiler"]},
         ),
         call.record_mod_action(
             session,
@@ -1241,7 +1241,7 @@ async def test_edit_by_grant_tags(
 async def test_edit_by_grant_skips_sync(service: PostService, calls: Calls, group: Group) -> None:
     calls.get_post.return_value = _others_post(group)
 
-    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nSpoilers", reason="mark it")
+    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nSpoiler", reason="mark it")
 
     calls.notify_post.assert_not_awaited()
     calls.sync_post_mentions.assert_not_awaited()
@@ -1250,15 +1250,13 @@ async def test_edit_by_grant_skips_sync(service: PostService, calls: Calls, grou
 async def test_edit_by_grant_reverses_pin_and_bar(
     service: PostService, calls: Calls, group: Group
 ) -> None:
-    post = _others_post(
-        group, tags=["spoilers", "x"], pinned_tags=["spoilers"], barred_tags=["news"]
-    )
+    post = _others_post(group, tags=["spoiler", "x"], pinned_tags=["spoiler"], barred_tags=["news"])
     calls.get_post.return_value = post
 
     await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nnews")
 
     assert post.pinned_tags == ["news"]
-    assert post.barred_tags == ["spoilers"]
+    assert post.barred_tags == ["spoiler"]
 
 
 async def test_edit_by_grant_title(
@@ -1518,7 +1516,7 @@ async def test_edit_post_title_after_grace_with_grant(
     order.attach_mock(session.commit, "commit")
 
     await service.edit_post(
-        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
+        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoiler"
     )
 
     assert post.title == "New title"
@@ -1562,7 +1560,7 @@ async def test_edit_post_title_in_grace_with_grant_no_log(
     calls.get_post.return_value = post
 
     await service.edit_post(
-        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoilers"
+        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoiler"
     )
 
     assert post.title == "New title"

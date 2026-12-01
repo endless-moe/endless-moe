@@ -137,7 +137,7 @@ async def test_submit_top_level(
     order.attach_mock(calls.render_markdown, "render_markdown")
     order.attach_mock(session.commit, "commit")
 
-    comment = await _submit(service, post, text="one\r\ntwo\r\n", tags="Spoilers\r\nFrieren")
+    comment = await _submit(service, post, text="one\r\ntwo\r\n", tags="Spoiler\r\nFrieren")
 
     assert comment is calls.create_comment.return_value
     calls.get_comment.assert_not_awaited()
@@ -147,7 +147,7 @@ async def test_submit_top_level(
         user_id=7,
         parent=None,
         text="one\ntwo",
-        tags=["spoilers", "frieren"],
+        tags=["spoiler", "frieren"],
     )
     calls.list_group_paths.assert_awaited_once_with(session)
     # the comment's text, as create_comment returned it, under the comment's id prefix
@@ -706,7 +706,7 @@ def _own_comment(
         user_id=USER.id,
         text=text,
         text_html="<p>stored</p>",
-        tags=tags if tags is not None else ["spoilers"],
+        tags=tags if tags is not None else ["spoiler"],
         created_at=datetime.now(UTC) - age,
     )
 
@@ -716,7 +716,7 @@ IN_GRACE = timedelta(minutes=1)
 
 
 async def _edit_comment(
-    service: CommentService, post: Post, *, text: str = "new words", tags: str = "spoilers"
+    service: CommentService, post: Post, *, text: str = "new words", tags: str = "spoiler"
 ) -> Comment:
     return await service.edit_comment(actor=VIEWER, post=post, slug="K3X9QA", text=text, tags=tags)
 
@@ -837,7 +837,7 @@ async def test_edit_comment_normalized_same_is_noop(
     comment = _own_comment(age=AFTER_GRACE, text="hi")
     calls.get_comment.return_value = comment
 
-    assert await _edit_comment(service, post, text="hi  \r\n", tags="Spoilers\nspoilers") is comment
+    assert await _edit_comment(service, post, text="hi  \r\n", tags="Spoiler\nspoiler") is comment
 
     calls.add_comment_edit.assert_not_called()
     assert comment.edited_at is None

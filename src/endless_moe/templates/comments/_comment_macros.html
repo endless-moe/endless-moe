@@ -3,11 +3,12 @@
   _comment_created.html, _comment_form.html, _comment_edited.html and _comment_edit_form.html
   in this folder reuse them.
   Import with context: they read request, comments_url, comments_open, post_slug,
-  mod_note_summaries, purge_retention, submitted_comment, submitted_edit, report_reasons,
-  submitted_report, item_reports and the field limits.
+  mod_note_summaries, post_tags, purge_retention, submitted_comment, submitted_edit,
+  report_reasons, submitted_report, item_reports and the field limits.
 #}
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
+{% from "macros/tags.html" import concealed, tag_list with context %}
 {% from "posts/_post_macros.html" import edited_marker, edit_versions, official_label, source_control %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
 {% from "reports/_report_macros.html" import report_control %}
@@ -33,7 +34,7 @@
     <textarea class="form-input" id="tags-{{ suffix }}" name="tags" rows="2"
       aria-describedby="tags-hint-{{ suffix }}{% if errors.tags %} tags-error-{{ suffix }}{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="tags-hint-{{ suffix }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.spice and wolf</i>.</p>
+    <p class="form-hint" id="tags-hint-{{ suffix }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
     {% if errors.tags %}<p class="form-error" id="tags-error-{{ suffix }}">{{ errors.tags }}</p>{% endif %}
   </div>
   <div class="form-buttons">
@@ -57,7 +58,7 @@
     <textarea class="form-input" id="edit-tags-{{ slug }}" name="tags" rows="2"
       aria-describedby="edit-tags-hint-{{ slug }}{% if errors.tags %} edit-tags-error-{{ slug }}{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="edit-tags-hint-{{ slug }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoilers.spice and wolf</i>.</p>
+    <p class="form-hint" id="edit-tags-hint-{{ slug }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
     {% if errors.tags %}<p class="form-error" id="edit-tags-error-{{ slug }}">{{ errors.tags }}</p>{% endif %}
   </div>
   <div class="form-buttons">
@@ -148,11 +149,15 @@
   {% if hidden %}
   <div class="comment-text">{{ placeholder }}</div>
   {% else %}
-  {% if comment.tags %}
-  <ul class="post-tags">{% for tag in comment.tags %}<li>{{ tag }}</li>{% endfor %}</ul>
-  {% endif %}
+  {{ tag_list(comment.tags) }}
+  {% if covers(post_tags, comment.tags) %}
   {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
   <div class="comment-text" hx-ignore>{{ token.node.text_html | safe }}</div>
+  {% else %}
+  {% call concealed(comment.tags, comment.user_id) %}
+  <div class="comment-text" hx-ignore>{{ token.node.text_html | safe }}</div>
+  {% endcall %}
+  {% endif %}
   {% endif %}
   {% set own = viewer and viewer.id == comment.user_id and not comment.deleted_at %}
   {% set can_reply = viewer and comments_open and not comment.deleted_at and not hidden

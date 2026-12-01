@@ -25,6 +25,13 @@
 <section class="comments" id="comments">
   {# htmx-forms.js counts up from data-comment-count when it inserts a comment #}
   <h2 data-comment-count="{{ thread.count }}">{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
+  {#
+    shown by CSS while the post gate is closed, in place of the comment tree; rendered for any
+    post with comments, since an htmx tag edit can add a gate to the article after page load
+  #}
+  {% if thread.tokens %}
+  <p class="comments-concealed">Comments are hidden with the post. Show the post to read them.</p>
+  {% endif %}
   {% if thread.tokens %}
   {# flat tokens, not recursion: a reply chain can be deeper than Jinja's recursion allows #}
   <ol class="comment-tree">

@@ -19,6 +19,7 @@ from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import TITLE_MAX_LENGTH, DistinguishedAs
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
@@ -3248,3 +3249,218 @@ def test_post_log_comment_link(
         '<span class="log-description">marked <a href="#comment-k3x9qa">a comment</a>'
         " as official (Moderator)</span>"
     ) in sidebar
+
+
+def _other_viewer(client: TestClient, auth: MagicMock, *, is_admin: bool = False) -> Viewer:
+    viewer = Viewer(id=9, username="Someone", is_admin=is_admin, grants=frozenset(), ban=None)
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = viewer
+    return viewer
+
+
+def _one_comment_thread(tags: list[str] | None = None) -> Thread:
+    comment = Comment(
+        id=1,
+        slug="k3x9qa",
+        parent_id=None,
+        text="x",
+        text_html="<p>a comment</p>",
+        tags=tags or [],
+        created_at=datetime(2026, 10, 18, 13, 0, tzinfo=UTC),
+        user=User(id=8, username="Commenter"),
+        user_id=8,
+    )
+    roots = build_tree([comment], {comment.id: "<p>a comment</p>"})
+    return Thread("<p>secret text</p>", flatten_tree(roots), 1)
+
+
+HIDDEN_COMMENTS_LINE = (
+    '<p class="comments-concealed">Comments are hidden with the post.'
+    " Show the post to read them.</p>"
+)
+
+
+def test_post_page_tagged_post_gated(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth)
+    post = make_post(text="x", tags=["spoiler.frieren"])
+    post_service.post.return_value = post
+    comment_service.thread.return_value = _one_comment_thread()
+
+    text = client.get(post.url_path).text
+
+    article = _article(text)
+    label_at = article.index('<li class="tag-spoiler">spoiler.frieren</li>')
+    gate_at = article.index('<details class="concealed">')
+    text_at = article.index("<p>secret text</p>")
+    gate_end = article.index("</details>", text_at)
+    assert label_at < gate_at < text_at < gate_end < article.index('<div class="actions">')
+    assert '<span class="concealed-label">Spoiler: frieren</span>' in article
+    assert HIDDEN_COMMENTS_LINE in text
+
+
+def test_post_page_tagged_no_comments_no_hidden_line(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth)
+    post = make_post(text="x", tags=["spoiler.frieren"])
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get(post.url_path).text
+
+    assert '<details class="concealed">' in text
+    assert "comments-concealed" not in text
+
+
+def test_post_page_untagged_not_gated_hidden_line_rendered(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth)
+    post = make_post(text="x")
+    post_service.post.return_value = post
+    comment_service.thread.return_value = _one_comment_thread()
+
+    text = client.get(post.url_path).text
+
+    assert "<p>a comment</p>" in text
+    # CSS shows it only while a post gate is closed; an htmx tag edit can add one
+    assert HIDDEN_COMMENTS_LINE in text
+    assert 'class="concealed' not in text
+
+
+def test_post_page_author_not_gated(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post(text="x", tags=["spoiler.frieren"])
+    post.user_id = logged_in.id
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert '<li class="tag-spoiler">spoiler.frieren</li>' in text
+    assert 'class="concealed' not in text
+
+
+def test_post_page_deleted_tagged_post_gated_for_admin(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth, is_admin=True)
+    post = make_post(text="x", tags=["nsfw"])
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread("<p>secret text</p>", [], 0)
+
+    text = client.get(post.url_path).text
+
+    article = _article(text)
+    assert article.startswith('<article id="post" class="post deleted-visible">')
+    deleted_at = article.index("Deleted · purges")
+    label_at = article.index('<li class="tag-nsfw">nsfw</li>')
+    gate_at = article.index('<details class="concealed concealed-nsfw">')
+    assert deleted_at < gate_at
+    assert label_at < gate_at < article.index("<p>secret text</p>")
+
+
+def _comment_html(html: str) -> str:
+    start = html.index('<article id="comment-k3x9qa"')
+    return html[start : html.index('<div class="actions">', start)]
+
+
+def test_comment_uncovered_gated(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth)
+    post = make_post(text="x")
+    post_service.post.return_value = post
+    comment_service.thread.return_value = _one_comment_thread(["spoiler.frieren"])
+
+    comment = _comment_html(client.get(post.url_path).text)
+
+    gate_at = comment.index('<details class="concealed">')
+    label_at = comment.index('<span class="concealed-label">Spoiler: frieren</span>')
+    text_at = comment.index('<div class="comment-text" hx-ignore><p>a comment</p></div>')
+    assert gate_at < label_at < text_at < comment.index("</details>", text_at)
+    assert comment.index('<li class="tag-spoiler">spoiler.frieren</li>') < gate_at
+
+
+def test_comment_covered_not_gated(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth)
+    post = make_post(text="x", tags=["spoiler.frieren"])
+    post_service.post.return_value = post
+    comment_service.thread.return_value = _one_comment_thread(["spoiler.frieren"])
+
+    text = client.get(post.url_path).text
+
+    assert text.count('<details class="concealed') == 1
+    assert '<details class="concealed' not in _comment_html(text)
+
+
+def test_comment_bare_spoiler_gated_in_bare_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _other_viewer(client, auth)
+    post = make_post(text="x", tags=["spoiler"])
+    post_service.post.return_value = post
+    comment_service.thread.return_value = _one_comment_thread(["spoiler"])
+
+    text = client.get(post.url_path).text
+
+    assert text.count('<details class="concealed">') == 2
+    assert '<details class="concealed">' in _comment_html(text)
+
+
+def test_comment_author_not_gated(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    # the comment's author is user 8
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=8, username="Commenter", is_admin=False, grants=frozenset(), ban=None
+    )
+    post = make_post(text="x")
+    post_service.post.return_value = post
+    comment_service.thread.return_value = _one_comment_thread(["nsfw"])
+
+    comment = _comment_html(client.get(post.url_path).text)
+
+    assert '<li class="tag-nsfw">nsfw</li>' in comment
+    assert 'class="concealed' not in comment
