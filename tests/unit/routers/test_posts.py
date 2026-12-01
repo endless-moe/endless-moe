@@ -1932,7 +1932,7 @@ def _log_entry(**overrides: object) -> LogEntry:
 
 
 def _sidebar(html: str) -> str:
-    return html[html.index('<aside id="sidebar">') :]
+    return html[html.index('<aside id="sidebar" popover>') :]
 
 
 def test_post_page_shows_post_log(
@@ -1964,7 +1964,7 @@ def test_post_page_shows_post_log(
     assert '<a class="log-user" href="/user/Helper">Helper</a>\n' in sidebar
     assert "Reason:" not in sidebar
     # the log is in the sidebar only, not the article
-    assert "Post log" not in text[: text.index('<aside id="sidebar">')]
+    assert "Post log" not in text[: text.index('<aside id="sidebar" popover>')]
     mod_log_service.post_log.assert_awaited_once_with(post, logged_in)
 
 
@@ -3058,7 +3058,7 @@ def test_no_mark_on_placeholder_removed_post(
     text = client.get("/~anime/abc123").text
 
     assert "[removed]" in text
-    assert "official" not in text[: text.index('<aside id="sidebar">')]
+    assert "official" not in text[: text.index('<aside id="sidebar" popover>')]
 
 
 def test_no_mark_on_placeholder_deleted_post(
@@ -3080,7 +3080,7 @@ def test_no_mark_on_placeholder_deleted_post(
     listing = client.get("/").text
 
     assert "[deleted]" in page
-    assert "official" not in page[: page.index('<aside id="sidebar">')]
+    assert "official" not in page[: page.index('<aside id="sidebar" popover>')]
     assert "[deleted]" in listing
     assert "official" not in listing
 

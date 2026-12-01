@@ -526,6 +526,17 @@ def test_reply_invalid_full_page(
     assert "<p>xxx</p>" in text
 
 
+def test_conversation_page_header_button_no_badge_after_read(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    conversation_service.conversation.return_value = _view(logged_in)
+    conversation_service.unread_count.side_effect = [3, 0]
+
+    text = client.get("/messages/cv2abc34").text
+
+    assert 'popovertarget="sidebar">Sidebar</button>' in text
+
+
 def test_header_messages_link(
     client: TestClient, logged_in: Viewer, conversation_service: MagicMock
 ) -> None:

@@ -212,7 +212,7 @@ def test_nav_link_and_count_for_holder(
     modmail_service.unread_count.assert_awaited_once_with(holder)
     assert (
         '<span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>'
-        ' <span class="unread-count">4</span></span>'
+        ' <span class="unread-count unread-count-mod">4</span></span>'
     ) in text
 
 
@@ -267,7 +267,7 @@ def test_conversation_page(client: TestClient, holder: Viewer, modmail_service: 
     assert 'action="/mod/mail/cv2abc34/archive"' in text
     assert "/unarchive" not in text
     assert "delete-control" not in text
-    assert '<span class="unread-count">2</span>' in text
+    assert '<span class="unread-count unread-count-mod">2</span>' in text
     assert "mail-reference" not in text
 
 

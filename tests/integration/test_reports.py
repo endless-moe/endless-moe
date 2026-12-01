@@ -80,7 +80,8 @@ def _queue_entry(client: httpx2.Client, item_url: str) -> str | None:
 def _queue_count(client: httpx2.Client) -> int:
     """Return the open entry count beside the Reports link; 0 when none shows."""
     match = re.search(
-        r'href="/mod/reports">Reports</a>(?: <span class="unread-count">(\d+)</span>)?',
+        r'href="/mod/reports">Reports</a>'
+        r'(?: <span class="unread-count unread-count-mod">(\d+)</span>)?',
         client.get("/mod/reports").text,
     )
     assert match is not None

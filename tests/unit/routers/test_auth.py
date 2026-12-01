@@ -43,7 +43,6 @@ from endless_moe.services.recovery import (
     PasswordResetInvalid,
     RecoveryService,
 )
-from endless_moe.services.reports import ReportService
 
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 PASSWORD = "mai waifu"
@@ -126,14 +125,12 @@ def client(
     modmail_service: MagicMock,
     ban_service: MagicMock,
     notification_service: MagicMock,
+    report_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
-    report_service = create_autospec(ReportService, instance=True)
-    # current_viewer renders the count in the header for holders
-    report_service.open_count.return_value = 0
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
@@ -202,7 +199,7 @@ def test_form_renders(client: TestClient) -> None:
     for name in ("username", "password", "password_confirm"):
         assert f'name="{name}"' in response.text
     assert f"at least {PASSWORD_MIN_LENGTH} characters" in response.text
-    assert '<aside id="sidebar">' in response.text
+    assert '<aside id="sidebar" popover>' in response.text
 
 
 def test_register_page_has_invite_field_first(client: TestClient) -> None:
@@ -677,6 +674,72 @@ def test_logged_in_sidebar(client: TestClient, account: Viewer) -> None:
     assert 'action="/logout"' in response.text
     assert 'href="/register"' not in response.text
     assert 'href="/login"' not in response.text
+
+
+def test_sidebar_button_logged_in_no_badge(client: TestClient, account: Viewer) -> None:
+    text = client.get("/").text
+
+    assert (
+        '<button class="btn-link site-header-sidebar-button" type="button"'
+        ' popovertarget="sidebar">Sidebar</button>'
+    ) in text
+    assert '<aside id="sidebar" popover>' in text
+    assert 'popovertarget="sidebar" popovertargetaction="hide">Close sidebar</button>' in text
+
+
+def test_sidebar_button_badges_split_personal_and_mod(
+    client: TestClient,
+    auth: MagicMock,
+    conversation_service: MagicMock,
+    notification_service: MagicMock,
+    modmail_service: MagicMock,
+    report_service: MagicMock,
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None
+    )
+    notification_service.unread_count.return_value = 1
+    conversation_service.unread_count.return_value = 2
+    modmail_service.unread_count.return_value = 3
+    report_service.open_count.return_value = 4
+
+    text = client.get("/").text
+
+    assert (
+        'popovertarget="sidebar" aria-label="Sidebar, 3 unread, 7 for moderators">Sidebar'
+        '<span class="unread-count">3</span>'
+        '<span class="unread-count unread-count-mod">7</span>'
+        "</button>"
+    ) in text
+
+
+def test_sidebar_button_mod_badge_only(
+    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None
+    )
+    modmail_service.unread_count.return_value = 2
+
+    text = client.get("/").text
+
+    assert (
+        'popovertarget="sidebar" aria-label="Sidebar, 2 for moderators">Sidebar'
+        '<span class="unread-count unread-count-mod">2</span>'
+        "</button>"
+    ) in text
+
+
+def test_sidebar_button_absent_without_sidebar(client: TestClient) -> None:
+    assert "site-header-sidebar-button" not in client.get("/").text
+
+
+def test_sidebar_button_logged_out_page_with_sidebar(client: TestClient) -> None:
+    text = client.get("/register").text
+
+    assert 'popovertarget="sidebar">Sidebar</button>' in text
 
 
 def test_logged_in_page_private(client: TestClient, account: Viewer) -> None:

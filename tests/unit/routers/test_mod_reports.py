@@ -496,7 +496,7 @@ def test_nav_link_and_count(client: TestClient, auth: MagicMock, report_service:
 
     assert (
         '<span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>'
-        ' <span class="unread-count">3</span></span>'
+        ' <span class="unread-count unread-count-mod">3</span></span>'
     ) in response.text
     report_service.open_count.assert_awaited_once_with(holder)
 

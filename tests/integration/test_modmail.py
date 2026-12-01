@@ -51,7 +51,7 @@ def _modmail_count(member: Member) -> int:
     """Return the unread count beside `member`'s Modmail link; the link must be there."""
     match = re.search(
         r'<a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>'
-        r'(?: <span class="unread-count">(\d+)</span>)?',
+        r'(?: <span class="unread-count unread-count-mod">(\d+)</span>)?',
         member.client.get("/").text,
     )
     assert match is not None
@@ -61,7 +61,7 @@ def _modmail_count(member: Member) -> int:
 def _messages_count(member: Member) -> int:
     match = re.search(
         r'<a class="logged-in-user-messages" href="/messages">Messages</a>'
-        r'(?: <span class="unread-count">(\d+)</span>)?',
+        r'(?: <span class="unread-count unread-count-mod">(\d+)</span>)?',
         member.client.get("/").text,
     )
     assert match is not None
