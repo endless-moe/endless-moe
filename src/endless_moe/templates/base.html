@@ -16,6 +16,12 @@
 <body>
 {# set by the current_viewer dependency; undefined (falsy) on routes without it #}
 {% set viewer = request.state.viewer %}
+{# only output the sidebar if logged in or the page fills it #}
+{% set sidebar %}{% block sidebar %}{% endblock %}{% endset %}
+{% set has_sidebar = viewer or sidebar | trim %}
+{# the counts are set with viewer by current_viewer; undefined on routes without it #}
+{% set unread_personal = request.state.unread_notifications | default(0) + request.state.unread_messages | default(0) %}
+{% set unread_mod = request.state.unread_modmail | default(0) + request.state.open_reports | default(0) %}
 <header id="site-header">
   <a class="site-header-logo" href="/">{{ site_name }}</a>
   {% if not viewer %}
@@ -23,6 +29,11 @@
     <a href="/login">Log in</a>
     <a href="/register">Register</a>
   </nav>
+  {% endif %}
+  {% if has_sidebar %}
+  {# the label gives screen readers the words between the badges, which have no spaces #}
+  {% set sidebar_label %}Sidebar{% if unread_personal %}, {{ unread_personal }} unread{% endif %}{% if unread_mod %}, {{ unread_mod }} for moderators{% endif %}{% endset %}
+  <button class="btn-link site-header-sidebar-button" type="button" popovertarget="sidebar"{% if unread_personal or unread_mod %} aria-label="{{ sidebar_label }}"{% endif %}>Sidebar{% if unread_personal %}<span class="unread-count">{{ unread_personal }}</span>{% endif %}{% if unread_mod %}<span class="unread-count unread-count-mod">{{ unread_mod }}</span>{% endif %}</button>
   {% endif %}
 </header>
 
@@ -39,10 +50,11 @@
   {% block content %}{% endblock %}
 </main>
 
-{# only output the sidebar if logged in or the page fills it #}
-{% set sidebar %}{% block sidebar %}{% endblock %}{% endset %}
-{% if viewer or sidebar | trim %}
-<aside id="sidebar">
+{% if has_sidebar %}
+<aside id="sidebar" popover>
+  <div class="sidebar-controls">
+    <button class="btn-link" type="button" popovertarget="sidebar" popovertargetaction="hide">Close sidebar</button>
+  </div>
   {% if viewer %}
   <div class="logged-in-user">
     <a class="logged-in-user-username" href="/user/{{ viewer.username }}">{{ viewer.username }}</a>
@@ -57,11 +69,11 @@
     {% endif %}
     {% if viewer.may("modmail") %}
     {# unread_modmail is set with viewer by current_viewer #}
-    <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count">{{ request.state.unread_modmail }}</span>{% endif %}</span>
+    <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count unread-count-mod">{{ request.state.unread_modmail }}</span>{% endif %}</span>
     {% endif %}
     {% if viewer.may("reports") %}
     {# open_reports is set with viewer by current_viewer #}
-    <span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>{% if request.state.open_reports %} <span class="unread-count">{{ request.state.open_reports }}</span>{% endif %}</span>
+    <span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>{% if request.state.open_reports %} <span class="unread-count unread-count-mod">{{ request.state.open_reports }}</span>{% endif %}</span>
     {% endif %}
     {# POST so a link or prefetch can't log anyone out #}
     <form method="post" action="/logout">
