@@ -770,6 +770,22 @@ PASSWORD_FORM = {
 CHECKBOX = 'id="password-end_other_sessions" name="end_other_sessions" type="checkbox" value="1"'
 
 
+def test_settings_display_section(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/settings").text
+
+    section = text[text.index('<section class="settings-section" id="display">') :]
+    section = section[: section.index("</section>")]
+    assert "<h2>Display</h2>" in section
+    assert '<form class="theme-control" method="post" action="/preferences/theme">' in section
+    assert '<input type="hidden" name="next" value="/settings#display">' in section
+    assert '<option value="default" selected>Default (account: System)</option>' in section
+    assert '<select name="theme">' in section
+    assert 'name="action" value="device">Save</button>' in section
+    assert 'name="action" value="account">Set as account default</button>' in section
+    assert "Save applies to this device only." in section
+    assert text.index('id="display"') < text.index('id="invites"')
+
+
 def test_settings_page_has_password_section(client: TestClient, logged_in: Viewer) -> None:
     response = client.get("/settings")
 

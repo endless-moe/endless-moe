@@ -40,6 +40,7 @@ from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import Base, User, Viewer, ViewerBan
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
+from endless_moe.models.user_preferences import Theme
 
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
 
@@ -51,6 +52,7 @@ class _ViewerUserRow(NamedTuple):
     username: str
     is_admin: bool
     deleted_at: datetime | None
+    theme: str | None
 
 
 class _ViewerBanRow(NamedTuple):
@@ -621,7 +623,7 @@ def _executed(session: MagicMock) -> list[Any]:
 
 
 async def test_load_viewer(session: MagicMock, calls: Calls) -> None:
-    _viewer_results(session, _ViewerUserRow(7, "MyUser", True, None), _ViewerBanRow(3, None))
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", True, None, None), _ViewerBanRow(3, None))
     calls.list_user_grants.return_value = frozenset({"post.lock"})
 
     viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
@@ -645,7 +647,7 @@ async def test_load_viewer_missing_user(session: MagicMock, calls: Calls) -> Non
 
 
 async def test_load_viewer_deleted_user(session: MagicMock, calls: Calls) -> None:
-    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, NOW))
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, NOW, None))
 
     assert await load_viewer(cast(AsyncSession, session), 7, NOW) is None
     assert session.execute.await_count == 1
@@ -653,7 +655,7 @@ async def test_load_viewer_deleted_user(session: MagicMock, calls: Calls) -> Non
 
 
 async def test_load_viewer_no_ban(session: MagicMock, calls: Calls) -> None:
-    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, None))
 
     viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
 
@@ -662,19 +664,56 @@ async def test_load_viewer_no_ban(session: MagicMock, calls: Calls) -> None:
     assert viewer.grants == frozenset()
 
 
+async def test_load_viewer_theme(session: MagicMock, calls: Calls) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, "dark"))
+
+    viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert viewer is not None
+    assert viewer.theme is Theme.DARK
+
+
+async def test_load_viewer_no_preferences_row(session: MagicMock, calls: Calls) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, None))
+
+    viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert viewer is not None
+    assert viewer.theme is Theme.SYSTEM
+
+
+async def test_load_viewer_unknown_theme(session: MagicMock, calls: Calls) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, "retired"))
+
+    viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert viewer is not None
+    assert viewer.theme is Theme.SYSTEM
+
+
+async def test_load_viewer_outer_joins_preferences(session: MagicMock, calls: Calls) -> None:
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, None))
+
+    await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert "LEFT OUTER JOIN user_preferences ON users.id = user_preferences.user_id" in _sql(
+        _executed(session)[0]
+    )
+
+
 async def test_load_viewer_selects_columns_not_entities(session: MagicMock, calls: Calls) -> None:
-    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, None))
 
     await load_viewer(cast(AsyncSession, session), 7, NOW)
 
     assert [
         [description["name"] for description in statement.column_descriptions]
         for statement in _executed(session)
-    ] == [["id", "username", "is_admin", "deleted_at"], ["id", "expires_at"]]
+    ] == [["id", "username", "is_admin", "deleted_at", "theme"], ["id", "expires_at"]]
 
 
 async def test_load_viewer_selects_user_by_id(session: MagicMock, calls: Calls) -> None:
-    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, None))
 
     await load_viewer(cast(AsyncSession, session), 7, NOW)
 
@@ -682,7 +721,7 @@ async def test_load_viewer_selects_user_by_id(session: MagicMock, calls: Calls) 
 
 
 async def test_load_viewer_active_ban_filter(session: MagicMock, calls: Calls) -> None:
-    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None))
+    _viewer_results(session, _ViewerUserRow(7, "MyUser", False, None, None))
 
     await load_viewer(cast(AsyncSession, session), 7, NOW)
 

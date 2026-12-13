@@ -1,0 +1,25 @@
+{#
+posts to /preferences/theme, which redirects back to next_path. With auto_submit the select
+submits on change (auto-submit.js), with a Save button only for pages without scripts; the
+account button needs a separate click, so only the form without auto_submit has it.
+-#}
+{% macro theme_control(viewer, device_theme, theme_labels, next_path, auto_submit=false) -%}
+<form class="theme-control" method="post" action="/preferences/theme">
+  <input type="hidden" name="next" value="{{ next_path }}">
+  <label>Theme
+    <select name="theme"{% if auto_submit %} data-auto-submit{% endif %}>
+      <option value="default"{% if device_theme is none %} selected{% endif %}>Default{% if viewer %} (account: {{ theme_labels[viewer.theme] }}){% endif %}</option>
+      {% for value, label in theme_labels.items() %}
+      <option value="{{ value }}"{% if device_theme == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% if auto_submit %}
+  <input type="hidden" name="action" value="device">
+  <noscript><button class="btn" type="submit">Save</button></noscript>
+  {% else %}
+  <button class="btn" type="submit" name="action" value="device">Save</button>
+  {% if viewer %}<button class="btn" type="submit" name="action" value="account">Set as account default</button>{% endif %}
+  {% endif %}
+</form>
+{%- endmacro %}

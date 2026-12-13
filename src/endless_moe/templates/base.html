@@ -1,10 +1,18 @@
 {% from "macros/ban.html" import ban_notice with context -%}
+{% from "macros/theme.html" import theme_control -%}
 <!doctype html>
-<html lang="en">
+<html lang="en"{% if theme != "system" %} data-theme="{{ theme }}"{% endif %}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if theme == "system" %}
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="{{ theme_colors.light }}">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="{{ theme_colors.dark }}">
+  {% else %}
+  <meta name="color-scheme" content="{{ theme }}">
+  <meta name="theme-color" content="{{ theme_colors[theme] }}">
+  {% endif %}
   <title>{% block title_full %}{% block title %}{% endblock %} - {{ site_name }}{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
   {# prefix: the second spelling htmx reads besides hx-, remove default of "data-hx-" #}
@@ -12,6 +20,7 @@
   <script src="{{ url_for('static', path='js/htmx-4.0.0.min.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/htmx-forms.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/spoilers.js') }}" defer></script>
+  <script src="{{ url_for('static', path='js/auto-submit.js') }}" defer></script>
 </head>
 <body>
 {# set by the current_viewer dependency; undefined (falsy) on routes without it #}
@@ -93,6 +102,9 @@
   <ul class="site-footer-links">
     {# links the source of the running build, which AGPL section 13 requires offering #}
     <li><a href="https://github.com/endless-moe/endless-moe{% if git_commit %}/tree/{{ git_commit }}{% endif %}">Source code</a></li>
+    {# a page rendered by a POST (a form error) sends back to the home page, not the POST URL #}
+    {% set next_path = request.url.path ~ ("?" ~ request.url.query if request.url.query else "") if request.method == "GET" else "/" %}
+    <li>{{ theme_control(viewer, device_theme, theme_labels, next_path, auto_submit=true) }}</li>
   </ul>
 </footer>
 </body>

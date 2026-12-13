@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.user_preferences import Theme
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,7 @@ class Viewer:
     is_admin: bool
     grants: frozenset[str]
     ban: ViewerBan | None
+    theme: Theme = Theme.SYSTEM
 
     @property
     def banned(self) -> bool:

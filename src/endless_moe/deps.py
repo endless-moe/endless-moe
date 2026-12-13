@@ -22,6 +22,7 @@ from endless_moe.services.moderation import ModerationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationService
 from endless_moe.services.posts import PostService
+from endless_moe.services.preferences import PreferenceService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.reports import ReportService
@@ -123,6 +124,13 @@ def get_mod_note_service(session: DbSession) -> ModNoteService:
 
 
 ModNoteServiceDep = Annotated[ModNoteService, Depends(get_mod_note_service)]
+
+
+def get_preference_service(session: DbSession) -> PreferenceService:
+    return PreferenceService(session)
+
+
+PreferenceServiceDep = Annotated[PreferenceService, Depends(get_preference_service)]
 
 
 def get_ban_service(session: DbSession) -> BanService:

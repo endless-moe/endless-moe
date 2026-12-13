@@ -20,6 +20,7 @@ from endless_moe.lib.usernames import username_hash
 from endless_moe.models.ban import Ban
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
+from endless_moe.models.user_preferences import Theme, UserPreferences
 from endless_moe.models.viewer import Viewer, ViewerBan
 
 # NIST SP 800-63B floor without a second factor; no composition rules
@@ -166,13 +167,15 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
     """
     Return user `user_id` as a `Viewer`, or `None` if they don't exist or are deleted.
 
-    `ban` is the open ban if it's in force at `now`. Selects columns only: no `User` or `Ban`
-    instance is created, so the session's identity map never holds the current user from
-    this load.
+    `ban` is the open ban if it's in force at `now`; `theme` is the account theme. Selects
+    columns only: no `User` or `Ban` instance is created, so the session's identity map never
+    holds the current user from this load.
     """
     user = (
         await session.execute(
-            select(User.id, User.username, User.is_admin, User.deleted_at).where(User.id == user_id)
+            select(User.id, User.username, User.is_admin, User.deleted_at, UserPreferences.theme)
+            .outerjoin(UserPreferences, User.id == UserPreferences.user_id)
+            .where(User.id == user_id)
         )
     ).one_or_none()
     if user is None or user.deleted_at is not None:
@@ -193,6 +196,8 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
         is_admin=user.is_admin,
         grants=await list_user_grants(session, user_id),
         ban=None if ban is None else ViewerBan(id=ban.id, expires_at=ban.expires_at),
+        # no preferences row, or a theme no longer offered, means the default
+        theme=Theme(user.theme) if user.theme in Theme else Theme.SYSTEM,
     )
 
 
