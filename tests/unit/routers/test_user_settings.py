@@ -782,7 +782,15 @@ def test_settings_display_section(client: TestClient, logged_in: Viewer) -> None
     assert '<select name="theme">' in section
     assert 'name="action" value="device">Save</button>' in section
     assert 'name="action" value="account">Set as account default</button>' in section
-    assert "Save applies to this device only." in section
+    assert (
+        '<form class="page-width-control" method="post" action="/preferences/page-width">'
+        in section
+    )
+    assert '<select name="page_width">' in section
+    assert '<option value="default" selected>Default (account: Narrow)</option>' in section
+    assert section.count('name="action" value="device">Save</button>') == 2
+    assert section.count('name="action" value="account">Set as account default</button>') == 2
+    assert "Save applies to this device only. Default follows the account setting." in section
     assert text.index('id="display"') < text.index('id="invites"')
 
 

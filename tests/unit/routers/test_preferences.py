@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from endless_moe.deps import get_preference_service
 from endless_moe.main import app
-from endless_moe.models.user_preferences import Theme
+from endless_moe.models.user_preferences import PageWidth, Theme
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.preferences import PreferenceService
 
@@ -200,3 +200,173 @@ def test_footer_control_logged_in(client: TestClient, auth: MagicMock) -> None:
     assert '<input type="hidden" name="next" value="/?sort=new">' in footer
     # the account button is only on /settings: the footer select submits as soon as it changes
     assert ACCOUNT_BUTTON not in footer
+
+
+def test_page_width_account_rendered(client: TestClient, auth: MagicMock) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=None,
+        page_width=PageWidth.FULL,
+    )
+
+    assert '<html lang="en" data-width="full">' in client.get("/").text
+
+
+def test_page_width_device_sets_cookie(client: TestClient, preference_service: MagicMock) -> None:
+    response = client.post(
+        "/preferences/page-width",
+        data={"page_width": "wide", "action": "device", "next": "/posts?sort=new"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/posts?sort=new"
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("page_width=wide;")
+    assert "Max-Age=31536000" in cookie
+    assert "HttpOnly" in cookie
+    preference_service.set_page_width.assert_not_called()
+
+
+def test_page_width_device_default_clears_cookie(
+    client: TestClient, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/page-width", data={"page_width": "default", "action": "device", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("page_width=")
+    assert "Max-Age=0" in cookie
+
+
+def test_page_width_device_narrow_sets_cookie(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/page-width", data={"page_width": "narrow", "action": "device", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("page_width=narrow;")
+    assert "Max-Age=31536000" in cookie
+    preference_service.set_page_width.assert_not_called()
+
+
+def test_page_width_account_saves_and_clears_cookie(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/page-width",
+        data={"page_width": "full", "action": "account", "next": "/settings"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings"
+    preference_service.set_page_width.assert_awaited_once_with(logged_in, PageWidth.FULL)
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_page_width_account_default_noop(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/page-width", data={"page_width": "default", "action": "account", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    assert "set-cookie" not in response.headers
+    preference_service.set_page_width.assert_not_called()
+
+
+def test_page_width_account_logged_out_noop(
+    client: TestClient, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/page-width", data={"page_width": "wide", "action": "account", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    assert "set-cookie" not in response.headers
+    preference_service.set_page_width.assert_not_called()
+
+
+def test_page_width_invalid_value_noop(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    for action in ("device", "account"):
+        response = client.post(
+            "/preferences/page-width", data={"page_width": "huge", "action": action, "next": "/"}
+        )
+
+        assert response.status_code == 303
+        assert "set-cookie" not in response.headers
+    preference_service.set_page_width.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "next_url", ["//evil.example/", "https://evil.example/", "/\\evil.example", "", "posts"]
+)
+def test_page_width_next_rejected(
+    client: TestClient, preference_service: MagicMock, next_url: str
+) -> None:
+    response = client.post(
+        "/preferences/page-width", data={"page_width": "wide", "action": "device", "next": next_url}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+def test_footer_width_control_logged_out(client: TestClient) -> None:
+    text = client.get("/login").text
+
+    footer = text[text.index('<footer id="site-footer">') :]
+    footer = footer[footer.index('<form class="page-width-control"') :]
+    footer = footer[: footer.index("</form>")]
+    assert '<form class="page-width-control" method="post" action="/preferences/page-width">' in (
+        footer
+    )
+    assert '<input type="hidden" name="next" value="/login">' in footer
+    assert '<option value="default" selected>Default</option>' in footer
+    assert '<option value="narrow">Narrow</option>' in footer
+    assert '<option value="wide">Wide</option>' in footer
+    assert '<option value="full">Full</option>' in footer
+    assert '<select name="page_width" data-auto-submit>' in footer
+    assert '<input type="hidden" name="action" value="device">' in footer
+    assert '<noscript><button class="btn" type="submit">Save</button></noscript>' in footer
+    assert ACCOUNT_BUTTON not in footer
+
+
+def test_footer_width_control_logged_in(client: TestClient, auth: MagicMock) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=None,
+        page_width=PageWidth.WIDE,
+    )
+
+    text = client.get("/").text
+
+    footer = text[text.index('<footer id="site-footer">') :]
+    assert '<option value="default" selected>Default (account: Wide)</option>' in footer
+    assert ACCOUNT_BUTTON not in footer
+
+
+def test_footer_width_control_device_selected(client: TestClient) -> None:
+    client.cookies.set("page_width", "full")
+
+    text = client.get("/login").text
+
+    footer = text[text.index('<form class="page-width-control"') :]
+    assert '<option value="default">Default</option>' in footer
+    assert '<option value="full" selected>Full</option>' in footer

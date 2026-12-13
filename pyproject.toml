@@ -86,7 +86,7 @@ layers = [
     "endless_moe.routers",
     "endless_moe.deps | endless_moe.error_pages",
     "endless_moe.middleware | endless_moe.login_cookie | endless_moe.templating",
-    "endless_moe.theme",
+    "endless_moe.preferences",
     "endless_moe.services",
     # independent: data and connectors don't import each other
     "endless_moe.data | endless_moe.connectors",
