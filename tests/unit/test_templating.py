@@ -79,13 +79,30 @@ def test_theme_forced_dark() -> None:
     assert '<meta name="theme-color" content="#24272c">' in text
 
 
+def test_theme_named_dark() -> None:
+    text = TestClient(app, cookies={"theme": "dracula"}).get("/no-such-page").text
+
+    assert '<html lang="en" data-theme="dracula">' in text
+    assert '<meta name="color-scheme" content="dark">' in text
+    assert text.count('name="theme-color"') == 1
+    assert '<meta name="theme-color" content="#343746">' in text
+
+
+def test_theme_named_light() -> None:
+    text = TestClient(app, cookies={"theme": "solarized-light"}).get("/no-such-page").text
+
+    assert '<html lang="en" data-theme="solarized-light">' in text
+    assert '<meta name="color-scheme" content="light">' in text
+    assert '<meta name="theme-color" content="#eee8d5">' in text
+
+
 def test_theme_system() -> None:
     text = TestClient(app).get("/no-such-page").text
 
     assert '<html lang="en">' in text
     assert '<meta name="color-scheme" content="light dark">' in text
     assert text.count('name="theme-color"') == 2
-    light = '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">'
+    light = '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#eee">'
     dark = '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#24272c">'
     assert light in text
     assert dark in text

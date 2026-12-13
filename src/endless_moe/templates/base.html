@@ -10,7 +10,7 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="{{ theme_colors.light }}">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="{{ theme_colors.dark }}">
   {% else %}
-  <meta name="color-scheme" content="{{ theme }}">
+  <meta name="color-scheme" content="{{ theme_schemes[theme] }}">
   <meta name="theme-color" content="{{ theme_colors[theme] }}">
   {% endif %}
   <title>{% block title_full %}{% block title %}{% endblock %} - {{ site_name }}{% endblock %}</title>

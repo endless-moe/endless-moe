@@ -34,6 +34,16 @@ def test_theme_device_sets_cookie(client: TestClient, preference_service: MagicM
     preference_service.set_theme.assert_not_called()
 
 
+def test_theme_device_named_sets_cookie(client: TestClient, preference_service: MagicMock) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "gruvbox-dark", "action": "device", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["set-cookie"].startswith("theme=gruvbox-dark;")
+    preference_service.set_theme.assert_not_called()
+
+
 def test_theme_device_default_clears_cookie(
     client: TestClient, preference_service: MagicMock
 ) -> None:
@@ -84,6 +94,17 @@ def test_theme_account_saves_and_clears_cookie(
     assert response.headers["location"] == "/settings"
     preference_service.set_theme.assert_awaited_once_with(logged_in, Theme.LIGHT)
     assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_theme_account_named_saves(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "alucard", "action": "account", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    preference_service.set_theme.assert_awaited_once_with(logged_in, Theme.ALUCARD)
 
 
 def test_theme_account_default_noop(

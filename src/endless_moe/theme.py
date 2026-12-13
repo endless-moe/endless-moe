@@ -17,7 +17,28 @@ THEME_COOKIE_MAX_AGE = 365 * 24 * 3600
 SAME_SITE: Literal["lax"] = "lax"
 
 # the same colors as --background-secondary in main.css; change together
-THEME_COLORS: dict[Theme, str] = {Theme.LIGHT: "#f4f4f4", Theme.DARK: "#24272c"}
+THEME_COLORS: dict[Theme, str] = {
+    Theme.LIGHT: "#eee",
+    Theme.DARK: "#24272c",
+    Theme.SOLARIZED_LIGHT: "#eee8d5",
+    Theme.SOLARIZED_DARK: "#073642",
+    Theme.GRUVBOX_LIGHT: "#ebdbb2",
+    Theme.GRUVBOX_DARK: "#3c3836",
+    Theme.ALUCARD: "#ece9df",
+    Theme.DRACULA: "#343746",
+}
+
+# the color-scheme each named theme renders with, for form controls and scrollbars
+THEME_SCHEMES: dict[Theme, str] = {
+    Theme.LIGHT: "light",
+    Theme.DARK: "dark",
+    Theme.SOLARIZED_LIGHT: "light",
+    Theme.SOLARIZED_DARK: "dark",
+    Theme.GRUVBOX_LIGHT: "light",
+    Theme.GRUVBOX_DARK: "dark",
+    Theme.ALUCARD: "light",
+    Theme.DRACULA: "dark",
+}
 
 
 def device_theme(request: Request) -> Theme | None:
