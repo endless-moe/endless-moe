@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.user_preferences import Theme
+from endless_moe.models.user_preferences import PageWidth, Theme
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +27,7 @@ class Viewer:
     grants: frozenset[str]
     ban: ViewerBan | None
     theme: Theme = Theme.SYSTEM
+    page_width: PageWidth = PageWidth.NARROW
 
     @property
     def banned(self) -> bool:

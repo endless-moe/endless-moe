@@ -2,7 +2,7 @@
   color-scheme: light dark;
 
   --background: light-dark(#fff, #1b1d21);
-  /* the same colors as THEME_COLORS in theme.py, here and in each theme block; change together */
+  /* the same colors as THEME_COLORS in preferences/theme.py, here and in each theme block; change together */
   --background-secondary: light-dark(#eee, #24272c);
   --foreground: light-dark(#222, #ddd);
   --foreground-secondary: light-dark(#666, #999);
@@ -21,6 +21,7 @@
   --badge-foreground: #fff;
 
   --main-max-width: 50rem;
+  --text-max-width: 48rem;
   --sidebar-width: 18rem;
   --gap: 0.4rem;
 }
@@ -163,6 +164,16 @@
   --official-moderator: #50fa7b;
   --official-admin: #ffb86c;
   --badge-foreground: #282a36;
+}
+
+:root[data-width="wide"] {
+  --main-max-width: 87.5rem;
+}
+
+/* the main track's max is reached only after the 1fr margins shrink to 0, so full fills the
+   viewport at every breakpoint */
+:root[data-width="full"] {
+  --main-max-width: 1000rem;
 }
 
 *,
@@ -372,7 +383,8 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   list-style: none;
 }
 
-.theme-control {
+.theme-control,
+.page-width-control {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -843,6 +855,12 @@ body:has(#post > details.concealed:not([open]))
 :is(.post-text, .comment-text, .message-text, .markdown-preview-body) blockquote,
 :is(.post-text, .comment-text, .message-text, .markdown-preview-body) table {
   margin: 0 0 0.6rem;
+}
+
+/* code blocks, tables and images keep the full column */
+:is(.post-text, .comment-text, .message-text, .markdown-preview-body)
+  :is(p, ul, ol, blockquote, h2, h3, h4, h5, h6) {
+  max-width: var(--text-max-width);
 }
 
 :is(.post-text, .comment-text, .message-text, .markdown-preview-body) h2,
@@ -1326,7 +1344,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
  * indent, and its text starts with "(Reply to above comment)". Each selector starts with
  * (depth - 2) .comment-tree-replies.
  * Depth 10 on wide screens, 7 below 45rem, 4 below 30rem; the narrower rules match a
- * superset of the wider ones. The thresholds assume the 50rem main column.
+ * superset of the wider ones. The thresholds are tuned for the default narrow main column;
+ * wider page widths let threads nest further before flattening.
  */
 
 .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies

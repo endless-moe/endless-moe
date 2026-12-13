@@ -32,6 +32,20 @@ THEME_LABELS: dict[Theme, str] = {
 }
 
 
+class PageWidth(StrEnum):
+    NARROW = "narrow"
+    WIDE = "wide"
+    FULL = "full"
+
+
+# in the page width control's option order
+PAGE_WIDTH_LABELS: dict[PageWidth, str] = {
+    PageWidth.NARROW: "Narrow",
+    PageWidth.WIDE: "Wide",
+    PageWidth.FULL: "Full",
+}
+
+
 class UserPreferences(Base):
     """A user's account-wide view preferences, one column each; no row means every default."""
 
@@ -42,3 +56,5 @@ class UserPreferences(Base):
     )
     # a `Theme` value; no check constraint, so adding a theme only needs an enum update
     theme: Mapped[str] = mapped_column(String, server_default=Theme.SYSTEM.value)
+    # a `PageWidth` value; no check constraint, so adding a width only needs an enum update
+    page_width: Mapped[str] = mapped_column(String, server_default=PageWidth.NARROW.value)

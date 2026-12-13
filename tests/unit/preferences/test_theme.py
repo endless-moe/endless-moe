@@ -7,7 +7,7 @@ import endless_moe
 from endless_moe.config import Settings
 from endless_moe.models.user_preferences import Theme
 from endless_moe.models.viewer import Viewer
-from endless_moe.theme import (
+from endless_moe.preferences.theme import (
     THEME_COLORS,
     THEME_SCHEMES,
     clear_theme_cookie,

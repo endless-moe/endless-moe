@@ -115,3 +115,32 @@ def test_theme_tampered_cookie_not_rendered() -> None:
     assert '<html lang="en">' in text
     assert '<meta name="color-scheme" content="light dark">' in text
     assert value not in text
+
+
+def test_page_width_cookie_rendered() -> None:
+    text = TestClient(app, cookies={"page_width": "wide"}).get("/no-such-page").text
+
+    assert '<html lang="en" data-width="wide">' in text
+
+
+def test_page_width_narrow_omitted() -> None:
+    text = TestClient(app).get("/no-such-page").text
+
+    assert "data-width" not in text
+
+
+@pytest.mark.parametrize("value", ["WIDE", ""])
+def test_page_width_invalid_cookie_narrow(value: str) -> None:
+    text = TestClient(app, cookies={"page_width": value}).get("/no-such-page").text
+
+    assert '<html lang="en">' in text
+    assert "data-width" not in text
+
+
+def test_page_width_tampered_cookie_not_rendered() -> None:
+    value = 'x"><b>'
+    text = TestClient(app, cookies={"page_width": value}).get("/no-such-page").text
+
+    assert '<html lang="en">' in text
+    assert "data-width" not in text
+    assert value not in text

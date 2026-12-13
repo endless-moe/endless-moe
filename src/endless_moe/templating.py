@@ -12,8 +12,9 @@ from endless_moe.models.conversation import TEAM_NAME, TEAM_STATE_LABELS
 from endless_moe.models.mod_note import MOD_NOTE_LABELS, MOD_NOTE_TEXT_MAX_LENGTH
 from endless_moe.models.post import DISTINGUISHED_AS_LABELS
 from endless_moe.models.tags import concealing_tags, covers, gate_label, tag_kind
-from endless_moe.models.user_preferences import THEME_LABELS
-from endless_moe.theme import THEME_COLORS, THEME_SCHEMES, device_theme, resolve_theme
+from endless_moe.models.user_preferences import PAGE_WIDTH_LABELS, THEME_LABELS
+from endless_moe.preferences.page_width import device_page_width, resolve_page_width
+from endless_moe.preferences.theme import THEME_COLORS, THEME_SCHEMES, device_theme, resolve_theme
 
 PACKAGE_DIR = Path(__file__).parent
 STATIC_DIR = PACKAGE_DIR / "static"
@@ -37,10 +38,19 @@ def _theme(request: Request) -> dict[str, object]:
     }
 
 
+def _page_width(request: Request) -> dict[str, object]:
+    # a processor for the same reason as _theme
+    return {
+        "page_width": resolve_page_width(request),
+        "device_page_width": device_page_width(request),
+        "page_width_labels": PAGE_WIDTH_LABELS,
+    }
+
+
 # explicit autoescape: Starlette's default only escapes .html/.htm/.xml by extension
 templates = Jinja2Templates(
     env=Environment(loader=FileSystemLoader(PACKAGE_DIR / "templates"), autoescape=True),
-    context_processors=[_site, _theme],
+    context_processors=[_site, _theme, _page_width],
 )
 
 

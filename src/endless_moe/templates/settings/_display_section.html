@@ -1,6 +1,8 @@
 {% from "macros/theme.html" import theme_control -%}
+{% from "macros/page_width.html" import page_width_control -%}
 <section class="settings-section" id="display">
   <h2>Display</h2>
   {{ theme_control(request.state.viewer, device_theme, theme_labels, "/settings#display") }}
-  <p class="form-hint">Save applies to this device only. Default follows the account theme.</p>
+  {{ page_width_control(request.state.viewer, device_page_width, page_width_labels, "/settings#display") }}
+  <p class="form-hint">Save applies to this device only. Default follows the account setting.</p>
 </section>
