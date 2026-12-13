@@ -227,7 +227,7 @@ def test_app_static_has_security_headers() -> None:
     assert response.headers["cross-origin-resource-policy"] == "same-origin"
 
 
-@pytest.mark.parametrize("path", ["js/htmx-4.0.0.min.js", "js/htmx-forms.js"])
+@pytest.mark.parametrize("path", ["js/htmx-4.0.0.min.js", "js/htmx-forms.js", "js/auto-submit.js"])
 def test_app_static_htmx_has_security_headers(path: str) -> None:
     response = TestClient(app).get(f"/static/{path}")
 

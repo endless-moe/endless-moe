@@ -24,6 +24,7 @@ from endless_moe.deps import (
     get_modmail_service,
     get_notification_service,
     get_post_service,
+    get_preference_service,
     get_preview_service,
     get_recovery_service,
     get_redis,
@@ -182,6 +183,12 @@ def test_get_mod_note_service_wraps_session() -> None:
     session = cast(AsyncSession, object())
 
     assert get_mod_note_service(session).session is session
+
+
+def test_get_preference_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    assert get_preference_service(session).session is session
 
 
 def test_get_modmail_service_wraps_session() -> None:

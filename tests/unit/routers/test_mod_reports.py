@@ -316,8 +316,11 @@ def test_queue_forms_plain(client: TestClient, auth: MagicMock, report_service: 
     )
 
     response = client.get("/mod/reports")
+    # the header's logout and the footer's theme control aren't queue forms
     forms = [
-        form for form in re.findall(r"<form[^>]*>", response.text) if 'action="/logout"' not in form
+        form
+        for form in re.findall(r"<form[^>]*>", response.text)
+        if 'action="/logout"' not in form and 'action="/preferences/theme"' not in form
     ]
 
     assert len(forms) == 6

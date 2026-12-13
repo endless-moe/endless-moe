@@ -1,0 +1,62 @@
+"""
+The theme cookie's name and attributes, and the theme a request renders with.
+
+Setting and clearing share the attributes: browsers ignore a clear whose name or path differs.
+"""
+
+from typing import Literal
+
+from fastapi import Request, Response
+
+from endless_moe.config import Settings
+from endless_moe.models.user_preferences import Theme
+from endless_moe.models.viewer import Viewer
+
+THEME_COOKIE = "theme"
+THEME_COOKIE_MAX_AGE = 365 * 24 * 3600
+SAME_SITE: Literal["lax"] = "lax"
+
+# the same colors as --background-secondary in main.css; change together
+THEME_COLORS: dict[Theme, str] = {Theme.LIGHT: "#f4f4f4", Theme.DARK: "#24272c"}
+
+
+def device_theme(request: Request) -> Theme | None:
+    """Return this device's theme cookie as a `Theme`, or `None` if absent or invalid."""
+    try:
+        return Theme(request.cookies.get(THEME_COOKIE, ""))
+    except ValueError:
+        return None
+
+
+def resolve_theme(request: Request) -> Theme:
+    """Return the device's theme, else the logged-in viewer's account theme, else system."""
+    theme = device_theme(request)
+    if theme is not None:
+        return theme
+    # set by the current_viewer dependency; absent on routes without it
+    viewer: Viewer | None = getattr(request.state, "viewer", None)
+    if viewer is not None:
+        return viewer.theme
+    return Theme.SYSTEM
+
+
+def set_theme_cookie(response: Response, theme: Theme, settings: Settings) -> None:
+    response.set_cookie(
+        THEME_COOKIE,
+        theme.value,
+        max_age=THEME_COOKIE_MAX_AGE,
+        path="/",
+        httponly=True,
+        secure=not settings.is_local,
+        samesite=SAME_SITE,
+    )
+
+
+def clear_theme_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(
+        THEME_COOKIE,
+        path="/",
+        httponly=True,
+        secure=not settings.is_local,
+        samesite=SAME_SITE,
+    )

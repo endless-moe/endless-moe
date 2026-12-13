@@ -1,41 +1,34 @@
 :root {
-  --background: #fff;
-  --background-secondary: #f4f4f4;
-  --foreground: #222;
-  --foreground-secondary: #666;
-  --border: #ccc;
-  --link: #1460aa;
-  --link-visited: #6c3fa0;
-  --primary: #1460aa;
+  color-scheme: light dark;
+
+  --background: light-dark(#fff, #1b1d21);
+  /* the same colors as THEME_COLORS in theme.py; change together */
+  --background-secondary: light-dark(#f4f4f4, #24272c);
+  --foreground: light-dark(#222, #ddd);
+  --foreground-secondary: light-dark(#666, #999);
+  --border: light-dark(#ccc, #3d4148);
+  --link: light-dark(#1460aa, #6cb1f5);
+  --link-visited: light-dark(#6c3fa0, #b99ae8);
+  --primary: light-dark(#1460aa, #3a86d4);
   --primary-foreground: #fff;
-  --error: #c62828;
-  --spoiler-background: #bbb;
+  --error: light-dark(#c62828, #ef6b6b);
+  --spoiler-background: light-dark(#bbb, #4a4f57);
   --official-moderator: #2e7d32;
   --official-admin: #c25e00;
-  --tag-spoiler: #c25400;
-  --tag-nsfw: #c62828;
+  --tag-spoiler: light-dark(#c25400, #b35a00);
+  --tag-nsfw: light-dark(#c62828, #b3261e);
 
   --main-max-width: 50rem;
   --sidebar-width: 18rem;
   --gap: 0.4rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #1b1d21;
-    --background-secondary: #24272c;
-    --foreground: #ddd;
-    --foreground-secondary: #999;
-    --border: #3d4148;
-    --link: #6cb1f5;
-    --link-visited: #b99ae8;
-    --primary: #3a86d4;
-    --primary-foreground: #fff;
-    --error: #ef6b6b;
-    --spoiler-background: #4a4f57;
-    --tag-spoiler: #b35a00;
-    --tag-nsfw: #b3261e;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 *,
@@ -243,6 +236,13 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.theme-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .form-narrow {

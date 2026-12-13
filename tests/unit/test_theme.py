@@ -1,0 +1,71 @@
+import pytest
+from fastapi import Request, Response
+
+from endless_moe.config import Settings
+from endless_moe.models.user_preferences import Theme
+from endless_moe.models.viewer import Viewer
+from endless_moe.theme import clear_theme_cookie, device_theme, resolve_theme, set_theme_cookie
+
+
+def _request(cookie: str | None = None, viewer_theme: Theme | None = None) -> Request:
+    headers = [(b"cookie", cookie.encode())] if cookie is not None else []
+    request = Request({"type": "http", "headers": headers})
+    if viewer_theme is not None:
+        request.state.viewer = Viewer(
+            id=7,
+            username="MyUser",
+            is_admin=False,
+            grants=frozenset(),
+            ban=None,
+            theme=viewer_theme,
+        )
+    return request
+
+
+def test_device_theme_valid() -> None:
+    assert device_theme(_request("theme=dark")) == Theme.DARK
+
+
+@pytest.mark.parametrize("cookie", ["theme=DARK", "theme=blue", "theme="])
+def test_device_theme_invalid_ignored(cookie: str) -> None:
+    assert device_theme(_request(cookie)) is None
+
+
+def test_resolve_cookie_beats_account() -> None:
+    assert resolve_theme(_request("theme=system", viewer_theme=Theme.DARK)) == Theme.SYSTEM
+
+
+def test_resolve_account_without_cookie() -> None:
+    assert resolve_theme(_request(viewer_theme=Theme.LIGHT)) == Theme.LIGHT
+
+
+def test_resolve_no_viewer_attr() -> None:
+    assert resolve_theme(_request()) == Theme.SYSTEM
+
+
+@pytest.mark.parametrize("environment", ["production", "local"])
+def test_set_theme_cookie_attributes(environment: str) -> None:
+    settings = Settings(database_url="", redis_url="", environment=environment)
+    response = Response()
+
+    set_theme_cookie(response, Theme.DARK, settings)
+
+    header = response.headers["set-cookie"]
+    assert header.startswith("theme=dark;")
+    for attribute in ["Max-Age=31536000", "Path=/", "HttpOnly", "SameSite=lax"]:
+        assert attribute in header
+    assert ("Secure" in header) == (environment == "production")
+
+
+@pytest.mark.parametrize("environment", ["production", "local"])
+def test_clear_theme_cookie(environment: str) -> None:
+    settings = Settings(database_url="", redis_url="", environment=environment)
+    response = Response()
+
+    clear_theme_cookie(response, settings)
+
+    header = response.headers["set-cookie"]
+    assert header.startswith('theme="";')
+    for attribute in ["Max-Age=0", "Path=/", "HttpOnly", "SameSite=lax"]:
+        assert attribute in header
+    assert ("Secure" in header) == (environment == "production")

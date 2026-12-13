@@ -27,6 +27,7 @@ from endless_moe.data.rate_limits import (
 )
 from endless_moe.data.reports import close_reports_on_user_content
 from endless_moe.data.user_grants import delete_user_grants
+from endless_moe.data.user_preferences import delete_user_preferences
 from endless_moe.data.users import authenticate, lock_user
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models.audit_event import AuditAction, Origin
@@ -77,10 +78,11 @@ class UserService:
         settings forms that check the current password.
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
-        email and its note, admin role, invites, unused invite codes and notifications go, and so
-        do any pending email confirmation and password reset. Deleting content closes its open
-        reports as `deleted`, with no closer. Records an `account_deleted` audit event only when
-        the account is deleted. The caller ends the login session.
+        email and its note, admin role, invites, unused invite codes, notifications and
+        preferences go, and so do any pending email confirmation and password reset. Deleting
+        content closes its open reports as `deleted`, with no closer. Records an
+        `account_deleted` audit event only when the account is deleted. The caller ends the
+        login session.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
@@ -121,6 +123,7 @@ class UserService:
         # after every change above: these queries flush them, and ck_users_deleted_identity
         # needs username and deleted_at to change together
         await delete_user_grants(self.session, user_id=locked.id)
+        await delete_user_preferences(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         await delete_user_notifications(self.session, recipient_id=locked.id)
         if delete_content:

@@ -1,0 +1,181 @@
+from collections.abc import Iterator
+from unittest.mock import MagicMock, create_autospec
+
+import pytest
+from fastapi.testclient import TestClient
+
+from endless_moe.deps import get_preference_service
+from endless_moe.main import app
+from endless_moe.models.user_preferences import Theme
+from endless_moe.models.viewer import Viewer
+from endless_moe.services.preferences import PreferenceService
+
+ACCOUNT_BUTTON = '<button class="btn" type="submit" name="action" value="account">'
+
+
+@pytest.fixture
+def preference_service(client: TestClient) -> Iterator[MagicMock]:
+    mock: MagicMock = create_autospec(PreferenceService, instance=True)
+    app.dependency_overrides[get_preference_service] = lambda: mock
+    yield mock
+
+
+def test_theme_device_sets_cookie(client: TestClient, preference_service: MagicMock) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "dark", "action": "device", "next": "/posts?sort=new"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/posts?sort=new"
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("theme=dark;")
+    assert "Max-Age=31536000" in cookie
+    assert "HttpOnly" in cookie
+    preference_service.set_theme.assert_not_called()
+
+
+def test_theme_device_default_clears_cookie(
+    client: TestClient, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "default", "action": "device", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("theme=")
+    assert "Max-Age=0" in cookie
+
+
+def test_theme_device_system_sets_cookie(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "system", "action": "device", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("theme=system;")
+    assert "Max-Age=31536000" in cookie
+    preference_service.set_theme.assert_not_called()
+
+
+def test_theme_account_system_saves(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "system", "action": "account", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    preference_service.set_theme.assert_awaited_once_with(logged_in, Theme.SYSTEM)
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_theme_account_saves_and_clears_cookie(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "light", "action": "account", "next": "/settings"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings"
+    preference_service.set_theme.assert_awaited_once_with(logged_in, Theme.LIGHT)
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_theme_account_default_noop(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "default", "action": "account", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    assert "set-cookie" not in response.headers
+    preference_service.set_theme.assert_not_called()
+
+
+def test_theme_account_logged_out_noop(client: TestClient, preference_service: MagicMock) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "dark", "action": "account", "next": "/"}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    assert "set-cookie" not in response.headers
+    preference_service.set_theme.assert_not_called()
+
+
+def test_theme_invalid_value_noop(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    for action in ("device", "account"):
+        response = client.post(
+            "/preferences/theme", data={"theme": "blue", "action": action, "next": "/"}
+        )
+
+        assert response.status_code == 303
+        assert "set-cookie" not in response.headers
+    preference_service.set_theme.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "next_url", ["//evil.example/", "https://evil.example/", "/\\evil.example", "", "posts"]
+)
+def test_theme_next_rejected(
+    client: TestClient, preference_service: MagicMock, next_url: str
+) -> None:
+    response = client.post(
+        "/preferences/theme", data={"theme": "dark", "action": "device", "next": next_url}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+def test_footer_control_logged_out(client: TestClient) -> None:
+    text = client.get("/login").text
+
+    footer = text[text.index('<footer id="site-footer">') :]
+    assert '<form class="theme-control" method="post" action="/preferences/theme">' in footer
+    assert '<input type="hidden" name="next" value="/login">' in footer
+    assert '<option value="default" selected>Default</option>' in footer
+    assert '<option value="system">System</option>' in footer
+    assert '<option value="light">Light</option>' in footer
+    assert '<option value="dark">Dark</option>' in footer
+    assert '<select name="theme" data-auto-submit>' in footer
+    assert '<input type="hidden" name="action" value="device">' in footer
+    assert '<noscript><button class="btn" type="submit">Save</button></noscript>' in footer
+    assert ACCOUNT_BUTTON not in footer
+
+
+def test_footer_control_device_theme_selected(client: TestClient) -> None:
+    client.cookies.set("theme", "light")
+
+    text = client.get("/login").text
+
+    assert '<option value="default">Default</option>' in text
+    assert '<option value="light" selected>Light</option>' in text
+
+
+def test_auto_submit_script_loaded(client: TestClient) -> None:
+    script = '<script src="http://testserver/static/js/auto-submit.js" defer></script>'
+    assert script in client.get("/login").text
+
+
+def test_footer_control_logged_in(client: TestClient, auth: MagicMock) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None, theme=Theme.DARK
+    )
+
+    text = client.get("/", params={"sort": "new"}).text
+
+    footer = text[text.index('<footer id="site-footer">') :]
+    assert '<option value="default" selected>Default (account: Dark)</option>' in footer
+    assert '<input type="hidden" name="next" value="/?sort=new">' in footer
+    # the account button is only on /settings: the footer select submits as soon as it changes
+    assert ACCOUNT_BUTTON not in footer

@@ -67,3 +67,34 @@ def test_source_link_with_commit(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_tag_globals_registered() -> None:
     for name in ["tag_kind", "concealing_tags", "covers", "gate_label"]:
         assert name in templates.env.globals
+
+
+def test_theme_forced_dark() -> None:
+    # the 404 page renders base.html without loading the user
+    text = TestClient(app, cookies={"theme": "dark"}).get("/no-such-page").text
+
+    assert '<html lang="en" data-theme="dark">' in text
+    assert '<meta name="color-scheme" content="dark">' in text
+    assert text.count('name="theme-color"') == 1
+    assert '<meta name="theme-color" content="#24272c">' in text
+
+
+def test_theme_system() -> None:
+    text = TestClient(app).get("/no-such-page").text
+
+    assert '<html lang="en">' in text
+    assert '<meta name="color-scheme" content="light dark">' in text
+    assert text.count('name="theme-color"') == 2
+    light = '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">'
+    dark = '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#24272c">'
+    assert light in text
+    assert dark in text
+
+
+def test_theme_tampered_cookie_not_rendered() -> None:
+    value = 'x"><b>'
+    text = TestClient(app, cookies={"theme": value}).get("/no-such-page").text
+
+    assert '<html lang="en">' in text
+    assert '<meta name="color-scheme" content="light dark">' in text
+    assert value not in text
