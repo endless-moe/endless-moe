@@ -2,8 +2,8 @@
   color-scheme: light dark;
 
   --background: light-dark(#fff, #1b1d21);
-  /* the same colors as THEME_COLORS in theme.py; change together */
-  --background-secondary: light-dark(#f4f4f4, #24272c);
+  /* the same colors as THEME_COLORS in theme.py, here and in each theme block; change together */
+  --background-secondary: light-dark(#eee, #24272c);
   --foreground: light-dark(#222, #ddd);
   --foreground-secondary: light-dark(#666, #999);
   --border: light-dark(#ccc, #3d4148);
@@ -17,6 +17,8 @@
   --official-admin: #c25e00;
   --tag-spoiler: light-dark(#c25400, #b35a00);
   --tag-nsfw: light-dark(#c62828, #b3261e);
+  --background-mixed: color-mix(in srgb, var(--background), var(--background-secondary));
+  --badge-foreground: #fff;
 
   --main-max-width: 50rem;
   --sidebar-width: 18rem;
@@ -29,6 +31,138 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+}
+
+/*
+ * Solarized, Gruvbox and Dracula blocks adapted from Tildes' theme role mappings.
+ * Copyright (c) 2018 Tildes contributors <code@tildes.net>
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Modified: translated to this site's variables; Dracula's surround follows the current Dracula spec.
+ *
+ * Solarized palette: Ethan Schoonover
+ * Gruvbox palette: gruvbox-community
+ * Dracula and Alucard palettes: Zeno Rocha, draculatheme.com/spec (the Alucard block is not from Tildes)
+ */
+:root[data-theme="solarized-light"] {
+  color-scheme: light;
+
+  --background: #fdf6e3;
+  --background-secondary: #eee8d5;
+  --foreground: #657b83;
+  --foreground-secondary: #93a1a1;
+  --border: #cbc5b6;
+  --link: #268bd2;
+  --link-visited: #6c71c4;
+  --primary: #268bd2;
+  --primary-foreground: #fff;
+  --error: #dc322f;
+  --spoiler-background: #93a1a1;
+  --tag-spoiler: #cb4b16;
+  --tag-nsfw: #dc322f;
+  --official-moderator: #859900;
+  --official-admin: #cb4b16;
+}
+
+:root[data-theme="solarized-dark"] {
+  color-scheme: dark;
+
+  --background: #002b36;
+  --background-secondary: #073642;
+  --foreground: #839496;
+  --foreground-secondary: #586e75;
+  --border: #33555e;
+  --link: #268bd2;
+  --link-visited: #6c71c4;
+  --primary: #268bd2;
+  --primary-foreground: #fff;
+  --error: #dc322f;
+  --spoiler-background: #586e75;
+  --tag-spoiler: #cb4b16;
+  --tag-nsfw: #dc322f;
+  --official-moderator: #859900;
+  --official-admin: #cb4b16;
+}
+
+:root[data-theme="gruvbox-light"] {
+  color-scheme: light;
+
+  --background: #fbf1c7;
+  --background-secondary: #ebdbb2;
+  --foreground: #3c3836;
+  --foreground-secondary: #7c6f64;
+  --border: #d5c4a1;
+  --link: #076678;
+  --link-visited: #8f3f71;
+  --primary: #076678;
+  --primary-foreground: #fff;
+  --error: #9d0006;
+  --spoiler-background: #bdae93;
+  --tag-spoiler: #af3a03;
+  --tag-nsfw: #9d0006;
+  --official-moderator: #79740e;
+  --official-admin: #af3a03;
+}
+
+:root[data-theme="gruvbox-dark"] {
+  color-scheme: dark;
+
+  --background: #282828;
+  --background-secondary: #3c3836;
+  --foreground: #ebdbb2;
+  --foreground-secondary: #a89984;
+  --border: #504945;
+  --link: #83a598;
+  --link-visited: #b16286;
+  --primary: #458588;
+  --primary-foreground: #fff;
+  --error: #fb4934;
+  --spoiler-background: #665c54;
+  --tag-spoiler: #fe8019;
+  --tag-nsfw: #fb4934;
+  --official-moderator: #98971a;
+  --official-admin: #fe8019;
+  --badge-foreground: #282828;
+}
+
+:root[data-theme="alucard"] {
+  color-scheme: light;
+
+  --background: #fffbeb;
+  --background-secondary: #ece9df;
+  --foreground: #1f1f1f;
+  --foreground-secondary: #6c664b;
+  --border: #ceccc0;
+  --link: #036a96;
+  --link-visited: #644ac9;
+  --primary: #036a96;
+  --primary-foreground: #fff;
+  --error: #cb3a2a;
+  --spoiler-background: #bcbab3;
+  --tag-spoiler: #a34d14;
+  --tag-nsfw: #cb3a2a;
+  --official-moderator: #14710a;
+  --official-admin: #a34d14;
+}
+
+:root[data-theme="dracula"] {
+  color-scheme: dark;
+
+  --background: #282a36;
+  --background-secondary: #343746;
+  --foreground: #f8f8f2;
+  --foreground-secondary: #6272a4;
+  --border: #6272a4;
+  --link: #8be9fd;
+  --link-visited: #bd93f9;
+  --primary: #8be9fd;
+  --primary-foreground: #282a36;
+  --error: #ff5555;
+  --spoiler-background: #6272a4;
+  --tag-spoiler: #ffb86c;
+  --tag-nsfw: #ff5555;
+  --official-moderator: #50fa7b;
+  --official-admin: #ffb86c;
+  --badge-foreground: #282a36;
 }
 
 *,
@@ -341,7 +475,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 .btn-danger {
   background: var(--error);
   border-color: var(--error);
-  color: var(--primary-foreground);
+  color: var(--badge-foreground);
 }
 
 .btn-danger:hover {
@@ -434,14 +568,19 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   text-decoration: none;
 }
 
+/* rows span main's full width: the negative inline margin cancels main's 0.8rem padding */
 .post-listing {
-  margin: 0;
+  margin: 0 -0.8rem;
   padding: 0;
   list-style: none;
 }
 
-.post-listing > li + li {
-  margin-top: 0.8rem;
+.post-listing > li {
+  padding: 0.4rem 0.8rem;
+}
+
+.post-listing > li:nth-child(even) {
+  background: var(--background-mixed);
 }
 
 .post-listing-title {
@@ -488,7 +627,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 .post-tags li.tag-nsfw {
   border-color: var(--tag-color);
   background: var(--tag-color);
-  color: #fff;
+  color: var(--badge-foreground);
 }
 
 .post-tags li.tag-spoiler {
@@ -517,7 +656,7 @@ details.concealed > summary {
   gap: 0.6rem;
   padding: 0.3rem 0.6rem;
   background: var(--gate-color);
-  color: #fff;
+  color: var(--badge-foreground);
   font-size: 0.9rem;
   list-style: none;
   cursor: pointer;
@@ -895,6 +1034,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
 /* modmail and report counts */
 .unread-count-mod {
   background: var(--official-moderator);
+  color: var(--badge-foreground);
 }
 
 .notification {
@@ -1038,7 +1178,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   padding: 0 0.3rem;
   border-radius: 0.2rem;
   background: var(--official-color, var(--official-moderator));
-  color: var(--primary-foreground);
+  color: var(--badge-foreground);
   font-size: 0.8rem;
   font-weight: bold;
 }

@@ -10,6 +10,12 @@ class Theme(StrEnum):
     SYSTEM = "system"
     LIGHT = "light"
     DARK = "dark"
+    SOLARIZED_LIGHT = "solarized-light"
+    SOLARIZED_DARK = "solarized-dark"
+    GRUVBOX_LIGHT = "gruvbox-light"
+    GRUVBOX_DARK = "gruvbox-dark"
+    ALUCARD = "alucard"
+    DRACULA = "dracula"
 
 
 # in the theme control's option order
@@ -17,6 +23,12 @@ THEME_LABELS: dict[Theme, str] = {
     Theme.SYSTEM: "System",
     Theme.LIGHT: "Light",
     Theme.DARK: "Dark",
+    Theme.SOLARIZED_LIGHT: "Solarized Light",
+    Theme.SOLARIZED_DARK: "Solarized Dark",
+    Theme.GRUVBOX_LIGHT: "Gruvbox Light",
+    Theme.GRUVBOX_DARK: "Gruvbox Dark",
+    Theme.ALUCARD: "Alucard",
+    Theme.DRACULA: "Dracula",
 }
 
 

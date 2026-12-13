@@ -2,7 +2,31 @@ from endless_moe.models.user_preferences import THEME_LABELS, Theme
 
 
 def test_theme_values() -> None:
-    assert [theme.value for theme in Theme] == ["system", "light", "dark"]
+    assert [theme.value for theme in Theme] == [
+        "system",
+        "light",
+        "dark",
+        "solarized-light",
+        "solarized-dark",
+        "gruvbox-light",
+        "gruvbox-dark",
+        "alucard",
+        "dracula",
+    ]
+
+
+def test_theme_labels_in_picker_order() -> None:
+    assert list(THEME_LABELS.values()) == [
+        "System",
+        "Light",
+        "Dark",
+        "Solarized Light",
+        "Solarized Dark",
+        "Gruvbox Light",
+        "Gruvbox Dark",
+        "Alucard",
+        "Dracula",
+    ]
 
 
 def test_theme_labels_cover_every_theme() -> None:
