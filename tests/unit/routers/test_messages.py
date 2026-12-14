@@ -1023,3 +1023,46 @@ def test_compose_team_page_has_subject_field(
     text = client.get("/messages/mods").text
 
     assert "compose-subject" not in text
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_compose_page_header_context(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    conversation_service.compose_target.return_value = OTHER
+
+    header = _header(client.get("/messages/to/someone").text)
+
+    assert '<a href="/user/SomeOne">SomeOne</a>' in header
+
+
+def test_conversation_page_header_context(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    conversation_service.conversation.return_value = _view(logged_in)
+
+    header = _header(client.get("/messages/CV2ABC34").text)
+
+    assert '<a href="/messages">Messages</a>' in header
+
+
+def test_compose_appeal_page_header_context(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    conversation_service.appeal_target.return_value = _appeal_target()
+
+    header = _header(client.get("/messages/appeal/PST12").text)
+
+    assert '<a href="/messages">Messages</a>' in header
+
+
+def test_compose_team_page_header_context(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    header = _header(client.get("/messages/mods").text)
+
+    assert '<a href="/messages">Messages</a>' in header

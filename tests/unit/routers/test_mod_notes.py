@@ -403,3 +403,18 @@ def test_delete_unknown(client: TestClient, holder: Viewer, mod_note_service: Ma
     mod_note_service.delete.side_effect = ModNoteNotFound("nt1234")
 
     assert client.post("/mod/notes/SomeOne/nt1234/delete").status_code == 404
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_history_header_context(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+) -> None:
+    mod_note_service.history.return_value = (SUBJECT, [])
+
+    header = _header(client.get("/mod/notes/SomeOne").text)
+
+    assert '<a href="/user/SomeOne">SomeOne</a>' in header

@@ -908,3 +908,16 @@ def test_change_password_rate_limited(
     assert response.headers["retry-after"] == "300"
     assert "Too many attempts. Try again in 5 minutes." in response.text
     assert CHECKBOX + "\n" in response.text
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_settings_header_context_empty(
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer
+) -> None:
+    header = _header(client.get("/settings").text)
+
+    assert '<div class="site-header-context"></div>' in header

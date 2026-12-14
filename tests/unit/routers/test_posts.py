@@ -207,7 +207,7 @@ def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     response = client.get("/~anime")
 
     assert response.status_code == 200
-    assert '<h1 class="heading-main">~anime</h1>' in response.text
+    assert '<h1 class="heading-main heading-main-in-header">~anime</h1>' in response.text
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
     post_service.group_page.assert_awaited_once_with(
@@ -3095,7 +3095,7 @@ def test_post_label_beside_deleted_author(
     article = _article(client.get(post.url_path).text)
 
     assert re.search(
-        r'<span class="post-author">\[deleted\]</span>\s*'
+        r'<span class="post-author">\[deleted\]</span></span>\s*'
         r'<span class="official-label official-moderator">Moderator</span>',
         article,
     )
@@ -3464,3 +3464,111 @@ def test_comment_author_not_gated(
 
     assert '<li class="tag-nsfw">nsfw</li>' in comment
     assert 'class="concealed' not in comment
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_group_page_header_context(client: TestClient, post_service: MagicMock) -> None:
+    header = _header(client.get("/~anime").text)
+
+    assert '<div class="site-header-context"><a href="/~anime">~anime</a></div>' in header
+
+
+def test_nested_group_header_context(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post.group.path = "anime.episodes"
+    post_service.post.return_value = post
+
+    header = _header(client.get(post.url_path).text)
+
+    assert '<a href="/~anime">~anime</a>.<a href="/~anime.episodes">episodes</a>' in header
+
+
+def test_nested_group_page_header_context(client: TestClient, post_service: MagicMock) -> None:
+    post_service.group_page.return_value = (Group(id=2, path="anime.episodes"), PostPage([], None))
+
+    header = _header(client.get("/~anime.episodes").text)
+
+    assert (
+        '<div class="site-header-context"><a href="/~anime">~anime</a>.'
+        '<a href="/~anime.episodes">episodes</a></div>'
+    ) in header
+
+
+def test_front_page_header_context_empty(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.front_page.return_value = PostPage([make_post()], None)
+
+    text = client.get("/").text
+
+    assert '<div class="site-header-context"></div>' in _header(text)
+    # listings keep the group in post meta
+    assert '<a href="/~anime">~anime</a>' in text.split("</header>", 1)[1]
+
+
+def test_post_page_byline(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    article = _article(text)
+    assert re.search(
+        r"Posted\s*<time[^>]*>[^<]*</time>\s*by\s*"
+        r'<a class="post-author" href="/user/MyUser">MyUser</a>',
+        article,
+    )
+    assert 'href="/~anime"' not in article
+    assert '<a href="/~anime">~anime</a>' in _header(text)
+
+
+def test_hidden_post_byline(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get("/~anime/abc123").text
+
+    start = text.index('<article class="post">')
+    article = text[start : text.index("</article>", start)]
+    assert re.search(r"Posted\s*<time", article)
+    assert " by " not in article
+    assert 'href="/~anime"' not in article
+    assert '<a href="/~anime">~anime</a>' in _header(text)
+
+
+@pytest.mark.parametrize("group", ["", "nope", "<script>"])
+def test_submit_header_context_unknown_group(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, group: str
+) -> None:
+    post_service.groups.return_value = [Group(id=1, path="anime")]
+
+    header = _header(client.get("/submit", params={"group": group}).text)
+
+    assert '<div class="site-header-context"></div>' in header
+    assert "script" not in header
+    assert "nope" not in header
+
+
+def test_submit_header_context_group(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.groups.return_value = [Group(id=1, path="anime"), Group(id=2, path="games")]
+
+    header = _header(client.get("/submit", params={"group": "Anime"}).text)
+
+    assert '<div class="site-header-context"><a href="/~anime">~anime</a></div>' in header

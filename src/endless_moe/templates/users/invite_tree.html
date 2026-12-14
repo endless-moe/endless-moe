@@ -8,6 +8,8 @@
 
 {% block title %}Invite tree: {{ tree.user.username }}{% endblock %}
 
+{% block header_context %}<a href="/user/{{ tree.user.username }}">{{ tree.user.username }}</a>{% endblock %}
+
 {% block main_heading %}Invite tree: {{ tree.user.username }}{% endblock %}
 
 {% block content %}

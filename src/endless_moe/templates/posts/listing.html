@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "posts/_post_macros.html" import post_listing_item with context %}
+{% from "macros/groups.html" import group_path_link %}
 
 {# the query string for a listing link; values at their default are left out #}
 {% macro listing_query(sort_value, period_value, after=none) -%}
@@ -10,7 +11,11 @@
 
 {% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
 
+{% block header_context %}{% if group %}{{ group_path_link(group.path) }}{% endif %}{% endblock %}
+
 {% block main_heading %}{% if group %}~{{ group.path }}{% endif %}{% endblock %}
+
+{% block heading_in_header %}{% if group %}true{% endif %}{% endblock %}
 
 {% block content %}
 {% if group and group.short_description %}

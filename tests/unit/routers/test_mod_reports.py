@@ -936,3 +936,30 @@ def test_reply_send_refused(
 
     modmail_service.reply_to_report.side_effect = ReportNotFound("rep11111")
     assert client.post(REPLY_URL, data={"text": "x"}).status_code == 404
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_reasons_page_header_context(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
+) -> None:
+    _log_in(client, auth, Grant.REPORT_REASONS)
+    report_service.reasons.return_value = _reasons()
+
+    header = _header(client.get("/mod/reports/reasons").text)
+
+    assert '<a href="/mod/reports">Reports</a>' in header
+
+
+def test_reply_page_header_context(
+    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+) -> None:
+    _log_in(client, auth, Grant.REPORTS, Grant.MODMAIL)
+    modmail_service.report_reply_target.return_value = _target()
+
+    header = _header(client.get("/mod/reports/reply/REP11111").text)
+
+    assert '<a href="/mod/reports">Reports</a>' in header

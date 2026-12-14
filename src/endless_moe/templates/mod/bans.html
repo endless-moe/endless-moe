@@ -8,6 +8,8 @@
 
 {% block title %}Bans: {{ history.user.username }}{% endblock %}
 
+{% block header_context %}<a href="/user/{{ history.user.username }}">{{ history.user.username }}</a>{% endblock %}
+
 {% macro when(at) -%}
 <time datetime="{{ at.isoformat() }}">{{ at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
 {%- endmacro %}

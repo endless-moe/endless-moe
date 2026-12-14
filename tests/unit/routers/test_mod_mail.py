@@ -996,3 +996,29 @@ def test_team_start_invalid_htmx(
     assert response.status_code == 422
     assert response.text.startswith('<form id="compose-form"')
     assert "Write something." in response.text
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_compose_page_header_context(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
+) -> None:
+    modmail_service.compose_target.return_value = MEMBER
+
+    header = _header(client.get("/mod/mail/to/someone").text)
+
+    assert '<a href="/user/SomeOne">SomeOne</a>' in header
+
+
+def test_conversation_page_header_context(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
+) -> None:
+    modmail_service.conversation.return_value = _view()
+
+    text = client.get("/mod/mail/cv2abc34").text
+
+    assert '<a href="/mod/mail">Modmail</a>' in _header(text)
+    assert "Back to" in text
