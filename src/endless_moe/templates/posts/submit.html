@@ -1,6 +1,10 @@
 {% extends "base.html" %}
+{% from "macros/groups.html" import group_path_link %}
 
 {% block title %}Submit a post{% endblock %}
+
+{# only a group in the list: values.group is the raw query value #}
+{% block header_context %}{% for group in groups if group.path == values.group %}{{ group_path_link(group.path) }}{% endfor %}{% endblock %}
 
 {% block main_heading %}Submit a post{% endblock %}
 

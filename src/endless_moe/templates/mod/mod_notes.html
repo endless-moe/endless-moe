@@ -2,6 +2,8 @@
 
 {% block title %}Mod notes on {{ subject.username }}{% endblock %}
 
+{% block header_context %}<a href="/user/{{ subject.username }}">{{ subject.username }}</a>{% endblock %}
+
 {% block content %}
 {% include "mod/_mod_notes_panel.html" %}
 {% endblock %}

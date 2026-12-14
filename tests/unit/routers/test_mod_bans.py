@@ -445,3 +445,14 @@ def test_unban_refused(
     response = client.post("/mod/bans/SomeOne/unban")
 
     assert response.status_code == status
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_page_header_context(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
+    header = _header(client.get("/mod/bans/SomeOne").text)
+
+    assert '<a href="/user/SomeOne">SomeOne</a>' in header

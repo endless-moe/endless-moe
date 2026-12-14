@@ -177,7 +177,7 @@ def test_user_page_lists_posts(
     response = client.get("/user/SomeOne")
 
     assert response.status_code == 200
-    assert '<h1 class="heading-main">SomeOne</h1>' in response.text
+    assert '<h1 class="heading-main heading-main-in-header">SomeOne</h1>' in response.text
     assert "<title>SomeOne - endless.moe</title>" in response.text
     assert f'href="{post.url_path}"' in response.text
     post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
@@ -1127,3 +1127,28 @@ def test_invite_tree_badges(
     assert text.count('<span class="mod-note-badge mod-note-ban"') == 2
     assert "/mod/notes/None" not in text
     mod_note_service.summaries.assert_awaited_once_with(viewer, {2, 4, 5})
+
+
+def _header(html: str) -> str:
+    start = html.index('<header id="site-header">')
+    return html[start : html.index("</header>", start)]
+
+
+def test_user_page_header_context(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], None))
+
+    header = _header(client.get("/user/SomeOne").text)
+
+    assert '<div class="site-header-context"><a href="/user/SomeOne">SomeOne</a></div>' in header
+
+
+def test_invite_tree_header_context(
+    client: TestClient, invite_service: MagicMock, mod_note_service: MagicMock, admin: Viewer
+) -> None:
+    invite_service.invite_tree.return_value = _tree()
+
+    header = _header(client.get("/user/SomeOne/invite-tree").text)
+
+    assert '<a href="/user/SomeOne">SomeOne</a>' in header

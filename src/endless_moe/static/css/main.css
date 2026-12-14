@@ -244,21 +244,73 @@ h2 {
   font-size: 1rem;
 }
 
+/* the header shows the page's own name; the heading stays for screen readers */
+.heading-main-in-header {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
+  the logo and actions (log-in nav, Sidebar button) float at the ends of the first line; the context
+  sits between them when it fits, else on the full-width line below. The header's font size sets the
+  line's baseline, which the logo, context and actions text share
+*/
 #site-header {
   grid-area: header;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  display: flow-root;
   padding: 0.4rem;
+  font-size: 1.2rem;
 }
 
 .site-header-logo {
-  font-size: 1.2rem;
+  float: left;
+  margin-right: 1.2rem;
   font-weight: bold;
 }
 
+.site-header-actions {
+  float: right;
+  white-space: nowrap;
+}
+
+.site-header-actions .site-header-nav,
+.site-header-actions .site-header-sidebar-button {
+  font-size: 0.875rem;
+}
+
+/* a group path or username wider than the header wraps instead of being cut off */
+.site-header-context {
+  display: inline-block;
+  margin-right: 0.8rem;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+/* room for the context beside the Sidebar button, which shows below 70rem */
+@media (width < 70rem) {
+  .site-header-context {
+    font-size: 0.9rem;
+  }
+}
+
+@media (width < 30rem) {
+  #site-header {
+    font-size: 1rem;
+  }
+
+  .site-header-logo {
+    margin-right: 0.8rem;
+  }
+}
+
 .site-header-logo,
-.site-header-logo:visited {
+.site-header-logo:visited,
+.site-header-context a,
+.site-header-context a:visited {
   color: var(--foreground);
 }
 
@@ -303,20 +355,21 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   background: rgb(0 0 0 / 0.3);
 }
 
-.site-header-sidebar-button {
-  margin-left: auto;
-}
-
-/* margin instead of a space between the badges, since the button underlines its text on hover */
+/*
+  dots instead of counts, for room in the header; the button's aria-label carries the counts, and
+  the sidebar shows them. Margin instead of a space between the dots, since the button underlines
+  its text on hover
+*/
 .site-header-sidebar-button .unread-count {
   display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
   margin-left: 0.3rem;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+  vertical-align: middle;
 }
-
-.site-header-nav {
-  margin-left: auto;
-}
-
 
 .site-header-nav + .site-header-sidebar-button {
   margin-left: 0.8rem;
@@ -508,7 +561,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 }
 
 .site-header-nav {
-  display: flex;
+  display: inline-flex;
   gap: 0.8rem;
 }
 

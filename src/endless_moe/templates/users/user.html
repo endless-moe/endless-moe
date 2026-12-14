@@ -4,7 +4,11 @@
 
 {% block title_full %}{{ profile_user.username }} - {{ site_name }}{% endblock %}
 
+{% block header_context %}<a href="/user/{{ profile_user.username }}">{{ profile_user.username }}</a>{% endblock %}
+
 {% block main_heading %}{{ profile_user.username }}{% endblock %}
+
+{% block heading_in_header %}true{% endblock %}
 
 {% block sidebar %}
 <dl class="user-info">

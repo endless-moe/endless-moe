@@ -2,6 +2,8 @@
 
 {% block title %}Message to {{ username }}{% endblock %}
 
+{% block header_context %}<a href="/user/{{ username }}">{{ username }}</a>{% endblock %}
+
 {% block main_heading %}Message to {{ username }}{% endblock %}
 
 {% block content %}

@@ -34,17 +34,24 @@
 {% set unread_mod = request.state.unread_modmail | default(0) + request.state.open_reports | default(0) %}
 <header id="site-header">
   <a class="site-header-logo" href="/">{{ site_name }}</a>
-  {% if not viewer %}
-  <nav class="site-header-nav">
-    <a href="/login">Log in</a>
-    <a href="/register">Register</a>
-  </nav>
-  {% endif %}
-  {% if has_sidebar %}
-  {# the label gives screen readers the words between the badges, which have no spaces #}
-  {% set sidebar_label %}Sidebar{% if unread_personal %}, {{ unread_personal }} unread{% endif %}{% if unread_mod %}, {{ unread_mod }} for moderators{% endif %}{% endset %}
-  <button class="btn-link site-header-sidebar-button" type="button" popovertarget="sidebar"{% if unread_personal or unread_mod %} aria-label="{{ sidebar_label }}"{% endif %}>Sidebar{% if unread_personal %}<span class="unread-count">{{ unread_personal }}</span>{% endif %}{% if unread_mod %}<span class="unread-count unread-count-mod">{{ unread_mod }}</span>{% endif %}</button>
-  {% endif %}
+  <div class="site-header-actions">
+    {% if not viewer %}
+    <nav class="site-header-nav">
+      <a href="/login">Log in</a>
+      <a href="/register">Register</a>
+    </nav>
+    {% endif %}
+    {% if has_sidebar %}
+    {# the label gives screen readers the words between the badges, which have no spaces #}
+    {% set sidebar_label %}Sidebar{% if unread_personal %}, {{ unread_personal }} unread{% endif %}{% if unread_mod %}, {{ unread_mod }} for moderators{% endif %}{% endset %}
+    <button class="btn-link site-header-sidebar-button" type="button" popovertarget="sidebar"{% if unread_personal or unread_mod %} aria-label="{{ sidebar_label }}"{% endif %}>Sidebar{% if unread_personal %}<span class="unread-count">{{ unread_personal }}</span>{% endif %}{% if unread_mod %}<span class="unread-count unread-count-mod">{{ unread_mod }}</span>{% endif %}</button>
+    {% endif %}
+  </div>
+  {#
+    the page's parent (its group, user, or list page), or the page itself on user and group
+    pages; empty on top-level pages. After the actions, which float beside it
+  #}
+  <div class="site-header-context">{% block header_context %}{% endblock %}</div>
 </header>
 
 <main>
@@ -53,8 +60,10 @@
   {% endif %}
   {# only output the <h1> if main_heading has content #}
   {% set main_heading %}{% block main_heading %}{% endblock %}{% endset %}
+  {# set by pages whose header context names the page itself #}
+  {% set heading_in_header %}{% block heading_in_header %}{% endblock %}{% endset %}
   {% if main_heading %}
-  <h1 class="heading-main">{{ main_heading }}</h1>
+  <h1 class="heading-main{% if heading_in_header %} heading-main-in-header{% endif %}">{{ main_heading }}</h1>
   {% endif %}
 
   {% block content %}{% endblock %}

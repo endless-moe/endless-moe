@@ -1,0 +1,8 @@
+{#
+  a group path with each segment linking its group: anime.episodes links ~anime to /~anime and
+  episodes to /~anime.episodes
+#}
+{% macro group_path_link(path) -%}
+{% set segments = path.split(".") -%}
+{% for segment in segments %}{% if not loop.first %}.{% endif %}<a href="/~{{ segments[:loop.index] | join(".") }}">{% if loop.first %}~{% endif %}{{ segment }}</a>{% endfor %}
+{%- endmacro %}

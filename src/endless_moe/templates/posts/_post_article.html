@@ -17,7 +17,7 @@
   {% if post.deleted_at %}
   <p class="deleted-label">Deleted{% if post.admin_deleted %} by an admin{% endif %} · purges {{ (post.deleted_at + purge_retention).strftime('%b %-d') }}</p>
   {% endif %}
-  {{ post_meta(post) }}
+  {{ post_meta(post, byline=true) }}
   {# closed for a spoiler or NSFW post; while closed, CSS hides the comment tree #}
   {% call concealed(post.tags, post.user_id) %}
   {% if post.link %}
