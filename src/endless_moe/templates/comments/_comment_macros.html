@@ -97,13 +97,14 @@
 {% set comment = token.node.comment %}
 {% set hidden = token.node.text_html is none %}
 <li class="comment-tree-item">
-<article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and not hidden %} deleted-visible{% endif %}" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}">
+<article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and not hidden %} deleted-visible{% endif %}" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}" data-comment-descendants="{{ token.descendants }}">
 {{ comment_body(token) }}
 {% endmacro %}
 
 {#
-  the comment itself, without its replies: header, text, versions and controls. With htmx, a
-  saved edit swaps this in alone (comments/_comment_edited.html).
+  the comment itself, without its replies: a details whose summary is the header, then text,
+  versions and controls. The replies list follows it in the article. With htmx, a saved edit
+  swaps this in alone (comments/_comment_edited.html).
 #}
 {% macro comment_body(token) %}
 {% set comment = token.node.comment %}
@@ -111,19 +112,9 @@
 {% set hidden = token.node.text_html is none %}
 {% set placeholder = "[deleted]" if comment.deleted_at else "[removed]" %}
 {# distinguished: outlined in the capacity's colour, not on a placeholder; .deleted-visible's outline wins #}
-<div class="comment-itself{% if comment.distinguished_as and not hidden %} official official-{{ comment.distinguished_as }}{% endif %}">
-  {% if comment.removed_at and not hidden %}
-  {# the remover and reason are shown only to those who could have removed it #}
-  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if viewer and viewer.id == comment.user_id and not comment.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
-  {% endif %}
-  {% if comment.deleted_at and not hidden %}
-  <p class="deleted-label">Deleted{% if comment.admin_deleted %} by an admin{% endif %} · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
-  {% endif %}
-  {# an admin deletion is shown only to the author and those who could have removed the comment #}
-  {% if hidden and comment.admin_deleted and viewer and (viewer.id == comment.user_id or viewer.may("comment.remove")) %}
-  <p class="deleted-label">Deleted by an admin{% if viewer.id == comment.user_id %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
-  {% endif %}
-  <div class="comment-header">
+{# the summary is the header line; CSS draws the toggle glyph and shows the reply count while closed #}
+<details class="comment-itself{% if comment.distinguished_as and not hidden %} official official-{{ comment.distinguished_as }}{% endif %}" open>
+  <summary class="comment-header"><span class="comment-toggle" aria-hidden="true"></span>
     {% if hidden %}
     <span class="comment-author">{{ placeholder }}</span>
     {% elif comment.user.deleted_at %}
@@ -136,16 +127,29 @@
     <span class="comment-author">{{ comment.user.username }}</span>
     {% endif %}
     {% if not hidden %}{{ official_label(comment) }}{% endif %}
-    <time datetime="{{ comment.created_at.isoformat() }}"
-      title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time>
-    {% if not hidden %}{{ edited_marker(comment) }}{% endif %}
+    {# the times are links: a click on one navigates and leaves the details as it is, and hovering shows the title #}
+    <a class="time-link" href="{{ post_path }}#comment-{{ comment.slug }}"><time datetime="{{ comment.created_at.isoformat() }}"
+      title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time></a>
+    {% if not hidden %}{{ edited_marker(comment, post_path ~ "#comment-" ~ comment.slug) }}{% endif %}
     {# shown hidden or not: the lock is about replies, not content; no moderator is named #}
     {% if comment.locked_at %}<span class="locked-label">Locked{% if comment.lock_reason %}: {{ comment.lock_reason }}{% endif %}</span>{% endif %}
     {% if token.reply_to %}
     {% set parent = token.reply_to %}
     <a class="comment-reply-to" href="#comment-{{ parent.comment.slug }}">Reply to {% if parent.text_html is none %}{% if parent.comment.deleted_at %}[deleted]{% else %}[removed]{% endif %}{% elif parent.comment.user.deleted_at %}{% if viewer and viewer.is_admin %}[deleted user]{% else %}[deleted]{% endif %}{% else %}{{ parent.comment.user.username }}{% endif %}</a>
     {% endif %}
-  </div>
+    {% if token.descendants %}<span class="comment-collapsed-count">{{ token.descendants }} {{ "reply" if token.descendants == 1 else "replies" }}</span>{% endif -%}
+  </summary>
+  {% if comment.removed_at and not hidden %}
+  {# the remover and reason are shown only to those who could have removed it #}
+  <p class="removed-label">Removed by {% if viewer and viewer.may("comment.remove") %}{{ comment.removed_by.username }}{% if comment.removal_reason %}: {{ comment.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if viewer and viewer.id == comment.user_id and not comment.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
+  {% endif %}
+  {% if comment.deleted_at and not hidden %}
+  <p class="deleted-label">Deleted{% if comment.admin_deleted %} by an admin{% endif %} · purges {{ (comment.deleted_at + purge_retention).strftime('%b %-d') }}</p>
+  {% endif %}
+  {# an admin deletion is shown only to the author and those who could have removed the comment #}
+  {% if hidden and comment.admin_deleted and viewer and (viewer.id == comment.user_id or viewer.may("comment.remove")) %}
+  <p class="deleted-label">Deleted by an admin{% if viewer.id == comment.user_id %} <a class="appeal-link" href="/messages/appeal/{{ post_slug }}/{{ comment.slug }}">Appeal</a>{% endif %}</p>
+  {% endif %}
   {% if hidden %}
   <div class="comment-text">{{ placeholder }}</div>
   {% else %}
@@ -265,7 +269,7 @@
   {% endif %}
   </div>
   {% endif %}
-</div>
+</details>
 {% endmacro %}
 
 {% macro comment_end() %}

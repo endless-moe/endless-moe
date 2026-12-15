@@ -111,11 +111,126 @@ def test_tree_nests(client: TestClient, comment_service: MagicMock, post: Post) 
     page = _parse(client.get(post.url_path).text)
 
     assert page.enclosing["comment-a"][-1] == "comment-tree"
-    assert page.enclosing["comment-a1"][-2:] == ["comment-a", "comment-tree-replies"]
+    assert page.enclosing["comment-a1"][-2:] == ["comment-a", "comment-tree-replies rail-1"]
     assert page.enclosing["comment-b"][-1] == "comment-tree"
     a, a1 = page.comments["comment-a"], page.comments["comment-a1"]
     assert (a["data-comment-depth"], a["data-comment-replies"]) == ("0", "1")
     assert (a1["data-comment-depth"], a1["data-comment-replies"]) == ("1", "0")
+    assert (a["data-comment-descendants"], a1["data-comment-descendants"]) == ("1", "0")
+
+
+def test_comment_header_is_summary(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    text = client.get(post.url_path).text
+
+    assert (
+        '<details class="comment-itself" open>\n'
+        '  <summary class="comment-header"><span class="comment-toggle" aria-hidden="true"></span>'
+    ) in text
+
+
+def test_comment_time_links_to_comment(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert f'<a class="time-link" href="{post.url_path}#comment-a"><time datetime=' in section
+
+
+def test_collapsed_count_copy(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    # a > a1; b > b1, b2 > b2x
+    comment_service.thread.return_value = _thread(
+        [
+            _comment(1, "a"),
+            _comment(2, "a1", 1),
+            _comment(3, "b"),
+            _comment(4, "b1", 3),
+            _comment(5, "b2", 3),
+            _comment(6, "b2x", 5),
+        ]
+    )
+
+    section = _section(client.get(post.url_path).text)
+    a = section[section.index('id="comment-a"') : section.index('id="comment-a1"')]
+    a1 = section[section.index('id="comment-a1"') : section.index('id="comment-b"')]
+    b = section[section.index('id="comment-b"') : section.index('id="comment-b1"')]
+
+    assert '<span class="comment-collapsed-count">1 reply</span></summary>' in a
+    assert "comment-collapsed-count" not in a1
+    assert '<span class="comment-collapsed-count">3 replies</span></summary>' in b
+
+
+def test_thread_controls_hidden_without_js(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    section = _section(client.get(post.url_path).text)
+
+    controls = (
+        '<div class="comment-tree-controls" hidden>'
+        '<button type="button" data-tree-action="expand">Expand all</button> '
+        '<button type="button" data-tree-action="collapse-replies">Collapse replies</button>'
+        "</div>"
+    )
+    # after the comment count, in its row
+    start = section.index('<div class="comments-heading">')
+    heading = section[start : section.index('<p class="comments-concealed"')]
+    assert heading.index("</h2>") < heading.index(controls)
+
+
+def test_thread_controls_without_comments(client: TestClient, post: Post) -> None:
+    # for a first comment added with htmx
+    section = _section(client.get(post.url_path).text)
+
+    assert '<div class="comment-tree-controls" hidden>' in section
+    assert '<ol class="comment-tree">' not in section
+
+
+def test_replies_rail_class(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = _thread(_chain(8))
+
+    section = _section(client.get(post.url_path).text)
+
+    assert re.findall(r'<ol class="(comment-tree-replies[^"]*)">', section) == [
+        f"comment-tree-replies rail-{k}" for k in (1, 2, 3, 4, 5, 0, 1)
+    ]
+
+
+def test_hidden_placeholder_collapsible(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    gone = _removed(_comment(1, "a", text_html="<p>secret</p>"))
+    reply = _comment(2, "a1", 1)
+    roots = build_tree([gone, reply], {1: None, 2: "<p>x</p>"})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 1)
+
+    section = _section(client.get(post.url_path).text)
+    article = section[section.index('id="comment-a"') : section.index('id="comment-a1"')]
+    summary = article[article.index("<summary") : article.index("</summary>")]
+
+    assert '<details class="comment-itself" open>' in article
+    assert '<span class="comment-author">[removed]</span>' in summary
+    assert '<span class="comment-collapsed-count">1 reply</span>' in summary
+
+
+def test_removed_label_after_header(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    holder = Viewer(
+        id=9, username="Helper", is_admin=False, grants=frozenset({Grant.COMMENT_REMOVE}), ban=None
+    )
+    _log_in(client, auth, holder)
+    comment_service.thread.return_value = _thread([_removed(_comment(1, "a"))])
+
+    section = _section(client.get(post.url_path).text)
+
+    assert section.index("</summary>") < section.index('class="removed-label"')
 
 
 def test_comment_text_is_html(client: TestClient, comment_service: MagicMock, post: Post) -> None:
@@ -368,7 +483,8 @@ def test_comment_invalid_top_level(
     assert ">a\nb</textarea>" in section
     assert '<p class="form-error" id="tags-error-post">Tag error.</p>' in section
     assert 'aria-describedby="tags-hint-post tags-error-post"' in section
-    assert '" open>' not in section
+    # only the comments' .comment-itself details are open
+    assert section.count('" open>') == section.count('<details class="comment-itself" open>')
     assert 'role="alert"' not in section
     # the reply form stays empty
     assert "tags-error-k3x9qa" not in section
@@ -386,7 +502,8 @@ def test_comment_invalid_reply(
 
     assert response.status_code == 422
     section = _section(response.text)
-    assert section.count('" open>') == 1
+    # every comment's .comment-itself is open, plus the reply control
+    assert section.count('" open>') == section.count('<details class="comment-itself" open>') + 1
     reply = section[section.index('id="comment-k3x9qa"') : section.index('id="comment-m4y8rb"')]
     assert '<details class="comment-reply" name="actions-k3x9qa" open>' in reply
     assert '<p class="form-error" id="text-error-k3x9qa">' in reply
@@ -1005,9 +1122,9 @@ def test_edit_comment_htmx_swaps_comment(
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     assert response.headers["hx-reswap"] == "outerHTML"
-    assert response.text.lstrip().startswith('<div class="comment-itself">')
+    assert response.text.lstrip().startswith('<details class="comment-itself" open>')
     assert "<p>new words</p>" in response.text
-    assert "(edited <time" in response.text
+    assert '(edited <a class="time-link" href="' in response.text
     # the comment's own controls come back with it, filled with the saved values
     assert 'id="edit-form-k3x9qa"' in response.text
     assert 'id="comment-form-k3x9qa"' in response.text
@@ -1150,7 +1267,10 @@ def test_comment_edited_marker(client: TestClient, comment_service: MagicMock, p
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<span class="edited">(edited <time datetime="2026-10-18T14:00:00+00:00"' in section
+    assert (
+        f'<span class="edited">(edited <a class="time-link" href="{post.url_path}#comment-a">'
+        '<time datetime="2026-10-18T14:00:00+00:00"'
+    ) in section
 
 
 def test_comment_edited_marker_hidden_on_placeholder(
@@ -1470,7 +1590,7 @@ def test_moderate_comment_htmx_visible(
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     assert response.headers["hx-reswap"] == "outerHTML"
-    assert response.text.lstrip().startswith('<div class="comment-itself">')
+    assert response.text.lstrip().startswith('<details class="comment-itself" open>')
     assert '<p class="removed-label">Removed by ModName</p>' in response.text
     assert "<p>words</p>" in response.text
     assert "<summary>Restore</summary>" in response.text
@@ -2162,7 +2282,7 @@ def test_comment_note_badge_and_control(
 
     section = _actions(client.get(post.url_path).text, "k3x9qa")
 
-    header = section[section.index('<div class="comment-header">') : section.index("<time")]
+    header = section[section.index('<summary class="comment-header">') : section.index("<time")]
     assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in header
     assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/Commenter"' in header
     assert '<span class="mod-note-badge-more">+1</span>' in header
@@ -2470,7 +2590,9 @@ def test_moderate_comment_distinguish_htmx(
     assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     assert response.headers["hx-reswap"] == "outerHTML"
     text = response.text
-    assert text.lstrip().startswith('<div class="comment-itself official official-moderator">')
+    assert text.lstrip().startswith(
+        '<details class="comment-itself official official-moderator" open>'
+    )
     assert '<span class="official-label official-moderator">Moderator</span>' in text
     assert "mod/undistinguish" in text
     log = text[text.index('<section id="post-log" class="post-log" hx-swap-oob="true">') :]
@@ -2490,12 +2612,12 @@ def test_comment_distinguished_mark(
     first = section[: section.index('id="comment-b"')]
     second = section[section.index('id="comment-b"') :]
 
-    assert f'<div class="comment-itself official official-{value}">' in first
+    assert f'<details class="comment-itself official official-{value}" open>' in first
     author = '<span class="comment-author">Commenter</span>'
     mark = f'<span class="official-label official-{value}">{label}</span>'
     assert first.index(author) < first.index(mark)
     # the author's other comment looks like anyone's
-    assert '<div class="comment-itself">' in second
+    assert '<details class="comment-itself" open>' in second
     assert "official" not in second
 
 

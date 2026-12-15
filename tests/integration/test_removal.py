@@ -63,7 +63,7 @@ def _remove_post(client: httpx2.Client, post_path: str, reason: str = "") -> htt
 def _comment_article(html: str, slug: str) -> str:
     """Return the comment's own markup, up to its replies or the next comment."""
     start = html.index(f'id="comment-{slug}"')
-    end = re.compile(r'<ol class="comment-tree-replies">|<li class="comment-tree-item">')
+    end = re.compile(r'<ol class="comment-tree-replies |<li class="comment-tree-item">')
     match = end.search(html, start)
     return html[start : match.start() if match else len(html)]
 

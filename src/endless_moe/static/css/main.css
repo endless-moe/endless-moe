@@ -744,13 +744,17 @@ details.concealed[open] > summary .concealed-hide {
   display: inline;
 }
 
-/* while the post gate is closed the comment tree is hidden and this line shows in its place;
-   a tree holding the URL fragment's target stays shown */
+/* while the post gate is closed the comment tree and its controls are hidden and this line
+   shows in their place; a tree holding the URL fragment's target stays shown */
 .comments-concealed {
   display: none;
 }
 
-body:has(#post > details.concealed:not([open])) .comment-tree:not(:has(:target)) {
+body:has(#post > details.concealed:not([open])) .comment-tree:not(:has(:target)),
+body:has(#post > details.concealed:not([open]))
+  .comments:not(:has(.comment-tree :target))
+  > .comments-heading
+  > .comment-tree-controls {
   display: none;
 }
 
@@ -1310,14 +1314,108 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   margin-top: 0.8rem;
 }
 
+/* the comment count, with Expand all and Collapse replies beside it once comment-tree.js shows them */
+.comments-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.8rem;
+  margin-bottom: 0.6rem;
+}
+
+.comments-heading > h2 {
+  margin: 0;
+}
+
+/* not([hidden]): a display value would override the hidden attribute */
+.comment-tree-controls:not([hidden]) {
+  display: flex;
+  column-gap: 0.8rem;
+}
+
 .comment-tree-replies {
   margin-left: 0.4rem;
   padding-left: 0.6rem;
-  border-left: 1px solid var(--border);
+  border-left: 2px solid var(--border);
 }
 
+/* reply rails: rail-K holds comments at depth K mod 6; each step turns the hue 60 degrees */
+.rail-0 {
+  border-left-color: var(--primary);
+}
+
+.rail-1 {
+  border-left-color: oklch(from var(--primary) l c calc(h + 60));
+}
+
+.rail-2 {
+  border-left-color: oklch(from var(--primary) l c calc(h + 120));
+}
+
+.rail-3 {
+  border-left-color: oklch(from var(--primary) l c calc(h + 180));
+}
+
+.rail-4 {
+  border-left-color: oklch(from var(--primary) l c calc(h + 240));
+}
+
+.rail-5 {
+  border-left-color: oklch(from var(--primary) l c calc(h + 300));
+}
+
+/* a details element: the summary is the header band, and closing it hides the text, actions and replies */
 .comment-itself {
-  padding: 0.4rem 0;
+  padding: 0 0 0.4rem;
+}
+
+.comment-itself:not([open]) ~ .comment-tree-replies {
+  display: none;
+}
+
+/* only the toggle glyph and links in the header take clicks; the focused summary still toggles from the keyboard */
+summary.comment-header {
+  margin-bottom: 0.2rem;
+  padding: 0.1rem 0.4rem;
+  background: var(--background-mixed);
+  list-style: none;
+  pointer-events: none;
+}
+
+summary.comment-header::-webkit-details-marker {
+  display: none;
+}
+
+.comment-header :is(a, .comment-toggle) {
+  pointer-events: auto;
+}
+
+/* the posted and edited times, permalinks to the comment, in the header's colour */
+.comment-header .time-link {
+  color: inherit;
+}
+
+/* the glyph keeps the header's text size; padding and negative margin make its hit area at least 1.5rem square */
+.comment-toggle {
+  display: inline-block;
+  margin: -0.35rem -0.3rem;
+  padding: 0.35rem 0.3rem;
+  /* a fixed-width font: [–] and [+] take the same width, so the header doesn't shift on toggle */
+  font-family: monospace, monospace;
+  cursor: pointer;
+  user-select: none;
+}
+
+.comment-toggle::before {
+  content: "[–]";
+}
+
+.comment-itself:not([open]) .comment-toggle::before {
+  content: "[+]";
+}
+
+.comment-itself[open] .comment-collapsed-count {
+  display: none;
 }
 
 .comment-text {
@@ -1366,7 +1464,10 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   display: contents;
 }
 
-.actions > .distinguish-control > button {
+/* Hide replies / Show replies and the thread controls (comment-tree.js) look the same */
+.actions > .distinguish-control > button,
+.actions > .comment-replies-toggle,
+.comment-tree-controls > button {
   padding: 0;
   border: 0;
   background: none;

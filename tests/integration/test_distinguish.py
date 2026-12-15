@@ -49,7 +49,7 @@ def _comment(client: httpx2.Client, page: Page, text: str) -> str:
 def _comment_article(html: str, slug: str) -> str:
     """Return the comment's own markup, up to its replies or the next comment."""
     start = html.index(f'id="comment-{slug}"')
-    end = re.compile(r'<ol class="comment-tree-replies">|<li class="comment-tree-item">')
+    end = re.compile(r'<ol class="comment-tree-replies |<li class="comment-tree-item">')
     match = end.search(html, start)
     return html[start : match.start() if match else len(html)]
 
@@ -80,11 +80,11 @@ def test_distinguish_comment(cast: Cast, client: httpx2.Client) -> None:
     for viewer in (cast.c.client, client):
         html = viewer.get(page.view).text
         article = _comment_article(html, marked)
-        assert '<div class="comment-itself official official-moderator">' in article
+        assert '<details class="comment-itself official official-moderator" open>' in article
         assert MODERATOR_LABEL in article
         # the last comment: its markup runs on to the end of the page
         other_article = _comment_article(html, other)
-        assert '<div class="comment-itself">' in other_article
+        assert '<details class="comment-itself" open>' in other_article
         assert "official-label" not in other_article
     log = _post_log(client.get(page.view).text)
     assert (
@@ -159,5 +159,5 @@ def test_mark_survives_grant_removal(cast: Cast, admin_client: httpx2.Client) ->
     assert response.status_code == 303
     # the only comment: its markup runs on to the end of the page
     article = _comment_article(cast.c.client.get(page.view).text, marked)
-    assert '<div class="comment-itself">' in article
+    assert '<details class="comment-itself" open>' in article
     assert "official-label" not in article

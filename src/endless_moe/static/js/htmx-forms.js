@@ -1,10 +1,10 @@
 // Client side of the htmx forms: an inline message for responses that don't swap, focus
 // after an error swap, typed passwords and `data-keep` inputs (such as a recovery email) kept
 // across an error swap on forms with `data-keep-passwords` (the server never sends them back),
-// a form's status message removed
-// once its fields change, new comments inserted into the tree, and the status line of a
-// Markdown field's live preview. Delegated from `document`, so forms added later don't need
-// setup.
+// a form's status message removed once its fields change, new comments inserted into the tree
+// (each dispatches a bubbling `comment:inserted` event on its article, for comment-tree.js),
+// and the status line of a Markdown field's live preview. Delegated from `document`, so forms
+// added later don't need setup.
 "use strict";
 
 // statuses that swap the form's error partial (see form_attrs in macros/htmx.html)
@@ -152,10 +152,14 @@ document.addEventListener("htmx:after:request", (event) => {
   if (parent) {
     const parentArticle = document.getElementById(`comment-${parent}`);
     // nested even past the nesting cap, where a page load renders it flat after its parent
+    // the response renders the comment at depth 0; a reply to it reads its depth for the rail
+    const depth = Number(parentArticle.dataset.commentDepth) + 1;
+    newArticle.dataset.commentDepth = depth;
     let replies = parentArticle.querySelector(":scope > ol.comment-tree-replies");
     if (!replies) {
       replies = document.createElement("ol");
-      replies.className = "comment-tree-replies";
+      // rail-K: K is the depth of the comments the list holds, mod 6
+      replies.className = `comment-tree-replies rail-${depth % 6}`;
       parentArticle.append(replies);
     }
     replies.prepend(newItem);
@@ -181,8 +185,9 @@ document.addEventListener("htmx:after:request", (event) => {
   form.replaceWith(freshForm);
   htmx.process(newItem);
   htmx.process(freshForm);
+  newArticle.dispatchEvent(new CustomEvent("comment:inserted", { bubbles: true }));
 
-  const heading = document.querySelector(".comments > h2[data-comment-count]");
+  const heading = document.querySelector(".comments-heading > h2[data-comment-count]");
   const count = Number(heading.dataset.commentCount) + 1;
   heading.dataset.commentCount = count;
   heading.textContent = `${count} comment${count === 1 ? "" : "s"}`;
