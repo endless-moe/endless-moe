@@ -33,7 +33,7 @@ def resolve_page_width(request: Request) -> PageWidth:
     # set by the current_viewer dependency; absent on routes without it
     viewer: Viewer | None = getattr(request.state, "viewer", None)
     if viewer is not None:
-        return viewer.page_width
+        return viewer.preferences.page_width
     return PageWidth.NARROW
 
 

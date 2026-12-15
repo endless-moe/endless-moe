@@ -1,8 +1,11 @@
 import re
 import secrets
+from collections.abc import Callable
 from html.parser import HTMLParser
 
 import httpx2
+
+from tests.integration.conftest import BASE_URL, Member
 
 
 class _Articles(HTMLParser):
@@ -181,3 +184,29 @@ def test_htmx_blank_comment_returns_form(member: httpx2.Client) -> None:
     assert response.text.startswith('<form id="comment-form-post"')
     assert "Comments can&#39;t be blank." in response.text
     assert '<h2 data-comment-count="0">0 comments</h2>' in member.get(post_path).text
+
+
+def test_new_comments_since_last_visit(register: Callable[[], Member]) -> None:
+    reader, commenter = register().client, register().client
+    post_path = _new_post(reader)
+    reader.get(post_path)
+
+    slug = _comment_slug(_comment(commenter, post_path, text="news"), post_path)
+
+    new_label = '<span class="post-new-comments">(1 new)</span>'
+    listing = f'<a href="{post_path}#comments">1 comment {new_label}</a>'
+    assert listing in reader.get("/?sort=new").text
+    page = reader.get(post_path).text
+    assert f'<article id="comment-{slug}" class="comment comment-new"' in page
+    assert '<h2 data-comment-count="1" data-comment-new="1">1 comment (1 new)</h2>' in page
+
+    # referred by the post page itself, as after one of its forms: the marks stay
+    page = reader.get(post_path, headers={"Referer": f"{BASE_URL}{post_path}"}).text
+    assert f'<article id="comment-{slug}" class="comment comment-new"' in page
+
+    page = reader.get(post_path).text
+    assert "comment-new" not in _section(page)
+    assert '<h2 data-comment-count="1">1 comment</h2>' in page
+    front = reader.get("/?sort=new").text
+    assert f'<a href="{post_path}#comments">1 comment</a>' in front
+    assert listing not in front

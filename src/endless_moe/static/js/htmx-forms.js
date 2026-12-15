@@ -190,7 +190,9 @@ document.addEventListener("htmx:after:request", (event) => {
   const heading = document.querySelector(".comments-heading > h2[data-comment-count]");
   const count = Number(heading.dataset.commentCount) + 1;
   heading.dataset.commentCount = count;
-  heading.textContent = `${count} comment${count === 1 ? "" : "s"}`;
+  const newCount = heading.dataset.commentNew;
+  heading.textContent =
+    `${count} comment${count === 1 ? "" : "s"}` + (newCount ? ` (${newCount} new)` : "");
 
   newArticle.setAttribute("tabindex", "-1");
   newArticle.focus();

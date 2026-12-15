@@ -8,7 +8,7 @@ account button needs a separate click, so only the form without auto_submit has 
   <input type="hidden" name="next" value="{{ next_path }}">
   <label>Theme
     <select name="theme"{% if auto_submit %} data-auto-submit{% endif %}>
-      <option value="default"{% if device_theme is none %} selected{% endif %}>Default{% if viewer %} (account: {{ theme_labels[viewer.theme] }}){% endif %}</option>
+      <option value="default"{% if device_theme is none %} selected{% endif %}>Default{% if viewer %} (account: {{ theme_labels[viewer.preferences.theme] }}){% endif %}</option>
       {% for value, label in theme_labels.items() %}
       <option value="{{ value }}"{% if device_theme == value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}

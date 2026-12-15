@@ -23,7 +23,7 @@ from endless_moe.errors import Banned
 from endless_moe.main import app
 from endless_moe.models import InviteCode
 from endless_moe.models.audit_event import Origin
-from endless_moe.models.viewer import Viewer
+from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.routers.user_settings import (
     EMAIL_CONFIRM_SENT,
     EMAIL_REMOVED,
@@ -792,6 +792,53 @@ def test_settings_display_section(client: TestClient, logged_in: Viewer) -> None
     assert section.count('name="action" value="account">Set as account default</button>') == 2
     assert "Save applies to this device only. Default follows the account setting." in section
     assert text.index('id="display"') < text.index('id="invites"')
+
+
+ACCOUNT_PREFERENCES_FORM = (
+    '<form class="account-preferences" method="post" action="/preferences/account">'
+)
+
+
+def test_settings_account_preferences_collapse_old_comments_checked(
+    client: TestClient, logged_in: Viewer
+) -> None:
+    text = client.get("/settings").text
+
+    section = text[text.index('<section class="settings-section" id="display">') :]
+    section = section[: section.index("</section>")]
+    form = section[section.index(ACCOUNT_PREFERENCES_FORM) :]
+    form = form[: form.index("</form>")]
+    assert '<input type="hidden" name="next" value="/settings#display">' in form
+    assert (
+        '<input type="hidden" name="collapse_old_comments" value="off">\n'
+        '      <input id="collapse_old_comments" name="collapse_old_comments" type="checkbox"'
+        ' value="on" checked>'
+    ) in form
+    assert (
+        '<label for="collapse_old_comments">Collapse comments older than your last visit</label>'
+        in form
+    )
+    assert '<button class="btn" type="submit">Save</button>' in form
+
+
+def test_settings_account_preferences_collapse_old_comments_unchecked(
+    client: TestClient, auth: MagicMock
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=None,
+        preferences=Preferences(collapse_old_comments=False),
+    )
+
+    text = client.get("/settings").text
+
+    assert (
+        '<input id="collapse_old_comments" name="collapse_old_comments" type="checkbox" value="on">'
+    ) in text
 
 
 def test_settings_page_has_password_section(client: TestClient, logged_in: Viewer) -> None:

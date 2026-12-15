@@ -57,7 +57,7 @@ def resolve_theme(request: Request) -> Theme:
     # set by the current_viewer dependency; absent on routes without it
     viewer: Viewer | None = getattr(request.state, "viewer", None)
     if viewer is not None:
-        return viewer.theme
+        return viewer.preferences.theme
     return Theme.SYSTEM
 
 

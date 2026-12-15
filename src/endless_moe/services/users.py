@@ -17,6 +17,7 @@ from endless_moe.data.email_confirmations import cancel_email_confirmation
 from endless_moe.data.invites import delete_unused_invite_codes
 from endless_moe.data.notifications import delete_user_notifications
 from endless_moe.data.password_resets import cancel_password_reset
+from endless_moe.data.post_visits import delete_user_post_visits
 from endless_moe.data.posts import delete_user_posts, refresh_post_activity
 from endless_moe.data.rate_limits import (
     RateLimited,
@@ -124,6 +125,7 @@ class UserService:
         # needs username and deleted_at to change together
         await delete_user_grants(self.session, user_id=locked.id)
         await delete_user_preferences(self.session, user_id=locked.id)
+        await delete_user_post_visits(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         await delete_user_notifications(self.session, recipient_id=locked.id)
         if delete_content:

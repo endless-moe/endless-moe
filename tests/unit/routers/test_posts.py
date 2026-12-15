@@ -38,7 +38,9 @@ def test_front_page_empty(client: TestClient, post_service: MagicMock) -> None:
 
     assert response.status_code == 200
     assert "No posts yet." in response.text
-    post_service.front_page.assert_awaited_once_with(None, PostSort.ACTIVITY, ListingPeriod.ALL)
+    post_service.front_page.assert_awaited_once_with(
+        None, PostSort.ACTIVITY, ListingPeriod.ALL, None
+    )
 
 
 def test_front_page_link_post(
@@ -75,14 +77,16 @@ def test_front_page_sort_and_period(client: TestClient, post_service: MagicMock)
     client.get("/?sort=comments&period=3d")
 
     post_service.front_page.assert_awaited_once_with(
-        None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS
+        None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None
     )
 
 
 def test_group_page_sort_and_period(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?sort=old")
 
-    post_service.group_page.assert_awaited_once_with("anime", None, PostSort.OLD, ListingPeriod.ALL)
+    post_service.group_page.assert_awaited_once_with(
+        "anime", None, PostSort.OLD, ListingPeriod.ALL, None
+    )
 
 
 @pytest.mark.parametrize("path", ["/", "/~anime"])
@@ -153,6 +157,49 @@ def test_listing_comment_count(
     assert f'<a href="{post.url_path}#comments">{label}</a>' in text
 
 
+def test_listing_new_comment_count(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post(comment_count=12)
+    post_service.front_page.return_value = PostPage([post], None, {post.id: 3})
+
+    text = client.get("/").text
+
+    new_label = '<span class="post-new-comments">(3 new)</span>'
+    assert f'<a href="{post.url_path}#comments">12 comments {new_label}</a>' in text
+    post_service.front_page.assert_awaited_once_with(
+        None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
+    )
+
+
+def test_listing_no_new_comment_entry(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post(comment_count=12)
+    post_service.front_page.return_value = PostPage([post], None, {post.id + 1: 3})
+
+    text = client.get("/").text
+
+    assert f'<a href="{post.url_path}#comments">12 comments</a>' in text
+    assert "new)" not in text
+
+
+def test_group_page_passes_viewer(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    client.get("/~anime")
+
+    post_service.group_page.assert_awaited_once_with(
+        "anime", None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
+    )
+
+
 @pytest.mark.parametrize(
     ("query", "copy"),
     [("period=3d", "No posts in this period."), ("period=all", "No posts yet.")],
@@ -164,7 +211,9 @@ def test_listing_empty_copy(client: TestClient, query: str, copy: str) -> None:
 def test_front_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/?after=xyz789")
 
-    post_service.front_page.assert_awaited_once_with("xyz789", PostSort.ACTIVITY, ListingPeriod.ALL)
+    post_service.front_page.assert_awaited_once_with(
+        "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None
+    )
 
 
 def test_next_page_link(
@@ -211,7 +260,7 @@ def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, PostSort.ACTIVITY, ListingPeriod.ALL
+        "anime", None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
@@ -219,7 +268,7 @@ def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?after=xyz789")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL
+        "anime", "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
@@ -264,7 +313,8 @@ def test_post_page(
     assert '<a href="https://example.com/news" rel="nofollow ugc">' in response.text
     assert '<div class="post-text" hx-ignore><p>rendered</p></div>' in response.text
     post_service.post.assert_awaited_once_with("abc123")
-    comment_service.thread.assert_awaited_once_with(post, None)
+    post_service.record_visit.assert_not_awaited()
+    comment_service.thread.assert_awaited_once_with(post, None, None)
 
 
 def test_post_page_passes_viewer(
@@ -279,10 +329,67 @@ def test_post_page_passes_viewer(
     auth.current_user.return_value = viewer
     post = make_post()
     post_service.post.return_value = post
+    last_visit = datetime(2026, 12, 1, tzinfo=UTC)
+    post_service.record_visit.return_value = last_visit
 
     client.get(post.url_path)
 
-    comment_service.thread.assert_awaited_once_with(post, viewer)
+    post_service.record_visit.assert_awaited_once_with(post, viewer)
+    comment_service.thread.assert_awaited_once_with(post, viewer, last_visit)
+
+
+def _log_in(client: TestClient, auth: MagicMock) -> Viewer:
+    client.cookies.set("session", "token")
+    viewer = Viewer(id=9, username="Someone", is_admin=False, grants=frozenset(), ban=None)
+    auth.current_user.return_value = viewer
+    return viewer
+
+
+def test_post_page_referred_by_itself_keeps_previous_visit(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in(client, auth)
+    post = make_post(title="Kōhai news")
+    post_service.post.return_value = post
+    previous = datetime(2026, 12, 1, tzinfo=UTC)
+    post_service.previous_visit.return_value = previous
+
+    client.get(post.url_path, headers={"Referer": f"http://testserver{quote(post.url_path)}"})
+
+    post_service.record_visit.assert_not_awaited()
+    post_service.previous_visit.assert_awaited_once_with(post, viewer)
+    comment_service.thread.assert_awaited_once_with(post, viewer, previous)
+
+
+@pytest.mark.parametrize(
+    "referrer",
+    [
+        "http://testserver/",
+        "http://testserver/~anime/abc123/other",
+        "https://elsewhere.example{path}",
+        "not a url",
+    ],
+)
+def test_post_page_other_referrer_records_visit(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    referrer: str,
+) -> None:
+    viewer = _log_in(client, auth)
+    post = make_post()
+    post_service.post.return_value = post
+
+    client.get(post.url_path, headers={"Referer": referrer.format(path=post.url_path)})
+
+    post_service.record_visit.assert_awaited_once_with(post, viewer)
+    post_service.previous_visit.assert_not_awaited()
 
 
 def test_pages_load_spoiler_script(

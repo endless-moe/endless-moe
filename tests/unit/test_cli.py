@@ -21,6 +21,7 @@ _PATCHED = (
     "reserve_username",
     "purge_deleted_content",
     "purge_audit_log",
+    "purge_post_visits",
     "create_engine",
     "create_session_factory",
     "getpass",
@@ -39,6 +40,7 @@ class Calls:
     reserve_username: MagicMock
     purge_deleted_content: MagicMock
     purge_audit_log: MagicMock
+    purge_post_visits: MagicMock
     create_engine: MagicMock
     create_session_factory: MagicMock
     getpass: MagicMock
@@ -76,6 +78,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> Calls:
         report_texts=8,
     )
     calls.purge_audit_log.return_value = AuditPurgeCounts(scrubbed=8, deleted=3, email_hashes=2)
+    calls.purge_post_visits.return_value = 4
     calls.get_email_hash.return_value = (7, "$argon2id$current")
     calls.email_set_old_hashes.return_value = []
     calls.verify_secret.return_value = False
@@ -261,6 +264,20 @@ def test_purge_audit_log(calls: Calls, capsys: pytest.CaptureFixture[str]) -> No
     assert capsys.readouterr().out == (
         "Scrubbed audit events: 8, deleted: 3, email hashes removed: 2.\n"
     )
+
+
+def test_purge_post_visits(calls: Calls, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["purge-post-visits"]) == 0
+
+    assert calls.purge_post_visits.await_args is not None
+    assert calls.purge_post_visits.await_args.args == (calls.session,)
+    kwargs = calls.purge_post_visits.await_args.kwargs
+    assert kwargs["now"].tzinfo is UTC
+    assert abs(datetime.now(UTC) - kwargs["now"]) < timedelta(minutes=1)
+    assert kwargs["retention"] == timedelta(days=90)
+    calls.purge_deleted_content.assert_not_awaited()
+    calls.purge_audit_log.assert_not_awaited()
+    assert capsys.readouterr().out == "Deleted post visits: 4.\n"
 
 
 EMAIL = "Me@Example.com"

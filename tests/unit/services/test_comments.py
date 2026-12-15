@@ -13,7 +13,7 @@ from endless_moe.models import Comment, CommentEdit, Post, PostEdit, User
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 from endless_moe.services import comments as comment_service_module
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import (
@@ -56,6 +56,7 @@ _PATCHED = (
     "build_tree",
     "prune_hidden",
     "flatten_tree",
+    "visit_marks",
     "close_open_reports",
     "refresh_post_activity",
     "notify_comment",
@@ -78,6 +79,7 @@ class Calls:
     build_tree: MagicMock
     prune_hidden: MagicMock
     flatten_tree: MagicMock
+    visit_marks: MagicMock
     close_open_reports: MagicMock
     refresh_post_activity: MagicMock
     notify_comment: MagicMock
@@ -105,6 +107,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.build_tree.return_value = []
     calls.prune_hidden.return_value = []
     calls.flatten_tree.return_value = []
+    calls.visit_marks.return_value = (set(), set())
     calls.close_open_reports.return_value = 0
     calls.refresh_post_activity.return_value = None
     calls.notify_comment.return_value = None
@@ -361,8 +364,48 @@ async def test_thread_tokens_and_count(
 
     calls.list_comments.assert_awaited_once_with(session, post)
     calls.prune_hidden.assert_called_once_with(roots, set())
-    calls.flatten_tree.assert_called_once_with(pruned)
+    calls.flatten_tree.assert_called_once_with(pruned, new=set(), collapsed=set())
+    calls.visit_marks.assert_not_called()
     assert thread == Thread(None, tokens, 2)
+
+
+LAST_VISIT = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+async def test_thread_marks_since_last_visit(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    viewer = Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=None,
+        preferences=Preferences(collapse_old_comments=False),
+    )
+    calls.visit_marks.return_value = ({2, 5}, {9})
+
+    thread = await service.thread(post, viewer, last_visit=LAST_VISIT)
+
+    calls.visit_marks.assert_called_once_with(
+        calls.prune_hidden.return_value, since=LAST_VISIT, viewer_id=7, collapse=False
+    )
+    calls.flatten_tree.assert_called_once_with(
+        calls.prune_hidden.return_value, new={2, 5}, collapsed={9}
+    )
+    assert thread.new_count == 2
+
+
+async def test_thread_no_last_visit_no_marks(
+    service: CommentService, calls: Calls, post: Post
+) -> None:
+    thread = await service.thread(post, VIEWER, last_visit=None)
+
+    calls.visit_marks.assert_not_called()
+    calls.flatten_tree.assert_called_once_with(
+        calls.prune_hidden.return_value, new=set(), collapsed=set()
+    )
+    assert thread.new_count == 0
 
 
 DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
@@ -547,7 +590,9 @@ async def test_thread_prunes_fully_deleted_branch(
 
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: None}, {})
     calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, set())
-    calls.flatten_tree.assert_called_once_with(calls.prune_hidden.return_value)
+    calls.flatten_tree.assert_called_once_with(
+        calls.prune_hidden.return_value, new=set(), collapsed=set()
+    )
     # nothing visible is rendered, so group paths aren't looked up either
     calls.render_markdown.assert_not_called()
     calls.list_group_paths.assert_not_awaited()

@@ -5,4 +5,14 @@
   {{ theme_control(request.state.viewer, device_theme, theme_labels, "/settings#display") }}
   {{ page_width_control(request.state.viewer, device_page_width, page_width_labels, "/settings#display") }}
   <p class="form-hint">Save applies to this device only. Default follows the account setting.</p>
+  {# a checked box's "on" follows the hidden "off", and the route keeps the last value -#}
+  <form class="account-preferences" method="post" action="/preferences/account">
+    <input type="hidden" name="next" value="/settings#display">
+    <div class="form-group form-check">
+      <input type="hidden" name="collapse_old_comments" value="off">
+      <input id="collapse_old_comments" name="collapse_old_comments" type="checkbox" value="on"{% if request.state.viewer.preferences.collapse_old_comments %} checked{% endif %}>
+      <label for="collapse_old_comments">Collapse comments older than your last visit</label>
+    </div>
+    <button class="btn" type="submit">Save</button>
+  </form>
 </section>

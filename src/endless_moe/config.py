@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     # deleted after a year
     audit_scrub_seconds: int = 90 * 24 * 60 * 60
     audit_delete_seconds: int = 365 * 24 * 60 * 60
+    # seconds a post visit row is kept after the visit, the period the privacy policy states:
+    # 90 days
+    post_visit_retention_seconds: int = 90 * 24 * 60 * 60
+    # seconds before the page view a post visit is recorded at. A comment's created_at is its
+    # transaction's start, so a comment committing just after a view can carry an earlier time;
+    # this keeps it new on the next visit
+    visit_lookback_seconds: int = 5
     # commit the image was built from, set at build time in docker/api.Dockerfile, not in .env
     git_commit: str | None = None
 
@@ -125,6 +132,14 @@ class Settings(BaseSettings):
     @property
     def audit_delete_after(self) -> timedelta:
         return timedelta(seconds=self.audit_delete_seconds)
+
+    @property
+    def post_visit_retention(self) -> timedelta:
+        return timedelta(seconds=self.post_visit_retention_seconds)
+
+    @property
+    def visit_lookback(self) -> timedelta:
+        return timedelta(seconds=self.visit_lookback_seconds)
 
     @property
     def is_local(self) -> bool:

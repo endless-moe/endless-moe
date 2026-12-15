@@ -33,7 +33,13 @@ from endless_moe.models.report import ReportOutcome
 from endless_moe.models.tags import validate_tags
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
-from endless_moe.services.comment_tree import TreeToken, build_tree, flatten_tree, prune_hidden
+from endless_moe.services.comment_tree import (
+    TreeToken,
+    build_tree,
+    flatten_tree,
+    prune_hidden,
+    visit_marks,
+)
 from endless_moe.services.notifications import notify_comment, sync_comment_mentions
 from endless_moe.services.tags import normalize_tags
 
@@ -105,6 +111,8 @@ class Thread:
     post_hidden: bool = False
     # the post's saved earlier versions, newest first; only filled in for admins
     post_edits: list[PostEdit] = field(default_factory=list)
+    # comments new since the viewer's last visit
+    new_count: int = 0
 
 
 class CommentService:
@@ -279,7 +287,9 @@ class CommentService:
             raise CommentNotFound(slug)
         return comment.text
 
-    async def thread(self, post: Post, viewer: Viewer | None) -> Thread:
+    async def thread(
+        self, post: Post, viewer: Viewer | None, last_visit: datetime | None = None
+    ) -> Thread:
         """
         Return `post`'s rendered text and its comment tree, as `viewer` may see them.
 
@@ -289,7 +299,9 @@ class CommentService:
         `Grant.COMMENT_REMOVE`, who see its "Deleted by an admin" notice. Stored HTML is
         used where present; the rest is rendered now and not saved. Group paths load once,
         and only when something visible renders now. Saved earlier versions of the post and
-        its comments load for admins only.
+        its comments load for admins only. With `viewer` and `last_visit`, comments new
+        since `last_visit` are marked, and old branches collapsed per the viewer's
+        preference, as `visit_marks` decides.
         """
         comments = await list_comments(self.session, post)
         post_visible = post.visible_to(viewer)
@@ -325,11 +337,26 @@ class CommentService:
             and viewer is not None
             and (viewer.id == c.user_id or viewer.may(Grant.COMMENT_REMOVE))
         }
-        tokens = flatten_tree(
-            prune_hidden(build_tree(comments, comments_html, comment_edits), noticed)
-        )
+        roots = prune_hidden(build_tree(comments, comments_html, comment_edits), noticed)
+        new: set[int] = set()
+        collapsed: set[int] = set()
+        if viewer is not None and last_visit is not None:
+            new, collapsed = visit_marks(
+                roots,
+                since=last_visit,
+                viewer_id=viewer.id,
+                collapse=viewer.preferences.collapse_old_comments,
+            )
+        tokens = flatten_tree(roots, new=new, collapsed=collapsed)
         count = sum(c.deleted_at is None and c.removed_at is None for c in comments)
-        return Thread(text_html, tokens, count, post_hidden=not post_visible, post_edits=post_edits)
+        return Thread(
+            text_html,
+            tokens,
+            count,
+            post_hidden=not post_visible,
+            post_edits=post_edits,
+            new_count=len(new),
+        )
 
     async def comment_html(self, comment: Comment, viewer: Viewer) -> str | None:
         """

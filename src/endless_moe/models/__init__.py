@@ -26,12 +26,13 @@ from endless_moe.models.notification import Notification
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.post_log import PostLogEntry
+from endless_moe.models.post_visit import PostVisit
 from endless_moe.models.report import Report, ReportReason, ReportReasonChoice
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import UserGrant
 from endless_moe.models.user_preferences import UserPreferences
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 
 __all__ = [
     "AuditEvent",
@@ -52,6 +53,8 @@ __all__ = [
     "Post",
     "PostEdit",
     "PostLogEntry",
+    "PostVisit",
+    "Preferences",
     "RemovableMixin",
     "Report",
     "ReportReason",

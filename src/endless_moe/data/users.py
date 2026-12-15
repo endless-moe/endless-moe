@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, Row, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -21,7 +22,7 @@ from endless_moe.models.ban import Ban
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
 from endless_moe.models.user_preferences import PageWidth, Theme, UserPreferences
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 
 # NIST SP 800-63B floor without a second factor; no composition rules
 PASSWORD_MIN_LENGTH = 8
@@ -163,6 +164,31 @@ async def get_users_by_usernames(session: AsyncSession, usernames: list[str]) ->
     return list(await session.scalars(select(User).where(func.lower(User.username).in_(names))))
 
 
+# every user_preferences column but the key; each is a `Preferences` field of the same name
+_PREFERENCE_COLUMNS = [
+    column for column in UserPreferences.__table__.columns if column.name != "user_id"
+]
+
+
+def _preferences(row: Row[Any]) -> Preferences:
+    """
+    Return the `Preferences` in `row`'s preference columns. No preferences row (every column
+    None), or a value no longer offered, means the field's default.
+    """
+    default = Preferences()
+    return Preferences(
+        theme=Theme(row.theme) if row.theme in Theme else default.theme,
+        page_width=(
+            PageWidth(row.page_width) if row.page_width in PageWidth else default.page_width
+        ),
+        collapse_old_comments=(
+            default.collapse_old_comments
+            if row.collapse_old_comments is None
+            else row.collapse_old_comments
+        ),
+    )
+
+
 async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Viewer | None:
     """
     Return user `user_id` as a `Viewer`, or `None` if they don't exist or are deleted.
@@ -178,8 +204,7 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
                 User.username,
                 User.is_admin,
                 User.deleted_at,
-                UserPreferences.theme,
-                UserPreferences.page_width,
+                *_PREFERENCE_COLUMNS,
             )
             .outerjoin(UserPreferences, User.id == UserPreferences.user_id)
             .where(User.id == user_id)
@@ -203,11 +228,7 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
         is_admin=user.is_admin,
         grants=await list_user_grants(session, user_id),
         ban=None if ban is None else ViewerBan(id=ban.id, expires_at=ban.expires_at),
-        # no preferences row, or a value no longer offered, means the default
-        theme=Theme(user.theme) if user.theme in Theme else Theme.SYSTEM,
-        page_width=(
-            PageWidth(user.page_width) if user.page_width in PageWidth else PageWidth.NARROW
-        ),
+        preferences=_preferences(user),
     )
 
 

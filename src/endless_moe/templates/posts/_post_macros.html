@@ -171,7 +171,8 @@
   {% if not byline %}{{ time }}{% endif %}
   {% if not hidden %}{{ edited_marker(post) }}{% endif %}
   {% if not hidden and listing %}
-  <a href="{{ post.url_path }}#comments">{{ post.comment_count }} comment{% if post.comment_count != 1 %}s{% endif %}</a>
+  {% set new_count = (new_comments or {}).get(post.id) %}
+  <a href="{{ post.url_path }}#comments">{{ post.comment_count }} comment{% if post.comment_count != 1 %}s{% endif %}{% if new_count %} <span class="post-new-comments">({{ new_count }} new)</span>{% endif %}</a>
   {% endif %}
 </div>
 {% if not hidden %}{{ tag_list(post.tags) }}{% endif %}

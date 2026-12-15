@@ -9,6 +9,8 @@
   --border: light-dark(#ccc, #3d4148);
   --link: light-dark(#1460aa, #6cb1f5);
   --link-visited: light-dark(#6c3fa0, #b99ae8);
+  /* new comment counts inside listing links; differs from --link and --link-visited */
+  --new-comments: light-dark(#b34d00, #ec8b3c);
   --primary: light-dark(#1460aa, #3a86d4);
   --primary-foreground: #fff;
   --error: light-dark(#c62828, #ef6b6b);
@@ -54,6 +56,7 @@
   --border: #cbc5b6;
   --link: #268bd2;
   --link-visited: #6c71c4;
+  --new-comments: #cb4b16;
   --primary: #268bd2;
   --primary-foreground: #fff;
   --error: #dc322f;
@@ -74,6 +77,7 @@
   --border: #33555e;
   --link: #268bd2;
   --link-visited: #6c71c4;
+  --new-comments: #cb4b16;
   --primary: #268bd2;
   --primary-foreground: #fff;
   --error: #dc322f;
@@ -94,6 +98,7 @@
   --border: #d5c4a1;
   --link: #076678;
   --link-visited: #8f3f71;
+  --new-comments: #af3a03;
   --primary: #076678;
   --primary-foreground: #fff;
   --error: #9d0006;
@@ -114,6 +119,7 @@
   --border: #504945;
   --link: #83a598;
   --link-visited: #b16286;
+  --new-comments: #fe8019;
   --primary: #458588;
   --primary-foreground: #fff;
   --error: #fb4934;
@@ -135,6 +141,7 @@
   --border: #ceccc0;
   --link: #036a96;
   --link-visited: #644ac9;
+  --new-comments: #a34d14;
   --primary: #036a96;
   --primary-foreground: #fff;
   --error: #cb3a2a;
@@ -155,6 +162,7 @@
   --border: #6272a4;
   --link: #8be9fd;
   --link-visited: #bd93f9;
+  --new-comments: #ffb86c;
   --primary: #8be9fd;
   --primary-foreground: #282a36;
   --error: #ff5555;
@@ -1393,6 +1401,22 @@ summary.comment-header::-webkit-details-marker {
 /* the posted and edited times, permalinks to the comment, in the header's colour */
 .comment-header .time-link {
   color: inherit;
+}
+
+/* a comment posted since the viewer's last visit */
+.comment-new > .comment-itself > .comment-header {
+  background: color-mix(in srgb, var(--primary) 18%, var(--background));
+}
+
+/* inside the comment count link */
+.post-new-comments {
+  color: var(--new-comments);
+}
+
+.comment-new-label {
+  color: var(--primary);
+  font-size: 0.8rem;
+  font-weight: bold;
 }
 
 /* the glyph keeps the header's text size; padding and negative margin make its hit area at least 1.5rem square */

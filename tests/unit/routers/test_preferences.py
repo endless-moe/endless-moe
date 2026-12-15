@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from endless_moe.deps import get_preference_service
 from endless_moe.main import app
 from endless_moe.models.user_preferences import PageWidth, Theme
-from endless_moe.models.viewer import Viewer
+from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.services.preferences import PreferenceService
 
 ACCOUNT_BUTTON = '<button class="btn" type="submit" name="action" value="account">'
@@ -190,7 +190,12 @@ def test_auto_submit_script_loaded(client: TestClient) -> None:
 def test_footer_control_logged_in(client: TestClient, auth: MagicMock) -> None:
     client.cookies.set("session", "token")
     auth.current_user.return_value = Viewer(
-        id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None, theme=Theme.DARK
+        id=7,
+        username="MyUser",
+        is_admin=False,
+        grants=frozenset(),
+        ban=None,
+        preferences=Preferences(theme=Theme.DARK),
     )
 
     text = client.get("/", params={"sort": "new"}).text
@@ -210,7 +215,7 @@ def test_page_width_account_rendered(client: TestClient, auth: MagicMock) -> Non
         is_admin=False,
         grants=frozenset(),
         ban=None,
-        page_width=PageWidth.FULL,
+        preferences=Preferences(page_width=PageWidth.FULL),
     )
 
     assert '<html lang="en" data-width="full">' in client.get("/").text
@@ -352,7 +357,7 @@ def test_footer_width_control_logged_in(client: TestClient, auth: MagicMock) -> 
         is_admin=False,
         grants=frozenset(),
         ban=None,
-        page_width=PageWidth.WIDE,
+        preferences=Preferences(page_width=PageWidth.WIDE),
     )
 
     text = client.get("/").text
@@ -370,3 +375,55 @@ def test_footer_width_control_device_selected(client: TestClient) -> None:
     footer = text[text.index('<form class="page-width-control"') :]
     assert '<option value="default">Default</option>' in footer
     assert '<option value="full" selected>Full</option>' in footer
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # what the settings form sends: hidden "off", then "on" when the box is checked
+        ("collapse_old_comments=off&collapse_old_comments=on", True),
+        ("collapse_old_comments=off", False),
+        # missing or not offered: the saved value stays
+        ("", None),
+        ("collapse_old_comments=yes", None),
+    ],
+)
+def test_account_preferences_collapse_old_comments(
+    client: TestClient,
+    logged_in: Viewer,
+    preference_service: MagicMock,
+    body: str,
+    expected: bool | None,
+) -> None:
+    response = client.post(
+        "/preferences/account",
+        content=f"{body}&next=%2Fsettings%23display",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings#display"
+    preference_service.set_account_preferences.assert_awaited_once_with(
+        logged_in, collapse_old_comments=expected
+    )
+
+
+def test_account_preferences_collapse_old_comments_logged_out_noop(
+    client: TestClient, preference_service: MagicMock
+) -> None:
+    response = client.post(
+        "/preferences/account",
+        data={"collapse_old_comments": "on", "next": "/settings#display"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings#display"
+    preference_service.set_account_preferences.assert_not_called()
+
+
+def test_account_preferences_collapse_old_comments_next_rejected(
+    client: TestClient, logged_in: Viewer, preference_service: MagicMock
+) -> None:
+    response = client.post("/preferences/account", data={"next": "//evil.example"})
+
+    assert response.headers["location"] == "/"

@@ -50,6 +50,7 @@ async def _user_page(
             "invite_count": invite_count,
             "posts": page.posts,
             "next_after": page.next_after,
+            "new_comments": page.new_comments,
             "invites_value": invites_value,
             "invites_error": invites_error,
             "invites_available_max": INVITES_AVAILABLE_MAX,

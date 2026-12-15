@@ -1,6 +1,6 @@
 from enum import StrEnum
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import ForeignKey, String, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from endless_moe.models.base import Base
@@ -58,3 +58,4 @@ class UserPreferences(Base):
     theme: Mapped[str] = mapped_column(String, server_default=Theme.SYSTEM.value)
     # a `PageWidth` value; no check constraint, so adding a width only needs an enum update
     page_width: Mapped[str] = mapped_column(String, server_default=PageWidth.NARROW.value)
+    collapse_old_comments: Mapped[bool] = mapped_column(server_default=true())

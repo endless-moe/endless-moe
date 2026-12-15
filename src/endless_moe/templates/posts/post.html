@@ -27,8 +27,8 @@
 
 <section class="comments" id="comments">
   <div class="comments-heading">
-  {# htmx-forms.js counts up from data-comment-count when it inserts a comment #}
-  <h2 data-comment-count="{{ thread.count }}">{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
+  {# htmx-forms.js counts up from data-comment-count when it inserts a comment, and keeps data-comment-new #}
+  <h2 data-comment-count="{{ thread.count }}"{% if thread.new_count %} data-comment-new="{{ thread.new_count }}"{% endif %}>{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}{% if thread.new_count %} ({{ thread.new_count }} new){% endif %}</h2>
   {#
     comment-tree.js shows these once the tree has comments; they need JS to act. Rendered on a
     post with none too, for a first comment added with htmx.
