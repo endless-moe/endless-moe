@@ -190,6 +190,56 @@ def test_flatten_cap_small() -> None:
     ]
 
 
+def test_flatten_descendant_counts() -> None:
+    # a > a1 > a1x, a > a2; b alone
+    comments = [
+        Comment(id=1, parent_id=None, slug="a"),
+        Comment(id=2, parent_id=1, slug="a1"),
+        Comment(id=3, parent_id=2, slug="a1x"),
+        Comment(id=4, parent_id=1, slug="a2"),
+        Comment(id=5, parent_id=None, slug="b"),
+    ]
+
+    tokens = flatten_tree(build_tree(comments, {n: "" for n in range(1, 6)}))
+
+    assert [(_slug(t), t.descendants) for t in _starts(tokens)] == [
+        ("a", 3),
+        ("a1", 1),
+        ("a1x", 0),
+        ("a2", 0),
+        ("b", 0),
+    ]
+
+
+def test_flatten_descendants_at_cap() -> None:
+    # r > a > b, which has replies c (with reply d) and e; b's descendants render flat
+    comments = [
+        Comment(id=1, parent_id=None, slug="r"),
+        Comment(id=2, parent_id=1, slug="a"),
+        Comment(id=3, parent_id=2, slug="b"),
+        Comment(id=4, parent_id=3, slug="c"),
+        Comment(id=5, parent_id=4, slug="d"),
+        Comment(id=6, parent_id=3, slug="e"),
+    ]
+
+    tokens = flatten_tree(build_tree(comments, {n: "" for n in range(1, 7)}), max_depth=2)
+
+    assert [(_slug(t), t.descendants) for t in _starts(tokens)] == [
+        ("r", 5),
+        ("a", 4),
+        ("b", 0),
+        ("c", 0),
+        ("d", 0),
+        ("e", 0),
+    ]
+
+
+def test_flatten_replies_start_depth() -> None:
+    tokens = flatten_tree(_chain(3))
+
+    assert [t.depth for t in tokens if t.kind == "replies_start"] == [1, 2]
+
+
 def test_deep_chain_2000() -> None:
     roots = _chain(2000)
 

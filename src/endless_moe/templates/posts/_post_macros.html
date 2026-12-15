@@ -3,10 +3,13 @@
 {% from "macros/tags.html" import tag_list %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge with context %}
 
-{# "(edited <age>)" for a post or comment whose text changed after the grace period #}
-{% macro edited_marker(item) -%}
-{% if item.edited_at %}<span class="edited">(edited <time datetime="{{ item.edited_at.isoformat() }}"
-  title="{{ item.edited_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ item.edited_at | age }}</time>)</span>{% endif %}
+{#
+  "(edited <age>)" for a post or comment whose text changed after the grace period. `href`, when
+  given, makes the age a link to it.
+#}
+{% macro edited_marker(item, href=none) -%}
+{% if item.edited_at %}<span class="edited">(edited {% if href %}<a class="time-link" href="{{ href }}">{% endif %}<time datetime="{{ item.edited_at.isoformat() }}"
+  title="{{ item.edited_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ item.edited_at | age }}</time>{% if href %}</a>{% endif %})</span>{% endif %}
 {%- endmacro %}
 
 {#

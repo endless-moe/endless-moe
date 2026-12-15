@@ -26,8 +26,15 @@
 {% endif %}
 
 <section class="comments" id="comments">
+  <div class="comments-heading">
   {# htmx-forms.js counts up from data-comment-count when it inserts a comment #}
   <h2 data-comment-count="{{ thread.count }}">{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}</h2>
+  {#
+    comment-tree.js shows these once the tree has comments; they need JS to act. Rendered on a
+    post with none too, for a first comment added with htmx.
+  #}
+  <div class="comment-tree-controls" hidden><button type="button" data-tree-action="expand">Expand all</button> <button type="button" data-tree-action="collapse-replies">Collapse replies</button></div>
+  </div>
   {#
     shown by CSS while the post gate is closed, in place of the comment tree; rendered for any
     post with comments, since an htmx tag edit can add a gate to the article after page load
@@ -40,7 +47,7 @@
   <ol class="comment-tree">
   {% for token in thread.tokens %}
     {% if token.kind == "comment_start" %}{{ comment_start(token) }}
-    {% elif token.kind == "replies_start" %}<ol class="comment-tree-replies">
+    {% elif token.kind == "replies_start" %}<ol class="comment-tree-replies rail-{{ token.depth % 6 }}">
     {% elif token.kind == "replies_end" %}</ol>
     {% else %}{{ comment_end() }}
     {% endif %}

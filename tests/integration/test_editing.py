@@ -51,7 +51,7 @@ def _edit_comment(
 def _comment_article(html: str, slug: str) -> str:
     """Return the comment's own markup, up to its replies or the next comment."""
     start = html.index(f'id="comment-{slug}"')
-    end = re.compile(r'<ol class="comment-tree-replies">|<li class="comment-tree-item">')
+    end = re.compile(r'<ol class="comment-tree-replies |<li class="comment-tree-item">')
     match = end.search(html, start)
     return html[start : match.start() if match else len(html)]
 
@@ -70,7 +70,7 @@ def test_edit_comment_after_grace(register: Callable[[], Member], client: httpx2
     article = _comment_article(client.get(post_path).text, slug)
     assert new in article
     assert old not in article
-    assert "(edited <time" in article
+    assert f'(edited <a class="time-link" href="{post_path}#comment-{slug}"><time' in article
 
 
 def test_edit_comment_in_grace(register: Callable[[], Member], client: httpx2.Client) -> None:
@@ -94,7 +94,7 @@ def test_edit_comment_htmx_swaps_in_place(register: Callable[[], Member]) -> Non
 
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == f"#comment-{slug} > .comment-itself"
-    assert response.text.lstrip().startswith('<div class="comment-itself">')
+    assert response.text.lstrip().startswith('<details class="comment-itself" open>')
     assert "after" in response.text
 
 

@@ -90,17 +90,20 @@ def prune_hidden(
 @dataclass(frozen=True)
 class TreeToken:
     kind: Literal["comment_start", "replies_start", "replies_end", "comment_end"]
-    # the rest are set on comment_start only
+    # set on comment_start only
     node: CommentNode | None = None
-    # rendered depth, min(true depth, max_depth)
+    # comment_start: rendered depth, min(true depth, max_depth)
+    # replies_start: rendered depth of the comments the list holds
     depth: int = 0
+    # the rest are set on comment_start only
     # replies rendered nested under this comment
     replies: int = 0
+    # descendants rendered nested under this comment
+    descendants: int = 0
     # the parent, for comments rendered flat past max_depth
     reply_to: CommentNode | None = None
 
 
-_REPLIES_START = TreeToken("replies_start")
 _REPLIES_END = TreeToken("replies_end")
 _COMMENT_END = TreeToken("comment_end")
 
@@ -114,6 +117,17 @@ def flatten_tree(roots: list[CommentNode], max_depth: int = MAX_NESTING_DEPTH) -
     nested replies; its descendants follow it in pre-order at `max_depth`, each with
     `reply_to` set to its parent.
     """
+    # pre-order: every node comes before its descendants, so reversed, after them
+    order: list[CommentNode] = []
+    stack_nodes = list(roots)
+    while stack_nodes:
+        node = stack_nodes.pop()
+        order.append(node)
+        stack_nodes.extend(node.replies)
+    subtree_sizes: dict[CommentNode, int] = {}
+    for node in reversed(order):
+        subtree_sizes[node] = 1 + sum(subtree_sizes[r] for r in node.replies)
+
     tokens: list[TreeToken] = []
     stack: list[CommentNode | TreeToken] = list(reversed(roots))
     while stack:
@@ -122,9 +136,15 @@ def flatten_tree(roots: list[CommentNode], max_depth: int = MAX_NESTING_DEPTH) -
             tokens.append(item)
         elif item.replies and item.depth < max_depth:
             tokens.append(
-                TreeToken("comment_start", item, depth=item.depth, replies=len(item.replies))
+                TreeToken(
+                    "comment_start",
+                    item,
+                    depth=item.depth,
+                    replies=len(item.replies),
+                    descendants=subtree_sizes[item] - 1,
+                )
             )
-            tokens.append(_REPLIES_START)
+            tokens.append(TreeToken("replies_start", depth=item.depth + 1))
             stack.extend((_COMMENT_END, _REPLIES_END, *reversed(item.replies)))
         else:
             tokens.append(
