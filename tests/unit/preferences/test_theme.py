@@ -6,7 +6,7 @@ from fastapi import Request, Response
 import endless_moe
 from endless_moe.config import Settings
 from endless_moe.models.user_preferences import Theme
-from endless_moe.models.viewer import Viewer
+from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.preferences.theme import (
     THEME_COLORS,
     THEME_SCHEMES,
@@ -27,7 +27,7 @@ def _request(cookie: str | None = None, viewer_theme: Theme | None = None) -> Re
             is_admin=False,
             grants=frozenset(),
             ban=None,
-            theme=viewer_theme,
+            preferences=Preferences(theme=viewer_theme),
         )
     return request
 

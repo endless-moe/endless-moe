@@ -289,6 +289,45 @@ def test_count_heading(
     assert f'<h2 data-comment-count="{count}">{heading}</h2>' in client.get(post.url_path).text
 
 
+def test_new_count_heading(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comment_service.thread.return_value = Thread(None, [], 24, new_count=3)
+
+    assert (
+        '<h2 data-comment-count="24" data-comment-new="3">24 comments (3 new)</h2>'
+        in client.get(post.url_path).text
+    )
+
+
+def test_new_comment_marked(client: TestClient, comment_service: MagicMock, post: Post) -> None:
+    comments = [_comment(1, "a"), _comment(2, "b")]
+    roots = build_tree(comments, {c.id: c.text_html or "" for c in comments})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots, new={2}), 2, new_count=1)
+
+    text = client.get(post.url_path).text
+
+    assert '<article id="comment-a" class="comment" ' in text
+    assert '<article id="comment-b" class="comment comment-new" ' in text
+    b = text[text.index('id="comment-b"') :]
+    summary = b[: b.index("</summary>")]
+    assert '<span class="comment-new-label">new</span>' in summary
+    assert text.count('class="comment-new-label"') == 1
+
+
+def test_collapsed_comment_closed(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comments = [_comment(1, "a"), _comment(2, "b")]
+    roots = build_tree(comments, {c.id: c.text_html or "" for c in comments})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots, collapsed={2}), 2)
+
+    text = client.get(post.url_path).text
+
+    a = text[text.index('id="comment-a"') : text.index('id="comment-b"')]
+    b = text[text.index('id="comment-b"') :]
+    assert '<details class="comment-itself" open>' in a
+    assert '<details class="comment-itself">' in b[: b.index("</summary>")]
+
+
 def test_logged_out_has_no_forms(
     client: TestClient, comment_service: MagicMock, post: Post
 ) -> None:
@@ -467,7 +506,11 @@ def test_comment_unknown_parent(
 
 
 def test_comment_invalid_top_level(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
 ) -> None:
     comment_service.thread.return_value = _thread([_comment(1, "k3x9qa")])
     comment_service.submit.side_effect = CommentInvalid(
@@ -477,7 +520,8 @@ def test_comment_invalid_top_level(
     response = client.post(COMMENTS_URL, data={"text": "x <b>", "tags": "A\nB"})
 
     assert response.status_code == 422
-    comment_service.thread.assert_awaited_once_with(post, logged_in)
+    post_service.record_visit.assert_not_awaited()
+    comment_service.thread.assert_awaited_once_with(post, logged_in, None)
     section = _section(response.text)
     assert ">x &lt;b&gt;</textarea>" in section
     assert ">a\nb</textarea>" in section

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from typing import Annotated
+from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -90,6 +91,7 @@ async def _listing_page(
         {
             "posts": page.posts,
             "next_after": page.next_after,
+            "new_comments": page.new_comments,
             "group": group,
             "sort": sort,
             "period": period,
@@ -143,7 +145,7 @@ async def front_page(
     period: str = "all",
 ) -> Response:
     post_sort, listing_period = _parse_listing(sort, period)
-    page = await post_service.front_page(after, post_sort, listing_period)
+    page = await post_service.front_page(after, post_sort, listing_period, request.state.viewer)
     return await _listing_page(request, mod_note_service, page, post_sort, listing_period)
 
 
@@ -158,7 +160,9 @@ async def group_page(
     period: str = "all",
 ) -> Response:
     post_sort, listing_period = _parse_listing(sort, period)
-    group, page = await post_service.group_page(group_path, after, post_sort, listing_period)
+    group, page = await post_service.group_page(
+        group_path, after, post_sort, listing_period, request.state.viewer
+    )
     if group.path != group_path:
         query = request.url.query
         return _moved(f"/~{group.path}?{query}" if query else f"/~{group.path}")
@@ -182,8 +186,29 @@ async def _post_page(
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
         return _moved(post.url_path)
+    viewer = request.state.viewer
+    last_visit = None
+    if viewer is not None:
+        # A GET whose referrer is this post's page continues the visit instead of starting one:
+        # it's the redirect back after one of the page's own forms, such as the footer theme
+        # and width selects or any form posted without htmx. Recording it would make the visit
+        # just loaded the previous one and clear the new marks being read, so the page renders
+        # against the previous visit again. A reload sends the original navigation's referrer,
+        # and so still records a visit; so does a request without one.
+        referrer = urlsplit(request.headers.get("referer", ""))
+        if referrer.netloc == request.url.netloc and unquote(referrer.path) == post.url_path:
+            last_visit = await post_service.previous_visit(post, viewer)
+        else:
+            last_visit = await post_service.record_visit(post, viewer)
     return await _render_post(
-        request, comment_service, mod_log_service, mod_note_service, report_service, settings, post
+        request,
+        comment_service,
+        mod_log_service,
+        mod_note_service,
+        report_service,
+        settings,
+        post,
+        last_visit=last_visit,
     )
 
 
@@ -257,9 +282,10 @@ async def _render_post(
     submitted_grant_edit: dict[str, object] | None = None,
     submitted_report: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
+    last_visit: datetime | None = None,
 ) -> HTMLResponse:
     viewer = request.state.viewer
-    thread = await comment_service.thread(post, viewer)
+    thread = await comment_service.thread(post, viewer, last_visit)
     author_ids = {post.user_id} | {
         token.node.comment.user_id for token in thread.tokens if token.node is not None
     }

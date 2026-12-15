@@ -8,6 +8,7 @@ recursion limit.
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
 from endless_moe.models.comment import Comment
@@ -102,20 +103,76 @@ class TreeToken:
     descendants: int = 0
     # the parent, for comments rendered flat past max_depth
     reply_to: CommentNode | None = None
+    # posted since the viewer's last visit
+    new: bool = False
+    # renders closed
+    collapsed: bool = False
 
 
 _REPLIES_END = TreeToken("replies_end")
 _COMMENT_END = TreeToken("comment_end")
 
 
-def flatten_tree(roots: list[CommentNode], max_depth: int = MAX_NESTING_DEPTH) -> list[TreeToken]:
+def visit_marks(
+    roots: list[CommentNode], *, since: datetime, viewer_id: int, collapse: bool
+) -> tuple[set[int], set[int]]:
+    """
+    Return the ids of the comments under `roots` that are new since `since`, and of those to
+    render collapsed.
+
+    New: created after `since`, not by `viewer_id`, visible (`text_html` not None), and
+    neither deleted nor removed. When `collapse` is true and something is new, the new
+    comments and their ancestors stay open; every other comment that is top-level or
+    replies to an open comment is collapsed. Otherwise nothing is collapsed.
+    """
+    nodes: list[CommentNode] = []
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        nodes.append(node)
+        stack.extend(node.replies)
+    new_nodes = [
+        n
+        for n in nodes
+        if n.text_html is not None
+        and n.comment.deleted_at is None
+        and n.comment.removed_at is None
+        and n.comment.user_id != viewer_id
+        and n.comment.created_at > since
+    ]
+    new = {n.comment.id for n in new_nodes}
+    if not collapse or not new:
+        return new, set()
+    open_nodes: set[CommentNode] = set()
+    for walk in new_nodes:
+        current: CommentNode | None = walk
+        # stops at the first node already open: its ancestors are open too
+        while current is not None and current not in open_nodes:
+            open_nodes.add(current)
+            current = current.parent
+    collapsed = {
+        n.comment.id
+        for n in nodes
+        if n not in open_nodes and (n.parent is None or n.parent in open_nodes)
+    }
+    return new, collapsed
+
+
+def flatten_tree(
+    roots: list[CommentNode],
+    max_depth: int = MAX_NESTING_DEPTH,
+    *,
+    new: AbstractSet[int] = frozenset(),
+    collapsed: AbstractSet[int] = frozenset(),
+) -> list[TreeToken]:
     """
     Return the tree under `roots` as pre-order tokens, for markup without template recursion.
 
     A comment above `max_depth` with replies wraps them in `replies_start` and `replies_end`
     between its `comment_start` and `comment_end`. A comment at `max_depth` renders without
     nested replies; its descendants follow it in pre-order at `max_depth`, each with
-    `reply_to` set to its parent.
+    `reply_to` set to its parent. A `comment_start` whose comment id is in `new` or
+    `collapsed` has that flag set.
     """
     # pre-order: every node comes before its descendants, so reversed, after them
     order: list[CommentNode] = []
@@ -142,6 +199,8 @@ def flatten_tree(roots: list[CommentNode], max_depth: int = MAX_NESTING_DEPTH) -
                     depth=item.depth,
                     replies=len(item.replies),
                     descendants=subtree_sizes[item] - 1,
+                    new=item.comment.id in new,
+                    collapsed=item.comment.id in collapsed,
                 )
             )
             tokens.append(TreeToken("replies_start", depth=item.depth + 1))
@@ -153,6 +212,8 @@ def flatten_tree(roots: list[CommentNode], max_depth: int = MAX_NESTING_DEPTH) -
                     item,
                     depth=min(item.depth, max_depth),
                     reply_to=item.parent if item.depth > max_depth else None,
+                    new=item.comment.id in new,
+                    collapsed=item.comment.id in collapsed,
                 )
             )
             tokens.append(_COMMENT_END)

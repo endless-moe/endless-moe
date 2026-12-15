@@ -21,6 +21,9 @@ services:
       EDIT_GRACE_SECONDS: "3"
       # also set on purge, so the "purges <date>" labels match what it erases
       PURGE_RETENTION_SECONDS: "3"
+      # off: with it, a comment posted just before an integration test's first view of a page
+      # counts as new on its next view, so pages that should be unchanged differ
+      VISIT_LOOKBACK_SECONDS: "0"
     env_file: .env
     ports:
       - "8000:8000"
@@ -60,7 +63,8 @@ services:
     restart: "no"
 
   # erases deleted posts and comments, and versions edits replaced, past the retention window,
-  # daily at 08:00 UTC, then scrubs and deletes old audit log rows at 08:05 (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
+  # daily at 08:00 UTC, then scrubs and deletes old audit log rows at 08:05 and old post visits
+  # at 08:10 (docker/crontab). Celery beat may replace this once there are more scheduled jobs.
   purge:
     build:
       context: .

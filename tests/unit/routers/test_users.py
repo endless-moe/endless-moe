@@ -183,6 +183,19 @@ def test_user_page_lists_posts(
     post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
 
 
+def test_user_page_new_comment_count(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post = _post()
+    post.comment_count = 5
+    post_service.user_page.return_value = (_profile_user(), PostPage([post], None, {post.id: 2}))
+
+    text = client.get("/user/SomeOne").text
+
+    new_label = '<span class="post-new-comments">(2 new)</span>'
+    assert f'<a href="{post.url_path}#comments">5 comments {new_label}</a>' in text
+
+
 def test_user_page_has_no_sort_links(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:

@@ -28,7 +28,11 @@ from endless_moe.services.admins import (
     reserve_username,
     set_admin,
 )
-from endless_moe.services.purging import purge_audit_log, purge_deleted_content
+from endless_moe.services.purging import (
+    purge_audit_log,
+    purge_deleted_content,
+    purge_post_visits,
+)
 
 
 class _CommandFailed(Exception):
@@ -64,6 +68,9 @@ def _parser() -> argparse.ArgumentParser:
             "blank IPs and user agents, remove old email hashes, and delete routine login and "
             "reset request events, past their retention windows"
         ),
+    )
+    commands.add_parser(
+        "purge-post-visits", help="delete post visit records past the retention window"
     )
     check = commands.add_parser(
         "check-email",
@@ -161,6 +168,13 @@ async def _purge_audit_log(session: AsyncSession) -> str:
     )
 
 
+async def _purge_post_visits(session: AsyncSession) -> str:
+    deleted = await purge_post_visits(
+        session, now=datetime.now(UTC), retention=get_settings().post_visit_retention
+    )
+    return f"Deleted post visits: {deleted}."
+
+
 async def _check_email(session: AsyncSession, *, username: str, email: str) -> str:
     found = await get_email_hash(session, username)
     if found is None:
@@ -192,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
             operation = _purge_deleted
         elif args.command == "purge-audit-log":
             operation = _purge_audit_log
+        elif args.command == "purge-post-visits":
+            operation = _purge_post_visits
         elif args.command == "check-email":
             operation = partial(_check_email, username=args.username, email=_read_email())
         else:

@@ -75,6 +75,9 @@ _PATCHED = (
     "retry_after",
     "render_markdown",
     "record_post_log_entry",
+    "record_post_visit",
+    "get_previous_post_visit",
+    "count_new_comments",
     "record_mod_action",
     "record_audit_event",
     "close_open_reports",
@@ -100,6 +103,9 @@ class Calls:
     retry_after: MagicMock
     render_markdown: MagicMock
     record_post_log_entry: MagicMock
+    record_post_visit: MagicMock
+    get_previous_post_visit: MagicMock
+    count_new_comments: MagicMock
     record_mod_action: MagicMock
     record_audit_event: MagicMock
     close_open_reports: MagicMock
@@ -124,6 +130,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
+    calls.count_new_comments.return_value = {}
     calls.get_user_by_username.return_value = USER
     calls.attempt_count.return_value = 0
     calls.count_attempt.return_value = 1
@@ -348,7 +355,7 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
 async def test_front_page_passes_sort_and_since(
     service: PostService, session: MagicMock, calls: Calls, frozen_now: datetime
 ) -> None:
-    page = await service.front_page("p2", PostSort.COMMENTS, ListingPeriod.THREE_DAYS)
+    page = await service.front_page("p2", PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None)
 
     assert page is calls.list_posts.return_value
     calls.list_posts.assert_awaited_once_with(
@@ -358,12 +365,13 @@ async def test_front_page_passes_sort_and_since(
         sort=PostSort.COMMENTS,
         since=frozen_now - timedelta(days=3),
     )
+    calls.count_new_comments.assert_not_awaited()
 
 
 async def test_front_page_all_time_no_since(
     service: PostService, session: MagicMock, calls: Calls
 ) -> None:
-    await service.front_page(None, PostSort.NEW, ListingPeriod.ALL)
+    await service.front_page(None, PostSort.NEW, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_awaited_once_with(
         session, limit=POSTS_PER_PAGE, after=None, sort=PostSort.NEW, since=None
@@ -373,7 +381,7 @@ async def test_front_page_all_time_no_since(
 async def test_group_page_passes_sort_and_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group, frozen_now: datetime
 ) -> None:
-    result = await service.group_page("Anime", None, PostSort.OLD, ListingPeriod.WEEK)
+    result = await service.group_page("Anime", None, PostSort.OLD, ListingPeriod.WEEK, None)
 
     assert result == (group, calls.list_posts.return_value)
     calls.get_group.assert_awaited_once_with(session, "Anime")
@@ -385,12 +393,26 @@ async def test_group_page_passes_sort_and_since(
         sort=PostSort.OLD,
         since=frozen_now - timedelta(days=7),
     )
+    calls.count_new_comments.assert_not_awaited()
+
+
+async def test_front_page_new_comments(
+    service: PostService, session: MagicMock, calls: Calls
+) -> None:
+    posts = [Post(id=3, slug="abc12"), Post(id=5, slug="def34")]
+    calls.list_posts.return_value = PostPage(posts, "def34")
+    calls.count_new_comments.return_value = {3: 2}
+
+    page = await service.front_page(None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
+
+    assert page == PostPage(posts, "def34", {3: 2})
+    calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 5])
 
 
 async def test_group_page_all_time_no_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
-    await service.group_page("Anime", "p2", PostSort.ACTIVITY, ListingPeriod.ALL)
+    await service.group_page("Anime", "p2", PostSort.ACTIVITY, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_awaited_once_with(
         session,
@@ -402,22 +424,39 @@ async def test_group_page_all_time_no_since(
     )
 
 
+async def test_group_page_new_comments(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    posts = [Post(id=3, slug="abc12")]
+    calls.list_posts.return_value = PostPage(posts, None)
+    calls.count_new_comments.return_value = {3: 4}
+
+    result = await service.group_page("Anime", None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
+
+    assert result == (group, PostPage(posts, None, {3: 4}))
+    calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3])
+
+
 async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
-        await service.group_page("nope", None, PostSort.NEW, ListingPeriod.ALL)
+        await service.group_page("nope", None, PostSort.NEW, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_not_awaited()
 
 
 async def test_user_page(service: PostService, session: MagicMock, calls: Calls) -> None:
     viewer = _holder(user_id=8)
+    posts = [Post(id=3, slug="abc12")]
+    calls.list_posts.return_value = PostPage(posts, None)
+    calls.count_new_comments.return_value = {3: 1}
 
     assert await service.user_page("myuser", "p2", viewer) == (
         USER,
-        calls.list_posts.return_value,
+        PostPage(posts, None, {3: 1}),
     )
+    calls.count_new_comments.assert_awaited_once_with(session, user_id=8, post_ids=[3])
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
     calls.list_posts.assert_awaited_once_with(
         session,
@@ -935,6 +974,34 @@ async def test_delete_post_deleted_not_author(
 
 
 DELETED_AT_SOURCE = datetime(2026, 10, 20, tzinfo=UTC)
+
+
+async def test_record_visit(
+    service: PostService, session: MagicMock, calls: Calls, frozen_now: datetime
+) -> None:
+    previous = datetime(2026, 12, 10, 9, tzinfo=UTC)
+    calls.record_post_visit.return_value = previous
+    order = MagicMock()
+    order.attach_mock(calls.record_post_visit, "record_post_visit")
+    order.attach_mock(session.commit, "commit")
+
+    assert await service.record_visit(Post(id=3, slug="abc12"), VIEWER) == previous
+
+    # recorded visit_lookback (default 5 seconds) early
+    assert order.mock_calls == [
+        call.record_post_visit(session, user_id=7, post_id=3, at=frozen_now - timedelta(seconds=5)),
+        call.commit(),
+    ]
+
+
+async def test_previous_visit(service: PostService, session: MagicMock, calls: Calls) -> None:
+    previous = datetime(2026, 12, 10, 9, tzinfo=UTC)
+    calls.get_previous_post_visit.return_value = previous
+
+    assert await service.previous_visit(Post(id=3, slug="abc12"), VIEWER) == previous
+
+    calls.get_previous_post_visit.assert_awaited_once_with(session, user_id=7, post_id=3)
+    session.commit.assert_not_awaited()
 
 
 async def test_post_source(service: PostService, session: MagicMock, calls: Calls) -> None:

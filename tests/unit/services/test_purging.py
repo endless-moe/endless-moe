@@ -10,6 +10,7 @@ from endless_moe.data import comments as comments_module
 from endless_moe.data import conversations as conversations_module
 from endless_moe.data import mod_notes as mod_notes_module
 from endless_moe.data import post_log as post_log_module
+from endless_moe.data import post_visits as post_visits_module
 from endless_moe.data import posts as posts_module
 from endless_moe.data import reports as reports_module
 from endless_moe.services import purging as purging_module
@@ -18,6 +19,7 @@ from endless_moe.services.purging import (
     PurgeCounts,
     purge_audit_log,
     purge_deleted_content,
+    purge_post_visits,
 )
 
 
@@ -111,5 +113,25 @@ async def test_purge_audit_log(session: MagicMock, monkeypatch: pytest.MonkeyPat
         call.delete_routine_audit_events(session, before=datetime(2025, 11, 30, tzinfo=UTC)),
         call.scrub_audit_events(session, before=datetime(2026, 9, 1, tzinfo=UTC)),
         call.scrub_email_hashes(session, before=datetime(2026, 9, 1, tzinfo=UTC)),
+        call.commit(),
+    ]
+
+
+async def test_purge_post_visits(session: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    delete = create_autospec(post_visits_module.delete_old_post_visits, return_value=4)
+    monkeypatch.setattr(purging_module, "delete_old_post_visits", delete)
+    order = MagicMock()
+    order.attach_mock(delete, "delete_old_post_visits")
+    order.attach_mock(session.commit, "commit")
+
+    deleted = await purge_post_visits(
+        cast(AsyncSession, session),
+        now=datetime(2026, 12, 14, tzinfo=UTC),
+        retention=timedelta(days=90),
+    )
+
+    assert deleted == 4
+    assert order.mock_calls == [
+        call.delete_old_post_visits(session, before=datetime(2026, 9, 15, tzinfo=UTC)),
         call.commit(),
     ]

@@ -88,6 +88,11 @@ def test_unread_flow(cast: Cast) -> None:
     assert "Unread" in _list_row(cast.b, path)
 
 
+def _without_next(html: str) -> str:
+    """Return `html` without the footer forms' `next` fields, which hold the request's path."""
+    return re.sub(r'<input type="hidden" name="next" value="[^"]*">', "", html)
+
+
 def test_third_user_gets_404_everywhere(cast: Cast, client: httpx2.Client) -> None:
     path, subject = _started(cast.a, cast.b)
 
@@ -97,7 +102,7 @@ def test_third_user_gets_404_everywhere(cast: Cast, client: httpx2.Client) -> No
 
     for response in (view, reply):
         assert response.status_code == 404
-        assert response.text == unknown.text
+        assert _without_next(response.text) == _without_next(unknown.text)
         assert subject not in response.text
         assert cast.a.username not in response.text
         assert cast.b.username not in response.text

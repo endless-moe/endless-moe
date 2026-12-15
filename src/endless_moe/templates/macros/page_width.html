@@ -8,7 +8,7 @@ account button needs a separate click, so only the form without auto_submit has 
   <input type="hidden" name="next" value="{{ next_path }}">
   <label>Width
     <select name="page_width"{% if auto_submit %} data-auto-submit{% endif %}>
-      <option value="default"{% if device_page_width is none %} selected{% endif %}>Default{% if viewer %} (account: {{ page_width_labels[viewer.page_width] }}){% endif %}</option>
+      <option value="default"{% if device_page_width is none %} selected{% endif %}>Default{% if viewer %} (account: {{ page_width_labels[viewer.preferences.page_width] }}){% endif %}</option>
       {% for value, label in page_width_labels.items() %}
       <option value="{{ value }}"{% if device_page_width == value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}

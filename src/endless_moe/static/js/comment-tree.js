@@ -15,8 +15,9 @@
 // Controls that need JS: Expand all and Collapse replies beside the comment count (hidden in the
 // markup, shown here once the tree has comments), and the Hide/Show replies buttons.
 //
-// A link to a comment on this page (`#comment-<slug>`, such as from the post log) and a history
-// step to one open the comment and every collapsed comment above it.
+// A link to a comment on this page (`#comment-<slug>`, such as from the post log), a history
+// step to one, and a page load with one in the URL open the comment and every collapsed comment
+// above it.
 "use strict";
 
 // the details of the comment's direct replies
@@ -104,6 +105,13 @@ if (document.querySelector(".comment-tree article.comment")) {
 }
 for (const article of document.querySelectorAll("article.comment")) {
   refreshComment(article);
+}
+
+// the browser scrolls to the fragment before this runs, and can't scroll into a closed details
+const loadTarget = fragmentComment(location.hash);
+if (loadTarget) {
+  openComment(loadTarget);
+  loadTarget.scrollIntoView();
 }
 
 document.addEventListener("click", (event) => {

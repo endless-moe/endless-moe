@@ -6,7 +6,7 @@ Also the versions edits save: adding, listing and purging them.
 
 import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, cast
@@ -67,11 +67,13 @@ class PostPage:
     One page of a listing.
 
     `next_after` is the slug of the last post on this page; passing it as `list_posts`'
-    `after` returns the next page. `None` when this is the last page.
+    `after` returns the next page. `None` when this is the last page. `new_comments` maps post
+    ids to the viewer's new comment counts; posts without new comments are left out.
     """
 
     posts: list[Post]
     next_after: str | None
+    new_comments: dict[int, int] = field(default_factory=dict)
 
 
 def normalize_link(raw: str) -> str | None:

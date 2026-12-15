@@ -97,7 +97,8 @@
 {% set comment = token.node.comment %}
 {% set hidden = token.node.text_html is none %}
 <li class="comment-tree-item">
-<article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and not hidden %} deleted-visible{% endif %}" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}" data-comment-descendants="{{ token.descendants }}">
+{# comment-new on the article, which htmx edit swaps leave in place #}
+<article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and not hidden %} deleted-visible{% endif %}{% if token.new %} comment-new{% endif %}" data-comment-depth="{{ token.depth }}" data-comment-replies="{{ token.replies }}" data-comment-descendants="{{ token.descendants }}">
 {{ comment_body(token) }}
 {% endmacro %}
 
@@ -113,7 +114,7 @@
 {% set placeholder = "[deleted]" if comment.deleted_at else "[removed]" %}
 {# distinguished: outlined in the capacity's colour, not on a placeholder; .deleted-visible's outline wins #}
 {# the summary is the header line; CSS draws the toggle glyph and shows the reply count while closed #}
-<details class="comment-itself{% if comment.distinguished_as and not hidden %} official official-{{ comment.distinguished_as }}{% endif %}" open>
+<details class="comment-itself{% if comment.distinguished_as and not hidden %} official official-{{ comment.distinguished_as }}{% endif %}"{% if not token.collapsed %} open{% endif %}>
   <summary class="comment-header"><span class="comment-toggle" aria-hidden="true"></span>
     {% if hidden %}
     <span class="comment-author">{{ placeholder }}</span>
@@ -131,6 +132,7 @@
     <a class="time-link" href="{{ post_path }}#comment-{{ comment.slug }}"><time datetime="{{ comment.created_at.isoformat() }}"
       title="{{ comment.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ comment.created_at | age }}</time></a>
     {% if not hidden %}{{ edited_marker(comment, post_path ~ "#comment-" ~ comment.slug) }}{% endif %}
+    {% if token.new %}<span class="comment-new-label">new</span>{% endif %}
     {# shown hidden or not: the lock is about replies, not content; no moderator is named #}
     {% if comment.locked_at %}<span class="locked-label">Locked{% if comment.lock_reason %}: {{ comment.lock_reason }}{% endif %}</span>{% endif %}
     {% if token.reply_to %}

@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 from endless_moe.models import Comment, CommentEdit
 from endless_moe.services.comment_tree import (
     MAX_NESTING_DEPTH,
@@ -6,6 +8,7 @@ from endless_moe.services.comment_tree import (
     build_tree,
     flatten_tree,
     prune_hidden,
+    visit_marks,
 )
 
 
@@ -338,3 +341,100 @@ def test_build_tree_no_edits() -> None:
 
     assert roots[0].edits == []
     assert roots[0].replies[0].edits == []
+
+
+# the viewer's previous visit
+T0 = datetime(2026, 12, 1, tzinfo=UTC)
+OLD = T0 - timedelta(days=1)
+NEW = T0 + timedelta(hours=1)
+VIEWER_ID = 7
+OTHER_ID = 8
+
+
+def _visit_tree(spec: list[tuple[int, int | None, datetime]]) -> list[CommentNode]:
+    """Build a tree from (id, parent id, created_at), all by OTHER_ID and visible."""
+    comments = [
+        Comment(id=i, parent_id=p, slug=f"c{i}", user_id=OTHER_ID, created_at=at)
+        for i, p, at in spec
+    ]
+    return build_tree(comments, {i: "" for i, _, _ in spec})
+
+
+def _marks(roots: list[CommentNode], collapse: bool = True) -> tuple[set[int], set[int]]:
+    return visit_marks(roots, since=T0, viewer_id=VIEWER_ID, collapse=collapse)
+
+
+# r1 (1) > a (2, old) > b (3, new); r2 (4) > c (5); r3 (6)
+_FIRST_TREE = [
+    (1, None, OLD),
+    (2, 1, OLD),
+    (3, 2, NEW),
+    (4, None, OLD),
+    (5, 4, OLD),
+    (6, None, OLD),
+]
+
+
+def test_visit_marks_new_and_ancestors_open() -> None:
+    assert _marks(_visit_tree(_FIRST_TREE)) == ({3}, {4, 6})
+
+
+def test_visit_marks_sibling_of_open_collapses() -> None:
+    # r (1) > a (2) > b (3, new); r > d (4) > e (5)
+    roots = _visit_tree([(1, None, OLD), (2, 1, OLD), (3, 2, NEW), (4, 1, OLD), (5, 4, OLD)])
+
+    assert _marks(roots) == ({3}, {4})
+
+
+def test_visit_marks_nothing_new() -> None:
+    roots = _visit_tree([(1, None, OLD), (2, 1, OLD), (3, None, OLD)])
+
+    assert _marks(roots) == (set(), set())
+
+
+def test_visit_marks_own_comment_not_new() -> None:
+    roots = _visit_tree([(1, None, OLD), (2, 1, NEW), (3, None, OLD)])
+    roots[0].replies[0].comment.user_id = VIEWER_ID
+
+    assert _marks(roots) == (set(), set())
+
+
+def test_visit_marks_removed_placeholder() -> None:
+    a = Comment(id=1, parent_id=None, slug="a", user_id=OTHER_ID, created_at=OLD, removed_at=NEW)
+    b = Comment(id=2, parent_id=1, slug="b", user_id=OTHER_ID, created_at=NEW)
+    c = Comment(id=3, parent_id=None, slug="c", user_id=OTHER_ID, created_at=OLD)
+    roots = build_tree([a, b, c], {1: None, 2: "", 3: ""})
+
+    # a stays open as b's ancestor; c, top-level and outside it, collapses
+    assert _marks(roots) == ({2}, {3})
+
+
+def test_visit_marks_deleted_new_not_new() -> None:
+    c = Comment(id=1, parent_id=None, slug="c", user_id=OTHER_ID, created_at=NEW, deleted_at=NEW)
+    d = Comment(id=2, parent_id=1, slug="d", user_id=OTHER_ID, created_at=NEW)
+    e = Comment(id=3, parent_id=None, slug="e", user_id=OTHER_ID, created_at=OLD)
+    roots = build_tree([c, d, e], {1: None, 2: "", 3: ""})
+
+    assert _marks(roots) == ({2}, {3})
+
+
+def test_visit_marks_collapse_off() -> None:
+    assert _marks(_visit_tree(_FIRST_TREE), collapse=False) == ({3}, set())
+
+
+def test_visit_marks_deep_chain() -> None:
+    length = 2000
+    roots = _visit_tree(
+        [(n, n - 1 if n else None, NEW if n == length - 1 else OLD) for n in range(length)]
+    )
+
+    assert _marks(roots) == ({length - 1}, set())
+
+
+def test_flatten_marks_tokens() -> None:
+    roots = _visit_tree([(1, None, OLD), (2, 1, NEW), (3, None, OLD), (4, 3, OLD)])
+
+    starts = _starts(flatten_tree(roots, new={2}, collapsed={3}))
+
+    flags = {t.node.comment.id: (t.new, t.collapsed) for t in starts if t.node is not None}
+    assert flags == {1: (False, False), 2: (True, False), 3: (False, True), 4: (False, False)}

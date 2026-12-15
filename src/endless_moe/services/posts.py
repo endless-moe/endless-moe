@@ -1,14 +1,15 @@
 """
-Submitting, deleting and editing posts, and reading listings: the operations the post routes
-perform.
+Submitting, deleting and editing posts, recording visits, and reading listings: the operations
+the post routes perform.
 
-`submit`, `delete_post`, `edit_post` and `edit_post_by_grant` commit their own work; the
-primitives they call don't. The reads pass through to the primitives so routes never take a
-session.
+`submit`, `delete_post`, `edit_post`, `edit_post_by_grant` and `record_visit` commit their own
+work; the primitives they call don't. The reads pass through to the primitives so routes never
+take a session.
 
 Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -20,6 +21,11 @@ from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, list_groups
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
+from endless_moe.data.post_visits import (
+    count_new_comments,
+    get_previous_post_visit,
+    record_post_visit,
+)
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
@@ -471,26 +477,62 @@ class PostService:
             raise PostNotFound(slug)
         return post, post.text
 
+    async def record_visit(self, post: Post, viewer: Viewer) -> datetime | None:
+        """
+        Record `viewer` visiting `post` now, less the `visit_lookback` setting; return their
+        previous visit's recorded time, if any.
+        """
+        previous = await record_post_visit(
+            self.session,
+            user_id=viewer.id,
+            post_id=post.id,
+            at=datetime.now(UTC) - self.settings.visit_lookback,
+        )
+        await self.session.commit()
+        return previous
+
+    async def previous_visit(self, post: Post, viewer: Viewer) -> datetime | None:
+        """
+        Return the recorded time of `viewer`'s visit to `post` before their last one, as
+        `record_visit` returned it then; `None` if there is none.
+        """
+        return await get_previous_post_visit(self.session, user_id=viewer.id, post_id=post.id)
+
+    async def _with_new_comments(self, page: PostPage, viewer: Viewer | None) -> PostPage:
+        if viewer is None:
+            return page
+        new_comments = await count_new_comments(
+            self.session, user_id=viewer.id, post_ids=[post.id for post in page.posts]
+        )
+        return replace(page, new_comments=new_comments)
+
     async def front_page(
-        self, after: str | None, sort: PostSort, period: ListingPeriod
+        self, after: str | None, sort: PostSort, period: ListingPeriod, viewer: Viewer | None
     ) -> PostPage:
         """
-        Return a page of every group's posts ordered by `sort`, created within `period`.
+        Return a page of every group's posts ordered by `sort`, created within `period`, with
+        `viewer`'s new comment counts.
 
         Raises `PostNotFound` for an unknown `after`.
         """
         window = period.window
         since = None if window is None else datetime.now(UTC) - window
-        return await list_posts(
+        page = await list_posts(
             self.session, limit=POSTS_PER_PAGE, after=after, sort=sort, since=since
         )
+        return await self._with_new_comments(page, viewer)
 
     async def group_page(
-        self, path: str, after: str | None, sort: PostSort, period: ListingPeriod
+        self,
+        path: str,
+        after: str | None,
+        sort: PostSort,
+        period: ListingPeriod,
+        viewer: Viewer | None,
     ) -> tuple[Group, PostPage]:
         """
         Return the group at `path` and a page of its posts, subgroups included, ordered by
-        `sort`, created within `period`.
+        `sort`, created within `period`, with `viewer`'s new comment counts.
 
         Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after`.
         """
@@ -502,15 +544,15 @@ class PostService:
         page = await list_posts(
             self.session, limit=POSTS_PER_PAGE, group=group, after=after, sort=sort, since=since
         )
-        return group, page
+        return group, await self._with_new_comments(page, viewer)
 
     async def user_page(
         self, username: str, after: str | None, viewer: Viewer
     ) -> tuple[User, PostPage]:
         """
-        Return the user named `username`, case-insensitively, and a page of their posts. Removed
-        posts, and posts an admin deleted, are included when `viewer` is that user or holds
-        `Grant.POST_REMOVE`.
+        Return the user named `username`, case-insensitively, and a page of their posts, with
+        `viewer`'s new comment counts. Removed posts, and posts an admin deleted, are included
+        when `viewer` is that user or holds `Grant.POST_REMOVE`.
 
         Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
         """
@@ -526,7 +568,7 @@ class PostService:
             include_removed=moderated,
             include_admin_deleted=moderated,
         )
-        return user, page
+        return user, await self._with_new_comments(page, viewer)
 
     async def post(self, slug: str) -> Post | None:
         """Return the post with `slug`, case-insensitively, with its group and author loaded."""

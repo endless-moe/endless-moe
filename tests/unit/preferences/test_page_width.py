@@ -6,7 +6,7 @@ from fastapi import Request, Response
 import endless_moe
 from endless_moe.config import Settings
 from endless_moe.models.user_preferences import PageWidth
-from endless_moe.models.viewer import Viewer
+from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.preferences.page_width import (
     clear_page_width_cookie,
     device_page_width,
@@ -25,7 +25,7 @@ def _request(cookie: str | None = None, viewer_page_width: PageWidth | None = No
             is_admin=False,
             grants=frozenset(),
             ban=None,
-            page_width=viewer_page_width,
+            preferences=Preferences(page_width=viewer_page_width),
         )
     return request
 

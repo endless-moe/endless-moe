@@ -14,6 +14,15 @@ class ViewerBan:
 
 
 @dataclass(frozen=True, slots=True)
+class Preferences:
+    """The logged-in user's account-wide view preferences; the defaults are those of no row."""
+
+    theme: Theme = Theme.SYSTEM
+    page_width: PageWidth = PageWidth.NARROW
+    collapse_old_comments: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class Viewer:
     """
     The logged-in user as of the start of the request; built by `data.users.load_viewer`.
@@ -26,8 +35,7 @@ class Viewer:
     is_admin: bool
     grants: frozenset[str]
     ban: ViewerBan | None
-    theme: Theme = Theme.SYSTEM
-    page_width: PageWidth = PageWidth.NARROW
+    preferences: Preferences = Preferences()
 
     @property
     def banned(self) -> bool:

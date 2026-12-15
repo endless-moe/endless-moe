@@ -1,4 +1,11 @@
-"""The viewer's own view preferences, one route each; open to logged-out requests."""
+"""
+The viewer's own view preferences; open to logged-out requests, which can set device values
+only: an account save from a logged-out request saves nothing and redirects to `next`.
+
+A preference with a device layer (a cookie, falling back to the account value) has its own
+route: the footer's controls submit one value on change, and an `action` field picks device or
+account. Account-only preferences share `/preferences/account`, saved from one form.
+"""
 
 from fastapi import Depends, status
 from fastapi.responses import RedirectResponse, Response
@@ -8,6 +15,10 @@ from endless_moe.models.user_preferences import PageWidth, Theme
 from endless_moe.preferences.page_width import clear_page_width_cookie, set_page_width_cookie
 from endless_moe.preferences.theme import clear_theme_cookie, set_theme_cookie
 from endless_moe.routers import FormStr, Router
+
+# a checkbox form field: the settings form sends a hidden "off" before each checkbox's "on",
+# and the last value wins
+_CHECKBOX_VALUES = {"on": True, "off": False}
 
 router = Router(
     tags=["preferences"], include_in_schema=False, dependencies=[Depends(current_viewer)]
@@ -33,7 +44,7 @@ async def set_theme(
 ) -> Response:
     """
     Set this device's theme (`action` "device"; "default" clears it), or save the account
-    theme and clear this device's (`action` "account").
+    theme and clear this device's (`action` "account"). Logged out, "account" saves nothing.
     """
     response = RedirectResponse(_local_path(next), status_code=status.HTTP_303_SEE_OTHER)
     if theme == "default":
@@ -65,7 +76,7 @@ async def set_page_width(
 ) -> Response:
     """
     Set this device's page width (`action` "device"; "default" clears it), or save the account
-    page width and clear this device's (`action` "account").
+    page width and clear this device's (`action` "account"). Logged out, "account" saves nothing.
     """
     response = RedirectResponse(_local_path(next), status_code=status.HTTP_303_SEE_OTHER)
     if page_width == "default":
@@ -84,3 +95,22 @@ async def set_page_width(
         await preference_service.set_page_width(viewer, chosen)
         clear_page_width_cookie(response, settings)
     return response
+
+
+@router.post("/preferences/account")
+async def set_account_preferences(
+    viewer: CurrentViewer,
+    preference_service: PreferenceServiceDep,
+    collapse_old_comments: FormStr = "",
+    next: FormStr = "/",
+) -> Response:
+    """
+    Save the preferences that exist only on the account. A field missing from the submission,
+    or with a value not offered, keeps its saved value, so a page rendered before a preference
+    existed doesn't reset it. A logged-out request saves nothing and redirects to `next`.
+    """
+    if viewer is not None:
+        await preference_service.set_account_preferences(
+            viewer, collapse_old_comments=_CHECKBOX_VALUES.get(collapse_old_comments)
+        )
+    return RedirectResponse(_local_path(next), status_code=status.HTTP_303_SEE_OTHER)
