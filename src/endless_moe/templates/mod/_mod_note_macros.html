@@ -4,11 +4,17 @@
 -#}
 {% from "macros/htmx.html" import form_attrs %}
 
-{# htmx: the form replaces the closest <details>, as inside mod_note_control #}
+{#
+  htmx: the response replaces the closest <details>, as inside mod_note_control. A refusal
+  morphs it, keeping the element: a swap that inserts the new one before removing the old would
+  find the old one open, and the browser closes an open <details> inserted beside an open one of
+  the same name. An add replaces it, as a morph would keep the typed text.
+#}
 {% macro mod_note_form(username, values, errors, post_slug, comment_slug, htmx=false) %}
 {% set action = "/mod/notes/" ~ username %}
-{% set prefix = "mod-note-" ~ (comment_slug or post_slug or "user") %}
-<form class="mod-note-form" method="post" action="{{ action }}"{% if htmx %} {{ form_attrs(action, target="closest details") }}{% endif %} novalidate>
+{# ids mod-note-comment-<slug>-*, mod-note-post-<slug>-* or mod-note-user-*: a post and a comment may share a slug #}
+{% set prefix = "mod-note-" ~ ("comment-" ~ comment_slug if comment_slug else "post-" ~ post_slug if post_slug else "user") %}
+<form class="mod-note-form" method="post" action="{{ action }}"{% if htmx %} {{ form_attrs(action, target="closest details", error_swap="outerMorph") }}{% endif %} novalidate>
   <div class="form-group">
     <label class="form-label" for="{{ prefix }}-type">Type</label>
     <select class="form-input" id="{{ prefix }}-type" name="type">
@@ -32,10 +38,14 @@
 
 {#
   a collapsed add form; an htmx add replaces the whole element. On a comment it joins the
-  comment's action row group, actions-<slug>.
+  comment's Mod menu group, mod-<slug>.
 #}
 {% macro mod_note_control(username, values, errors, post_slug, comment_slug, open=false) %}
-<details class="mod-note-control"{% if comment_slug %} name="actions-{{ comment_slug }}"{% endif %}{% if open %} open{% endif %}>
+{#
+  the id, mod-note-control-comment-<slug>, mod-note-control-post-<slug> or mod-note-control-user:
+  htmx-forms.js finds the swapped element by it to focus an error
+#}
+<details id="mod-note-control-{{ 'comment-' ~ comment_slug if comment_slug else 'post-' ~ post_slug if post_slug else 'user' }}" class="mod-note-control"{% if comment_slug %} name="mod-{{ comment_slug }}"{% endif %}{% if open %} open{% endif %}>
   <summary>Add mod note</summary>
   {{ mod_note_form(username, values, errors, post_slug, comment_slug, htmx=true) }}
 </details>

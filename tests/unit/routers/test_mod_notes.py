@@ -269,7 +269,8 @@ def test_add_invalid_rerenders_history(
     text = response.text
     assert "Mod notes on SomeOne" in text
     assert (
-        '<p class="form-error" id="mod-note-k3x9qa-text-error">General notes need text.</p>' in text
+        '<p class="form-error" id="mod-note-comment-k3x9qa-text-error">General notes need text.</p>'
+        in text
     )
     assert 'value="typed words"' in text
     assert 'aria-invalid="true"' in text
@@ -287,24 +288,30 @@ def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: 
 
     assert response.status_code == 422
     text = response.text
-    assert text.lstrip().startswith('<details class="mod-note-control" open>')
+    assert text.lstrip().startswith(
+        '<details id="mod-note-control-post-abc123" class="mod-note-control" open>'
+    )
     assert "General notes need text." in text
     assert 'value="typed"' in text
     assert '<input type="hidden" name="post" value="abc123">' in text
     assert 'hx-target="closest details"' in text
+    # a refusal morphs the open control in place; an add replaces it
+    assert 'hx-swap="outerHTML"' in text
+    assert 'hx-status:422="swap:outerMorph"' in text
     assert "Notes on" not in text
     mod_note_service.history.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
-    ("note", "data", "badge_id"),
+    ("note", "data", "badge_id", "control_id"),
     [
-        (_note(), {}, "mod-note-badge-user"),
-        (_note(post=POST), {"post": "abc123"}, "mod-note-badge-post-abc123"),
+        (_note(), {}, "mod-note-badge-user", "user"),
+        (_note(post=POST), {"post": "abc123"}, "mod-note-badge-post-abc123", "post-abc123"),
         (
             _note(post=POST, comment=COMMENT),
             {"post": "abc123", "comment": "K3X9QA"},
             "mod-note-badge-comment-k3x9qa",
+            "comment-k3x9qa",
         ),
     ],
 )
@@ -315,6 +322,7 @@ def test_add_htmx_success(
     note: ModNote,
     data: dict[str, str],
     badge_id: str,
+    control_id: str,
 ) -> None:
     mod_note_service.add.return_value = note
     mod_note_service.summary.return_value = ModNoteSummary(
@@ -327,9 +335,11 @@ def test_add_htmx_success(
 
     assert response.status_code == 200
     text = response.text
-    # on a comment the control joins the comment's action row group
-    group = ' name="actions-k3x9qa"' if "comment" in data else ""
-    assert text.lstrip().startswith(f'<details class="mod-note-control"{group}>')
+    # on a comment the control joins the comment's Mod menu group
+    group = ' name="mod-k3x9qa"' if "comment" in data else ""
+    assert text.lstrip().startswith(
+        f'<details id="mod-note-control-{control_id}" class="mod-note-control"{group}>'
+    )
     assert 'value=""' in text
     assert "form-error" not in text
     assert 'action="/mod/notes/SomeOne"' in text

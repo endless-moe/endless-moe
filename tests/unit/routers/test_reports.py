@@ -541,7 +541,10 @@ def _history(
     [
         (None, "<summary>Report</summary>"),
         (_history(0, 3), "<summary>Report (3)</summary>"),
-        (_history(2, 1), "<summary>Report (3, 2 open)</summary>"),
+        (
+            _history(2, 1),
+            '<summary>Report <span class="report-count-open">(3, 2 open)</span></summary>',
+        ),
     ],
 )
 def test_item_reports_summary(
@@ -629,7 +632,7 @@ def test_item_reports_own_post_no_form(
 
     article = _article(client.get(post.url_path).text)
 
-    assert "<summary>Report (1, 1 open)</summary>" in article
+    assert '<summary>Report <span class="report-count-open">(1, 1 open)</span></summary>' in article
     assert "item-approve-post" in article
     assert "report-form-post" not in article
 
@@ -671,7 +674,7 @@ def test_item_reports_on_comments(
     section = _section(client.get(post.url_path).text)
 
     report_service.item_reports.assert_awaited_once_with(holder, post, comments)
-    assert "<summary>Report (1, 1 open)</summary>" in section
+    assert '<summary>Report <span class="report-count-open">(1, 1 open)</span></summary>' in section
     assert 'action="/mod/reports/item/abc123/other1/approve"' in section
     assert 'id="report-form-other1"' in section
     # own comment: the reports without the form
@@ -713,6 +716,7 @@ def test_item_reports_non_holder_markup(
 
     assert "<summary>Report</summary>" in page
     assert "<summary>Report (" not in page
+    assert "report-count-open" not in page
     assert "report-list" not in page
     assert "item-approve" not in page
 

@@ -396,7 +396,7 @@ def test_item_page_approve(
     _grant(admin_client, cast.b.username, "reports")
     _report_three_times(reported, cast, register, "Off topic")
     page = cast.b.client.get(post_path).text
-    assert "<summary>Report (3, 3 open)</summary>" in page
+    assert '<summary>Report <span class="report-count-open">(3, 3 open)</span></summary>' in page
     action = re.search(
         rf'id="item-approve-{slug}" class="item-approve" method="post" action="([^"]+)"', page
     )
@@ -424,6 +424,7 @@ def test_item_page_no_trace_for_non_holder(
     for client in (cast.a.client, cast.b.client):
         page = client.get(post_path).text
         assert "<summary>Report (" not in page
+        assert "report-count-open" not in page
         assert "Distinctive report words" not in page
         assert "report-list" not in page
         assert "report-reasons" not in page

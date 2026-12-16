@@ -9,13 +9,16 @@
   --border: light-dark(#ccc, #3d4148);
   --link: light-dark(#1460aa, #6cb1f5);
   --link-visited: light-dark(#6c3fa0, #b99ae8);
-  /* new comment counts inside listing links; differs from --link and --link-visited */
-  --new-comments: light-dark(#b34d00, #ec8b3c);
+  /* counts that need a look, such as new comments inside listing links; differs from --link and
+     --link-visited */
+  --attention: light-dark(#b34d00, #ec8b3c);
   --primary: light-dark(#1460aa, #3a86d4);
   --primary-foreground: #fff;
   --error: light-dark(#c62828, #ef6b6b);
   --spoiler-background: light-dark(#bbb, #4a4f57);
   --official-moderator: #2e7d32;
+  /* moderator green as small text; named themes use --official-moderator itself */
+  --moderator-text: light-dark(#2e7d32, #66bb6a);
   --official-admin: #c25e00;
   --tag-spoiler: light-dark(#c25400, #b35a00);
   --tag-nsfw: light-dark(#c62828, #b3261e);
@@ -56,7 +59,7 @@
   --border: #cbc5b6;
   --link: #268bd2;
   --link-visited: #6c71c4;
-  --new-comments: #cb4b16;
+  --attention: #cb4b16;
   --primary: #268bd2;
   --primary-foreground: #fff;
   --error: #dc322f;
@@ -64,6 +67,7 @@
   --tag-spoiler: #cb4b16;
   --tag-nsfw: #dc322f;
   --official-moderator: #859900;
+  --moderator-text: var(--official-moderator);
   --official-admin: #cb4b16;
 }
 
@@ -77,7 +81,7 @@
   --border: #33555e;
   --link: #268bd2;
   --link-visited: #6c71c4;
-  --new-comments: #cb4b16;
+  --attention: #cb4b16;
   --primary: #268bd2;
   --primary-foreground: #fff;
   --error: #dc322f;
@@ -85,6 +89,7 @@
   --tag-spoiler: #cb4b16;
   --tag-nsfw: #dc322f;
   --official-moderator: #859900;
+  --moderator-text: var(--official-moderator);
   --official-admin: #cb4b16;
 }
 
@@ -98,7 +103,7 @@
   --border: #d5c4a1;
   --link: #076678;
   --link-visited: #8f3f71;
-  --new-comments: #af3a03;
+  --attention: #af3a03;
   --primary: #076678;
   --primary-foreground: #fff;
   --error: #9d0006;
@@ -106,6 +111,7 @@
   --tag-spoiler: #af3a03;
   --tag-nsfw: #9d0006;
   --official-moderator: #79740e;
+  --moderator-text: var(--official-moderator);
   --official-admin: #af3a03;
 }
 
@@ -119,7 +125,7 @@
   --border: #504945;
   --link: #83a598;
   --link-visited: #b16286;
-  --new-comments: #fe8019;
+  --attention: #fe8019;
   --primary: #458588;
   --primary-foreground: #fff;
   --error: #fb4934;
@@ -127,6 +133,7 @@
   --tag-spoiler: #fe8019;
   --tag-nsfw: #fb4934;
   --official-moderator: #98971a;
+  --moderator-text: var(--official-moderator);
   --official-admin: #fe8019;
   --badge-foreground: #282828;
 }
@@ -141,7 +148,7 @@
   --border: #ceccc0;
   --link: #036a96;
   --link-visited: #644ac9;
-  --new-comments: #a34d14;
+  --attention: #a34d14;
   --primary: #036a96;
   --primary-foreground: #fff;
   --error: #cb3a2a;
@@ -149,6 +156,7 @@
   --tag-spoiler: #a34d14;
   --tag-nsfw: #cb3a2a;
   --official-moderator: #14710a;
+  --moderator-text: var(--official-moderator);
   --official-admin: #a34d14;
 }
 
@@ -162,7 +170,7 @@
   --border: #6272a4;
   --link: #8be9fd;
   --link-visited: #bd93f9;
-  --new-comments: #ffb86c;
+  --attention: #ffb86c;
   --primary: #8be9fd;
   --primary-foreground: #282a36;
   --error: #ff5555;
@@ -170,6 +178,7 @@
   --tag-spoiler: #ffb86c;
   --tag-nsfw: #ff5555;
   --official-moderator: #50fa7b;
+  --moderator-text: var(--official-moderator);
   --official-admin: #ffb86c;
   --badge-foreground: #282a36;
 }
@@ -872,13 +881,15 @@ body:has(#post > details.concealed:not([open]))
  * a post's or comment's earlier versions, which only admins see: a control in the .actions row,
  * its list outlined like deleted content. The details element itself lays out as contents.
  */
-.actions > .edit-versions > summary {
+.actions > .edit-versions > summary,
+.comment-mod-actions > .edit-versions > summary {
   color: var(--error);
 }
 
 /* an admin's delete control on someone else's post or comment, colored like the other admin-only
    controls */
 .actions > .admin-delete > summary,
+.comment-mod-actions > .admin-delete > summary,
 .post-mod-tools .admin-delete > summary {
   color: var(--error);
 }
@@ -1410,7 +1421,12 @@ summary.comment-header::-webkit-details-marker {
 
 /* inside the comment count link */
 .post-new-comments {
-  color: var(--new-comments);
+  color: var(--attention);
+}
+
+/* in a comment's or post's Report summary, for holders of the reports grant */
+.report-count-open {
+  color: var(--attention);
 }
 
 .comment-new-label {
@@ -1455,27 +1471,36 @@ summary.comment-header::-webkit-details-marker {
 
 /*
  * Post and comment controls: the summaries share one row and an open control's content goes
- * on its own line below it. Browsers that can't lay out a details element as contents stack
- * the controls instead.
+ * on its own line below it. A comment's Mod control opens a second row laid out the same way,
+ * .comment-mod-actions, whose open item goes below that row. Browsers that can't lay out a
+ * details element as contents stack the controls instead.
  */
-.actions {
+.actions,
+.comment-mod-actions {
   display: flex;
   flex-wrap: wrap;
   column-gap: 0.8rem;
+}
+
+.actions {
   margin-top: 0.2rem;
 }
 
-.actions > details {
+.actions > details,
+.comment-mod-actions > details {
   display: contents;
 }
 
-.actions > details::details-content {
+.actions > details::details-content,
+.comment-mod-actions > details::details-content {
   flex-basis: 100%;
   order: 1;
 }
 
 .actions > details > summary,
-.actions > .permalink {
+.comment-mod-actions > details > summary,
+.actions > .permalink,
+.comment-mod-actions > .ban-link {
   width: fit-content;
   color: var(--foreground-secondary);
   font-size: 0.8rem;
@@ -1484,12 +1509,14 @@ summary.comment-header::-webkit-details-marker {
 }
 
 /* Distinguish and Undistinguish: a plain button in the .actions row, looking like the summaries */
-.actions > .distinguish-control {
+.actions > .distinguish-control,
+.comment-mod-actions > .distinguish-control {
   display: contents;
 }
 
 /* Hide replies / Show replies and the thread controls (comment-tree.js) look the same */
 .actions > .distinguish-control > button,
+.comment-mod-actions > .distinguish-control > button,
 .actions > .comment-replies-toggle,
 .comment-tree-controls > button {
   padding: 0;
@@ -1501,14 +1528,35 @@ summary.comment-header::-webkit-details-marker {
   cursor: pointer;
 }
 
-.actions > details > summary::-webkit-details-marker {
+.actions > details > summary::-webkit-details-marker,
+.comment-mod-actions > details > summary::-webkit-details-marker {
   display: none;
 }
 
-.actions > details[open] > summary {
+.actions > details[open] > summary,
+.comment-mod-actions > details[open] > summary {
   color: var(--foreground);
 }
 
+/* Mod: in the moderator colour, open or closed */
+.actions > .comment-mod-menu > summary,
+.actions > .comment-mod-menu[open] > summary {
+  color: var(--moderator-text);
+}
+
+/* Mod opens a row of further controls; the caret marks it apart from the controls that open a form */
+.comment-mod-menu > summary::after {
+  content: " ▸" / "";
+  /* line-height 0: the larger glyph leaves the row's height as it is */
+  font-size: 1.3em;
+  line-height: 0;
+}
+
+.comment-mod-menu[open] > summary::after {
+  content: " ▾" / "";
+}
+
+.comment-mod-menu[open]::details-content,
 .comment-reply[open]::details-content,
 .edit-control[open]::details-content,
 .grant-edit-control[open]::details-content,
