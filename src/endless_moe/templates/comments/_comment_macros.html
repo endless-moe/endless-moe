@@ -68,13 +68,13 @@
 {% endmacro %}
 
 {#
-  A moderation action in a comment's action row: an optional reason and a submit button. With
+  A moderation action in a comment's Mod menu: an optional reason and a submit button. With
   htmx, success swaps the comment's .comment-itself (see the moderation route). `hint`, when
   given, says where the reason is shown.
 #}
 {% macro comment_mod_control(slug, action, word, hint=none) -%}
 {% set mod_action = comments_url ~ "/" ~ slug ~ "/mod/" ~ action %}
-<details class="mod-control" name="actions-{{ slug }}">
+<details class="mod-control" name="mod-{{ slug }}">
   <summary>{{ word }}</summary>
   <form method="post" action="{{ mod_action }}" {{ form_attrs(mod_action) }}>
     <div class="form-group">
@@ -186,7 +186,9 @@
   {# the author, or an admin on anyone's comment #}
   {% set can_undistinguish = viewer and comment.distinguished_as and not comment.deleted_at
     and viewer.may("distinguish") and (viewer.id == comment.user_id or viewer.is_admin) %}
-  {% if own or can_undistinguish or can_reply or not hidden or edits or can_remove or can_lock or can_delete or can_mod_note or can_ban or can_report or report_history %}
+  {% set can_mod = can_distinguish or can_undistinguish or edits or can_remove or can_lock or can_delete
+    or can_mod_note or can_ban %}
+  {% if own or can_reply or not hidden or can_mod or can_report or report_history %}
   <div class="actions">
   {% if not hidden %}
   <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
@@ -209,6 +211,28 @@
     </form>
   </details>
   {% endif %}
+  {% if can_reply %}
+  {# subscripts: refused.values would be the dict method #}
+  {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}
+  <details class="comment-reply" name="actions-{{ comment.slug }}"{% if refused %} open{% endif %}>
+    <summary>Reply</summary>
+    {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {},
+      refused["preview_html"] if refused else "") }}
+  </details>
+  {% endif %}
+  {% if not hidden %}
+  {{ source_control(comments_url ~ "/" ~ comment.slug ~ "/source", "actions-" ~ comment.slug) }}
+  {% endif %}
+  {% if can_report or report_history %}
+  {{ report_control(comments_url ~ "/" ~ comment.slug ~ "/report", comment.slug, report_reasons, submitted_report,
+    report_history, can_report, "/mod/reports/item/" ~ post_slug ~ "/" ~ comment.slug ~ "/approve",
+    viewer and viewer.may("modmail")) }}
+  {% endif %}
+  {% if can_mod %}
+  {# in the actions group: opening Reply or Edit closes it; its items form their own group #}
+  <details class="comment-mod-menu" name="actions-{{ comment.slug }}">
+  <summary>Mod</summary>
+  <div class="comment-mod-actions">
   {% if can_distinguish %}
   {% set distinguish_action = comments_url ~ "/" ~ comment.slug ~ "/mod/distinguish" %}
   {# an admin picks the capacity; everyone else distinguishes as moderator #}
@@ -225,24 +249,7 @@
     <button type="submit">Undistinguish</button>
   </form>
   {% endif %}
-  {% if can_reply %}
-  {# subscripts: refused.values would be the dict method #}
-  {% set refused = submitted_comment if submitted_comment and submitted_comment["parent"] == comment.slug else none %}
-  <details class="comment-reply" name="actions-{{ comment.slug }}"{% if refused %} open{% endif %}>
-    <summary>Reply</summary>
-    {{ comment_form(comments_url, comment.slug, refused["values"] if refused else {}, refused["errors"] if refused else {},
-      refused["preview_html"] if refused else "") }}
-  </details>
-  {% endif %}
-  {% if not hidden %}
-  {{ source_control(comments_url ~ "/" ~ comment.slug ~ "/source", "actions-" ~ comment.slug) }}
-  {% endif %}
-  {{ edit_versions(edits, "actions-" ~ comment.slug, purge_retention) }}
-  {% if can_report or report_history %}
-  {{ report_control(comments_url ~ "/" ~ comment.slug ~ "/report", comment.slug, report_reasons, submitted_report,
-    report_history, can_report, "/mod/reports/item/" ~ post_slug ~ "/" ~ comment.slug ~ "/approve",
-    viewer and viewer.may("modmail")) }}
-  {% endif %}
+  {{ edit_versions(edits, "mod-" ~ comment.slug, purge_retention) }}
   {% if can_remove %}
   {% if comment.removed_at %}{{ comment_mod_control(comment.slug, "restore", "Restore") }}{% else %}{{ comment_mod_control(comment.slug, "remove", "Remove") }}{% endif %}
   {% endif %}
@@ -251,7 +258,7 @@
   {% endif %}
   {% if can_delete %}
   {% set delete_action = comments_url ~ "/" ~ comment.slug ~ "/mod/delete" %}
-  <details class="delete-control admin-delete" name="actions-{{ comment.slug }}">
+  <details class="delete-control admin-delete" name="mod-{{ comment.slug }}">
     <summary>Delete</summary>
     <p>This can't be undone.</p>
     <form method="post" action="{{ delete_action }}" {{ form_attrs(delete_action) }}>
@@ -268,6 +275,9 @@
   {% endif %}
   {% if can_ban %}
   <a class="ban-link" href="/mod/bans/{{ comment.user.username }}?post={{ post_slug }}&amp;comment={{ comment.slug }}">Ban</a>
+  {% endif %}
+  </div>
+  </details>
   {% endif %}
   </div>
   {% endif %}

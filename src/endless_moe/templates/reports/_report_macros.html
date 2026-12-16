@@ -58,7 +58,8 @@
 {% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false) -%}
 {% set mine = submitted if submitted and submitted["target"] == suffix else none %}
 <details class="report-control" name="actions-{{ suffix }}"{% if mine %} open{% endif %}>
-  <summary>Report{% if history %} ({{ history.total }}{% if history.open_count %}, {{ history.open_count }} open{% endif %}){% endif %}</summary>
+  {# open reports coloured like the listing's new comment count #}
+  <summary>Report{% if history %} {% if history.open_count %}<span class="report-count-open">({{ history.total }}, {{ history.open_count }} open)</span>{% else %}({{ history.total }}){% endif %}{% endif %}</summary>
   {% if history %}
   {% if history.open %}
   {{ report_list(history.open, modmail) }}

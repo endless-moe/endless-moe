@@ -1,8 +1,10 @@
 {#
   htmx attributes for a converted form. Among errors only 422 and 429 swap (exact codes beat
   wildcards in hx-status); other 4xx/5xx leave the page alone and htmx-forms.js shows a message.
-  hx-disable blocks a second submit while the request is in flight.
+  hx-disable blocks a second submit while the request is in flight. error_swap, when given, is
+  the swap for 422 and 429 in place of swap.
 #}
-{% macro form_attrs(action, target="this", swap="outerHTML") -%}
-hx-post="{{ action }}" hx-target="{{ target }}" hx-swap="{{ swap }}" hx-status:4xx="swap:none" hx-status:5xx="swap:none" hx-status:422="swap:{{ swap }}" hx-status:429="swap:{{ swap }}" hx-disable="find [type=submit]"
+{% macro form_attrs(action, target="this", swap="outerHTML", error_swap=none) -%}
+{% set error_swap = error_swap or swap -%}
+hx-post="{{ action }}" hx-target="{{ target }}" hx-swap="{{ swap }}" hx-status:4xx="swap:none" hx-status:5xx="swap:none" hx-status:422="swap:{{ error_swap }}" hx-status:429="swap:{{ error_swap }}" hx-disable="find [type=submit]"
 {%- endmacro %}

@@ -1342,7 +1342,7 @@ def test_comment_versions(client: TestClient, comment_service: MagicMock, post: 
     first = page[page.index('id="comment-a"') : page.index('id="comment-b"')]
     second = page[page.index('id="comment-b"') :]
 
-    assert '<details class="edit-versions" name="actions-a">' in first
+    assert '<details class="edit-versions" name="mod-a">' in first
     assert '<pre class="markdown-source">old words</pre>' in first
     assert "edit-versions" not in second
 
@@ -1375,7 +1375,7 @@ def test_deleted_comment_versions_admin(
 
     # an action row with the versions alone: no edit, delete or reply on a deleted comment
     assert '<div class="actions">' in section
-    assert '<details class="edit-versions" name="actions-a">' in section
+    assert '<details class="edit-versions" name="mod-a">' in section
     assert "edit-control" not in section
     assert "delete-control" not in section
     assert 'class="comment-reply"' not in section
@@ -1808,7 +1808,7 @@ def test_comment_remove_control(
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<details class="mod-control" name="actions-a">' in section
+    assert '<details class="mod-control" name="mod-a">' in section
     assert "<summary>Remove</summary>" in section
     assert f'action="{COMMENTS_URL}/a/mod/remove" hx-post="{COMMENTS_URL}/a/mod/remove"' in section
     assert 'maxlength="500">' in section
@@ -2074,7 +2074,7 @@ def test_comment_lock_control(
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<details class="mod-control" name="actions-a">' in section
+    assert '<details class="mod-control" name="mod-a">' in section
     assert "<summary>Lock</summary>" in section
     assert f'action="{COMMENTS_URL}/a/mod/lock" hx-post="{COMMENTS_URL}/a/mod/lock"' in section
     assert 'maxlength="500" aria-describedby="lock-reason-hint-a">' in section
@@ -2220,7 +2220,7 @@ def test_comment_admin_delete_control(
 
     section = _section(client.get(post.url_path).text)
 
-    assert '<details class="delete-control admin-delete" name="actions-a">' in section
+    assert '<details class="delete-control admin-delete" name="mod-a">' in section
     assert "<p>This can't be undone.</p>" in section
     assert f'action="{COMMENTS_URL}/a/mod/delete" hx-post="{COMMENTS_URL}/a/mod/delete"' in section
     assert 'id="delete-reason-a" name="reason" type="text" maxlength="500"' in section
@@ -2330,11 +2330,91 @@ def test_comment_note_badge_and_control(
     assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in header
     assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/Commenter"' in header
     assert '<span class="mod-note-badge-more">+1</span>' in header
-    assert '<details class="mod-note-control" name="actions-k3x9qa">' in section
+    assert (
+        '<details id="mod-note-control-comment-k3x9qa" class="mod-note-control"'
+        ' name="mod-k3x9qa">' in section
+    )
     assert 'hx-post="/mod/notes/Commenter"' in section
     assert 'hx-target="closest details"' in section
     assert '<input type="hidden" name="post" value="abc123">' in section
     assert '<input type="hidden" name="comment" value="k3x9qa">' in section
+
+
+MOD_MENU = '<details class="comment-mod-menu" name="actions-a">'
+
+
+def test_mod_menu_holds_mod_controls(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(
+        client,
+        auth,
+        Grant.COMMENT_REMOVE,
+        Grant.COMMENT_LOCK,
+        Grant.USER_BAN,
+        Grant.USER_MOD_NOTES,
+    )
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    article = _actions(client.get(post.url_path).text, "a")
+
+    menu = article.index(MOD_MENU)
+    assert "<summary>Mod</summary>" in article[menu:]
+    for marker in (
+        'class="mod-control" name="mod-a"',
+        'class="mod-note-control" name="mod-a"',
+        'class="ban-link"',
+    ):
+        assert article.index(marker) > menu
+    assert article.index('class="comment-reply"') < menu
+    assert article.index('class="report-control"') < menu
+
+
+def test_mod_menu_holds_distinguish(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    comment_service.thread.return_value = _thread([_own(_comment(1, "a"), holder)])
+
+    article = _actions(client.get(post.url_path).text, "a")
+
+    assert article.index('class="distinguish-control"') > article.index(MOD_MENU)
+
+
+def test_mod_menu_holds_versions(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _admin(client, auth)
+    edit = CommentEdit(
+        comment_id=1, created_at=datetime(2026, 10, 19, tzinfo=UTC), text="old words", tags=[]
+    )
+    roots = build_tree([_comment(1, "a")], {1: "<p>x</p>"}, {1: [edit]})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 1)
+
+    article = _actions(client.get(post.url_path).text, "a")
+
+    assert article.index('<details class="edit-versions" name="mod-a">') > article.index(MOD_MENU)
+
+
+def test_mod_menu_on_hidden_removed_comment(
+    client: TestClient, auth: MagicMock, comment_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_LOCK)
+    roots = build_tree([_removed(_comment(1, "a"))], {1: None})
+    comment_service.thread.return_value = Thread(None, flatten_tree(roots), 0)
+
+    article = _actions(client.get(post.url_path).text, "a")
+
+    assert MOD_MENU in article
+    assert "<summary>Lock</summary>" in article
+
+
+def test_no_mod_menu_without_grants(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "a")])
+
+    assert "comment-mod-menu" not in _section(client.get(post.url_path).text)
 
 
 def test_comment_note_empty_slot(
@@ -2412,7 +2492,10 @@ def test_comment_note_control_admin_on_deleted_comment(
 
     section = _actions(client.get(post.url_path).text, "k3x9qa")
 
-    assert '<details class="mod-note-control" name="actions-k3x9qa">' in section
+    assert (
+        '<details id="mod-note-control-comment-k3x9qa" class="mod-note-control"'
+        ' name="mod-k3x9qa">' in section
+    )
     assert '<input type="hidden" name="comment" value="k3x9qa">' in section
 
 
@@ -2467,7 +2550,10 @@ def test_moderate_comment_htmx_has_badge(
 
     mod_note_service.summaries.assert_awaited_once_with(holder, {AUTHOR.id})
     assert '<span id="mod-note-badge-comment-k3x9qa" class="mod-note-badge-slot">' in text
-    assert '<details class="mod-note-control" name="actions-k3x9qa">' in text
+    assert (
+        '<details id="mod-note-control-comment-k3x9qa" class="mod-note-control"'
+        ' name="mod-k3x9qa">' in text
+    )
 
 
 # bans

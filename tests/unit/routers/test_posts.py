@@ -2741,7 +2741,7 @@ def test_mod_tools_admin_on_deleted_post_note_only(
 
     tools = _mod_tools(client.get(post.url_path).text)
 
-    assert '<details class="mod-note-control">' in tools
+    assert '<details id="mod-note-control-post-abc123" class="mod-note-control">' in tools
     for action in ("mod/delete", "mod/remove", "mod/lock"):
         assert action not in tools
 
@@ -2895,7 +2895,7 @@ def test_post_note_control_for_holder(
     mod_note_service.summaries.assert_awaited_once_with(holder, {8})
     assert '<span id="mod-note-badge-post-abc123" class="mod-note-badge-slot"></span>' in text
     tools = _mod_tools(text)
-    assert '<details class="mod-note-control">' in tools
+    assert '<details id="mod-note-control-post-abc123" class="mod-note-control">' in tools
     assert 'hx-post="/mod/notes/B"' in tools
     assert 'hx-target="closest details"' in tools
     assert '<input type="hidden" name="post" value="abc123">' in tools
@@ -2916,7 +2916,7 @@ def test_post_note_control_on_removed_post_holder_sees(
 
     tools = _mod_tools(client.get(post.url_path).text)
 
-    assert '<details class="mod-note-control">' in tools
+    assert '<details id="mod-note-control-post-abc123" class="mod-note-control">' in tools
     assert '<input type="hidden" name="post" value="abc123">' in tools
 
 

@@ -807,7 +807,7 @@ def test_user_page_notes_for_holder(
     assert '<span class="mod-note-badge-more">+1</span>' in response.text
     history_link = '<a class="mod-note-history-link" href="/mod/notes/SomeOne">Mod note history</a>'
     assert history_link in response.text
-    assert '<details class="mod-note-control">' in response.text
+    assert '<details id="mod-note-control-user" class="mod-note-control">' in response.text
     assert 'hx-post="/mod/notes/SomeOne"' in response.text
     assert 'name="post"' not in response.text
     mod_note_service.summaries.assert_awaited_once_with(holder, {3})
