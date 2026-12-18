@@ -170,6 +170,17 @@ def test_mod_back_url(back: str, expected: str | None) -> None:
         ("~anime", None),
         ("/~anime?sort=new\\", None),
         ("http://[::1", None),
+        ("/user/SomeOne", "/user/SomeOne"),
+        ("/user/Some_One-2?after=abc123", "/user/Some_One-2?after=abc123"),
+        ("/user/SomeOne?sort=new", None),
+        ("/user/SomeOne?period=7d", None),
+        ("/user/SomeOne?after=ABC123", None),
+        ("/user/SomeOne/invite-tree", None),
+        ("/user/-someone", None),
+        ("/user/ab", None),
+        ("/user/", None),
+        ("/user/SomeOne#top", None),
+        ("//user/SomeOne", None),
     ],
 )
 def test_listing_back(back: str, expected: str | None) -> None:

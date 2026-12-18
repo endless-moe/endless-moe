@@ -19,6 +19,7 @@ from endless_moe.data.posts import PostSort
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.lib.group_paths import GROUP_PATH_PATTERN
 from endless_moe.lib.slug import is_slug
+from endless_moe.lib.usernames import USERNAME_PATTERN
 from endless_moe.models.audit_event import Origin
 from endless_moe.services.posts import ListingPeriod
 
@@ -88,13 +89,17 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "after": is_slug,
 }
 LISTING_QUERY_KEYS = set(_LISTING_QUERY)
+_USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
+# the user page reads only the page cursor
+_USER_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug}
 
 
 def listing_back(back: str) -> str | None:
     """
-    Return `back` re-encoded if it's a listing's path and query: the front page `/` or a group
-    page `/~<group path>`, with only the query keys "sort", "period" and "after", each with a
-    value the listing accepts; else `None`.
+    Return `back` re-encoded if it's a listing's path and query, with only query keys that
+    page reads, each with a value it accepts: the front page `/` or a group page `/~<group
+    path>` with "sort", "period" and "after", or a user page `/user/<username>` with "after";
+    else `None`.
     """
     if "\\" in back:
         return None
@@ -103,9 +108,15 @@ def listing_back(back: str) -> str | None:
         query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=bool(parts.query))
     except ValueError:
         return None
-    if parts.scheme or parts.netloc or parts.fragment or not _LISTING_PATH.fullmatch(parts.path):
+    if parts.scheme or parts.netloc or parts.fragment:
         return None
-    if not all(key in _LISTING_QUERY and _LISTING_QUERY[key](value) for key, value in query):
+    if _LISTING_PATH.fullmatch(parts.path):
+        accepted = _LISTING_QUERY
+    elif _USER_PATH.fullmatch(parts.path):
+        accepted = _USER_QUERY
+    else:
+        return None
+    if not all(key in accepted and accepted[key](value) for key, value in query):
         return None
     return f"{parts.path}?{urlencode(query)}" if query else parts.path
 

@@ -1,4 +1,5 @@
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -11,16 +12,20 @@ from endless_moe.deps import (
     InviteServiceDep,
     ModNoteServiceDep,
     PostServiceDep,
+    ReportServiceDep,
     current_viewer,
 )
+from endless_moe.models.post import TITLE_MAX_LENGTH
+from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
-from endless_moe.routers import FormStr, Router, is_htmx, request_origin
+from endless_moe.routers import FormStr, Router, is_htmx, listing_back, request_origin
 from endless_moe.services.bans import BanService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import PostService
+from endless_moe.services.reports import ReportService
 from endless_moe.templating import templates
 
 router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -33,14 +38,18 @@ async def _user_page(
     mod_note_service: ModNoteService,
     ban_service: BanService,
     grant_service: GrantService,
+    report_service: ReportService,
     profile_user: User,
     page: PostPage,
     *,
+    after: str | None,
     invite_count: int | None,
     invites_value: str | None = None,
     invites_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
+    viewer = request.state.viewer
+    path = f"/user/{profile_user.username}"
     return templates.TemplateResponse(
         request,
         "users/user.html",
@@ -59,6 +68,18 @@ async def _user_page(
                 request.state.viewer, {profile_user.id}
             ),
             "banned_user_ids": await ban_service.markers(request.state.viewer, {profile_user.id}),
+            # the items' forms send it as `back`, to return here
+            "listing_back": listing_back(f"{path}?{urlencode({'after': after})}" if after else path)
+            or path,
+            # None: no Report control, for a banned viewer
+            "report_reasons": await report_service.form_reasons() if not viewer.banned else None,
+            "submitted_report": None,
+            "listing_reports": await report_service.listing_reports(viewer, page.posts),
+            "submitted_tags_edit": None,
+            "submitted_grant_edit": None,
+            "title_max_length": TITLE_MAX_LENGTH,
+            "tag_max_length": TAG_MAX_LENGTH,
+            "tags_max_count": TAGS_MAX_COUNT,
         },
         status_code=status_code,
     )
@@ -99,6 +120,7 @@ async def _invites_invalid_page(
     mod_note_service: ModNoteService,
     ban_service: BanService,
     grant_service: GrantService,
+    report_service: ReportService,
     username: str,
     submitted: str,
 ) -> HTMLResponse:
@@ -122,8 +144,10 @@ async def _invites_invalid_page(
         mod_note_service,
         ban_service,
         grant_service,
+        report_service,
         profile_user,
         page,
+        after=None,
         # the caller checked the viewer is an admin
         invite_count=await invite_service.invitee_count(request.state.viewer, profile_user),
         invites_value=submitted.strip(),
@@ -141,6 +165,7 @@ async def user_page(
     mod_note_service: ModNoteServiceDep,
     ban_service: BanServiceDep,
     grant_service: GrantServiceDep,
+    report_service: ReportServiceDep,
     username: str,
     after: str | None = None,
 ) -> Response:
@@ -160,8 +185,10 @@ async def user_page(
         mod_note_service,
         ban_service,
         grant_service,
+        report_service,
         profile_user,
         page,
+        after=after,
         invite_count=invite_count,
     )
 
@@ -202,6 +229,7 @@ async def set_invites_available(
     mod_note_service: ModNoteServiceDep,
     ban_service: BanServiceDep,
     grant_service: GrantServiceDep,
+    report_service: ReportServiceDep,
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
@@ -222,6 +250,7 @@ async def set_invites_available(
             mod_note_service,
             ban_service,
             grant_service,
+            report_service,
             username,
             invites_available,
         )
@@ -233,6 +262,7 @@ async def set_invites_available(
             mod_note_service,
             ban_service,
             grant_service,
+            report_service,
             username,
             invites_available,
         )

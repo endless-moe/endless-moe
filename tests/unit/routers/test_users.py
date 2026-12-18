@@ -32,7 +32,6 @@ from endless_moe.services.invites import InviteService, InviteTree
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.posts import PostService
-from endless_moe.services.reports import ReportService
 
 # TestClient's request.client.host and default User-Agent
 ORIGIN = Origin("testclient", "testclient")
@@ -127,13 +126,11 @@ def client(
     conversation_service: MagicMock,
     modmail_service: MagicMock,
     notification_service: MagicMock,
+    report_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
-    report_service = create_autospec(ReportService, instance=True)
-    # current_viewer renders the count in the header for holders
-    report_service.open_count.return_value = 0
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_post_service] = lambda: post_service
@@ -183,17 +180,44 @@ def test_user_page_lists_posts(
     post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
 
 
-def test_user_page_keeps_view_post_link(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer
+@pytest.mark.parametrize(
+    ("url", "back"),
+    [
+        ("/user/SomeOne", "/user/SomeOne"),
+        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        # an after value the page can't have linked to: the page path alone
+        ("/user/SomeOne?after=XYZ", "/user/SomeOne"),
+    ],
+)
+def test_user_page_listing_actions(
+    client: TestClient,
+    post_service: MagicMock,
+    report_service: MagicMock,
+    logged_in: Viewer,
+    url: str,
+    back: str,
 ) -> None:
     post = _post()
     post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
 
+    text = client.get(url).text
+
+    assert f'<a class="permalink" href="{post.url_path}">Link</a>' in text
+    assert 'class="report-control"' in text
+    assert f'<input type="hidden" name="back" value="{back}">' in text
+    assert "View post" not in text
+    report_service.listing_reports.assert_awaited_once_with(logged_in, [post])
+
+
+def test_user_page_banned_no_report(
+    client: TestClient, post_service: MagicMock, report_service: MagicMock, banned: Viewer
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], None))
+
     text = client.get("/user/SomeOne").text
 
-    # the listing's actions row is for the front and group pages only
-    assert f'<a class="post-permalink" href="{post.url_path}">View post</a>' in text
-    assert '<div class="actions">' not in text
+    assert 'class="report-control"' not in text
+    report_service.form_reasons.assert_not_awaited()
 
 
 def test_user_page_new_comment_count(
