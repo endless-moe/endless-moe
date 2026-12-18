@@ -4312,7 +4312,12 @@ def test_listing_back_drops_unknown_query(
 
 
 @pytest.mark.parametrize(
-    ("back", "location"), [("/~anime?sort=new", "/~anime?sort=new"), ("//evil.example", None)]
+    ("back", "location"),
+    [
+        ("/~anime?sort=new", "/~anime?sort=new"),
+        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        ("//evil.example", None),
+    ],
 )
 def test_moderate_post_back_to_listing(
     client: TestClient,
@@ -4407,6 +4412,25 @@ def _item(response: Response) -> str:
     assert response.text.lstrip().startswith(ITEM_START)
     assert "<html" not in response.text
     return response.text
+
+
+def test_moderate_post_htmx_user_page_item(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    moderation_service.set_post_removed.return_value = post
+
+    text = _item(
+        client.post(
+            "/~anime/abc123/mod/remove", data={"back": "/user/SomeOne?after=xyz789"}, headers=HTMX
+        )
+    )
+
+    assert '<input type="hidden" name="back" value="/user/SomeOne?after=xyz789">' in text
 
 
 def test_listing_item_has_id(
