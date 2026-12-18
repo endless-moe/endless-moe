@@ -456,3 +456,43 @@ def test_page_header_context(client: TestClient, holder: Viewer, ban_service: Ma
     header = _header(client.get("/mod/bans/SomeOne").text)
 
     assert '<a href="/user/SomeOne">SomeOne</a>' in header
+
+
+def test_page_carries_listing_back(
+    client: TestClient, holder: Viewer, ban_service: MagicMock
+) -> None:
+    response = client.get(
+        "/mod/bans/SomeOne", params={"post": "abc123", "back": "/~anime?a=1&sort=new"}
+    )
+    # an unknown query key: not a listing, so no back field
+    assert 'name="back"' not in _text(response.text)
+
+    response = client.get(
+        "/mod/bans/SomeOne", params={"post": "abc123", "back": "/~anime?sort=new&period=7d"}
+    )
+    text = _text(response.text)
+    assert '<input type="hidden" name="back" value="/~anime?sort=new&amp;period=7d">' in text
+
+
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [("/~anime?sort=new", "/~anime?sort=new"), ("//evil.example", "/mod/bans/SomeOne")],
+)
+def test_ban_back_to_listing(
+    client: TestClient, holder: Viewer, ban_service: MagicMock, back: str, location: str
+) -> None:
+    response = client.post(
+        "/mod/bans/SomeOne", data={"duration": "permanent", "post": "abc123", "back": back}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+def test_ban_invalid_keeps_listing_back(
+    client: TestClient, holder: Viewer, ban_service: MagicMock
+) -> None:
+    response = client.post("/mod/bans/SomeOne", data={"duration": "9", "back": "/~anime"})
+
+    assert response.status_code == 422
+    assert '<input type="hidden" name="back" value="/~anime">' in _text(response.text)

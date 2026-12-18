@@ -671,6 +671,34 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   font-size: 1rem;
 }
 
+/*
+ * the start of a post's text under its listing item; a cut one opens to the full text, and a
+ * gated one is styled as details.concealed
+ */
+.post-preview {
+  margin: 0.2rem 0;
+  color: var(--foreground-secondary);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+details.post-preview:not(.concealed) > summary {
+  cursor: pointer;
+}
+
+details.post-preview[open]:not(.concealed) > summary {
+  margin-bottom: 0.4rem;
+}
+
+.post-preview-body {
+  color: var(--foreground);
+  font-size: 1rem;
+}
+
+.post-preview-body > .post-text {
+  margin-top: 0;
+}
+
 .post-domain,
 .post-meta,
 .post-permalink,
@@ -882,7 +910,8 @@ body:has(#post > details.concealed:not([open]))
  * its list outlined like deleted content. The details element itself lays out as contents.
  */
 .actions > .edit-versions > summary,
-.comment-mod-actions > .edit-versions > summary {
+.comment-mod-actions > .edit-versions > summary,
+.post-mod-actions > .edit-versions > summary {
   color: var(--error);
 }
 
@@ -890,7 +919,7 @@ body:has(#post > details.concealed:not([open]))
    controls */
 .actions > .admin-delete > summary,
 .comment-mod-actions > .admin-delete > summary,
-.post-mod-tools .admin-delete > summary {
+.post-mod-actions > .admin-delete > summary {
   color: var(--error);
 }
 
@@ -1471,12 +1500,13 @@ summary.comment-header::-webkit-details-marker {
 
 /*
  * Post and comment controls: the summaries share one row and an open control's content goes
- * on its own line below it. A comment's Mod control opens a second row laid out the same way,
- * .comment-mod-actions, whose open item goes below that row. Browsers that can't lay out a
+ * on its own line below it. A comment's or post's Mod control opens a second row laid out the
+ * same way, .comment-mod-actions or .post-mod-actions, whose open item goes below that row. Browsers that can't lay out a
  * details element as contents stack the controls instead.
  */
 .actions,
-.comment-mod-actions {
+.comment-mod-actions,
+.post-mod-actions {
   display: flex;
   flex-wrap: wrap;
   column-gap: 0.8rem;
@@ -1487,20 +1517,24 @@ summary.comment-header::-webkit-details-marker {
 }
 
 .actions > details,
-.comment-mod-actions > details {
+.comment-mod-actions > details,
+.post-mod-actions > details {
   display: contents;
 }
 
 .actions > details::details-content,
-.comment-mod-actions > details::details-content {
+.comment-mod-actions > details::details-content,
+.post-mod-actions > details::details-content {
   flex-basis: 100%;
   order: 1;
 }
 
 .actions > details > summary,
 .comment-mod-actions > details > summary,
+.post-mod-actions > details > summary,
 .actions > .permalink,
-.comment-mod-actions > .ban-link {
+.comment-mod-actions > .ban-link,
+.post-mod-actions > .ban-link {
   width: fit-content;
   color: var(--foreground-secondary);
   font-size: 0.8rem;
@@ -1510,13 +1544,15 @@ summary.comment-header::-webkit-details-marker {
 
 /* Distinguish and Undistinguish: a plain button in the .actions row, looking like the summaries */
 .actions > .distinguish-control,
-.comment-mod-actions > .distinguish-control {
+.comment-mod-actions > .distinguish-control,
+.post-mod-actions > .distinguish-control {
   display: contents;
 }
 
 /* Hide replies / Show replies and the thread controls (comment-tree.js) look the same */
 .actions > .distinguish-control > button,
 .comment-mod-actions > .distinguish-control > button,
+.post-mod-actions > .distinguish-control > button,
 .actions > .comment-replies-toggle,
 .comment-tree-controls > button {
   padding: 0;
@@ -1529,37 +1565,45 @@ summary.comment-header::-webkit-details-marker {
 }
 
 .actions > details > summary::-webkit-details-marker,
-.comment-mod-actions > details > summary::-webkit-details-marker {
+.comment-mod-actions > details > summary::-webkit-details-marker,
+.post-mod-actions > details > summary::-webkit-details-marker {
   display: none;
 }
 
 .actions > details[open] > summary,
-.comment-mod-actions > details[open] > summary {
+.comment-mod-actions > details[open] > summary,
+.post-mod-actions > details[open] > summary {
   color: var(--foreground);
 }
 
 /* Mod: in the moderator colour, open or closed */
 .actions > .comment-mod-menu > summary,
-.actions > .comment-mod-menu[open] > summary {
+.actions > .comment-mod-menu[open] > summary,
+.actions > .post-mod-menu > summary,
+.actions > .post-mod-menu[open] > summary {
   color: var(--moderator-text);
 }
 
 /* Mod opens a row of further controls; the caret marks it apart from the controls that open a form */
-.comment-mod-menu > summary::after {
+.comment-mod-menu > summary::after,
+.post-mod-menu > summary::after {
   content: " ▸" / "";
   /* line-height 0: the larger glyph leaves the row's height as it is */
   font-size: 1.3em;
   line-height: 0;
 }
 
-.comment-mod-menu[open] > summary::after {
+.comment-mod-menu[open] > summary::after,
+.post-mod-menu[open] > summary::after {
   content: " ▾" / "";
 }
 
 .comment-mod-menu[open]::details-content,
+.post-mod-menu[open]::details-content,
 .comment-reply[open]::details-content,
 .edit-control[open]::details-content,
 .grant-edit-control[open]::details-content,
+.tags-control[open]::details-content,
 .report-control[open]::details-content,
 .source-control[open]::details-content {
   margin-top: 0.4rem;
@@ -1625,17 +1669,6 @@ summary.comment-header::-webkit-details-marker {
 
 .pagination {
   margin-top: 0.8rem;
-}
-
-/* moderation controls for the post, in the sidebar above the post log */
-.post-mod-tools {
-  margin-top: 0.8rem;
-  font-size: 0.8rem;
-}
-
-.post-mod-tools h2 {
-  margin: 0 0 0.4rem;
-  font-size: 0.9rem;
 }
 
 /* the post log in the sidebar, and the moderation log page */

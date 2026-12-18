@@ -963,3 +963,19 @@ def test_reply_page_header_context(
     header = _header(client.get("/mod/reports/reply/REP11111").text)
 
     assert '<a href="/mod/reports">Reports</a>' in header
+
+
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [("/~anime?sort=new", "/~anime?sort=new"), ("/~anime?next=x", "/mod/reports")],
+)
+def test_approve_post_back_to_listing(
+    client: TestClient, auth: MagicMock, report_service: MagicMock, back: str, location: str
+) -> None:
+    _log_in(client, auth, Grant.REPORTS)
+    report_service.approve.return_value = (_post(), None)
+
+    response = client.post("/mod/reports/item/abc123/approve", data={"back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location

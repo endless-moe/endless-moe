@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
@@ -29,6 +30,7 @@ from endless_moe.services.posts import (
     PostEditInvalid,
     SubmissionInvalid,
 )
+from endless_moe.services.reports import ItemReports, ReportInvalid, ReportView
 
 TITLE_LOCKED = "Titles can only be changed in the first 5 minutes."
 
@@ -1514,13 +1516,12 @@ def test_post_versions_admin(
 
     text = client.get("/~anime/abc123/ngnl_season_2_announced").text
 
-    # in the action row, in its group; the admin isn't the author, so it's the only control
-    actions = text[text.index('<div class="actions">') :]
-    assert '<details class="edit-versions" name="actions-post">' in actions
+    # in the Mod menu, in its group; the admin isn't the author
+    assert '<details class="edit-versions" name="mod-post-abc123">' in _mod_tools(text)
     article = text[text.index('<article id="post"') : text.index("</article>")]
     assert 'class="edit-control"' not in article
-    # the admin delete control is in the sidebar, not the article
-    assert "delete-control" not in article
+    # the admin's delete, not the author's
+    assert '<details class="delete-control" name="actions-post">' not in article
     assert "<summary>2 earlier versions</summary>" in text
     assert '<pre class="markdown-source">&lt;b&gt;old&lt;/b&gt; words</pre>' in text
     assert '<pre class="markdown-source"></pre>' in text
@@ -1573,9 +1574,188 @@ def test_deleted_post_versions_admin(
     text = client.get(post.url_path).text
 
     # the author is an admin, but a deleted post has no edit or delete control
-    assert '<details class="edit-versions" name="actions-post">' in text
+    assert '<details class="edit-versions" name="mod-post-abc123">' in text
     assert 'class="edit-control"' not in text
     assert "delete-control" not in text
+
+
+BODY_URL = "/~anime/abc123/_body"
+
+
+def test_post_body_htmx(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="**hi**")
+    post_service.post_body.return_value = (post, "<p><strong>hi</strong></p>")
+
+    response = client.get(BODY_URL, headers=HTMX)
+
+    assert response.status_code == 200
+    assert (
+        response.text.strip() == '<div class="post-text" hx-ignore><p><strong>hi</strong></p></div>'
+    )
+    assert response.headers["vary"] == "HX-Request"
+    post_service.post_body.assert_awaited_once_with("abc123", None)
+    post_service.record_visit.assert_not_awaited()
+    post_service.previous_visit.assert_not_awaited()
+    post_service.post.assert_not_awaited()
+
+
+def test_post_body_without_htmx_redirects(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="x")
+    post_service.post_body.return_value = (post, "<p>x</p>")
+
+    response = client.get(BODY_URL, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+    assert response.headers["vary"] == "HX-Request"
+
+
+def test_post_body_not_found(client: TestClient, post_service: MagicMock) -> None:
+    post_service.post_body.side_effect = PostNotFound("abc123")
+
+    assert client.get(BODY_URL, headers=HTMX).status_code == 404
+
+
+def test_post_body_passes_viewer(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post_service.post_body.return_value = (make_post(text="x"), "<p>x</p>")
+
+    client.get(BODY_URL, headers=HTMX)
+
+    post_service.post_body.assert_awaited_once_with("abc123", logged_in)
+    post_service.record_visit.assert_not_awaited()
+
+
+def _listed(
+    client: TestClient,
+    post_service: MagicMock,
+    post: Post,
+) -> str:
+    post_service.front_page.return_value = PostPage([post], None)
+    return client.get("/").text
+
+
+def test_listing_preview_uncut(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="short")
+    post.excerpt = "short"
+
+    text = _listed(client, post_service, post)
+
+    assert '<p class="post-preview">short</p>' in text
+    assert '<details class="post-preview' not in text
+
+
+def test_listing_preview_cut(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="long text")
+    post.excerpt = "The start of a long text…"
+
+    text = _listed(client, post_service, post)
+
+    assert '<details class="post-preview"' in text
+    assert 'hx-get="/~anime/abc123/_body"' in text
+    assert 'hx-trigger="toggle once"' in text
+    assert "<summary>The start of a long text…</summary>" in text
+    assert f'<div class="post-preview-body"><a href="{post.url_path}">View post</a></div>' in text
+
+
+@pytest.mark.parametrize("excerpt", ["short", "The start of a long text…"])
+def test_listing_preview_spoiler_gate(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], excerpt: str
+) -> None:
+    post = make_post(text="x", tags=["spoiler.frieren"])
+    post.user_id = 7
+    post.excerpt = excerpt
+
+    text = _listed(client, post_service, post)
+
+    assert '<details class="post-preview concealed"' in text
+    assert '<span class="concealed-label">Spoiler: frieren</span>' in text
+    assert 'hx-get="/~anime/abc123/_body"' in text
+    assert excerpt not in text
+
+
+def test_listing_preview_nsfw_gate(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    auth: MagicMock,
+) -> None:
+    other = Viewer(id=8, username="Other", is_admin=False, grants=frozenset(), ban=None)
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = other
+    post = make_post(text="x", tags=["nsfw"])
+    post.user_id = 7
+    post.excerpt = "short"
+
+    text = _listed(client, post_service, post)
+
+    assert '<details class="post-preview concealed concealed-nsfw"' in text
+    assert "short" not in text
+
+
+def test_listing_preview_author_sees_own_spoiler_excerpt(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post(text="x", tags=["spoiler.frieren"])
+    post.user_id = logged_in.id
+    post.excerpt = "short"
+
+    text = _listed(client, post_service, post)
+
+    assert '<p class="post-preview">short</p>' in text
+    assert "concealed-label" not in text
+
+
+def test_listing_preview_inline_spoiler_placeholder(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="Hello ||secret|| world")
+    post.excerpt = "Hello [spoiler] world"
+
+    text = _listed(client, post_service, post)
+
+    assert '<p class="post-preview">Hello [spoiler] world</p>' in text
+    assert "secret" not in text
+
+
+def test_listing_preview_absent_without_text(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(link="https://example.com/")
+
+    text = _listed(client, post_service, post)
+
+    assert "post-preview" not in text
+
+
+def test_listing_preview_absent_for_hidden_deleted_post(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = _admin_deleted_post(make_post)
+    post.excerpt = "Secret excerpt"
+
+    text = _listed(client, post_service, post)
+
+    assert "post-preview" not in text
+    assert "Secret excerpt" not in text
 
 
 SOURCE_URL = "/~anime/abc123/_source"
@@ -1668,11 +1848,10 @@ def test_post_source_control_absent_without_text(
     text = client.get(post.url_path).text
 
     assert "source-control" not in text
-    # logged out with no versions: no action row at all
-    assert (
-        '<div class="actions">'
-        not in text[text.index('<article id="post"') : text.index("</article>")]
-    )
+    # logged out: the row holds Link alone
+    actions = _actions(text)
+    assert actions.startswith('<div class="actions">\n\n<a class="permalink"')
+    assert "<details" not in actions
 
 
 def _preview_body(html: str, field_id: str) -> str:
@@ -1757,6 +1936,173 @@ def test_post_edit_invalid_preview(
 GRANT_EDIT_URL = "/~anime/abc123/mod-edit"
 
 
+TAGS_URL = "/~anime/abc123/tags"
+
+
+def _tags_section(text: str) -> str:
+    start = text.index('<details class="tags-control"')
+    return text[start : text.index("</details>", start)]
+
+
+def test_edit_post_tags_logged_out(client: TestClient, post_service: MagicMock) -> None:
+    response = client.post(TAGS_URL, data={"tags": "x"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    post_service.edit_post_tags.assert_not_awaited()
+
+
+def test_edit_post_tags(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post()
+    post_service.edit_post_tags.return_value = post
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post("/~manga/ABC123/tags", data={"tags": "a\nb"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+    post_service.edit_post_tags.assert_awaited_once_with(
+        actor=logged_in, slug="ABC123", tags="a\nb"
+    )
+
+
+def test_edit_post_tags_htmx_swaps_article(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post(tags=["frieren"])
+    post.user_id = 7
+    post_service.edit_post_tags.return_value = post
+    mod_log_service.post_log.return_value = [_log_entry(actor=logged_in, is_op=True)]
+
+    response = client.post(TAGS_URL, data={"tags": "frieren"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#post"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    article_at = response.text.index('<article id="post" class="post">')
+    log_at = response.text.index('<section id="post-log" class="post-log" hx-swap-oob="true">')
+    assert article_at < log_at
+    assert "frieren" in response.text[article_at:log_at]
+    assert "<summary>Post log (1)</summary>" in response.text
+    assert "<html" not in response.text
+    mod_log_service.post_log.assert_awaited_once_with(post, logged_in)
+
+
+def test_edit_post_tags_invalid_htmx(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post_service.edit_post_tags.side_effect = PostEditInvalid(
+        make_post(), {"tags": "typed"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(TAGS_URL, data={"tags": "typed"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="tags-form-post"')
+    assert 'hx-post="/~anime/abc123/tags"' in response.text
+    assert ">typed</textarea>" in response.text
+    assert "Bad tags." in response.text
+    assert 'aria-invalid="true"' in response.text
+    assert "<html" not in response.text
+    mod_log_service.post_log.assert_not_awaited()
+
+
+def test_edit_post_tags_invalid_no_js(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post(tags=["old"])
+    post.user_id = 7
+    post_service.edit_post_tags.side_effect = PostEditInvalid(
+        post, {"tags": "typed"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(TAGS_URL, data={"tags": "typed"})
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    section = _tags_section(response.text)
+    assert section.startswith(
+        '<details class="tags-control" name="actions-post" open>\n  <summary>Change tags</summary>'
+    )
+    assert ">typed</textarea>" in section
+    assert "Bad tags." in section
+    assert 'action="/~anime/abc123/tags"' in section
+    # the Edit form keeps the post's tags
+    assert ">old</textarea>" in _edit_section(response.text)
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code"), [(PostNotFound("abc123"), 404), (NotPostAuthor("abc123"), 403)]
+)
+def test_edit_post_tags_refused(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: Viewer,
+    error: Exception,
+    status_code: int,
+) -> None:
+    post_service.edit_post_tags.side_effect = error
+
+    assert client.post(TAGS_URL, data={"tags": "x"}).status_code == status_code
+
+
+@pytest.mark.parametrize(("user_id", "shown"), [(7, True), (8, False), (None, False)])
+def test_post_tags_control_author_only(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    user_id: int | None,
+    shown: bool,
+) -> None:
+    if user_id is not None:
+        client.cookies.set("session", "token")
+        auth.current_user.return_value = Viewer(
+            id=user_id, username="Someone", is_admin=False, grants=frozenset(), ban=None
+        )
+    post = make_post(text="body", tags=["a", "b"])
+    post.user_id = 7
+    post.pinned_tags = ["a"]
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert ('action="/~anime/abc123/tags"' in text) is shown
+    if shown:
+        section = _tags_section(text)
+        assert section.startswith('<details class="tags-control" name="actions-post">')
+        assert '<form id="tags-form-post"' in section
+        assert ">a\nb</textarea>" in section
+        assert "Added by a moderator and can't be removed: a." in section
+        # besides Edit, after Delete
+        assert text.index('class="edit-control"') < text.index('class="delete-control"')
+        assert text.index('class="delete-control"') < text.index('class="tags-control"')
+
+
+def test_post_tags_control_title_grant_author(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.EDIT_TITLE, Grant.EDIT_TAGS, user_id=7)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert '<details class="tags-control"' in text
+    assert "grant-edit-control" not in text
+
+
 def _grant_section(text: str) -> str:
     start = text.index('<details class="grant-edit-control"')
     return text[start : text.index("</details>", start)]
@@ -1800,13 +2146,35 @@ def test_grant_edit(
     )
 
 
-def test_grant_edit_htmx_redirects(
+def test_grant_edit_htmx_tags_only_swaps_article(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.EDIT_TAGS)
+    post = make_post(tags=["frieren"])
+    post_service.edit_post_by_grant.return_value = post
+
+    response = client.post(GRANT_EDIT_URL, data={"tags": "frieren"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#post"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    assert response.text.lstrip().startswith('<article id="post" class="post">')
+    assert "<li>frieren</li>" in response.text
+    assert '<section id="post-log" class="post-log" hx-swap-oob="true">' in response.text
+    mod_log_service.post_log.assert_awaited_once_with(post, holder)
+
+
+def test_grant_edit_htmx_with_title_redirects(
     client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    _log_in_holder(client, auth, Grant.EDIT_TAGS)
+    _log_in_holder(client, auth, Grant.ALL)
     post_service.edit_post_by_grant.return_value = make_post()
 
-    response = client.post(GRANT_EDIT_URL, data={"tags": "a"}, headers=HTMX)
+    response = client.post(GRANT_EDIT_URL, data={"title": "New", "tags": "a"}, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/~anime/abc123/ngnl_season_2_announced"
@@ -2402,9 +2770,15 @@ def test_moderate_post_invalid_reason(
     assert response.status_code == 422
 
 
+POST_NOTE_CONTROL = (
+    '<details id="mod-note-control-post-abc123" class="mod-note-control" name="mod-post-abc123">'
+)
+
+
 def _mod_tools(html: str) -> str:
-    start = html.index('<section id="post-mod-tools"')
-    return html[start : html.index("</section>", start)]
+    """Return the post's Mod menu, the last control in its actions row."""
+    start = html.index('<details class="post-mod-menu" name="actions-post">')
+    return html[start : html.index("</article>", start)]
 
 
 @pytest.mark.parametrize("grants", [(), (Grant.COMMENT_REMOVE, Grant.COMMENT_LOCK)])
@@ -2419,7 +2793,7 @@ def test_mod_tools_absent_for_member(
     post = make_post()
     post_service.post.return_value = post
 
-    assert 'id="post-mod-tools"' not in client.get(post.url_path).text
+    assert 'class="post-mod-menu"' not in client.get(post.url_path).text
 
 
 def test_mod_tools_absent_logged_out(
@@ -2428,7 +2802,7 @@ def test_mod_tools_absent_logged_out(
     post = make_post()
     post_service.post.return_value = post
 
-    assert 'id="post-mod-tools"' not in client.get(post.url_path).text
+    assert 'class="post-mod-menu"' not in client.get(post.url_path).text
 
 
 def test_mod_tools_absent_on_deleted_post(
@@ -2444,7 +2818,7 @@ def test_mod_tools_absent_on_deleted_post(
     post_service.post.return_value = post
     comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
 
-    assert 'id="post-mod-tools"' not in client.get(post.url_path).text
+    assert 'class="post-mod-menu"' not in client.get(post.url_path).text
 
 
 def test_mod_tools_remove(
@@ -2456,13 +2830,12 @@ def test_mod_tools_remove(
 
     tools = _mod_tools(client.get(post.url_path).text)
 
-    assert "<h2>Moderation</h2>" in tools
     assert "<summary>Remove</summary>" in tools
-    assert '<form method="post" action="/~anime/abc123/mod/remove">' in tools
+    path = "/~anime/abc123/mod/remove"
+    form = f'<form id="remove-form-post-abc123" method="post" action="{path}"'
+    assert f"{form} {_hx_form(path)}>" in tools
     assert 'name="reason" type="text" maxlength="500"' in tools
     assert '<button class="btn btn-primary" type="submit">Remove</button>' in tools
-    # a plain form: the action reloads the page
-    assert "hx-post" not in tools
 
 
 def test_mod_tools_restore_on_hidden_removed_post(
@@ -2553,10 +2926,11 @@ def test_mod_tools_lock(
     tools = _mod_tools(client.get(post.url_path).text)
 
     assert "<summary>Lock comments</summary>" in tools
-    assert '<form method="post" action="/~anime/abc123/mod/lock">' in tools
+    path = "/~anime/abc123/mod/lock"
+    form = f'<form id="lock-form-post-abc123" method="post" action="{path}"'
+    assert f"{form} {_hx_form(path)}>" in tools
     assert '<button class="btn btn-primary" type="submit">Lock comments</button>' in tools
     assert "Remove" not in tools
-    assert "hx-post" not in tools
 
 
 def test_mod_tools_unlock(
@@ -2585,8 +2959,8 @@ def test_mod_tools_remove_and_lock(
     assert 'action="/~anime/abc123/mod/remove"' in tools
     assert 'action="/~anime/abc123/mod/lock"' in tools
     # labels and fields keep distinct ids
-    assert 'id="post-remove-reason"' in tools
-    assert 'id="post-lock-reason"' in tools
+    assert 'id="remove-reason-post-abc123"' in tools
+    assert 'id="lock-reason-post-abc123"' in tools
 
 
 def test_mod_tools_lock_on_hidden_removed_post(
@@ -2625,7 +2999,7 @@ def test_mod_tools_lock_absent_on_deleted_post(
 
     text = client.get(post.url_path).text
 
-    assert 'id="post-mod-tools"' not in text
+    assert 'class="post-mod-menu"' not in text
     # a deleted post's comments are closed, locked or not
     assert "Comments are locked." not in text
 
@@ -2689,13 +3063,13 @@ def test_mod_tools_delete_for_admin(
 
     tools = _mod_tools(client.get(post.url_path).text)
 
-    assert '<details class="delete-control admin-delete">' in tools
+    assert '<details class="delete-control admin-delete" name="mod-post-abc123">' in tools
     assert "<p>This can't be undone.</p>" in tools
-    assert '<form method="post" action="/~anime/abc123/mod/delete">' in tools
-    assert 'id="post-delete-reason" name="reason" type="text" maxlength="500"' in tools
+    path = "/~anime/abc123/mod/delete"
+    form = f'<form id="delete-form-post-abc123" method="post" action="{path}"'
+    assert f"{form} {_hx_form(path)}>" in tools
+    assert 'id="delete-reason-post-abc123" name="reason" type="text" maxlength="500"' in tools
     assert '<button class="btn btn-danger" type="submit">Delete this post</button>' in tools
-    # only the add-note control is htmx
-    assert 'hx-post="/~anime' not in tools
 
 
 def test_mod_tools_delete_absent_for_all_grant(
@@ -2741,9 +3115,138 @@ def test_mod_tools_admin_on_deleted_post_note_only(
 
     tools = _mod_tools(client.get(post.url_path).text)
 
-    assert '<details id="mod-note-control-post-abc123" class="mod-note-control">' in tools
+    assert POST_NOTE_CONTROL in tools
     for action in ("mod/delete", "mod/remove", "mod/lock"):
         assert action not in tools
+
+
+def test_mod_menu_after_report(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(
+        client, auth, Grant.POST_REMOVE, Grant.POST_LOCK, Grant.USER_BAN, Grant.USER_MOD_NOTES
+    )
+    post = _authored(make_post(), 8, "B")
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+    actions = _actions(text)
+    tools = _mod_tools(text)
+
+    assert actions.index('<details class="report-control"') < actions.index(
+        '<details class="post-mod-menu" name="actions-post">'
+    )
+    assert '<summary>Mod</summary>\n<div class="post-mod-actions">' in tools
+    order = [
+        '<details class="mod-control" name="mod-post-abc123">\n  <summary>Remove</summary>',
+        '<details class="mod-control" name="mod-post-abc123">\n  <summary>Lock comments</summary>',
+        POST_NOTE_CONTROL,
+        BAN_LINK,
+    ]
+    positions = [tools.index(item) for item in order]
+    assert positions == sorted(positions)
+    assert "post-mod-tools" not in text
+    assert "<h2>Moderation</h2>" not in text
+
+
+def test_mod_menu_admin_on_others_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_admin(client, auth)
+    post = _distinguished_post(make_post)
+    post_service.post.return_value = post
+    edits = [PostEdit(created_at=datetime(2026, 10, 19, tzinfo=UTC), text="old", tags=[])]
+    comment_service.thread.return_value = Thread(None, [], 0, post_edits=edits)
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    order = [
+        _distinguish_form("undistinguish", None, "Undistinguish"),
+        '<details class="edit-versions" name="mod-post-abc123">',
+        '<details class="delete-control admin-delete" name="mod-post-abc123">',
+    ]
+    positions = [tools.index(item) for item in order]
+    assert positions == sorted(positions)
+
+
+def test_mod_menu_own_post_distinguish(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = make_post()
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    assert _distinguish_form("distinguish", "moderator", "Distinguish") in tools
+
+
+def test_post_actions_link_first(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE, user_id=7)
+    post = make_post(text="words")
+    post.user_id = 7
+    post_service.post.return_value = post
+
+    actions = _actions(client.get(post.url_path).text)
+
+    assert actions.startswith(
+        f'<div class="actions">\n\n<a class="permalink" href="{post.url_path}">Link</a>'
+    )
+    order = [
+        '<a class="permalink"',
+        '<details class="edit-control" name="actions-post">',
+        '<details class="delete-control" name="actions-post">',
+        '<details class="source-control" name="actions-post"',
+        '<details class="post-mod-menu" name="actions-post">',
+    ]
+    positions = [actions.index(item) for item in order]
+    assert positions == sorted(positions)
+
+
+def test_post_actions_on_hidden_removed_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    post = _removed_post(make_post)
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    text = client.get(post.url_path).text
+    article = text[text.index('<article class="post">') : text.index("</article>")]
+
+    assert '<h1 class="heading-main">[removed]</h1>' in text
+    assert "Secret title" not in text
+    assert '<details class="post-mod-menu" name="actions-post">' in article
+    assert "<summary>Lock comments</summary>" in article
+    assert 'class="permalink"' not in article
+    assert "source-control" not in article
+    assert "report-control" not in article
+    assert "grant-edit-control" not in article
+
+
+def test_post_actions_no_mod_menu_for_member(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth)
+    post = make_post()
+    post_service.post.return_value = post
+
+    text = client.get(post.url_path).text
+
+    assert '<details class="report-control" name="actions-post">' in _actions(text)
+    assert "post-mod-menu" not in text
+    assert "<summary>Mod</summary>" not in text
 
 
 # notes about users
@@ -2876,7 +3379,7 @@ def test_no_note_badge_on_hidden_post(
 
     assert "mod-note-badge" not in text
     assert "Add mod note" not in text
-    assert 'id="post-mod-tools"' not in text
+    assert 'class="post-mod-menu"' not in text
 
 
 def test_post_note_control_for_holder(
@@ -2895,7 +3398,7 @@ def test_post_note_control_for_holder(
     mod_note_service.summaries.assert_awaited_once_with(holder, {8})
     assert '<span id="mod-note-badge-post-abc123" class="mod-note-badge-slot"></span>' in text
     tools = _mod_tools(text)
-    assert '<details id="mod-note-control-post-abc123" class="mod-note-control">' in tools
+    assert POST_NOTE_CONTROL in tools
     assert 'hx-post="/mod/notes/B"' in tools
     assert 'hx-target="closest details"' in tools
     assert '<input type="hidden" name="post" value="abc123">' in tools
@@ -2916,7 +3419,7 @@ def test_post_note_control_on_removed_post_holder_sees(
 
     tools = _mod_tools(client.get(post.url_path).text)
 
-    assert '<details id="mod-note-control-post-abc123" class="mod-note-control">' in tools
+    assert POST_NOTE_CONTROL in tools
     assert '<input type="hidden" name="post" value="abc123">' in tools
 
 
@@ -2995,7 +3498,7 @@ def test_no_ban_link_for_deleted_author(
     text = client.get(post.url_path).text
 
     assert "/mod/bans" not in text
-    assert 'id="post-mod-tools"' not in text
+    assert 'class="post-mod-menu"' not in text
 
 
 def test_no_ban_link_on_hidden_post(
@@ -3014,7 +3517,7 @@ def test_no_ban_link_on_hidden_post(
     text = client.get(post.url_path).text
 
     assert "/mod/bans" not in text
-    assert 'id="post-mod-tools"' not in text
+    assert 'class="post-mod-menu"' not in text
 
 
 # distinguishing
@@ -3146,7 +3649,7 @@ def test_listing_label_only(
     text = client.get("/").text
 
     assert '<span class="official-label official-admin">Admin</span>' in text
-    assert '<article class="post-listing-item">' in text
+    assert '<article id="post-item-abc123" class="post-listing-item">' in text
     assert "official official-" not in text
 
 
@@ -3214,11 +3717,21 @@ def _actions(html: str) -> str:
     return "" if start == -1 else article[start:]
 
 
-def _distinguish_form(action: str, value: str | None, word: str) -> str:
-    hidden = f'\n    <input type="hidden" name="as" value="{value}">' if value else ""
+def _hx_form(action: str) -> str:
+    """Return the form_attrs macro's attributes for a form posting to `action`."""
     return (
-        f'<form class="distinguish-control" method="post" action="/~anime/abc123/mod/{action}">'
-        f'{hidden}\n    <button type="submit">{word}</button>\n  </form>'
+        f'hx-post="{action}" hx-target="this" hx-swap="outerHTML" hx-status:4xx="swap:none"'
+        ' hx-status:5xx="swap:none" hx-status:422="swap:outerHTML"'
+        ' hx-status:429="swap:outerHTML" hx-disable="find [type=submit]"'
+    )
+
+
+def _distinguish_form(action: str, value: str | None, word: str) -> str:
+    hidden = f'\n  <input type="hidden" name="as" value="{value}">' if value else ""
+    path = f"/~anime/abc123/mod/{action}"
+    return (
+        f'<form class="distinguish-control" method="post" action="{path}" {_hx_form(path)}>'
+        f'{hidden}\n  <button type="submit">{word}</button>\n</form>'
     )
 
 
@@ -3230,11 +3743,11 @@ def test_post_distinguish_control_holder(
     post.user_id = 7
     post_service.post.return_value = post
 
-    actions = _actions(client.get(post.url_path).text)
+    tools = _mod_tools(client.get(post.url_path).text)
 
-    assert _distinguish_form("distinguish", "moderator", "Distinguish") in actions
-    assert "as admin" not in actions
-    assert "undistinguish" not in actions
+    assert _distinguish_form("distinguish", "moderator", "Distinguish") in tools
+    assert "as admin" not in tools
+    assert "undistinguish" not in tools
 
 
 def test_post_distinguish_control_admin(
@@ -3245,10 +3758,10 @@ def test_post_distinguish_control_admin(
     post.user_id = admin.id
     post_service.post.return_value = post
 
-    actions = _actions(client.get(post.url_path).text)
+    tools = _mod_tools(client.get(post.url_path).text)
 
-    assert _distinguish_form("distinguish", "moderator", "Distinguish as moderator") in actions
-    assert _distinguish_form("distinguish", "admin", "Distinguish as admin") in actions
+    assert _distinguish_form("distinguish", "moderator", "Distinguish as moderator") in tools
+    assert _distinguish_form("distinguish", "admin", "Distinguish as admin") in tools
 
 
 @pytest.mark.parametrize(("grants", "user_id"), [((Grant.DISTINGUISH,), 9), ((), 7)])
@@ -3280,12 +3793,11 @@ def test_post_undistinguish_control_author(
 
     text = client.get(post.url_path).text
 
-    assert _distinguish_form("undistinguish", None, "Undistinguish") in _actions(text)
+    assert _distinguish_form("undistinguish", None, "Undistinguish") in _mod_tools(text)
     assert "mod/distinguish" not in text
-    assert 'id="post-mod-tools"' not in text
 
 
-def test_post_undistinguish_control_admin_in_sidebar(
+def test_post_undistinguish_control_admin_in_mod_menu(
     client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
     _log_in_admin(client, auth)
@@ -3294,13 +3806,7 @@ def test_post_undistinguish_control_admin_in_sidebar(
 
     text = client.get(post.url_path).text
 
-    assert "undistinguish" not in _actions(text)
-    tools = _mod_tools(text)
-    assert (
-        '<form class="distinguish-control" method="post" action="/~anime/abc123/mod/undistinguish">'
-        in tools
-    )
-    assert '<button class="btn btn-primary" type="submit">Undistinguish</button>' in tools
+    assert _distinguish_form("undistinguish", None, "Undistinguish") in _mod_tools(text)
     assert "mod/distinguish" not in text
 
 
@@ -3679,3 +4185,595 @@ def test_submit_header_context_group(
     header = _header(client.get("/submit", params={"group": "Anime"}).text)
 
     assert '<div class="site-header-context"><a href="/~anime">~anime</a></div>' in header
+
+
+LISTING_BACK = "/~anime?sort=new&period=7d"
+LISTING_BACK_FIELD = '<input type="hidden" name="back" value="/~anime?sort=new&amp;period=7d">'
+
+
+def _listing_row(client: TestClient, post_service: MagicMock, post: Post) -> str:
+    """Return the item's actions row on the ~anime listing at LISTING_BACK, or "" if none."""
+    post_service.group_page.return_value = (post.group, PostPage([post], None))
+    text = client.get(LISTING_BACK).text
+    item = text[text.index('class="post-listing-item">') :]
+    item = item[: item.index("</article>")]
+    return item[item.index('<div class="actions">') :] if '<div class="actions">' in item else ""
+
+
+def test_listing_actions_logged_out(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post(text="body")
+
+    row = _listing_row(client, post_service, post)
+
+    assert f'<a class="permalink" href="{post.url_path}">Link</a>' in row
+    assert 'hx-get="/~anime/abc123/_source"' in row
+    assert "<form" not in row
+    assert "post-mod-menu" not in row
+    assert "View post" not in row
+
+
+def test_listing_actions_author(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post(text="body")
+    post.user_id = logged_in.id
+
+    row = _listing_row(client, post_service, post)
+
+    assert '<details class="delete-control" name="actions-post-abc123">' in row
+    assert '<details class="tags-control" name="actions-post-abc123">' in row
+    assert 'id="tags-form-post-abc123"' in row
+    # title and text stay an edit on the post page
+    assert "edit-control" not in row
+    assert "/edit" not in row
+    assert row.count("<form") == row.count(LISTING_BACK_FIELD) == 2
+
+
+def test_listing_actions_holder(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    report_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.ALL)
+    post = make_post(text="body")
+    history = ItemReports(open=[], closed=[])
+    report_service.listing_reports.return_value = {post.id: history}
+
+    row = _listing_row(client, post_service, post)
+
+    report_service.listing_reports.assert_awaited_once_with(viewer, [post])
+    assert '<details class="post-mod-menu" name="actions-post-abc123">' in row
+    assert 'id="report-form-post-abc123"' in row
+    assert 'id="grant-edit-form-post-abc123"' in row
+    assert "Remove" in row and "Lock comments" in row and "Add mod note" in row
+    # no edit history on the listing
+    assert "edit-versions" not in row
+    # every form returns to the listing; the Ban link carries it to the ban page
+    assert row.count("<form") == row.count(LISTING_BACK_FIELD) == 5
+    assert (
+        '<a class="ban-link" href="/mod/bans/MyUser?post=abc123&amp;back=%2F~anime%3Fsort%3Dnew'
+        '%26period%3D7d">Ban</a>'
+    ) in row
+
+
+def test_listing_approve_returns_to_listing(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    report_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.REPORTS)
+    post = make_post()
+    view = ReportView(
+        slug="rep12345",
+        created_at=DELETED_AT,
+        reasons=["Spam"],
+        text=None,
+        reporter_name="a user",
+        reporter_linked=False,
+        outcome=None,
+        closed_at=None,
+        reply_slugs=[],
+    )
+    report_service.listing_reports.return_value = {post.id: ItemReports(open=[view], closed=[])}
+
+    row = _listing_row(client, post_service, post)
+
+    assert '<span class="report-count-open">(1, 1 open)</span>' in row
+    approve = row[row.index('<form id="item-approve-post-abc123"') :]
+    assert approve[: approve.index("</form>")].count(LISTING_BACK_FIELD) == 1
+
+
+def test_listing_actions_hidden_deleted_for_holder(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    # listed to a post.remove holder, who can't see it and has nothing left to do on it
+    _log_in_holder(client, auth, Grant.POST_REMOVE, Grant.POST_LOCK)
+    post = _admin_deleted_post(make_post)
+
+    assert _listing_row(client, post_service, post) == ""
+
+
+def test_listing_back_drops_unknown_query(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post()
+    post.user_id = logged_in.id
+    post_service.front_page.return_value = PostPage([post], None)
+
+    text = client.get("/?sort=new&utm=x").text
+
+    assert '<input type="hidden" name="back" value="/?sort=new">' in text
+
+
+@pytest.mark.parametrize(
+    ("back", "location"), [("/~anime?sort=new", "/~anime?sort=new"), ("//evil.example", None)]
+)
+def test_moderate_post_back_to_listing(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    back: str,
+    location: str | None,
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    moderation_service.set_post_removed.return_value = post
+
+    response = client.post("/~anime/abc123/mod/remove", data={"back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == (location or post.url_path)
+
+
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [("/~anime?sort=new", "/~anime?sort=new"), ("/~anime/abc123", None), ("/\\evil", None)],
+)
+def test_delete_post_back_to_listing(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    back: str,
+    location: str | None,
+) -> None:
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post_service.delete_post.return_value = post
+
+    response = client.post("/~anime/abc123/delete", data={"back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == (location or post.url_path)
+
+
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [("/~anime?sort=new", "/~anime?sort=new"), ("https://evil.example/", None)],
+)
+def test_grant_edit_back_to_listing(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    back: str,
+    location: str | None,
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post = make_post(title="New")
+    post_service.edit_post_by_grant.return_value = post
+
+    response = client.post("/~anime/abc123/mod-edit", data={"tags": "a", "back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == (location or post.url_path)
+
+
+@pytest.mark.parametrize(
+    ("back", "location"), [("/~anime?sort=new", "/~anime?sort=new"), ("/mod/reports", None)]
+)
+def test_edit_post_tags_back_to_listing(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    back: str,
+    location: str | None,
+) -> None:
+    post = make_post()
+    post_service.edit_post_tags.return_value = post
+
+    response = client.post("/~anime/abc123/tags", data={"tags": "a", "back": back})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == (location or post.url_path)
+
+
+ITEM_START = '<article id="post-item-abc123" class="post-listing-item">'
+
+
+def _item(response: Response) -> str:
+    """Return an htmx listing-item response's text, checking it replaces the item."""
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#post-item-abc123"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    assert response.text.lstrip().startswith(ITEM_START)
+    assert "<html" not in response.text
+    return response.text
+
+
+def test_listing_item_has_id(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.group_page.return_value = (make_post().group, PostPage([make_post()], None))
+
+    assert ITEM_START in client.get(LISTING_BACK).text
+
+
+@pytest.mark.parametrize(("action", "removed"), [("remove", True), ("restore", False)])
+def test_moderate_post_htmx_listing_removal(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    report_service: MagicMock,
+    mod_note_service: MagicMock,
+    make_post: Callable[..., Post],
+    action: str,
+    removed: bool,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post.user_id = 7
+    post.removed_at = DELETED_AT if removed else None
+    moderation_service.set_post_removed.return_value = post
+
+    text = _item(
+        client.post(f"/~anime/abc123/mod/{action}", data={"back": LISTING_BACK}, headers=HTMX)
+    )
+
+    assert ('<span class="removed-label">Removed</span>' in text) is removed
+    assert ("<summary>Restore</summary>" in text) is removed
+    assert ("<summary>Remove</summary>" in text) is not removed
+    # the item's forms keep returning to the listing
+    assert LISTING_BACK_FIELD in text
+    report_service.listing_reports.assert_awaited_once_with(holder, [post])
+    mod_note_service.summaries.assert_awaited_once_with(holder, {7})
+
+
+def test_moderate_post_htmx_listing_admin_delete(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_admin(client, auth)
+    post = _admin_deleted_post(make_post)
+    moderation_service.admin_delete_post.return_value = post
+
+    text = _item(
+        client.post("/~anime/abc123/mod/delete", data={"back": LISTING_BACK}, headers=HTMX)
+    )
+
+    assert '<span class="deleted-label">Deleted by an admin</span>' in text
+
+
+def test_delete_post_htmx_listing(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post(text="body")
+    post.user_id = logged_in.id
+    post.deleted_at = DELETED_AT
+    post_service.delete_post.return_value = post
+
+    text = _item(client.post("/~anime/abc123/delete", data={"back": LISTING_BACK}, headers=HTMX))
+
+    assert f'<a href="{post.url_path}">[deleted]</a>' in text
+    assert '<span class="deleted-label">Deleted</span>' in text
+    assert "NGNL" not in text
+    assert 'class="actions"' not in text
+
+
+def test_moderate_post_htmx_listing_lock(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_LOCK)
+    post = make_post()
+    post.locked_at = DELETED_AT
+    moderation_service.set_post_locked.return_value = post
+
+    text = _item(client.post("/~anime/abc123/mod/lock", data={"back": LISTING_BACK}, headers=HTMX))
+
+    assert "<summary>Unlock comments</summary>" in text
+
+
+def test_moderate_post_htmx_listing_distinguish(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = make_post()
+    post.user_id = viewer.id
+    post.distinguished_as = DistinguishedAs.MODERATOR
+    moderation_service.set_post_distinguished.return_value = post
+
+    text = _item(
+        client.post("/~anime/abc123/mod/distinguish", data={"back": LISTING_BACK}, headers=HTMX)
+    )
+
+    assert '<span class="official-label official-moderator">' in text
+    assert "Undistinguish" in text
+
+
+def test_grant_edit_htmx_listing_title(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.return_value = make_post(title="Fixed title")
+
+    text = _item(
+        client.post(
+            GRANT_EDIT_URL, data={"title": "Fixed title", "back": LISTING_BACK}, headers=HTMX
+        )
+    )
+
+    assert ">Fixed title</a>" in text
+
+
+def test_grant_edit_htmx_listing_tags_gate(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.EDIT_TAGS)
+    post = make_post(text="Who dies", tags=["spoiler.frieren"])
+    post.excerpt = "Who dies"
+    post_service.edit_post_by_grant.return_value = post
+
+    text = _item(
+        client.post(
+            GRANT_EDIT_URL, data={"tags": "spoiler.frieren", "back": LISTING_BACK}, headers=HTMX
+        )
+    )
+
+    assert '<li class="tag-spoiler">spoiler.frieren</li>' in text
+    assert '<details class="post-preview concealed"' in text
+    assert "Who dies" not in text
+
+
+def test_edit_post_tags_htmx_listing(
+    client: TestClient,
+    post_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post(tags=["frieren"])
+    post.user_id = logged_in.id
+    post_service.edit_post_tags.return_value = post
+
+    text = _item(
+        client.post(TAGS_URL, data={"tags": "frieren", "back": LISTING_BACK}, headers=HTMX)
+    )
+
+    assert "<li>frieren</li>" in text
+    assert 'id="tags-form-post-abc123"' in text
+    mod_log_service.post_log.assert_not_awaited()
+
+
+def test_report_post_htmx_listing_sent(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth)
+
+    response = client.post(
+        "/~anime/ABC123/report", data={"text": "bad", "back": LISTING_BACK}, headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert "hx-retarget" not in response.headers
+    assert response.text.strip() == (
+        '<p id="report-form-post-abc123" class="report-sent" role="status">Report sent.</p>'
+    )
+
+
+def test_report_post_htmx_listing_invalid(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth)
+    report_service.submit.side_effect = ReportInvalid(
+        {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
+    )
+
+    response = client.post("/~anime/abc123/report", data={"back": LISTING_BACK}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="report-form-post-abc123"')
+    assert LISTING_BACK_FIELD in response.text
+
+
+@pytest.mark.parametrize("action", ["distinguish", "undistinguish"])
+def test_moderate_post_htmx_distinguish_swaps_article(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    mod_log_service: MagicMock,
+    make_post: Callable[..., Post],
+    action: str,
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = make_post()
+    post.user_id = viewer.id
+    post.distinguished_as = DistinguishedAs.MODERATOR if action == "distinguish" else None
+    moderation_service.set_post_distinguished.return_value = post
+    mod_log_service.post_log.return_value = [_log_entry(actor=User(id=7, username="MyUser"))]
+
+    response = client.post(f"/~anime/abc123/mod/{action}", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#post"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    assert response.text.lstrip().startswith('<article id="post" class="post')
+    assert '<section id="post-log" class="post-log" hx-swap-oob="true">' in response.text
+    assert "<summary>Post log (1)</summary>" in response.text
+    mod_log_service.post_log.assert_awaited_once_with(post, viewer)
+
+
+@pytest.mark.parametrize(
+    ("action", "method"),
+    [
+        ("restore", "set_post_removed"),
+        ("lock", "set_post_locked"),
+        ("unlock", "set_post_locked"),
+        ("delete", "admin_delete_post"),
+    ],
+)
+@pytest.mark.parametrize("back", ["", "//evil.example"])
+def test_moderate_post_htmx_reloads(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    action: str,
+    method: str,
+    back: str,
+) -> None:
+    _log_in_admin(client, auth)
+    post = make_post()
+    getattr(moderation_service, method).return_value = post
+
+    response = client.post(f"/~anime/abc123/mod/{action}", data={"back": back}, headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == post.url_path
+
+
+def test_delete_post_htmx_reloads(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post()
+    post.deleted_at = DELETED_AT
+    post_service.delete_post.return_value = post
+
+    response = client.post("/~anime/abc123/delete", headers=HTMX)
+
+    assert response.status_code == 204
+    assert response.headers["hx-redirect"] == post.url_path
+
+
+def test_grant_edit_invalid_htmx_listing(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.side_effect = PostEditInvalid(
+        make_post(), {"tags": "typed", "reason": ""}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(
+        GRANT_EDIT_URL, data={"tags": "typed", "back": LISTING_BACK}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="grant-edit-form-post-abc123"')
+    assert 'id="grant-tags-post-abc123"' in response.text
+    assert LISTING_BACK_FIELD in response.text
+
+
+def test_edit_post_tags_invalid_htmx_listing(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post_service.edit_post_tags.side_effect = PostEditInvalid(
+        make_post(), {"tags": "typed"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(TAGS_URL, data={"tags": "typed", "back": LISTING_BACK}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="tags-form-post-abc123"')
+    assert 'id="change-tags-post-abc123"' in response.text
+    assert LISTING_BACK_FIELD in response.text
+
+
+@pytest.mark.parametrize("admin", [False, True])
+def test_post_page_ids_unique(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    admin: bool,
+) -> None:
+    # the author's Change tags form beside the top-level comment form, and every Mod menu item
+    viewer = Viewer(id=7, username="MyUser", is_admin=admin, grants=frozenset(), ban=None)
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = viewer
+    post = make_post(text="body", tags=["a"])
+    post.user_id = viewer.id
+    post_service.post.return_value = post
+
+    ids = re.findall(r'\sid="([^"]+)"', client.get(post.url_path).text)
+
+    assert "change-tags-post" in ids
+    assert "tags-post" in ids
+    assert len(ids) == len(set(ids))
+
+
+@pytest.mark.parametrize("action", ["remove", "restore", "lock", "unlock", "delete"])
+@pytest.mark.parametrize(
+    ("back", "field"), [("", False), (LISTING_BACK, True), ("//evil.example", False)]
+)
+def test_moderate_post_htmx_invalid_reason(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    action: str,
+    back: str,
+    field: bool,
+) -> None:
+    _log_in_admin(client, auth)
+    error = ValueError("Reasons can't contain line breaks or control characters.")
+    for method in ("set_post_removed", "set_post_locked", "admin_delete_post"):
+        getattr(moderation_service, method).side_effect = error
+
+    response = client.post(
+        f"/~anime/ABC123/mod/{action}", data={"reason": "a\tb", "back": back}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    text = response.text
+    path = f"/~anime/ABC123/mod/{action}"
+    assert text.lstrip().startswith(
+        f'<form id="{action}-form-post-abc123" method="post" action="{path}" {_hx_form(path)}>'
+    )
+    assert (
+        f'<input class="form-input" id="{action}-reason-post-abc123" name="reason" type="text"'
+        f' maxlength="500" value="a\tb" aria-invalid="true"'
+        f' aria-describedby="{action}-reason-error-post-abc123">'
+    ) in text
+    assert (
+        f'<p class="form-error" id="{action}-reason-error-post-abc123">'
+        "Reasons can&#39;t contain line breaks or control characters.</p>"
+    ) in text
+    assert (LISTING_BACK_FIELD in text) is field
+    assert "<html" not in text
+
+
+def test_moderate_post_invalid_reason_no_js(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    moderation_service.set_post_removed.side_effect = ValueError("Bad reason.")
+
+    response = client.post("/~anime/abc123/mod/remove", data={"reason": "a\tb"})
+
+    # the error page, as before
+    assert response.status_code == 422
+    assert "<html" in response.text

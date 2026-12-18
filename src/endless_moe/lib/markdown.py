@@ -5,11 +5,14 @@ CommonMark plus tables, strikethrough, bare http(s) URL links, `||spoilers||` an
 `>!spoilers!<`, and `~group` and `@user` links, with restrictions: raw HTML and images
 render as text, headings start at `<h2>`, links are `http`, `https` or relative. A paragraph
 starting with an unclosed `>!` is a spoiler as a whole.
+
+`plain_excerpt` turns rendered HTML into a short plain-text preview.
 """
 
 import re
 import types
 from collections.abc import Collection
+from html.parser import HTMLParser
 
 import nh3
 from markdown_it import MarkdownIt
@@ -417,3 +420,59 @@ def linked_usernames(text: str) -> list[str]:
     _md.parse(text, env)
     mentions: list[str] = env["mentions"]
     return mentions
+
+
+# elements whose boundaries don't separate words; every other element the renderer emits does
+_INLINE_TAGS = {"a", "em", "strong", "s", "code", "span"}
+# elements the renderer emits without an end tag
+_VOID_TAGS = {"br", "hr"}
+
+
+class _ExcerptParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        # open elements inside the outermost spoiler, counting the spoiler itself; 0 outside one
+        self.spoiler_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in _INLINE_TAGS:
+            self.parts.append(" ")
+        if tag in _VOID_TAGS:
+            return
+        if self.spoiler_depth:
+            self.spoiler_depth += 1
+        elif "spoiler" in (dict(attrs).get("class") or "").split():
+            self.parts.append("[spoiler]")
+            self.spoiler_depth = 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.spoiler_depth:
+            self.spoiler_depth -= 1
+        if tag not in _INLINE_TAGS:
+            self.parts.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        if not self.spoiler_depth:
+            self.parts.append(data)
+
+
+def plain_excerpt(html: str, limit: int = 200) -> str | None:
+    """
+    Return the text of `html` from `render_markdown` as one line of plain text, or `None` when
+    it has none.
+
+    Each spoiler element's content is replaced by "[spoiler]". Text longer than `limit` is cut
+    at the last space within `limit` characters (mid-word when there is none) and "…" appended.
+    """
+    parser = _ExcerptParser()
+    parser.feed(html)
+    parser.close()
+    text = " ".join("".join(parser.parts).split())
+    if not text:
+        return None
+    if len(text) <= limit:
+        return text
+    # a space right after the limit is a word boundary too
+    space = text.rfind(" ", 0, limit + 1)
+    return (text[:space] if space > 0 else text[:limit]) + "…"

@@ -119,6 +119,8 @@
       </div>
       {% if values.post %}<input type="hidden" name="post" value="{{ values.post }}">{% endif %}
       {% if values.comment %}<input type="hidden" name="comment" value="{{ values.comment }}">{% endif %}
+      {# the listing the Ban link was on, returned to after the ban #}
+      {% if values.back %}<input type="hidden" name="back" value="{{ values.back }}">{% endif %}
       <button class="btn btn-danger" type="submit">{{ "Replace ban" if active else "Ban" }}</button>
     </form>
   </section>

@@ -372,6 +372,7 @@ async def test_purge_deleted_posts(session: MagicMock) -> None:
     assert params["link"] is None
     assert params["text"] is None
     assert params["text_html"] is None
+    assert params["excerpt"] is None
     assert params["tags"] == []
     assert params["removal_reason"] is None
 

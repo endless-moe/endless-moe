@@ -183,6 +183,19 @@ def test_user_page_lists_posts(
     post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
 
 
+def test_user_page_keeps_view_post_link(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post = _post()
+    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+
+    text = client.get("/user/SomeOne").text
+
+    # the listing's actions row is for the front and group pages only
+    assert f'<a class="post-permalink" href="{post.url_path}">View post</a>' in text
+    assert '<div class="actions">' not in text
+
+
 def test_user_page_new_comment_count(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:

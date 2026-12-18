@@ -3,7 +3,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.deps import BanServiceDep, CurrentViewer, current_viewer
 from endless_moe.models.ban import BAN_MESSAGE_MAX_LENGTH
-from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
+from endless_moe.routers import (
+    FormStr,
+    Router,
+    listing_back,
+    mod_back_url,
+    request_origin,
+    see_other,
+)
 from endless_moe.services.bans import BAN_DAYS_MAX, BanHistory, BanInvalid
 from endless_moe.templating import templates
 
@@ -46,6 +53,8 @@ async def bans(
     # the slugs of the post or comment the "Ban" link was on
     post: str = "",
     comment: str = "",
+    # the listing the link was on; see listing_back
+    back: str = "",
 ) -> Response:
     if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
@@ -54,7 +63,15 @@ async def bans(
         return RedirectResponse(
             f"/mod/bans/{history.user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
-    return _bans_page(request, history, values={"post": post.lower(), "comment": comment.lower()})
+    return _bans_page(
+        request,
+        history,
+        values={
+            "post": post.lower(),
+            "comment": comment.lower(),
+            "back": listing_back(back) or "",
+        },
+    )
 
 
 @router.post("/mod/bans/{username}")
@@ -69,6 +86,8 @@ async def ban(
     message: FormStr = "",
     post: FormStr = "",
     comment: FormStr = "",
+    # the listing the Ban link was on; see mod_back_url
+    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -80,6 +99,7 @@ async def ban(
         "message": message,
         "post": post.lower(),
         "comment": comment.lower(),
+        "back": listing_back(back) or "",
     }
     days: int | None = None
     if duration != "permanent":
@@ -119,7 +139,7 @@ async def ban(
             errors=error.errors,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    return see_other(request, f"/mod/bans/{username}")
+    return see_other(request, values["back"] or f"/mod/bans/{username}")
 
 
 @router.post("/mod/bans/{username}/unban")

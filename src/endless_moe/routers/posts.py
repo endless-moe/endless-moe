@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from typing import Annotated
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -33,9 +33,11 @@ from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.routers import (
+    LISTING_QUERY_KEYS,
     FormStr,
     Router,
     is_htmx,
+    listing_back,
     mod_back_url,
     rate_limited,
     request_origin,
@@ -77,13 +79,21 @@ def _parse_listing(sort: str, period: str) -> tuple[PostSort, ListingPeriod]:
 async def _listing_page(
     request: Request,
     mod_note_service: ModNoteService,
+    report_service: ReportService,
     page: PostPage,
     sort: PostSort,
     period: ListingPeriod,
     group: Group | None = None,
 ) -> HTMLResponse:
-    summaries = await mod_note_service.summaries(
-        request.state.viewer, {post.user_id for post in page.posts}
+    viewer = request.state.viewer
+    summaries = await mod_note_service.summaries(viewer, {post.user_id for post in page.posts})
+    path = request.url.path
+    query = urlencode(
+        [
+            (key, value)
+            for key, value in request.query_params.multi_items()
+            if key in LISTING_QUERY_KEYS
+        ]
     )
     return templates.TemplateResponse(
         request,
@@ -97,6 +107,19 @@ async def _listing_page(
             "period": period,
             "submit_url": _submit_url(group),
             "mod_note_summaries": summaries,
+            # the items' forms send it as `back`, to return here; other query keys are left out
+            "listing_back": listing_back(f"{path}?{query}" if query else path) or path,
+            # None: no Report control, for a logged-out or banned viewer
+            "report_reasons": await report_service.form_reasons()
+            if viewer is not None and not viewer.banned
+            else None,
+            "submitted_report": None,
+            "listing_reports": await report_service.listing_reports(viewer, page.posts),
+            "submitted_tags_edit": None,
+            "submitted_grant_edit": None,
+            "title_max_length": TITLE_MAX_LENGTH,
+            "tag_max_length": TAG_MAX_LENGTH,
+            "tags_max_count": TAGS_MAX_COUNT,
         },
     )
 
@@ -140,13 +163,16 @@ async def front_page(
     request: Request,
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     after: str | None = None,
     sort: str = "activity",
     period: str = "all",
 ) -> Response:
     post_sort, listing_period = _parse_listing(sort, period)
     page = await post_service.front_page(after, post_sort, listing_period, request.state.viewer)
-    return await _listing_page(request, mod_note_service, page, post_sort, listing_period)
+    return await _listing_page(
+        request, mod_note_service, report_service, page, post_sort, listing_period
+    )
 
 
 @router.get("/~{group_path}")
@@ -154,6 +180,7 @@ async def group_page(
     request: Request,
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
     group_path: str,
     after: str | None = None,
     sort: str = "activity",
@@ -166,7 +193,9 @@ async def group_page(
     if group.path != group_path:
         query = request.url.query
         return _moved(f"/~{group.path}?{query}" if query else f"/~{group.path}")
-    return await _listing_page(request, mod_note_service, page, post_sort, listing_period, group)
+    return await _listing_page(
+        request, mod_note_service, report_service, page, post_sort, listing_period, group
+    )
 
 
 async def _post_page(
@@ -261,6 +290,8 @@ def _post_article_context(post: Post, settings: Settings) -> dict[str, object]:
         "submitted_edit": None,
         # the refused grant-holder form's values and errors; None on a normal view
         "submitted_grant_edit": None,
+        # the refused author's tags form's values and errors; None on a normal view
+        "submitted_tags_edit": None,
         # None: no Report control; the htmx article goes without one until the next page load
         "report_reasons": None,
         "submitted_report": None,
@@ -280,6 +311,7 @@ async def _render_post(
     submitted_comment: dict[str, object] | None = None,
     submitted_edit: dict[str, object] | None = None,
     submitted_grant_edit: dict[str, object] | None = None,
+    submitted_tags_edit: dict[str, object] | None = None,
     submitted_report: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
     last_visit: datetime | None = None,
@@ -300,6 +332,7 @@ async def _render_post(
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
         "submitted_grant_edit": submitted_grant_edit,
+        "submitted_tags_edit": submitted_tags_edit,
         "post_log": await mod_log_service.post_log(post, viewer),
         "mod_note_summaries": await mod_note_service.summaries(viewer, author_ids),
         # None: no Report control, for a logged-out or banned viewer
@@ -363,6 +396,24 @@ async def post_source(request: Request, post_service: PostServiceDep, post_slug:
     # found by slug only; the group in the URL is ignored
     post, text = await post_service.post_source(post_slug, request.state.viewer)
     return _source_response(request, text, post.url_path)
+
+
+# registered before the titled post page, as post_source is. Doesn't record a visit: expanding
+# a listing preview would otherwise clear the post's new-comment marks.
+@router.get("/~{group_path}/{post_slug}/_body")
+async def post_body(request: Request, post_service: PostServiceDep, post_slug: str) -> Response:
+    # found by slug only; the group in the URL is ignored
+    post, text_html = await post_service.post_body(post_slug, request.state.viewer)
+    # a GET whose response depends on HX-Request: the fragment for htmx, the post page otherwise
+    response: Response
+    if request.headers.get("hx-request") == "true":
+        response = templates.TemplateResponse(
+            request, "posts/_post_body.html", {"text_html": text_html}
+        )
+    else:
+        response = RedirectResponse(post.url_path, status_code=303)
+    response.headers["vary"] = "HX-Request"
+    return response
 
 
 @router.get("/~{group_path}/{post_slug}/comments/{comment_slug}/source")
@@ -499,10 +550,17 @@ async def _report(
     comment_slug: str | None,
     reasons: list[str],
     text: str,
+    back: str = "",
 ) -> Response:
-    """Report the post or the comment, answering both report routes."""
+    """
+    Report the post or the comment, answering both report routes. A report sent without htmx
+    returns to `back` (see `mod_back_url`) when it names a page.
+    """
     # slugs are lowercase; the service finds the item case-insensitively
     target = comment_slug.lower() if comment_slug is not None else "post"
+    listing = listing_back(back)
+    # the htmx fragments' ids: the post's form on a listing ends in its key, post-<slug>
+    suffix = f"post-{post_slug.lower()}" if target == "post" and listing is not None else target
     limited: RateLimited | None = None
     try:
         await report_service.submit(
@@ -531,7 +589,7 @@ async def _report(
     if is_htmx(request):
         if "sent" in submitted:
             response = templates.TemplateResponse(
-                request, "reports/_report_sent.html", {"suffix": target}
+                request, "reports/_report_sent.html", {"suffix": suffix}
             )
         else:
             # the refused form alone, to swap in place; it posts back to this route
@@ -540,12 +598,15 @@ async def _report(
                 "reports/_report_form.html",
                 {
                     "action": request.url.path,
-                    "suffix": target,
+                    "suffix": suffix,
                     "reasons": await report_service.form_reasons(),
+                    "back": listing,
                     **submitted,
                 },
                 status_code=status_code,
             )
+    elif "sent" in submitted and (back_url := mod_back_url(back)) is not None:
+        return see_other(request, back_url)
     else:
         post = await post_service.post(post_slug)
         if post is None:
@@ -577,6 +638,8 @@ async def report_post(
     post_slug: str,
     reasons: Annotated[list[str] | None, Form()] = None,
     text: FormStr = "",
+    # see mod_back_url; else back to the post
+    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -594,6 +657,7 @@ async def report_post(
         comment_slug=None,
         reasons=reasons or [],
         text=text,
+        back=back,
     )
 
 
@@ -633,14 +697,30 @@ async def report_comment(
 
 @router.post("/~{group_path}/{post_slug}/delete")
 async def delete_post(
-    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, post_slug: str
+    request: Request,
+    viewer: CurrentViewer,
+    post_service: PostServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
+    post_slug: str,
+    # see mod_back_url; else back to the post
+    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
     # found by slug only; the group in the URL is ignored
     post = await post_service.delete_post(actor=viewer, slug=post_slug)
-    # slugless now that it's deleted
-    return see_other(request, post.url_path)
+    listing = listing_back(back)
+    if listing is not None and is_htmx(request):
+        return await _listing_item_response(
+            request,
+            post,
+            listing,
+            mod_note_service=mod_note_service,
+            report_service=report_service,
+        )
+    # with htmx too: the page's heading and <title> change; slugless now that it's deleted
+    return see_other(request, mod_back_url(back) or post.url_path)
 
 
 @router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/delete")
@@ -660,6 +740,76 @@ async def delete_comment(
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     comment = await comment_service.delete_comment(actor=viewer, post=post, slug=comment_slug)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
+
+
+async def _article_swap(
+    request: Request,
+    mod_log_service: ModLogService,
+    mod_note_service: ModNoteService,
+    settings: Settings,
+    post: Post,
+) -> HTMLResponse:
+    """
+    Return the post article, replacing the one on the page, and the post log, swapped out of
+    band: the action may have added an entry, as a tag change after the grace period does.
+    """
+    viewer = request.state.viewer
+    article = templates.get_template("posts/_post_article.html").render(
+        {
+            **_post_article_context(post, settings),
+            "request": request,
+            "text_html": post.text_html,
+            "post_edits": [],
+            "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
+        }
+    )
+    post_log = templates.get_template("posts/_post_log.html").render(
+        {
+            "request": request,
+            "post_log": await mod_log_service.post_log(post, viewer),
+            "oob": True,
+        }
+    )
+    return HTMLResponse(
+        article + post_log, headers={"hx-retarget": "#post", "hx-reswap": "outerHTML"}
+    )
+
+
+async def _listing_item_response(
+    request: Request,
+    post: Post,
+    back: str,
+    *,
+    mod_note_service: ModNoteService,
+    report_service: ReportService,
+) -> HTMLResponse:
+    """
+    Return the post's listing item, replacing the one on the page: the htmx response to an
+    action sent from the listing at `back`, a value `listing_back` accepted. The item's new
+    comment count isn't loaded, so it shows none until the listing reloads.
+    """
+    viewer = request.state.viewer
+    return templates.TemplateResponse(
+        request,
+        "posts/_post_listing_item.html",
+        {
+            "post": post,
+            "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
+            "listing_back": back,
+            # None: no Report control, for a banned viewer
+            "report_reasons": await report_service.form_reasons()
+            if viewer is not None and not viewer.banned
+            else None,
+            "submitted_report": None,
+            "listing_reports": await report_service.listing_reports(viewer, [post]),
+            "submitted_tags_edit": None,
+            "submitted_grant_edit": None,
+            "title_max_length": TITLE_MAX_LENGTH,
+            "tag_max_length": TAG_MAX_LENGTH,
+            "tags_max_count": TAGS_MAX_COUNT,
+        },
+        headers={"hx-retarget": f"#post-item-{post.slug}", "hx-reswap": "outerHTML"},
+    )
 
 
 @router.post("/~{group_path}/{post_slug}/edit")
@@ -726,29 +876,76 @@ async def edit_post(
     # a form with a title field may have changed the title, and with it the page's URL, heading
     # and <title>: those reload. Otherwise only the article changed.
     if is_htmx(request) and title is None:
-        # the post article, replacing the one on the page, and the post log, swapped out of
-        # band: a tag change after the grace period added an entry
-        article = templates.get_template("posts/_post_article.html").render(
-            {
-                **_post_article_context(post, settings),
-                "request": request,
-                "text_html": post.text_html,
-                "post_edits": [],
-                "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
-            }
-        )
-        post_log = templates.get_template("posts/_post_log.html").render(
-            {
-                "request": request,
-                "post_log": await mod_log_service.post_log(post, viewer),
-                "oob": True,
-            }
-        )
-        return HTMLResponse(
-            article + post_log, headers={"hx-retarget": "#post", "hx-reswap": "outerHTML"}
-        )
+        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
     # no fragment: htmx sets location.href, and a URL that differs from the page's only in its
     # fragment would scroll without loading
+    return see_other(request, post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/tags")
+async def edit_post_tags(
+    request: Request,
+    viewer: CurrentViewer,
+    post_service: PostServiceDep,
+    comment_service: CommentServiceDep,
+    mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
+    settings: AppSettings,
+    post_slug: str,
+    tags: FormStr = "",
+    # see mod_back_url; else back to the post
+    back: FormStr = "",
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    try:
+        # found by slug only; the group in the URL is ignored
+        post = await post_service.edit_post_tags(actor=viewer, slug=post_slug, tags=tags)
+    except PostEditInvalid as error:
+        refused = error.post
+        if is_htmx(request):
+            listing = listing_back(back)
+            # the refused form alone, to swap in place
+            return templates.TemplateResponse(
+                request,
+                "posts/_post_tags_form.html",
+                {
+                    **_post_article_context(refused, settings),
+                    "action": f"/~{refused.group.path}/{refused.slug}/tags",
+                    "values": error.values,
+                    "errors": error.errors,
+                    # as post_actions' key
+                    "key": f"post-{refused.slug}" if listing is not None else "post",
+                    "back": listing,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        return await _render_post(
+            request,
+            comment_service,
+            mod_log_service,
+            mod_note_service,
+            report_service,
+            settings,
+            refused,
+            submitted_tags_edit={"values": error.values, "errors": error.errors},
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    listing = listing_back(back)
+    if listing is not None and is_htmx(request):
+        return await _listing_item_response(
+            request,
+            post,
+            listing,
+            mod_note_service=mod_note_service,
+            report_service=report_service,
+        )
+    back_url = mod_back_url(back)
+    if back_url is not None:
+        return see_other(request, back_url)
+    if is_htmx(request):
+        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
     return see_other(request, post.url_path)
 
 
@@ -767,6 +964,8 @@ async def edit_post_by_grant(
     title: Annotated[str | None, Form()] = None,
     tags: Annotated[str | None, Form()] = None,
     reason: FormStr = "",
+    # see mod_back_url; else back to the post
+    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -783,6 +982,7 @@ async def edit_post_by_grant(
     except PostEditInvalid as error:
         refused = error.post
         if is_htmx(request):
+            listing = listing_back(back)
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
@@ -792,6 +992,9 @@ async def edit_post_by_grant(
                     "action": f"/~{refused.group.path}/{refused.slug}/mod-edit",
                     "values": error.values,
                     "errors": error.errors,
+                    # as post_actions' key
+                    "key": f"post-{refused.slug}" if listing is not None else "post",
+                    "back": listing,
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
@@ -806,7 +1009,22 @@ async def edit_post_by_grant(
             submitted_grant_edit={"values": error.values, "errors": error.errors},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    # always a reload: the title may have changed the page's URL, heading and <title>
+    listing = listing_back(back)
+    if listing is not None and is_htmx(request):
+        return await _listing_item_response(
+            request,
+            post,
+            listing,
+            mod_note_service=mod_note_service,
+            report_service=report_service,
+        )
+    back_url = mod_back_url(back)
+    if back_url is not None:
+        return see_other(request, back_url)
+    # a form with a title field may have changed the title, and with it the page's URL, heading
+    # and <title>: those reload. Otherwise only the article changed.
+    if is_htmx(request) and title is None:
+        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
     return see_other(request, post.url_path)
 
 
@@ -922,6 +1140,10 @@ async def moderate_post(
     request: Request,
     viewer: CurrentViewer,
     moderation_service: ModerationServiceDep,
+    mod_log_service: ModLogServiceDep,
+    mod_note_service: ModNoteServiceDep,
+    report_service: ReportServiceDep,
+    settings: AppSettings,
     post_slug: str,
     action: str,
     reason: FormStr = "",
@@ -958,12 +1180,41 @@ async def moderate_post(
                 actor=viewer, slug=post_slug, reason=reason, origin=origin
             )
     except ValueError as error:
+        # an invalid reason; only the actions with a reason field raise it
+        if is_htmx(request):
+            # the refused form alone, to swap in place
+            return templates.TemplateResponse(
+                request,
+                "posts/_post_mod_form.html",
+                {
+                    # the form posts back to this route
+                    "path": request.url.path.removesuffix(f"/mod/{action}"),
+                    "slug": post_slug.lower(),
+                    "action": action,
+                    "back": listing_back(back),
+                    "reason": reason,
+                    "error": str(error),
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+    listing = listing_back(back)
+    if listing is not None and is_htmx(request):
+        return await _listing_item_response(
+            request,
+            post,
+            listing,
+            mod_note_service=mod_note_service,
+            report_service=report_service,
+        )
     back_url = mod_back_url(back)
     if back_url is not None:
         return see_other(request, back_url)
-    # always a reload: removal and deletion change the page's URL, heading and <title>, a lock
-    # the comment form, distinguishing the article and the post log
+    # distinguishing changes only the article and the post log
+    if is_htmx(request) and state == "distinguished":
+        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
+    # a reload: removal and deletion change the page's URL, heading and <title>, a lock the
+    # comment form and Reply controls
     return see_other(request, post.url_path)
 
 
@@ -1028,6 +1279,21 @@ async def moderate_comment(
                 actor=viewer, post=post, slug=comment_slug, reason=reason, origin=origin
             )
     except ValueError as error:
+        # an invalid reason; only the actions with a reason field raise it
+        if is_htmx(request):
+            # the refused form alone, to swap in place; it posts back to this route
+            return templates.TemplateResponse(
+                request,
+                "comments/_comment_mod_form.html",
+                {
+                    "mod_action": request.url.path,
+                    "slug": comment_slug.lower(),
+                    "action": action,
+                    "reason": reason,
+                    "error": str(error),
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     # before the htmx branch: the queue and conversation pages have no comment to swap the
     # fragment into

@@ -1,0 +1,187 @@
+{#
+  A post's actions row, with its Mod menu. Import with context: reads request.state.viewer,
+  report_reasons, submitted_report, purge_retention, submitted_tags_edit and the tag limits,
+  and on the post page post_edits, submitted_edit, submitted_grant_edit, title_editable and the
+  other field limits.
+-#}
+{% from "posts/_post_macros.html" import post_edit_form, post_tags_form, post_grant_form, edit_versions, source_control with context -%}
+{% from "reports/_report_macros.html" import report_control -%}
+{% from "mod/_mod_note_macros.html" import mod_note_control with context -%}
+{% from "macros/htmx.html" import form_attrs -%}
+
+{#
+  The form of a moderation action with a reason ("remove", "restore", "lock", "unlock" or the
+  admin's "delete") in a post's Mod menu. path: the post's /~<group>/<slug>. With htmx, the
+  route swaps the listing item on a listing and reloads the post page (see moderate_post); a
+  refused reason swaps this form with the reason and its error (posts/_post_mod_form.html).
+#}
+{% macro post_mod_form(path, slug, action, back=none, reason="", error=none) -%}
+{% set mod_action = path ~ "/mod/" ~ action %}
+{% set id = action ~ "-reason-post-" ~ slug %}
+<form id="{{ action }}-form-post-{{ slug }}" method="post" action="{{ mod_action }}" {{ form_attrs(mod_action) }}>
+  <div class="form-group">
+    <label class="form-label" for="{{ id }}">Reason <span class="form-optional">(optional)</span></label>
+    <input class="form-input" id="{{ id }}" name="reason" type="text" maxlength="500" value="{{ reason }}"
+      {%- if error %} aria-invalid="true" aria-describedby="{{ action }}-reason-error-post-{{ slug }}"{% endif %}>
+    {% if error %}<p class="form-error" id="{{ action }}-reason-error-post-{{ slug }}">{{ error }}</p>{% endif %}
+  </div>
+  {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
+  {% if action == "delete" %}
+  <button class="btn btn-danger" type="submit">Delete this post</button>
+  {% else %}
+  <button class="btn btn-primary" type="submit">{{ {"remove": "Remove", "restore": "Restore", "lock": "Lock comments", "unlock": "Unlock comments"}[action] }}</button>
+  {% endif %}
+</form>
+{%- endmacro %}
+
+{# post_mod_form in its Mod menu item #}
+{% macro post_mod_control(post, action, word, back=none) -%}
+<details class="mod-control" name="mod-post-{{ post.slug }}">
+  <summary>{{ word }}</summary>
+  {{ post_mod_form("/~" ~ post.group.path ~ "/" ~ post.slug, post.slug, action, back) }}
+</details>
+{%- endmacro %}
+
+{#
+  key: "post" on the post page, "post-<slug>" on the listing; names the row's details group
+  (actions-<key>) and suffixes the ids of its forms. The Mod menu's items form their own group,
+  mod-post-<slug>, on both pages.
+  hidden: the viewer may not see the post's content; the row leaves out Link, Source, Report
+  and Change tags.
+  report_history: the post's services.reports.ItemReports for a holder of the reports grant,
+  else none.
+  back: the listing's path and query on the listing (see routers.listing_back), sent with every
+  form so the action returns there; none on the post page, which adds Edit and earlier versions.
+#}
+{% macro post_actions(post, key, hidden, report_history, back=none) %}
+{% set viewer = request.state.viewer %}
+{% set path = "/~" ~ post.group.path ~ "/" ~ post.slug %}
+{% set group = "actions-" ~ key %}
+{% set mod_group = "mod-post-" ~ post.slug %}
+{% set post_page = back is none %}
+{% set own = viewer and viewer.id == post.user_id and not post.deleted_at %}
+{# on their own post a grant-holder uses the author's form #}
+{% set others = viewer and viewer.id != post.user_id and not post.deleted_at %}
+{% set grant_tags = others and not hidden and viewer.may("post.edit_tags") %}
+{% set grant_title = others and not hidden and viewer.may("post.edit_title") %}
+{# report_reasons is None in the htmx article, which goes without the control #}
+{% set can_report = others and not hidden and report_reasons is not none and post.visible_to(viewer) %}
+{# only admins get versions; on the post page only #}
+{% set edits = post_edits if post_page and not hidden else [] %}
+{% set can_distinguish = own and not post.distinguished_as and viewer.may("distinguish") %}
+{# the author, or an admin on anyone's post #}
+{% set can_undistinguish = viewer and post.distinguished_as and not post.deleted_at
+  and viewer.may("distinguish") and (viewer.id == post.user_id or viewer.is_admin) %}
+{% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
+{# on a hidden removed post too: a lock acts on comments, not content #}
+{% set can_lock = viewer and not post.deleted_at and viewer.may("post.lock") %}
+{# an admin deletes their own post with the author's control #}
+{% set can_delete = viewer and not post.deleted_at and viewer.is_admin and viewer.id != post.user_id %}
+{# also on a deleted post an admin can still see #}
+{% set can_mod_note = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.mod_notes") %}
+{% set can_ban = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.ban") %}
+{% set can_mod = can_distinguish or can_undistinguish or edits or can_remove or can_lock or can_delete
+  or can_mod_note or can_ban %}
+{% if not hidden or own or can_mod or report_history %}
+<div class="actions">
+{% if not hidden %}
+<a class="permalink" href="{{ post.url_path }}">Link</a>
+{% endif %}
+{% if own and post_page %}
+{# subscripts: edit_refused.values would be the dict method #}
+{% set edit_refused = submitted_edit if submitted_edit and submitted_edit["target"] == "post" else none %}
+<details class="edit-control" name="{{ group }}"{% if edit_refused %} open{% endif %}>
+  <summary>Edit</summary>
+  {{ post_edit_form(path ~ "/edit",
+    edit_refused["values"] if edit_refused else {"title": post.title, "text": post.text or "", "tags": post.tags | join("\n")},
+    edit_refused["errors"] if edit_refused else {},
+    edit_refused["title_editable"] if edit_refused else title_editable or viewer.may("post.edit_title"),
+    edit_refused["preview_html"] if edit_refused else "") }}
+</details>
+{% endif %}
+{% if own %}
+<details class="delete-control" name="{{ group }}">
+  <summary>Delete</summary>
+  <p>This can't be undone.</p>
+  <form method="post" action="{{ path }}/delete" {{ form_attrs(path ~ "/delete") }}>
+    {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
+    <button class="btn btn-danger" type="submit">Delete this post</button>
+  </form>
+</details>
+{% endif %}
+{% if own and not hidden %}
+<details class="tags-control" name="{{ group }}"{% if submitted_tags_edit %} open{% endif %}>
+  <summary>Change tags</summary>
+  {{ post_tags_form(post, path ~ "/tags",
+    submitted_tags_edit["values"] if submitted_tags_edit else {"tags": post.tags | join("\n")},
+    submitted_tags_edit["errors"] if submitted_tags_edit else {}, key, back) }}
+</details>
+{% endif %}
+{% if grant_tags or grant_title %}
+<details class="grant-edit-control" name="{{ group }}"{% if submitted_grant_edit %} open{% endif %}>
+  <summary>Change tags or title</summary>
+  {% if submitted_grant_edit %}
+  {{ post_grant_form(path ~ "/mod-edit",
+    submitted_grant_edit["values"], submitted_grant_edit["errors"],
+    "title" in submitted_grant_edit["values"], "tags" in submitted_grant_edit["values"], key, back) }}
+  {% else %}
+  {{ post_grant_form(path ~ "/mod-edit",
+    {"title": post.title, "tags": post.tags | join("\n"), "reason": ""}, {}, grant_title, grant_tags, key, back) }}
+  {% endif %}
+</details>
+{% endif %}
+{% if post.text and not hidden %}
+{{ source_control(path ~ "/_source", group) }}
+{% endif %}
+{% if can_report or report_history %}
+{{ report_control(path ~ "/report", key, report_reasons, submitted_report,
+  report_history, can_report, "/mod/reports/item/" ~ post.slug ~ "/approve",
+  viewer and viewer.may("modmail"), back) }}
+{% endif %}
+{% if can_mod %}
+{# in the actions group: opening Edit or Report closes it; its items form their own group #}
+<details class="post-mod-menu" name="{{ group }}">
+<summary>Mod</summary>
+<div class="post-mod-actions">
+{% if can_distinguish %}
+{# an admin picks the capacity; everyone else distinguishes as moderator #}
+{% for value in (["moderator", "admin"] if viewer.is_admin else ["moderator"]) %}
+<form class="distinguish-control" method="post" action="{{ path }}/mod/distinguish" {{ form_attrs(path ~ "/mod/distinguish") }}>
+  <input type="hidden" name="as" value="{{ value }}">{% if back %}
+  <input type="hidden" name="back" value="{{ back }}">{% endif %}
+  <button type="submit">{% if viewer.is_admin %}Distinguish as {{ value }}{% else %}Distinguish{% endif %}</button>
+</form>
+{% endfor %}
+{% endif %}
+{% if can_undistinguish %}
+<form class="distinguish-control" method="post" action="{{ path }}/mod/undistinguish" {{ form_attrs(path ~ "/mod/undistinguish") }}>{% if back %}
+  <input type="hidden" name="back" value="{{ back }}">{% endif %}
+  <button type="submit">Undistinguish</button>
+</form>
+{% endif %}
+{{ edit_versions(edits, mod_group, purge_retention) }}
+{% if can_remove %}
+{% if post.removed_at %}{{ post_mod_control(post, "restore", "Restore", back) }}{% else %}{{ post_mod_control(post, "remove", "Remove", back) }}{% endif %}
+{% endif %}
+{% if can_lock %}
+{% if post.locked_at %}{{ post_mod_control(post, "unlock", "Unlock comments", back) }}{% else %}{{ post_mod_control(post, "lock", "Lock comments", back) }}{% endif %}
+{% endif %}
+{% if can_delete %}
+<details class="delete-control admin-delete" name="{{ mod_group }}">
+  <summary>Delete</summary>
+  <p>This can't be undone.</p>
+  {{ post_mod_form(path, post.slug, "delete", back) }}
+</details>
+{% endif %}
+{% if can_mod_note %}
+{{ mod_note_control(post.user.username, {}, {}, post.slug, none, back=back) }}
+{% endif %}
+{% if can_ban %}
+<a class="ban-link" href="/mod/bans/{{ post.user.username }}?{{ ({"post": post.slug, "back": back} if back else {"post": post.slug}) | urlencode }}">Ban</a>
+{% endif %}
+</div>
+</details>
+{% endif %}
+</div>
+{% endif %}
+{% endmacro %}

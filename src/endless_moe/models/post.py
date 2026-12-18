@@ -112,6 +112,8 @@ class Post(
     text: Mapped[str | None] = mapped_column(Text)
     # `text` rendered when submitted; NULL when `text` is, otherwise NULL renders live on view
     text_html: Mapped[str | None] = mapped_column(Text)
+    # plain-text preview of `text` (`plain_excerpt`), set with `text_html`; NULL when `text` is
+    excerpt: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
     # tag locking: set only by grant-holder tag edits; the author's edit must keep every
     # pinned tag and may not add a barred one
@@ -189,6 +191,11 @@ class Post(
                 viewer.id == self.user_id or viewer.may(Grant.POST_REMOVE)
             )
         return True
+
+    @property
+    def excerpt_cut(self) -> bool:
+        """Whether `excerpt` was cut short of the full text."""
+        return self.excerpt is not None and self.excerpt.endswith("…")
 
     @property
     def markdown_id_prefix(self) -> str:

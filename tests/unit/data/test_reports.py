@@ -27,6 +27,7 @@ from endless_moe.data.reports import (
     list_open_items,
     list_post_reports,
     list_reasons,
+    list_reports_for_posts,
     report_id_for_cursor,
 )
 from endless_moe.errors import NotFound
@@ -519,6 +520,32 @@ async def test_list_post_reports(session: MagicMock) -> None:
         "ORDER BY reports.id DESC"
     )
     assert _params(statement) == {"post_id_2": 4, "post_id_3": 4}
+    # reasons load in a second query
+    assert any(
+        "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)
+        for option in statement._with_options
+        for context in option.context
+    )
+
+
+async def test_list_reports_for_posts(session: MagicMock) -> None:
+    rows = [Report(id=8), Report(id=5)]
+    session.scalars.return_value = rows
+
+    assert await list_reports_for_posts(cast(AsyncSession, session), [4, 6]) == rows
+
+    assert session.scalars.await_args is not None
+    statement = session.scalars.await_args.args[0]
+    sql = _sql(statement)
+    # the posts' own reports only, closed included
+    assert "closed_at IS" not in sql
+    assert "comments" not in sql
+    assert sql.endswith(
+        "FROM reports JOIN users AS users_1 ON users_1.id = reports.reporter_id "
+        "WHERE reports.post_id IN (__[POSTCOMPILE_post_id_1]) "
+        "ORDER BY reports.id DESC"
+    )
+    assert _params(statement) == {"post_id_1": [4, 6]}
     # reasons load in a second query
     assert any(
         "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)

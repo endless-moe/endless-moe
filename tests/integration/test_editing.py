@@ -138,6 +138,18 @@ def test_edit_post_title_window(register: Callable[[], Member]) -> None:
     assert 'name="title"' not in author.get(renamed_path).text.split("edit-form-post")[1]
 
 
+def test_edit_post_tags(register: Callable[[], Member]) -> None:
+    author, other = register().client, register().client
+    post_path = _new_post(author, f"Tagged post {secrets.token_hex(4)}")
+    tags_url = f"{_slugless(post_path)}/tags"
+
+    assert other.post(tags_url, data={"tags": "theirs"}).status_code == 403
+    response = author.post(tags_url, data={"tags": "Frieren\nnews"})
+    assert response.status_code == 303
+    assert response.headers["location"] == post_path
+    assert "<li>frieren</li><li>news</li>" in author.get(post_path).text
+
+
 def test_edit_not_author(register: Callable[[], Member]) -> None:
     author, other = register().client, register().client
     post_path = _new_post(author, f"Editing post {secrets.token_hex(4)}")

@@ -7,15 +7,20 @@ Valkey directly.
 """
 
 import math
+import re
 from collections.abc import Callable
 from typing import Annotated, Any
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.data.posts import PostSort
 from endless_moe.data.rate_limits import RateLimited
+from endless_moe.lib.group_paths import GROUP_PATH_PATTERN
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.audit_event import Origin
+from endless_moe.services.posts import ListingPeriod
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
 FormStr = Annotated[str, Form()]
@@ -74,10 +79,42 @@ def see_other(request: Request, url: str) -> Response:
     return RedirectResponse(url, status_code=303)
 
 
+_LISTING_PATH = re.compile(rf"/(~{GROUP_PATH_PATTERN})?")
+# the query keys the front and group pages read, each with whether a value is one they accept
+_LISTING_QUERY: dict[str, Callable[[str], bool]] = {
+    "sort": lambda value: value in PostSort,
+    "period": lambda value: value in ListingPeriod,
+    # a post slug
+    "after": is_slug,
+}
+LISTING_QUERY_KEYS = set(_LISTING_QUERY)
+
+
+def listing_back(back: str) -> str | None:
+    """
+    Return `back` re-encoded if it's a listing's path and query: the front page `/` or a group
+    page `/~<group path>`, with only the query keys "sort", "period" and "after", each with a
+    value the listing accepts; else `None`.
+    """
+    if "\\" in back:
+        return None
+    try:
+        parts = urlsplit(back)
+        query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=bool(parts.query))
+    except ValueError:
+        return None
+    if parts.scheme or parts.netloc or parts.fragment or not _LISTING_PATH.fullmatch(parts.path):
+        return None
+    if not all(key in _LISTING_QUERY and _LISTING_QUERY[key](value) for key, value in query):
+        return None
+    return f"{parts.path}?{urlencode(query)}" if query else parts.path
+
+
 def mod_back_url(back: str) -> str | None:
     """
-    Return where a moderation form's `back` field sends the holder after the action: "reports"
-    is the report queue, "mail-<slug>" that team conversation; `None` for anything else.
+    Return where a form's `back` field sends the viewer after the action: "reports" is the
+    report queue, "mail-<slug>" that team conversation, a listing's path and query that listing
+    (see `listing_back`); `None` for anything else.
     """
     if back == "reports":
         return "/mod/reports"
@@ -85,4 +122,4 @@ def mod_back_url(back: str) -> str | None:
         slug = back.removeprefix("mail-").lower()
         if is_slug(slug):
             return f"/mod/mail/{slug}"
-    return None
+    return listing_back(back)

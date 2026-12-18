@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from endless_moe import routers
-from endless_moe.routers import Router, is_htmx, mod_back_url, see_other
+from endless_moe.routers import Router, is_htmx, listing_back, mod_back_url, see_other
 
 
 @pytest.fixture
@@ -134,7 +134,43 @@ def test_see_other_htmx() -> None:
         ("mail-ab/cd", None),
         ("mail-ab\x00cd", None),
         ("/mod/mail/cv2abc34", None),
+        # a listing: see test_listing_back
+        ("/~anime?sort=new", "/~anime?sort=new"),
+        ("/mod/reports", None),
     ],
 )
 def test_mod_back_url(back: str, expected: str | None) -> None:
     assert mod_back_url(back) == expected
+
+
+@pytest.mark.parametrize(
+    ("back", "expected"),
+    [
+        ("/", "/"),
+        ("/?sort=new&period=7d", "/?sort=new&period=7d"),
+        ("/~anime.manga?after=abc123", "/~anime.manga?after=abc123"),
+        ("/?period=all&sort=comments&after=09z5x", "/?period=all&sort=comments&after=09z5x"),
+        ("/~anime?sort=junk", None),
+        ("/~anime?period=1y", None),
+        ("/~anime?sort=", None),
+        ("/~anime?after=ABC123", None),
+        ("/~anime?after=x%20y", None),
+        ("/~anime?after=", None),
+        ("/~anime", "/~anime"),
+        ("", None),
+        ("//evil.example", None),
+        ("https://evil.example/", None),
+        ("/mod/reports", None),
+        ("/~anime/abc123", None),
+        ("/~anime?next=x", None),
+        ("/\\evil", None),
+        ("/~anime?sort", None),
+        ("/~anime#top", None),
+        ("/~Anime", None),
+        ("~anime", None),
+        ("/~anime?sort=new\\", None),
+        ("http://[::1", None),
+    ],
+)
+def test_listing_back(back: str, expected: str | None) -> None:
+    assert listing_back(back) == expected

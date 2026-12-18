@@ -737,3 +737,38 @@ def test_item_reports_fragments_empty(
     assert edited.status_code == 200
     assert "report-control" not in edited.text
     report_service.item_reports.assert_not_awaited()
+
+
+def test_report_post_sent_back_to_listing(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    response = client.post(POST_URL, data={"text": "bad", "back": "/~anime?sort=new"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime?sort=new"
+    report_service.submit.assert_awaited_once()
+
+
+def test_report_post_sent_crafted_back_ignored(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    response = client.post(POST_URL, data={"text": "bad", "back": "//evil.example"})
+
+    assert response.status_code == 200
+    assert "Report sent." in _article(response.text)
+
+
+def test_report_invalid_with_listing_back_renders_post(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    report_service.submit.side_effect = ReportInvalid(
+        {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
+    )
+
+    response = client.post(POST_URL, data={"back": "/~anime?sort=new"})
+
+    # the post page, as without back: the listing has no room for the error
+    assert response.status_code == 422
+    article = _article(response.text)
+    assert '<details class="report-control" name="actions-post" open>' in article
+    assert "Choose a reason or describe the problem." in article

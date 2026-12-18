@@ -289,7 +289,8 @@ def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: 
     assert response.status_code == 422
     text = response.text
     assert text.lstrip().startswith(
-        '<details id="mod-note-control-post-abc123" class="mod-note-control" open>'
+        '<details id="mod-note-control-post-abc123" class="mod-note-control"'
+        ' name="mod-post-abc123" open>'
     )
     assert "General notes need text." in text
     assert 'value="typed"' in text
@@ -303,15 +304,22 @@ def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: 
 
 
 @pytest.mark.parametrize(
-    ("note", "data", "badge_id", "control_id"),
+    ("note", "data", "badge_id", "control_id", "group"),
     [
-        (_note(), {}, "mod-note-badge-user", "user"),
-        (_note(post=POST), {"post": "abc123"}, "mod-note-badge-post-abc123", "post-abc123"),
+        (_note(), {}, "mod-note-badge-user", "user", ""),
+        (
+            _note(post=POST),
+            {"post": "abc123"},
+            "mod-note-badge-post-abc123",
+            "post-abc123",
+            ' name="mod-post-abc123"',
+        ),
         (
             _note(post=POST, comment=COMMENT),
             {"post": "abc123", "comment": "K3X9QA"},
             "mod-note-badge-comment-k3x9qa",
             "comment-k3x9qa",
+            ' name="mod-k3x9qa"',
         ),
     ],
 )
@@ -323,6 +331,7 @@ def test_add_htmx_success(
     data: dict[str, str],
     badge_id: str,
     control_id: str,
+    group: str,
 ) -> None:
     mod_note_service.add.return_value = note
     mod_note_service.summary.return_value = ModNoteSummary(
@@ -335,8 +344,7 @@ def test_add_htmx_success(
 
     assert response.status_code == 200
     text = response.text
-    # on a comment the control joins the comment's Mod menu group
-    group = ' name="mod-k3x9qa"' if "comment" in data else ""
+    # on a post or comment the control joins its Mod menu group
     assert text.lstrip().startswith(
         f'<details id="mod-note-control-{control_id}" class="mod-note-control"{group}>'
     )
@@ -428,3 +436,55 @@ def test_history_header_context(
     header = _header(client.get("/mod/notes/SomeOne").text)
 
     assert '<a href="/user/SomeOne">SomeOne</a>' in header
+
+
+@pytest.mark.parametrize(
+    ("back", "location"),
+    [("/~anime?sort=new", "/~anime?sort=new"), ("https://evil.example/", POST.url_path)],
+)
+def test_add_back_to_listing(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock, back: str, location: str
+) -> None:
+    mod_note_service.add.return_value = _note(post=POST)
+
+    response = client.post(
+        "/mod/notes/SomeOne", data={"type": "ban", "post": "abc123", "back": back}
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(("back", "kept"), [("/~anime?sort=new", True), ("reports", False)])
+def test_add_htmx_keeps_listing_back(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock, back: str, kept: bool
+) -> None:
+    mod_note_service.add.return_value = _note(post=POST)
+
+    response = client.post(
+        "/mod/notes/SomeOne",
+        data={"type": "ban", "post": "abc123", "back": back},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    # only a listing's back is kept: the other values are never on a post's form
+    if kept:
+        assert '<input type="hidden" name="back" value="/~anime?sort=new">' in response.text
+    else:
+        assert 'name="back"' not in response.text
+
+
+def test_add_invalid_htmx_keeps_listing_back(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+) -> None:
+    mod_note_service.add.side_effect = _invalid(text="", post="abc123")
+
+    response = client.post(
+        "/mod/notes/SomeOne",
+        data={"type": "general", "post": "abc123", "back": "/~anime?sort=new"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert '<input type="hidden" name="back" value="/~anime?sort=new">' in response.text

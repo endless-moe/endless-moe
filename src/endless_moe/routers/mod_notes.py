@@ -4,7 +4,15 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from endless_moe.deps import CurrentViewer, ModNoteServiceDep, current_viewer
 from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user import User
-from endless_moe.routers import FormStr, Router, is_htmx, request_origin, see_other
+from endless_moe.routers import (
+    FormStr,
+    Router,
+    is_htmx,
+    listing_back,
+    mod_back_url,
+    request_origin,
+    see_other,
+)
 from endless_moe.services.mod_notes import ModNoteInvalid, ModNoteView
 from endless_moe.templating import templates
 
@@ -53,6 +61,8 @@ async def add_mod_note(
     # the slugs of the post or comment the form was on
     post: FormStr = "",
     comment: FormStr = "",
+    # see mod_back_url; else back to the item, or to the notes page
+    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -85,6 +95,8 @@ async def add_mod_note(
                     "errors": error.errors,
                     "post_slug": post_slug,
                     "comment_slug": comment_slug,
+                    # the listing's, kept for the form's next submit
+                    "back": listing_back(back),
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
@@ -114,9 +126,13 @@ async def add_mod_note(
                 "badge_id": badge_id,
                 "post_slug": post_slug,
                 "comment_slug": comment_slug,
+                "back": listing_back(back),
                 "mod_note_summaries": {note.user_id: summary} if summary is not None else {},
             },
         )
+    back_url = mod_back_url(back)
+    if back_url is not None:
+        return see_other(request, back_url)
     if note.post is None:
         return see_other(request, f"/mod/notes/{note.subject.username}")
     if note.comment is not None:

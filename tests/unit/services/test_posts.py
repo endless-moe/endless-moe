@@ -74,6 +74,7 @@ _PATCHED = (
     "count_attempt",
     "retry_after",
     "render_markdown",
+    "plain_excerpt",
     "record_post_log_entry",
     "record_post_visit",
     "get_previous_post_visit",
@@ -102,6 +103,7 @@ class Calls:
     count_attempt: MagicMock
     retry_after: MagicMock
     render_markdown: MagicMock
+    plain_excerpt: MagicMock
     record_post_log_entry: MagicMock
     record_post_visit: MagicMock
     get_previous_post_visit: MagicMock
@@ -136,6 +138,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
     calls.render_markdown.return_value = "<p>html</p>"
+    calls.plain_excerpt.return_value = "excerpt"
     calls.record_post_log_entry.side_effect = [PostLogEntry(id=21), PostLogEntry(id=22)]
     calls.record_mod_action.side_effect = [ModActionEntry(id=31), ModActionEntry(id=32)]
     calls.record_audit_event.return_value = None
@@ -268,6 +271,8 @@ async def test_submit_stores_rendered_text(
     calls.list_group_paths.assert_awaited_once_with(session)
     calls.render_markdown.assert_called_once_with("one\ntwo", "post-abc123", {"anime"})
     assert post.text_html == "<p>html</p>"
+    calls.plain_excerpt.assert_called_once_with("<p>html</p>")
+    assert post.excerpt == "excerpt"
 
 
 async def test_submit_without_text_skips_render(service: PostService, calls: Calls) -> None:
@@ -276,6 +281,8 @@ async def test_submit_without_text_skips_render(service: PostService, calls: Cal
     calls.render_markdown.assert_not_called()
     calls.list_group_paths.assert_not_awaited()
     assert post.text_html is None
+    calls.plain_excerpt.assert_not_called()
+    assert post.excerpt is None
 
 
 async def test_submit_under_limit_allowed(
@@ -632,6 +639,7 @@ def _own_post(
         link=link,
         text=text,
         text_html="<p>stored</p>",
+        excerpt="stored",
         tags=["spoiler"],
         pinned_tags=[],
         barred_tags=[],
@@ -674,6 +682,8 @@ async def test_edit_post_text_after_grace(
     assert post.text == "new words"
     calls.render_markdown.assert_called_once_with("new words", "post-abc12", {"anime"})
     assert post.text_html == "<p>html</p>"
+    calls.plain_excerpt.assert_called_once_with("<p>html</p>")
+    assert post.excerpt == "excerpt"
 
 
 async def test_edit_post_banned_allowed(
@@ -773,7 +783,9 @@ async def test_edit_post_tags_only_after_grace(
     assert post.edited_at is None
     assert post.tags == ["frieren"]
     assert post.text_html == "<p>stored</p>"
+    assert post.excerpt == "stored"
     calls.render_markdown.assert_not_called()
+    calls.plain_excerpt.assert_not_called()
     session.commit.assert_awaited_once_with()
 
 
@@ -874,8 +886,10 @@ async def test_edit_post_clear_text(
     assert saved == ["old words"]
     assert post.text is None
     assert post.text_html is None
+    assert post.excerpt is None
     assert post.edited_at is not None
     calls.render_markdown.assert_not_called()
+    calls.plain_excerpt.assert_not_called()
     session.commit.assert_awaited_once_with()
 
 
@@ -1090,6 +1104,47 @@ async def test_post_source_unknown(service: PostService, calls: Calls) -> None:
         await service.post_source("gone1", _holder(user_id=8, is_admin=True))
 
 
+async def test_post_body_stored(service: PostService, session: MagicMock, calls: Calls) -> None:
+    post = Post(id=3, slug="abc12", title="Title", text="**hi**", text_html="<p>stored</p>")
+    calls.get_post.return_value = post
+
+    assert await service.post_body("ABC12", None) == (post, "<p>stored</p>")
+    calls.get_post.assert_awaited_once_with(session, "ABC12")
+    calls.render_markdown.assert_not_called()
+
+
+async def test_post_body_live(service: PostService, session: MagicMock, calls: Calls) -> None:
+    post = Post(id=3, slug="abc12", title="Title", text="**hi**")
+    calls.get_post.return_value = post
+
+    assert await service.post_body("abc12", None) == (post, "<p>html</p>")
+    calls.list_group_paths.assert_awaited_once_with(session)
+    calls.render_markdown.assert_called_once_with("**hi**", "post-abc12", {"anime"})
+
+
+@pytest.mark.parametrize("viewer", [None, _holder(Grant.COMMENT_REMOVE, user_id=8)])
+async def test_post_body_removed_hidden(
+    service: PostService, calls: Calls, viewer: Viewer | None
+) -> None:
+    calls.get_post.return_value = _removed_post()
+
+    with pytest.raises(PostNotFound) as caught:
+        await service.post_body("abc12", viewer)
+    assert caught.value.slug == "abc12"
+
+
+async def test_post_body_without_text(service: PostService, calls: Calls) -> None:
+    calls.get_post.return_value = Post(id=3, slug="abc12", title="Title", text=None)
+
+    with pytest.raises(PostNotFound):
+        await service.post_body("abc12", _holder(user_id=8, is_admin=True))
+
+
+async def test_post_body_unknown(service: PostService, calls: Calls) -> None:
+    with pytest.raises(PostNotFound):
+        await service.post_body("gone1", None)
+
+
 async def test_edit_post_missing_pinned_tag(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
@@ -1226,6 +1281,153 @@ async def test_edit_post_reorder_no_log(
     calls.record_post_log_entry.assert_not_awaited()
     calls.add_post_edit.assert_not_called()
     session.commit.assert_awaited_once_with()
+
+
+async def _edit_post_tags(service: PostService, tags: str = "spoiler\nfrieren") -> Post:
+    return await service.edit_post_tags(actor=VIEWER, slug="ABC12", tags=tags)
+
+
+async def test_edit_post_tags_in_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    calls.get_post.return_value = post
+
+    assert await _edit_post_tags(service, " Spoiler\n\nFrieren ") is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert post.tags == ["spoiler", "frieren"]
+    assert post.text == "old words"
+    calls.record_post_log_entry.assert_not_awaited()
+    session.commit.assert_awaited_once_with()
+
+
+async def test_edit_post_tags_after_grace(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = post
+    order = MagicMock()
+    order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
+    order.attach_mock(session.commit, "commit")
+
+    await _edit_post_tags(service)
+
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_TAGS_EDITED,
+            actor_id=USER.id,
+            post_id=3,
+            details={"old": ["spoiler"], "new": ["spoiler", "frieren"]},
+        ),
+        call.commit(),
+    ]
+    # a tag change alone isn't a version and isn't marked edited
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
+    assert post.text_html == "<p>stored</p>"
+    calls.render_markdown.assert_not_called()
+    calls.sync_post_mentions.assert_not_awaited()
+    calls.record_mod_action.assert_not_awaited()
+
+
+async def test_edit_post_tags_noop(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+
+    await _edit_post_tags(service, "Spoiler")
+
+    calls.record_post_log_entry.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_tags_missing_pinned_tag(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.tags = ["x", "spoiler"]
+    post.pinned_tags = ["spoiler"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post_tags(service, "X")
+
+    assert caught.value.post is post
+    assert caught.value.values == {"tags": "x"}
+    assert caught.value.errors == {
+        "tags": 'Tag "spoiler" was added by a moderator and can\'t be removed.'
+    }
+    assert post.tags == ["x", "spoiler"]
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_tags_barred_tag(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=IN_GRACE)
+    post.barred_tags = ["news"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post_tags(service, "spoiler\nnews")
+
+    assert caught.value.errors == {
+        "tags": 'Tag "news" was removed by a moderator and can\'t be added.'
+    }
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_tags_invalid(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.pinned_tags = ["spoiler"]
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostEditInvalid) as caught:
+        await _edit_post_tags(service, "\n".join(f"tag {n}" for n in range(11)))
+
+    # the limit error, not the pinned tag's
+    assert set(caught.value.errors) == {"tags"}
+    assert "moderator" not in caught.value.errors["tags"]
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_tags_not_author(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.user_id = 8
+    calls.get_post.return_value = post
+
+    with pytest.raises(NotPostAuthor):
+        await _edit_post_tags(service)
+
+    assert post.tags == ["spoiler"]
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_tags_deleted(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _own_post(group, age=AFTER_GRACE)
+    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
+    calls.get_post.return_value = post
+
+    with pytest.raises(PostNotFound) as caught:
+        await _edit_post_tags(service)
+
+    assert caught.value.slug == "ABC12"
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_post_tags_unknown(service: PostService, session: MagicMock) -> None:
+    with pytest.raises(PostNotFound):
+        await _edit_post_tags(service)
+
+    session.commit.assert_not_awaited()
 
 
 GRANT_ORIGIN = Origin("203.0.113.5", "UA")
