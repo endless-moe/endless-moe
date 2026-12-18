@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "posts/_post_macros.html" import post_meta with context %}
+{% from "posts/_post_actions.html" import post_actions with context %}
 {% from "comments/_comment_macros.html" import comment_start, comment_end, comment_form with context %}
 {% from "macros/groups.html" import group_path_link %}
 
@@ -20,6 +21,7 @@
   <p class="deleted-label">Deleted by an admin{% if viewer.id == post.user_id %} <a class="appeal-link" href="/messages/appeal/{{ post.slug }}">Appeal</a>{% endif %}</p>
   {% endif %}
   {{ post_meta(post, hidden=true, byline=true) }}
+  {{ post_actions(post, "post", true, none) }}
 </article>
 {% else %}
 {% include "posts/_post_article.html" %}
@@ -64,7 +66,6 @@
 {% endblock %}
 
 {% block sidebar %}
-{% include "posts/_post_mod_tools.html" %}
 {# left out on a hidden deleted post; on a hidden removed post the log holds only the
    removal, lock and comment distinguish entries #}
 {% if not (thread.post_hidden and post.deleted_at) %}{% include "posts/_post_log.html" %}{% endif %}

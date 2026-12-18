@@ -164,6 +164,7 @@ def report_service() -> MagicMock:
     mock.form_reasons.return_value = []
     mock.queue.return_value = QueuePage([], None)
     mock.item_reports.return_value = {}
+    mock.listing_reports.return_value = {}
     # current_viewer renders the count in the header for holders
     mock.open_count.return_value = 0
     return mock

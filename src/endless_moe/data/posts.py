@@ -133,7 +133,15 @@ async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int
     result = await session.execute(
         update(Post)
         .where(Post.deleted_at < before, Post.title.is_not(None))
-        .values(title=None, link=None, text=None, text_html=None, tags=[], removal_reason=None)
+        .values(
+            title=None,
+            link=None,
+            text=None,
+            text_html=None,
+            excerpt=None,
+            tags=[],
+            removal_reason=None,
+        )
         .execution_options(synchronize_session=False)
     )
     return cast(CursorResult[Any], result).rowcount

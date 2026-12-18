@@ -293,6 +293,20 @@ async def list_post_reports(session: AsyncSession, post_id: int) -> list[Report]
     return list(await session.scalars(query))
 
 
+async def list_reports_for_posts(session: AsyncSession, post_ids: list[int]) -> list[Report]:
+    """
+    Return every report, open and closed, on the posts `post_ids` themselves (not their
+    comments), newest first, with `reporter` and `reasons` loaded.
+    """
+    query = (
+        select(Report)
+        .where(Report.post_id.in_(post_ids))
+        .options(joinedload(Report.reporter, innerjoin=True), selectinload(Report.reasons))
+        .order_by(Report.id.desc())
+    )
+    return list(await session.scalars(query))
+
+
 async def report_id_for_cursor(session: AsyncSession, slug: str) -> int | None:
     """Return the id of the report with `slug`, case-insensitively, open or closed."""
     slug = slug.lower()

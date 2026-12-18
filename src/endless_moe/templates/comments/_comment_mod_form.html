@@ -1,0 +1,3 @@
+{# htmx response to a moderation action refused for its reason: the form with the reason and the error -#}
+{% from "comments/_comment_macros.html" import comment_mod_form with context -%}
+{{ comment_mod_form(mod_action, slug, action, reason, error) }}

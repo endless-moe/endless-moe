@@ -69,6 +69,7 @@ _PATCHED = (
     "close_open_reports",
     "record_mod_action",
     "list_post_reports",
+    "list_reports_for_posts",
     "get_reason",
     "create_reason",
     "team_conversation_slugs_for_reports",
@@ -97,6 +98,7 @@ class Calls:
     close_open_reports: MagicMock
     record_mod_action: MagicMock
     list_post_reports: MagicMock
+    list_reports_for_posts: MagicMock
     get_reason: MagicMock
     create_reason: MagicMock
     team_conversation_slugs_for_reports: MagicMock
@@ -154,6 +156,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.close_open_reports.return_value = 3
     calls.record_mod_action.return_value = ModActionEntry(id=90, slug="act12")
     calls.list_post_reports.return_value = []
+    calls.list_reports_for_posts.return_value = []
     calls.get_reason.return_value = ReportReason(
         id=5, slug="offt", label="Off topic", description=None, position=7, retired_at=None
     )
@@ -972,6 +975,53 @@ async def test_approve_returns_item(service: ReportService, calls: Calls) -> Non
 
 
 # reports on the item page
+
+
+async def test_listing_reports_needs_grant(service: ReportService, calls: Calls) -> None:
+    assert await service.listing_reports(None, [_post()]) == {}
+    assert await service.listing_reports(_holder(Grant.POST_REMOVE), [_post()]) == {}
+
+    calls.list_reports_for_posts.assert_not_awaited()
+    calls.team_conversation_slugs_for_reports.assert_not_awaited()
+
+
+async def test_listing_reports_groups_by_post(
+    service: ReportService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post()
+    other = _post(id=4, slug="def34")
+    quiet = _post(id=5, slug="ghi56")
+    calls.list_reports_for_posts.return_value = [
+        _report(9, post=other),
+        _report(8, post=post),
+        _report(5, post=post, closed_at=EARLIER, outcome="approved"),
+    ]
+    calls.team_conversation_slugs_for_reports.return_value = {9: ["convaaaa"]}
+
+    result = await service.listing_reports(_holder(Grant.REPORTS), [post, other, quiet])
+
+    # one query for the whole page
+    calls.list_reports_for_posts.assert_awaited_once_with(session, [3, 4, 5])
+    calls.team_conversation_slugs_for_reports.assert_awaited_once_with(session, {9, 8, 5})
+    # a post without reports is absent
+    assert set(result) == {3, 4}
+    assert [view.slug for view in result[3].open] == ["rep00008"]
+    assert [view.slug for view in result[3].closed] == ["rep00005"]
+    assert result[4].open[0].reply_slugs == ["convaaaa"]
+
+
+async def test_listing_reports_hides_unseen(service: ReportService, calls: Calls) -> None:
+    removed = _post(removed_at=EARLIER)
+
+    assert await service.listing_reports(_holder(Grant.REPORTS), [removed]) == {}
+    calls.list_reports_for_posts.assert_not_awaited()
+
+    visible = _post(id=4, slug="def34")
+    calls.list_reports_for_posts.return_value = [_report(8, post=visible)]
+    result = await service.listing_reports(_holder(Grant.REPORTS), [removed, visible])
+
+    calls.list_reports_for_posts.assert_awaited_once_with(ANY, [4])
+    assert set(result) == {4}
 
 
 async def test_item_reports_needs_grant(service: ReportService, calls: Calls) -> None:

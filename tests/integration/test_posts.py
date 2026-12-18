@@ -21,7 +21,9 @@ SEED_GROUP_PATHS = (
     "games",
     "technology",
 )
-FIRST_ITEM = re.compile(r'<article class="post-listing-item">.*?</article>', re.DOTALL)
+FIRST_ITEM = re.compile(
+    r'<article id="post-item-[a-z0-9]+" class="post-listing-item">.*?</article>', re.DOTALL
+)
 
 
 def _title() -> str:

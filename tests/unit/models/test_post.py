@@ -151,6 +151,13 @@ def test_link_domain(link: str | None, domain: str | None) -> None:
     assert Post(link=link).link_domain == domain
 
 
+@pytest.mark.parametrize(
+    ("excerpt", "cut"), [(None, False), ("whole text", False), ("cut short…", True)]
+)
+def test_excerpt_cut(excerpt: str | None, cut: bool) -> None:
+    assert Post(excerpt=excerpt).excerpt_cut is cut
+
+
 def test_markdown_id_prefix() -> None:
     assert Post(slug="abc12").markdown_id_prefix == "post-abc12"
 
@@ -193,6 +200,8 @@ def test_column_types() -> None:
     assert columns.text.nullable
     assert isinstance(columns.text_html.type, Text)
     assert columns.text_html.nullable
+    assert isinstance(columns.excerpt.type, Text)
+    assert columns.excerpt.nullable
     assert not columns.tags.nullable
     assert columns.tags.server_default is not None
 

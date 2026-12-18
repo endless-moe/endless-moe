@@ -47,7 +47,7 @@ from endless_moe.data.rate_limits import (
 from endless_moe.data.reports import close_open_reports
 from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import Banned, NotAllowed
-from endless_moe.lib.markdown import render_markdown
+from endless_moe.lib.markdown import plain_excerpt, render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.group import Group
 from endless_moe.models.mod_action import ModAction, validate_reason
@@ -116,8 +116,8 @@ class PostEditInvalid(Exception):
     Post edit refused; `errors` maps form field names to messages.
 
     `values` holds the form's fields as normalized, for re-rendering it: every field of the
-    author's form, or the submitted fields and `reason` of the grant-holder's. `post` is the post
-    being edited, unchanged and with its group loaded.
+    author's edit form, the tags of the author's tags form, or the submitted fields and `reason`
+    of the grant-holder's. `post` is the post being edited, unchanged and with its group loaded.
     """
 
     def __init__(self, post: Post, values: dict[str, str], errors: dict[str, str]) -> None:
@@ -134,9 +134,12 @@ class NotPostAuthor(NotAllowed):
 
 
 def _validate(
-    title: str, link: str | None, text: str | None, tags: list[str]
+    title: str, link: str | None, text: str | None, tags: list[str] | None
 ) -> tuple[str | None, dict[str, str]]:
-    """Return `link` in the canonical form `validate_link` gives, and the field errors."""
+    """
+    Return `link` in the canonical form `validate_link` gives, and the field errors. `tags`
+    `None` leaves the tags unchecked.
+    """
     errors = {}
     try:
         validate_title(title)
@@ -152,10 +155,11 @@ def _validate(
             validate_text(text)
         except ValueError as error:
             errors["text"] = str(error)
-    try:
-        validate_tags(tags)
-    except ValueError as error:
-        errors["tags"] = str(error)
+    if tags is not None:
+        try:
+            validate_tags(tags)
+        except ValueError as error:
+            errors["tags"] = str(error)
     return link, errors
 
 
@@ -168,6 +172,35 @@ def _locked_tag_error(post: Post, tags: list[str]) -> str | None:
         if tag in post.barred_tags:
             return f'Tag "{tag}" was removed by a moderator and can\'t be added.'
     return None
+
+
+def _own_tags_error(post: Post, tags: list[str]) -> str | None:
+    """
+    Return the error for `tags` set on `post` by its author: the tag limits first, then a dropped
+    pinned tag or a barred one.
+    """
+    try:
+        validate_tags(tags)
+    except ValueError as error:
+        return str(error)
+    return _locked_tag_error(post, tags)
+
+
+async def _record_own_tags_edit(
+    session: AsyncSession, post: Post, actor_id: int, tags: list[str]
+) -> None:
+    """
+    Write the post log entry for the author setting `post`'s tags to `tags` after the grace
+    period, when a tag was added or removed; a reorder alone isn't logged.
+    """
+    if set(tags) != set(post.tags):
+        await record_post_log_entry(
+            session,
+            action=PostLogAction.POST_TAGS_EDITED,
+            actor_id=actor_id,
+            post_id=post.id,
+            details={"old": list(post.tags), "new": tags},
+        )
 
 
 class PostService:
@@ -222,6 +255,7 @@ class PostService:
             post.text_html = render_markdown(
                 post.text, post.markdown_id_prefix, await list_group_paths(self.session)
             )
+            post.excerpt = plain_excerpt(post.text_html)
             await notify_post(self.session, post=post)
         await self.session.commit()
         # after the commit so only saved posts count toward the limit
@@ -286,13 +320,12 @@ class PostService:
         new_title = post.title if title is None else title.strip()
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
-        _, errors = _validate(new_title, None, normalized_text, tag_list)
+        _, errors = _validate(new_title, None, normalized_text, None)
         if new_title != post.title and not grace and not actor.may(Grant.EDIT_TITLE):
             errors["title"] = title_locked(self.settings.edit_grace)
-        if "tags" not in errors:
-            tag_error = _locked_tag_error(post, tag_list)
-            if tag_error is not None:
-                errors["tags"] = tag_error
+        tag_error = _own_tags_error(post, tag_list)
+        if tag_error is not None:
+            errors["tags"] = tag_error
         if errors:
             values = {
                 "title": new_title,
@@ -310,14 +343,7 @@ class PostService:
             if text_changed:
                 add_post_edit(self.session, post, at=now)
                 post.edited_at = now
-            if set(tag_list) != set(post.tags):
-                await record_post_log_entry(
-                    self.session,
-                    action=PostLogAction.POST_TAGS_EDITED,
-                    actor_id=actor.id,
-                    post_id=post.id,
-                    details={"old": list(post.tags), "new": tag_list},
-                )
+            await _record_own_tags_edit(self.session, post, actor.id, tag_list)
             if new_title != post.title:
                 await record_post_log_entry(
                     self.session,
@@ -339,7 +365,37 @@ class PostService:
                     await list_group_paths(self.session),
                 )
             )
+            post.excerpt = None if post.text_html is None else plain_excerpt(post.text_html)
             await sync_post_mentions(self.session, post=post)
+        await self.session.commit()
+        return post
+
+    async def edit_post_tags(self, *, actor: Viewer, slug: str, tags: str) -> Post:
+        """
+        Change the tags of the post with `slug` by its author, commit, and return it with its
+        group.
+
+        Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `actor` didn't
+        write it, and `PostEditInvalid` with the tags error, as `edit_post` checks tags.
+        Unchanged tags aren't committed. After the grace period, a tag added or removed writes a
+        post log entry; the earlier version isn't saved and `edited_at` stays. The row stays
+        locked until the commit, as in `edit_post`.
+        """
+        post = await get_post(self.session, slug, lock=True)
+        # as in edit_post
+        if post is None or post.deleted_at is not None:
+            raise PostNotFound(slug)
+        if post.user_id != actor.id:
+            raise NotPostAuthor(post.slug)
+        tag_list = normalize_tags(tags)
+        tag_error = _own_tags_error(post, tag_list)
+        if tag_error is not None:
+            raise PostEditInvalid(post, {"tags": "\n".join(tag_list)}, {"tags": tag_error})
+        if tag_list == post.tags:
+            return post
+        if not post.in_edit_grace(datetime.now(UTC), self.settings.edit_grace):
+            await _record_own_tags_edit(self.session, post, actor.id, tag_list)
+        post.tags = tag_list
         await self.session.commit()
         return post
 
@@ -476,6 +532,23 @@ class PostService:
         if post is None or post.text is None or not post.visible_to(viewer):
             raise PostNotFound(slug)
         return post, post.text
+
+    async def post_body(self, slug: str, viewer: Viewer | None) -> tuple[Post, str]:
+        """
+        Return the post with `slug` and its rendered text: the stored HTML, or a live render when
+        none is stored.
+
+        Raises `PostNotFound` for an unknown post, one without text, or one `viewer` can't see
+        (`Post.visible_to`).
+        """
+        post = await get_post(self.session, slug)
+        if post is None or post.text is None or not post.visible_to(viewer):
+            raise PostNotFound(slug)
+        if post.text_html is not None:
+            return post, post.text_html
+        return post, render_markdown(
+            post.text, post.markdown_id_prefix, await list_group_paths(self.session)
+        )
 
     async def record_visit(self, post: Post, viewer: Viewer) -> datetime | None:
         """

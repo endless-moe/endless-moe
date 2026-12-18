@@ -1,0 +1,41 @@
+{#
+  A post's item in a listing. Import with context: reads request.state.viewer, new_comments,
+  mod_note_summaries, and on the front and group pages listing_reports, listing_back and what
+  post_actions reads.
+-#}
+{% from "posts/_post_macros.html" import post_meta, post_preview with context -%}
+{% from "posts/_post_actions.html" import post_actions with context -%}
+
+{#
+  A deleted post is listed only when an admin deleted it, and only to its author and holders of
+  post.remove (admins included); it shows as the post page shows it to that viewer. An item an
+  htmx action deleted or removed stays until the listing reloads (see posts/_post_listing_item.html).
+#}
+{% macro post_listing_item(post) %}
+{% set hidden = post.deleted_at and not post.visible_to(request.state.viewer) %}
+{% set key = "post-" ~ post.slug %}
+{# post-item-<slug>: an htmx action on the item replaces it by this id; post-<slug> prefixes the ids in rendered Markdown #}
+<article id="post-item-{{ post.slug }}" class="post-listing-item">
+  <h2 class="post-listing-title">
+    {% if hidden %}
+    <a href="{{ post.url_path }}">[deleted]</a>
+    {% elif post.link %}
+    <a href="{{ post.link }}" rel="nofollow ugc">{{ post.title }}</a>
+    <span class="post-domain">({{ post.link_domain }})</span>
+    {% else %}
+    <a href="{{ post.url_path }}">{{ post.title }}</a>
+    {% endif %}
+    {# listed only to its author and holders of post.remove; until the listing reloads, also after the author's own delete #}
+    {% if post.deleted_at %}<span class="deleted-label">Deleted{% if post.admin_deleted %} by an admin{% endif %}</span>
+    {% elif post.removed_at %}<span class="removed-label">Removed</span>{% endif %}
+  </h2>
+  {{ post_meta(post, hidden=hidden, listing=true) }}
+  {% if post.excerpt and post.visible_to(request.state.viewer) %}{{ post_preview(post) }}{% endif %}
+  {# the user page, which also lists posts, sets no listing_back and keeps the plain link #}
+  {% if listing_back %}
+  {{ post_actions(post, key, hidden, listing_reports.get(post.id), listing_back) }}
+  {% else %}
+  <a class="post-permalink" href="{{ post.url_path }}">View post</a>
+  {% endif %}
+</article>
+{% endmacro %}

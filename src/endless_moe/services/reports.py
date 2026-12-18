@@ -43,6 +43,7 @@ from endless_moe.data.reports import (
     list_open_items,
     list_post_reports,
     list_reasons,
+    list_reports_for_posts,
     report_id_for_cursor,
 )
 from endless_moe.errors import Banned, NotAllowed
@@ -428,6 +429,34 @@ class ReportService:
             else:
                 continue
             by_key.setdefault(key, []).append(report)
+        return await self._grouped(viewer, by_key)
+
+    async def listing_reports(
+        self, viewer: Viewer | None, posts: list[Post]
+    ) -> dict[int, ItemReports]:
+        """
+        Return the reports on `posts` themselves, not their comments, keyed by post id, for
+        showing on a listing's items.
+
+        Empty without a query when `viewer` is `None` or lacks `Grant.REPORTS`. Posts `viewer`
+        can't see and posts without reports are left out.
+        """
+        if viewer is None or not viewer.may(Grant.REPORTS):
+            return {}
+        visible = {post.id for post in posts if post.visible_to(viewer)}
+        if not visible:
+            return {}
+        by_post: dict[int, list[Report]] = {}
+        for report in await list_reports_for_posts(self.session, sorted(visible)):
+            # the query returns only posts' own reports, which all have post_id
+            assert report.post_id is not None
+            by_post.setdefault(report.post_id, []).append(report)
+        return await self._grouped(viewer, by_post)
+
+    async def _grouped[K](
+        self, viewer: Viewer, by_key: dict[K, list[Report]]
+    ) -> dict[K, ItemReports]:
+        """Split each key's reports, newest first, into open and closed views."""
         reply_slugs = await team_conversation_slugs_for_reports(
             self.session, {report.id for reports in by_key.values() for report in reports}
         )

@@ -1811,7 +1811,7 @@ def test_comment_remove_control(
     assert '<details class="mod-control" name="mod-a">' in section
     assert "<summary>Remove</summary>" in section
     assert f'action="{COMMENTS_URL}/a/mod/remove" hx-post="{COMMENTS_URL}/a/mod/remove"' in section
-    assert 'maxlength="500">' in section
+    assert 'maxlength="500" value="">' in section
     assert "reason-hint" not in section
 
 
@@ -2077,7 +2077,7 @@ def test_comment_lock_control(
     assert '<details class="mod-control" name="mod-a">' in section
     assert "<summary>Lock</summary>" in section
     assert f'action="{COMMENTS_URL}/a/mod/lock" hx-post="{COMMENTS_URL}/a/mod/lock"' in section
-    assert 'maxlength="500" aria-describedby="lock-reason-hint-a">' in section
+    assert 'maxlength="500" value="" aria-describedby="lock-reason-hint-a">' in section
     assert (
         '<p class="form-hint" id="lock-reason-hint-a">Shown to everyone on the comment.</p>'
         in section
@@ -2895,3 +2895,65 @@ def test_comment_distinguish_controls_absent_on_deleted(
     assert "distinguish-control" not in section
     # the admin still sees the deleted comment, with its mark
     assert '<span class="official-label official-moderator">Moderator</span>' in section
+
+
+@pytest.mark.parametrize(
+    ("action", "method", "hint"),
+    [
+        ("remove", "set_comment_removed", False),
+        ("restore", "set_comment_removed", False),
+        ("lock", "set_comment_locked", True),
+        ("unlock", "set_comment_locked", False),
+        ("delete", "admin_delete_comment", False),
+    ],
+)
+def test_moderate_comment_htmx_invalid_reason(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    post: Post,
+    action: str,
+    method: str,
+    hint: bool,
+) -> None:
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = Viewer(
+        id=9, username="Admin", is_admin=True, grants=frozenset(), ban=None
+    )
+    getattr(moderation_service, method).side_effect = ValueError(
+        "Reasons can't contain line breaks or control characters."
+    )
+
+    response = client.post(
+        f"{COMMENTS_URL}/K3X9QA/mod/{action}", data={"reason": "a\tb"}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    text = response.text
+    path = f"{COMMENTS_URL}/K3X9QA/mod/{action}"
+    assert text.lstrip().startswith(
+        f'<form id="{action}-form-k3x9qa" method="post" action="{path}" hx-post="{path}"'
+    )
+    described = f"{action}-reason-hint-k3x9qa " if hint else ""
+    assert (
+        f'id="{action}-reason-k3x9qa" name="reason" type="text" maxlength="500" value="a\tb"'
+        f' aria-invalid="true" aria-describedby="{described}{action}-reason-error-k3x9qa">'
+    ) in text
+    assert (
+        f'<p class="form-error" id="{action}-reason-error-k3x9qa">'
+        "Reasons can&#39;t contain line breaks or control characters.</p>"
+    ) in text
+    assert "<html" not in text
+
+
+def test_moderate_comment_invalid_reason_no_js(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    moderation_service.set_comment_removed.side_effect = ValueError("Bad reason.")
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", data={"reason": "a\tb"})
+
+    # the error page, as before
+    assert response.status_code == 422
+    assert "<html" in response.text

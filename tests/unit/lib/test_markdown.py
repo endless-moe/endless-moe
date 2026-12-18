@@ -3,7 +3,12 @@ from html.parser import HTMLParser
 import pytest
 
 from endless_moe.lib import markdown as markdown_module
-from endless_moe.lib.markdown import MAX_NESTING, linked_usernames, render_markdown
+from endless_moe.lib.markdown import (
+    MAX_NESTING,
+    linked_usernames,
+    plain_excerpt,
+    render_markdown,
+)
 
 PREFIX = "post-abc12"
 GROUP_PATHS = {"anime", "anime.seasonal", "meta", "a" * 64}
@@ -479,3 +484,56 @@ def test_linked_usernames_duplicates_and_case_kept() -> None:
 @pytest.mark.parametrize("source", ["", "  \n"])
 def test_linked_usernames_blank_text(source: str) -> None:
     assert linked_usernames(source) == []
+
+
+def test_plain_excerpt_inline_spoiler() -> None:
+    html = render_markdown("Hello ||secret|| world", PREFIX, set())
+    assert plain_excerpt(html) == "Hello [spoiler] world"
+
+
+def test_plain_excerpt_angle_spoiler() -> None:
+    html = render_markdown("Hello >!secret **bold**!< world", PREFIX, set())
+    assert plain_excerpt(html) == "Hello [spoiler] world"
+
+
+def test_plain_excerpt_paragraph_spoiler() -> None:
+    html = render_markdown(">!whole secret paragraph!<\n\nafter", PREFIX, set())
+    assert plain_excerpt(html) == "[spoiler] after"
+
+
+def test_plain_excerpt_unclosed_paragraph_spoiler() -> None:
+    html = render_markdown(">!whole *secret* paragraph\n\nafter", PREFIX, set())
+    assert plain_excerpt(html) == "[spoiler] after"
+
+
+def test_plain_excerpt_blocks_and_entities() -> None:
+    assert plain_excerpt("<p>a &amp; b</p><ul><li>c</li></ul>") == "a & b c"
+
+
+def test_plain_excerpt_line_break_and_inline_tags() -> None:
+    html = render_markdown("one\\\ntwo **bold**[link](https://x.test)", PREFIX, set())
+    assert plain_excerpt(html) == "one two boldlink"
+
+
+def test_plain_excerpt_cut_at_word() -> None:
+    excerpt = plain_excerpt("<p>" + "word " * 100 + "</p>")
+    assert excerpt is not None
+    assert excerpt.endswith(" word…")
+    assert len(excerpt) <= 201
+
+
+def test_plain_excerpt_cut_long_word() -> None:
+    assert plain_excerpt("<p>" + "x" * 300 + "</p>", limit=10) == "x" * 10 + "…"
+
+
+def test_plain_excerpt_at_limit_uncut() -> None:
+    assert plain_excerpt("<p>" + "x" * 10 + "</p>", limit=10) == "x" * 10
+
+
+def test_plain_excerpt_short_uncut() -> None:
+    assert plain_excerpt("<p>short</p>") == "short"
+
+
+@pytest.mark.parametrize("html", ["", "<p> </p>"])
+def test_plain_excerpt_empty(html: str) -> None:
+    assert plain_excerpt(html) is None

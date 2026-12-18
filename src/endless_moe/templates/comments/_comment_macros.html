@@ -68,23 +68,40 @@
 {% endmacro %}
 
 {#
-  A moderation action in a comment's Mod menu: an optional reason and a submit button. With
-  htmx, success swaps the comment's .comment-itself (see the moderation route). `hint`, when
-  given, says where the reason is shown.
+  The form of a moderation action with a reason ("remove", "restore", "lock", "unlock" or the
+  admin's "delete") in a comment's Mod menu. mod_action: the URL it posts to. With htmx,
+  success swaps the comment's .comment-itself (see the moderation route); a refused reason
+  swaps this form with the reason and its error (comments/_comment_mod_form.html).
 #}
-{% macro comment_mod_control(slug, action, word, hint=none) -%}
-{% set mod_action = comments_url ~ "/" ~ slug ~ "/mod/" ~ action %}
+{% macro comment_mod_form(mod_action, slug, action, reason="", error=none) -%}
+{% set id = action ~ "-reason-" ~ slug %}
+{# a lock reason is shown to everyone on the comment; the field says so #}
+{% set hint = "Shown to everyone on the comment." if action == "lock" else none %}
+{% set hint_id = action ~ "-reason-hint-" ~ slug %}
+{% set error_id = action ~ "-reason-error-" ~ slug %}
+{% set described = ([hint_id] if hint else []) + ([error_id] if error else []) %}
+<form id="{{ action }}-form-{{ slug }}" method="post" action="{{ mod_action }}" {{ form_attrs(mod_action) }}>
+  <div class="form-group">
+    <label class="form-label" for="{{ id }}">Reason <span class="form-optional">(optional)</span></label>
+    <input class="form-input" id="{{ id }}" name="reason" type="text" maxlength="500" value="{{ reason }}"
+      {%- if error %} aria-invalid="true"{% endif %}
+      {%- if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}>
+    {% if hint %}<p class="form-hint" id="{{ hint_id }}">{{ hint }}</p>{% endif %}
+    {% if error %}<p class="form-error" id="{{ error_id }}">{{ error }}</p>{% endif %}
+  </div>
+  {% if action == "delete" %}
+  <button class="btn btn-danger" type="submit">Delete this comment</button>
+  {% else %}
+  <button class="btn btn-primary" type="submit">{{ {"remove": "Remove", "restore": "Restore", "lock": "Lock", "unlock": "Unlock"}[action] }}</button>
+  {% endif %}
+</form>
+{%- endmacro %}
+
+{# comment_mod_form in its Mod menu item #}
+{% macro comment_mod_control(slug, action, word) -%}
 <details class="mod-control" name="mod-{{ slug }}">
   <summary>{{ word }}</summary>
-  <form method="post" action="{{ mod_action }}" {{ form_attrs(mod_action) }}>
-    <div class="form-group">
-      <label class="form-label" for="{{ action }}-reason-{{ slug }}">Reason <span class="form-optional">(optional)</span></label>
-      <input class="form-input" id="{{ action }}-reason-{{ slug }}" name="reason" type="text" maxlength="500"
-        {%- if hint %} aria-describedby="{{ action }}-reason-hint-{{ slug }}"{% endif %}>
-      {% if hint %}<p class="form-hint" id="{{ action }}-reason-hint-{{ slug }}">{{ hint }}</p>{% endif %}
-    </div>
-    <button class="btn btn-primary" type="submit">{{ word }}</button>
-  </form>
+  {{ comment_mod_form(comments_url ~ "/" ~ slug ~ "/mod/" ~ action, slug, action) }}
 </details>
 {%- endmacro %}
 
@@ -254,20 +271,13 @@
   {% if comment.removed_at %}{{ comment_mod_control(comment.slug, "restore", "Restore") }}{% else %}{{ comment_mod_control(comment.slug, "remove", "Remove") }}{% endif %}
   {% endif %}
   {% if can_lock %}
-  {% if comment.locked_at %}{{ comment_mod_control(comment.slug, "unlock", "Unlock") }}{% else %}{{ comment_mod_control(comment.slug, "lock", "Lock", "Shown to everyone on the comment.") }}{% endif %}
+  {% if comment.locked_at %}{{ comment_mod_control(comment.slug, "unlock", "Unlock") }}{% else %}{{ comment_mod_control(comment.slug, "lock", "Lock") }}{% endif %}
   {% endif %}
   {% if can_delete %}
-  {% set delete_action = comments_url ~ "/" ~ comment.slug ~ "/mod/delete" %}
   <details class="delete-control admin-delete" name="mod-{{ comment.slug }}">
     <summary>Delete</summary>
     <p>This can't be undone.</p>
-    <form method="post" action="{{ delete_action }}" {{ form_attrs(delete_action) }}>
-      <div class="form-group">
-        <label class="form-label" for="delete-reason-{{ comment.slug }}">Reason <span class="form-optional">(optional)</span></label>
-        <input class="form-input" id="delete-reason-{{ comment.slug }}" name="reason" type="text" maxlength="500">
-      </div>
-      <button class="btn btn-danger" type="submit">Delete this comment</button>
-    </form>
+    {{ comment_mod_form(comments_url ~ "/" ~ comment.slug ~ "/mod/delete", comment.slug, "delete") }}
   </details>
   {% endif %}
   {% if can_mod_note %}

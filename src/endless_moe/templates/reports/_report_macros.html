@@ -9,7 +9,8 @@
 {% from "macros/htmx.html" import form_attrs %}
 {% from "mod/_report_macros.html" import report_list %}
 
-{% macro report_form(action, suffix, reasons, values, errors) -%}
+{# back: the listing's path and query, on a listing; see routers.listing_back #}
+{% macro report_form(action, suffix, reasons, values, errors, back=none) -%}
 {% set chosen = values.get("reasons", []) %}
 <form id="report-form-{{ suffix }}" method="post" action="{{ action }}#report-form-{{ suffix }}" class="report-form"
   {{ form_attrs(action) }} novalidate>
@@ -36,6 +37,7 @@
       {%- if errors.text %} aria-describedby="report-text-error-{{ suffix }}" aria-invalid="true"{% endif %}>
     {% if errors.text %}<p class="form-error" id="report-text-error-{{ suffix }}">{{ errors.text }}</p>{% endif %}
   </div>
+  {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">Report</button>
   </div>
@@ -54,8 +56,10 @@
   none; shown above the form, with Approve posting to approve_action while any are open.
   can_report: whether the form shows; false on the holder's own or a deleted item.
   modmail: whether the viewer holds the modmail grant, for the history's Reply links.
+  back: the listing's path and query, on a listing: the form and Approve return there; else
+  Approve returns to the item.
 #}
-{% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false) -%}
+{% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false, back=none) -%}
 {% set mine = submitted if submitted and submitted["target"] == suffix else none %}
 <details class="report-control" name="actions-{{ suffix }}"{% if mine %} open{% endif %}>
   {# open reports coloured like the listing's new comment count #}
@@ -64,7 +68,7 @@
   {% if history.open %}
   {{ report_list(history.open, modmail) }}
   <form id="item-approve-{{ suffix }}" class="item-approve" method="post" action="{{ approve_action }}">
-    <input type="hidden" name="back" value="item">
+    <input type="hidden" name="back" value="{{ back or 'item' }}">
     <button class="btn btn-primary" type="submit">Approve</button>
   </form>
   {% endif %}
@@ -80,7 +84,7 @@
   {{ report_sent(suffix) }}
   {% else %}
   {# subscripts: mine.values would be the dict method #}
-  {{ report_form(action, suffix, reasons, mine["values"] if mine else {}, mine["errors"] if mine else {}) }}
+  {{ report_form(action, suffix, reasons, mine["values"] if mine else {}, mine["errors"] if mine else {}, back) }}
   {% endif %}
   {% endif %}
 </details>
