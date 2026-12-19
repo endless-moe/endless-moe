@@ -1,6 +1,6 @@
 {#
   A post's item in a listing. Import with context: reads request.state.viewer, new_comments,
-  mod_note_summaries, listing_reports, listing_back and what post_actions reads.
+  mod_note_summaries, listing_reports and what post_actions reads.
 -#}
 {% from "posts/_post_macros.html" import post_meta, post_preview with context -%}
 {% from "posts/_post_actions.html" import post_actions with context -%}
@@ -30,6 +30,6 @@
   </h2>
   {{ post_meta(post, hidden=hidden, listing=true) }}
   {% if post.excerpt and post.visible_to(request.state.viewer) %}{{ post_preview(post) }}{% endif %}
-  {{ post_actions(post, key, hidden, listing_reports.get(post.id), listing_back) }}
+  {{ post_actions(post, key, hidden, listing_reports.get(post.id)) }}
 </article>
 {% endmacro %}

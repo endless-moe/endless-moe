@@ -578,7 +578,8 @@ def test_item_reports_open_and_approve(
         '<form id="item-approve-post" class="item-approve" method="post"'
         ' action="/mod/reports/item/abc123/approve">'
     ) in article
-    assert '<input type="hidden" name="back" value="item">' in article
+    # Approve reads the post page out of Referer
+    assert 'name="back"' not in article
     assert "<summary>Earlier reports (1)</summary>" in article
     assert '<span class="report-outcome">removed</span>' in article
     # the holder isn't the author: the form is there too, after the reports
@@ -739,36 +740,146 @@ def test_item_reports_fragments_empty(
     report_service.item_reports.assert_not_awaited()
 
 
-def test_report_post_sent_back_to_listing(
+LISTING = {"referer": "http://testserver/~anime?sort=new"}
+POST_PAGE = {"referer": "http://testserver/~anime/abc123"}
+LISTING_BACK = '<input type="hidden" name="back" value="/~anime?sort=new">'
+
+
+def test_report_post_sent_origin_listing(
     client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
-    response = client.post(POST_URL, data={"text": "bad", "back": "/~anime?sort=new"})
+    response = client.post(POST_URL, data={"text": "bad"}, headers=LISTING)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/~anime?sort=new"
     report_service.submit.assert_awaited_once()
 
 
-def test_report_post_sent_crafted_back_ignored(
-    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+@pytest.mark.parametrize(
+    "headers",
+    [
+        POST_PAGE,
+        {"referer": "http://evil.example/~anime"},
+        {"referer": "https://testserver/~anime"},
+        {"referer": "http://testserver/~anime?sort=junk"},
+    ],
+)
+def test_report_post_sent_origin_post_page_or_crafted(
+    client: TestClient,
+    report_service: MagicMock,
+    post: Post,
+    reporter: Viewer,
+    reasons: object,
+    headers: dict[str, str],
 ) -> None:
-    response = client.post(POST_URL, data={"text": "bad", "back": "//evil.example"})
+    response = client.post(POST_URL, data={"text": "bad"}, headers=headers)
 
     assert response.status_code == 200
     assert "Report sent." in _article(response.text)
 
 
-def test_report_invalid_with_listing_back_renders_post(
+def test_report_post_sent_crafted_back(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    # an invalid back gives no origin, not the Referer's
+    response = client.post(
+        POST_URL, data={"text": "bad", "back": "//evil.example"}, headers=LISTING
+    )
+
+    assert response.status_code == 200
+    assert "Report sent." in _article(response.text)
+
+
+@pytest.mark.parametrize(("headers", "suffix"), [(LISTING, "post-abc123"), (POST_PAGE, "post")])
+def test_report_post_sent_htmx_origin(
+    client: TestClient,
+    report_service: MagicMock,
+    post: Post,
+    reporter: Viewer,
+    reasons: object,
+    headers: dict[str, str],
+    suffix: str,
+) -> None:
+    response = client.post(POST_URL, data={"text": "bad"}, headers=HTMX | headers)
+
+    assert response.status_code == 200
+    assert response.text.strip() == (
+        f'<p id="report-form-{suffix}" class="report-sent" role="status">Report sent.</p>'
+    )
+
+
+def test_report_invalid_origin_listing_renders_post(
     client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
 ) -> None:
     report_service.submit.side_effect = ReportInvalid(
         {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
     )
 
-    response = client.post(POST_URL, data={"back": "/~anime?sort=new"})
+    response = client.post(POST_URL, data={}, headers=LISTING)
 
-    # the post page, as without back: the listing has no room for the error
+    # the post page: the listing has no room for the error
     assert response.status_code == 422
     article = _article(response.text)
     assert '<details class="report-control" name="actions-post" open>' in article
     assert "Choose a reason or describe the problem." in article
+    # a resubmit's Referer is this page's URL; the form carries the listing instead
+    assert LISTING_BACK in article
+
+
+def test_report_resubmit_with_back_returns_to_listing(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    response = client.post(
+        POST_URL,
+        data={"text": "bad", "back": "/~anime?sort=new"},
+        headers={"referer": f"http://testserver{POST_URL}"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime?sort=new"
+
+
+def test_report_invalid_htmx_no_back(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    report_service.submit.side_effect = ReportInvalid(
+        {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
+    )
+
+    response = client.post(POST_URL, data={}, headers=HTMX | LISTING)
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="report-form-post-abc123"')
+    assert 'name="back"' not in response.text
+
+
+def test_report_comment_sent_origin_post_page(
+    client: TestClient,
+    report_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    reporter: Viewer,
+    reasons: object,
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "k3x9qa")])
+
+    response = client.post(COMMENT_URL, data={"reasons": "spam"}, headers=POST_PAGE)
+
+    assert response.status_code == 200
+    assert (
+        '<p id="report-form-k3x9qa" class="report-sent" role="status">Report sent.</p>'
+        in _section(response.text)
+    )
+
+
+def test_report_comment_sent_origin_reports(
+    client: TestClient, report_service: MagicMock, post: Post, reporter: Viewer, reasons: object
+) -> None:
+    response = client.post(
+        COMMENT_URL,
+        data={"reasons": "spam"},
+        headers={"referer": "http://testserver/mod/reports?after=abc123"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod/reports?after=abc123"

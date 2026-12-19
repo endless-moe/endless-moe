@@ -318,7 +318,7 @@ def _referring(reference: Reference) -> TeamConversationView:
 
 REMOVE_POST_ACTION = 'action="/~anime/abc123/mod/remove"'
 RESTORE_POST_ACTION = 'action="/~anime/abc123/mod/restore"'
-BACK = '<input type="hidden" name="back" value="mail-cv2abc34">'
+BACK = 'name="back"'
 
 
 def test_reference_post_with_remove_grant(
@@ -344,7 +344,8 @@ def test_reference_post_with_remove_grant(
     assert '<a href="/~anime/abc123">View in place</a>' in text
     assert RESTORE_POST_ACTION in text
     assert REMOVE_POST_ACTION not in text
-    assert BACK in text
+    # Remove and Restore read this page out of Referer
+    assert BACK not in text
 
 
 @pytest.mark.parametrize(
@@ -367,7 +368,7 @@ def test_reference_controls_by_grant(
 
     assert "NGNL season 2 announced" in text
     assert (REMOVE_POST_ACTION in text) is control
-    assert (BACK in text) is control
+    assert BACK not in text
     assert RESTORE_POST_ACTION not in text
 
 
@@ -492,7 +493,7 @@ def test_reference_comment(client: TestClient, auth: MagicMock, modmail_service:
         '<a href="/~anime/abc123/ngnl_season_2_announced#comment-k3x9qa">View in place</a>' in text
     )
     assert 'action="/~anime/abc123/comments/k3x9qa/mod/restore"' in text
-    assert BACK in text
+    assert BACK not in text
 
 
 @pytest.mark.parametrize(
@@ -567,7 +568,8 @@ def test_reference_ban_active(
     assert "<dd>Repeated spam</dd>" in text
     assert '<dd class="ban-state">Active</dd>' in text
     assert UNBAN_ACTION in text
-    assert BACK in text
+    # Unban reads this page out of Referer
+    assert BACK not in text
     assert BANS_LINK in text
 
 
@@ -673,7 +675,8 @@ def test_reference_report_with_grants(
     assert '<a href="/mod/reports">Reports</a>' in text
     assert APPROVE_POST_ACTION in text
     assert REMOVE_POST_ACTION in text
-    assert text.count(BACK) == 2
+    # Approve and Remove read this page out of Referer
+    assert BACK not in text
 
 
 def test_reference_report_without_grants(

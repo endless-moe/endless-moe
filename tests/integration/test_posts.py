@@ -5,7 +5,7 @@ from collections.abc import Callable
 import httpx2
 import pytest
 
-from tests.integration.conftest import Member
+from tests.integration.conftest import BASE_URL, Member
 
 # random per run: the account outlives the run, and may be on a deployed stack
 PASSWORD = secrets.token_urlsafe(18)
@@ -236,6 +236,25 @@ def test_removed_comment_unbumps(
 
     assert removed.status_code == 303
     assert _title_order(member.get("/").text, title_b, title_a)
+
+
+def test_remove_returns_to_listing(
+    member: httpx2.Client, admin_client: httpx2.Client, register: Callable[[], Member]
+) -> None:
+    holder = register()
+    grant = admin_client.post(f"/user/{holder.username}/grants", data={"grants": ["post.remove"]})
+    assert grant.status_code == 303
+    slug = _slug(_submit(member).headers["location"])
+    listing = f"/~anime?sort=new&after={slug}"
+
+    removed = holder.client.post(
+        f"/~anime/{slug}/mod/remove",
+        data={"reason": ""},
+        headers={"referer": f"{BASE_URL}{listing}"},
+    )
+
+    assert removed.status_code == 303
+    assert removed.headers["location"] == listing
 
 
 def test_comments_sort_and_count(member: httpx2.Client) -> None:

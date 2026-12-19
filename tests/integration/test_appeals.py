@@ -6,7 +6,7 @@ from typing import NamedTuple
 import httpx2
 import pytest
 
-from tests.integration.conftest import Member
+from tests.integration.conftest import BASE_URL, Member
 
 
 class Cast(NamedTuple):
@@ -271,9 +271,10 @@ def test_appeal_handled(cast: Cast, admin_client: httpx2.Client) -> None:
     assert '<h2 class="mail-reference-heading">Appealed post</h2>' in thread
     assert f'<p class="removed-label">Removed by {b.username}: {reason}</p>' in thread
     assert "Words" in thread
-    assert f'<input type="hidden" name="back" value="mail-{slug}">' in thread
 
-    restored = b.client.post(f"{page}/mod/restore", data={"back": f"mail-{slug}"})
+    restored = b.client.post(
+        f"{page}/mod/restore", headers={"referer": f"{BASE_URL}/mod/mail/{slug}"}
+    )
     assert restored.status_code == 303
     assert restored.headers["location"] == f"/mod/mail/{slug}"
     post_html = a.client.get(page, follow_redirects=True).text
@@ -300,7 +301,9 @@ def test_ban_reference_unban(cast: Cast, admin_client: httpx2.Client) -> None:
     assert '<dd class="ban-state">Active</dd>' in thread
     assert f'action="/mod/bans/{a.username}/unban"' in thread
 
-    unbanned = b.client.post(f"/mod/bans/{a.username}/unban", data={"back": f"mail-{slug}"})
+    unbanned = b.client.post(
+        f"/mod/bans/{a.username}/unban", headers={"referer": f"{BASE_URL}/mod/mail/{slug}"}
+    )
     assert unbanned.status_code == 303
     assert unbanned.headers["location"] == f"/mod/mail/{slug}"
     thread = _flat(b.client.get(f"/mod/mail/{slug}").text)
@@ -323,4 +326,9 @@ def test_reference_without_grant(cast: Cast, admin_client: httpx2.Client) -> Non
         "<button"
         not in thread.partition('<section class="mail-reference">')[2].partition("</section>")[0]
     )
-    assert c.client.post(f"{page}/mod/restore", data={"back": f"mail-{slug}"}).status_code == 403
+    assert (
+        c.client.post(
+            f"{page}/mod/restore", headers={"referer": f"{BASE_URL}/mod/mail/{slug}"}
+        ).status_code
+        == 403
+    )

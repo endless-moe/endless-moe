@@ -6,7 +6,7 @@
 {% from "mod/_log_macros.html" import log_actor with context %}
 <section class="mod-notes-panel">
   <h1 class="heading-main">Mod notes on {{ subject.username }} <span class="mod-notes-total">({{ views | length }})</span></h1>
-  {{ mod_note_form(subject.username, values, errors, values.post, values.comment) }}
+  {{ mod_note_form(subject.username, values, errors, values.post, values.comment, back=back) }}
   {% if views %}
   <ol class="mod-notes-list">
     {% for view in views %}

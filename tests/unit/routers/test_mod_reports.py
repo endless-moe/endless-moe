@@ -286,7 +286,8 @@ def test_queue_buttons_with_grants(
 
     assert '<form method="post" action="/~anime/abc123/mod/remove">' in text
     assert '<form method="post" action="/~anime/abc123/mod/lock">' in text
-    assert text.count('<input type="hidden" name="back" value="reports">') == 2
+    # the item's routes read the queue page out of Referer
+    assert 'name="back"' not in text
     assert 'id="queue-remove-reason-post-abc123"' in text
     assert 'id="queue-lock-reason-post-abc123"' in text
 
@@ -389,8 +390,9 @@ def test_approve_post(client: TestClient, auth: MagicMock, report_service: Magic
 
     response = client.post("/mod/reports/item/abc123/approve")
 
+    # no origin: the post, not the queue
     assert response.status_code == 303
-    assert response.headers["location"] == "/mod/reports"
+    assert response.headers["location"] == _post().url_path
     report_service.approve.assert_awaited_once_with(
         actor=holder, post_slug="abc123", comment_slug=None, origin=ORIGIN
     )
@@ -404,26 +406,28 @@ def test_approve_comment(client: TestClient, auth: MagicMock, report_service: Ma
     response = client.post("/mod/reports/item/abc123/k3x9qa/approve")
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/mod/reports"
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
     report_service.approve.assert_awaited_once_with(
         actor=holder, post_slug="abc123", comment_slug="k3x9qa", origin=ORIGIN
     )
 
 
-def test_approve_post_back_to_item(
+def test_approve_post_origin_post_page(
     client: TestClient, auth: MagicMock, report_service: MagicMock
 ) -> None:
     _log_in(client, auth, Grant.REPORTS)
     post = _post()
     report_service.approve.return_value = (post, None)
 
-    response = client.post("/mod/reports/item/ABC123/approve", data={"back": "item"})
+    response = client.post(
+        "/mod/reports/item/ABC123/approve", headers={"referer": "http://testserver/~anime/abc123"}
+    )
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
 
 
-def test_approve_comment_back_to_item(
+def test_approve_comment_origin_post_page(
     client: TestClient, auth: MagicMock, report_service: MagicMock
 ) -> None:
     _log_in(client, auth, Grant.REPORTS)
@@ -431,7 +435,8 @@ def test_approve_comment_back_to_item(
     report_service.approve.return_value = (post, _comment(post))
 
     response = client.post(
-        "/mod/reports/item/abc123/K3X9QA/approve", data={"back": "item"}, headers=HTMX
+        "/mod/reports/item/abc123/K3X9QA/approve",
+        headers=HTMX | {"referer": "http://testserver/~anime/abc123"},
     )
 
     assert response.status_code == 204
@@ -446,30 +451,64 @@ def test_approve_comment_back_to_item(
     ],
 )
 @pytest.mark.parametrize(
-    ("back", "location"),
-    [
-        ("mail-cv2abc34", "/mod/mail/cv2abc34"),
-        ("//evil.example", "/mod/reports"),
-        ("mail-a/b", "/mod/reports"),
-    ],
+    "location",
+    ["/~anime?sort=new", "/mod/reports?after=abc123", "/mod/mail/cv2abc34", "/mod/log"],
 )
-def test_approve_back(
+def test_approve_origin(
     client: TestClient,
     auth: MagicMock,
     report_service: MagicMock,
     url: str,
     comment: bool,
-    back: str,
     location: str,
 ) -> None:
     _log_in(client, auth, Grant.REPORTS)
     post = _post()
     report_service.approve.return_value = (post, _comment(post) if comment else None)
 
-    response = client.post(url, data={"back": back})
+    response = client.post(url, headers={"referer": f"http://testserver{location}"})
 
     assert response.status_code == 303
     assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"referer": "http://evil.example/mod/reports"},
+        {"referer": "http://testserver/~anime?sort=junk"},
+        {"referer": "http://testserver\\evil"},
+    ],
+)
+def test_approve_crafted_origin(
+    client: TestClient, auth: MagicMock, report_service: MagicMock, headers: dict[str, str]
+) -> None:
+    _log_in(client, auth, Grant.REPORTS)
+    post = _post()
+    report_service.approve.return_value = (post, None)
+
+    response = client.post("/mod/reports/item/abc123/approve", headers=headers)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == post.url_path
+
+
+def test_approve_ignores_back(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
+) -> None:
+    _log_in(client, auth, Grant.REPORTS)
+    post = _post()
+    report_service.approve.return_value = (post, None)
+
+    # the old token; the route reads only Referer
+    response = client.post(
+        "/mod/reports/item/abc123/approve",
+        data={"back": "mail-cv2abc34"},
+        headers={"referer": "http://testserver/mod/reports"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod/reports"
 
 
 @pytest.mark.parametrize(
@@ -963,19 +1002,3 @@ def test_reply_page_header_context(
     header = _header(client.get("/mod/reports/reply/REP11111").text)
 
     assert '<a href="/mod/reports">Reports</a>' in header
-
-
-@pytest.mark.parametrize(
-    ("back", "location"),
-    [("/~anime?sort=new", "/~anime?sort=new"), ("/~anime?next=x", "/mod/reports")],
-)
-def test_approve_post_back_to_listing(
-    client: TestClient, auth: MagicMock, report_service: MagicMock, back: str, location: str
-) -> None:
-    _log_in(client, auth, Grant.REPORTS)
-    report_service.approve.return_value = (_post(), None)
-
-    response = client.post("/mod/reports/item/abc123/approve", data={"back": back})
-
-    assert response.status_code == 303
-    assert response.headers["location"] == location

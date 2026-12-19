@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import httpx2
 
-from tests.integration.conftest import Member
+from tests.integration.conftest import BASE_URL, Member
 
 # the stack's edit grace period; defaults to compose.yaml's
 EDIT_GRACE_SECONDS = float(os.environ.get("EDIT_GRACE_SECONDS", "3"))
@@ -211,7 +211,9 @@ def test_redact_from_mod_log(admin_client: httpx2.Client, register: Callable[[],
     # the moderation log's form posts the same entry
     assert entry in _redact_slugs(admin_client.get("/mod/log").text)
 
-    redacted = admin_client.post(f"/mod/post-log/{entry}/redact", data={"back": "modlog"})
+    redacted = admin_client.post(
+        f"/mod/post-log/{entry}/redact", headers={"referer": f"{BASE_URL}/mod/log"}
+    )
 
     assert redacted.status_code == 303
     assert redacted.headers["location"] == "/mod/log"

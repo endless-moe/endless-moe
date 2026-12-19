@@ -10,7 +10,10 @@
   find the old one open, and the browser closes an open <details> inserted beside an open one of
   the same name. An add replaces it, as a morph would keep the typed text.
 #}
-{# back: the listing's path and query, on a listing; see routers.listing_back #}
+{#
+  back: the page the form was opened from, written by the notes page after a refused add without
+  htmx, whose resubmit's Referer is the notes page; see routers.page_origin
+#}
 {% macro mod_note_form(username, values, errors, post_slug, comment_slug, htmx=false, back=none) %}
 {% set action = "/mod/notes/" ~ username %}
 {# ids mod-note-comment-<slug>-*, mod-note-post-<slug>-* or mod-note-user-*: a post and a comment may share a slug #}
@@ -42,14 +45,14 @@
   a collapsed add form; an htmx add replaces the whole element. On a comment it joins the
   comment's Mod menu group, mod-<slug>; on a post, the post's, mod-post-<slug>.
 #}
-{% macro mod_note_control(username, values, errors, post_slug, comment_slug, open=false, back=none) %}
+{% macro mod_note_control(username, values, errors, post_slug, comment_slug, open=false) %}
 {#
   the id, mod-note-control-comment-<slug>, mod-note-control-post-<slug> or mod-note-control-user:
   htmx-forms.js finds the swapped element by it to focus an error
 #}
 <details id="mod-note-control-{{ 'comment-' ~ comment_slug if comment_slug else 'post-' ~ post_slug if post_slug else 'user' }}" class="mod-note-control"{% if comment_slug %} name="mod-{{ comment_slug }}"{% elif post_slug %} name="mod-post-{{ post_slug }}"{% endif %}{% if open %} open{% endif %}>
   <summary>Add mod note</summary>
-  {{ mod_note_form(username, values, errors, post_slug, comment_slug, htmx=true, back=back) }}
+  {{ mod_note_form(username, values, errors, post_slug, comment_slug, htmx=true) }}
 </details>
 {% endmacro %}
 

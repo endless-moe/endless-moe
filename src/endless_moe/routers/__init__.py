@@ -9,6 +9,8 @@ Valkey directly.
 import math
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import Annotated, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -88,49 +90,96 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     # a post slug
     "after": is_slug,
 }
-LISTING_QUERY_KEYS = set(_LISTING_QUERY)
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
 # the user page reads only the page cursor
 _USER_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug}
 
 
-def listing_back(back: str) -> str | None:
+class OriginKind(StrEnum):
+    """Which kind of allowlisted page a request came from; see `page_origin`."""
+
+    POST_LISTING = "post_listing"
+    POST = "post"
+    REPORTS = "reports"
+    MAIL = "mail"
+    MOD_LOG = "mod_log"
+
+
+@dataclass(frozen=True)
+class PageOrigin:
+    """A page an action came from: its re-encoded path and query, and its kind."""
+
+    url: str
+    kind: OriginKind
+
+
+# a mod listing reads only its page cursor, a slug
+_MOD_LISTING_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug}
+# path, kind, and the query keys the page reads, each with whether a value is one it accepts.
+# A "slug" group must be a slug; a "page" group is the URL returned in place of the whole path.
+_ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str], bool]]]] = [
+    (_LISTING_PATH, OriginKind.POST_LISTING, _LISTING_QUERY),
+    (_USER_PATH, OriginKind.POST_LISTING, _USER_QUERY),
+    # the title segment is optional and not checked: the post route redirects to its own
+    (
+        re.compile(rf"(?P<page>/~{GROUP_PATH_PATTERN}/(?P<slug>[^/]+))(/[^/]+)?"),
+        OriginKind.POST,
+        {},
+    ),
+    (re.compile("/mod/reports"), OriginKind.REPORTS, _MOD_LISTING_QUERY),
+    (re.compile("/mod/mail/(?P<slug>[^/]+)"), OriginKind.MAIL, {}),
+    (re.compile("/mod/log"), OriginKind.MOD_LOG, _MOD_LISTING_QUERY),
+]
+
+
+def page_origin(request: Request, back: str = "") -> PageOrigin | None:
     """
-    Return `back` re-encoded if it's a listing's path and query, with only query keys that
-    page reads, each with a value it accepts: the front page `/` or a group page `/~<group
-    path>` with "sort", "period" and "after", or a user page `/user/<username>` with "after";
-    else `None`.
+    Return the allowlisted page `request` came from: `back` when non-empty, a path the server
+    wrote into a form or link, else the `Referer` header, else for an htmx submission the
+    `HX-Current-URL` header htmx sets from the page's address. `None` when that value is not on
+    this site, not an allowlisted page, or has a query value the page wouldn't accept. Query
+    keys the page doesn't read and the fragment are dropped.
     """
-    if "\\" in back:
-        return None
-    try:
-        parts = urlsplit(back)
-        query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=bool(parts.query))
-    except ValueError:
-        return None
-    if parts.scheme or parts.netloc or parts.fragment:
-        return None
-    if _LISTING_PATH.fullmatch(parts.path):
-        accepted = _LISTING_QUERY
-    elif _USER_PATH.fullmatch(parts.path):
-        accepted = _USER_QUERY
+    if back:
+        source = back
+    elif (referer := request.headers.get("referer")) is not None:
+        source = referer
+    # a browser or extension can strip Referer; htmx sends the page's address itself
+    elif is_htmx(request) and (current_url := request.headers.get("hx-current-url")) is not None:
+        source = current_url
     else:
         return None
-    if not all(key in accepted and accepted[key](value) for key, value in query):
+    if "\\" in source:
         return None
-    return f"{parts.path}?{urlencode(query)}" if query else parts.path
-
-
-def mod_back_url(back: str) -> str | None:
-    """
-    Return where a form's `back` field sends the viewer after the action: "reports" is the
-    report queue, "mail-<slug>" that team conversation, a listing's path and query that listing
-    (see `listing_back`); `None` for anything else.
-    """
-    if back == "reports":
-        return "/mod/reports"
-    if back.startswith("mail-"):
-        slug = back.removeprefix("mail-").lower()
-        if is_slug(slug):
-            return f"/mod/mail/{slug}"
-    return listing_back(back)
+    try:
+        parts = urlsplit(source)
+        query = parse_qsl(parts.query, keep_blank_values=True)
+    except ValueError:
+        return None
+    if back:
+        if parts.scheme or parts.netloc:
+            return None
+    # netloc includes userinfo, so a Referer with userinfo never matches
+    elif (parts.scheme, parts.netloc) != (request.url.scheme, request.url.netloc):
+        return None
+    found = next(
+        (
+            (match, kind, accepted)
+            for path_pattern, kind, accepted in _ORIGIN_PAGES
+            if (match := path_pattern.fullmatch(parts.path)) is not None
+        ),
+        None,
+    )
+    if found is None:
+        return None
+    match, kind, accepted = found
+    groups = match.groupdict()
+    if "slug" in groups and not is_slug(groups["slug"]):
+        return None
+    kept = [(key, value) for key, value in query if key in accepted]
+    keys = [key for key, _ in kept]
+    # a page reads one value per key, so a repeated key is ambiguous
+    if len(set(keys)) != len(keys) or not all(accepted[key](value) for key, value in kept):
+        return None
+    path = groups.get("page") or parts.path
+    return PageOrigin(f"{path}?{urlencode(kept)}" if kept else path, kind)

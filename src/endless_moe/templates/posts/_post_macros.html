@@ -91,7 +91,8 @@
   The author's tags-only form, inside the post's Change tags control; `key` suffixes its ids, as
   post_actions' key does. The same tag rules as the Edit form. A 422 swaps the form; with htmx,
   saved tags swap the whole post article, or the item on a listing (see the tags route). back:
-  as post_actions' back.
+  the page the action came from, set only when a refused edit re-renders the post page without
+  htmx, so a resubmit from it still returns there.
 #}
 {% macro post_tags_form(post, action, values, errors, key, back=none) -%}
 <form id="tags-form-{{ key }}" method="post" action="{{ action }}" class="edit-form"
@@ -117,7 +118,7 @@
   A grant-holder's form for another user's tags and title, inside the post's "Change tags or
   title" control. Only the fields the viewer's grants cover show. A 422 swaps the form. With
   htmx, a saved edit swaps the item on a listing; on the post page it swaps the article, or
-  reloads the page when the form had the title field. back: as post_actions' back.
+  reloads the page when the form had the title field. back: as post_tags_form's back.
 #}
 {% macro post_grant_form(action, values, errors, show_title, show_tags, key="post", back=none) -%}
 <form id="grant-edit-form-{{ key }}" method="post" action="{{ action }}" class="edit-form"

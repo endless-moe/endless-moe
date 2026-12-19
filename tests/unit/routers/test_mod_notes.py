@@ -439,52 +439,145 @@ def test_history_header_context(
 
 
 @pytest.mark.parametrize(
-    ("back", "location"),
-    [("/~anime?sort=new", "/~anime?sort=new"), ("https://evil.example/", POST.url_path)],
+    ("referer", "location"),
+    [
+        ("http://testserver/~anime?sort=new", "/~anime?sort=new"),
+        ("http://testserver/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        # the post page: the item's own branch
+        ("http://testserver/~anime/abc123/a_post", POST.url_path),
+        ("https://evil.example/~anime", POST.url_path),
+        ("http://testserver/~anime?sort=junk", POST.url_path),
+        (None, POST.url_path),
+    ],
 )
-def test_add_back_to_listing(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock, back: str, location: str
+def test_add_returns_to_origin(
+    client: TestClient,
+    holder: Viewer,
+    mod_note_service: MagicMock,
+    referer: str | None,
+    location: str,
 ) -> None:
     mod_note_service.add.return_value = _note(post=POST)
 
     response = client.post(
-        "/mod/notes/SomeOne", data={"type": "ban", "post": "abc123", "back": back}
+        "/mod/notes/SomeOne",
+        data={"type": "ban", "post": "abc123"},
+        headers={"referer": referer} if referer else {},
     )
 
     assert response.status_code == 303
     assert response.headers["location"] == location
 
 
-@pytest.mark.parametrize(("back", "kept"), [("/~anime?sort=new", True), ("reports", False)])
-def test_add_htmx_keeps_listing_back(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock, back: str, kept: bool
+@pytest.mark.parametrize(
+    ("referer", "location"),
+    [
+        ("http://testserver/~anime/abc123", f"{POST.url_path}#comment-k3x9qa"),
+        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+    ],
+)
+def test_add_comment_note_returns_to_origin(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock, referer: str, location: str
+) -> None:
+    mod_note_service.add.return_value = _note(post=POST, comment=COMMENT)
+
+    response = client.post(
+        "/mod/notes/SomeOne",
+        data={"type": "ban", "post": "abc123", "comment": "k3x9qa"},
+        headers={"referer": referer},
+    )
+
+    assert response.headers["location"] == location
+
+
+def test_add_user_note_without_origin(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+) -> None:
+    mod_note_service.add.return_value = _note()
+
+    # the notes page isn't an origin
+    response = client.post(
+        "/mod/notes/SomeOne",
+        data={"type": "ban"},
+        headers={"referer": "http://testserver/mod/notes/SomeOne"},
+    )
+
+    assert response.headers["location"] == "/mod/notes/SomeOne"
+
+
+def test_add_back_wins_over_referer(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.return_value = _note(post=POST)
 
     response = client.post(
         "/mod/notes/SomeOne",
-        data={"type": "ban", "post": "abc123", "back": back},
-        headers=HTMX,
+        data={"type": "ban", "post": "abc123", "back": "/~anime?sort=new"},
+        headers={"referer": "http://testserver/mod/notes/SomeOne"},
+    )
+
+    assert response.headers["location"] == "/~anime?sort=new"
+
+
+def test_add_htmx_control_without_back(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+) -> None:
+    mod_note_service.add.return_value = _note(post=POST)
+
+    response = client.post(
+        "/mod/notes/SomeOne",
+        data={"type": "ban", "post": "abc123"},
+        headers=HTMX | {"referer": "http://testserver/~anime?sort=new"},
     )
 
     assert response.status_code == 200
-    # only a listing's back is kept: the other values are never on a post's form
-    if kept:
-        assert '<input type="hidden" name="back" value="/~anime?sort=new">' in response.text
-    else:
-        assert 'name="back"' not in response.text
+    assert '<details id="mod-note-control-post-abc123"' in response.text
+    assert 'name="back"' not in response.text
 
 
-def test_add_invalid_htmx_keeps_listing_back(
+def test_add_invalid_htmx_control_without_back(
     client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.side_effect = _invalid(text="", post="abc123")
 
     response = client.post(
         "/mod/notes/SomeOne",
-        data={"type": "general", "post": "abc123", "back": "/~anime?sort=new"},
-        headers=HTMX,
+        data={"type": "general", "post": "abc123"},
+        headers=HTMX | {"referer": "http://testserver/~anime?sort=new"},
     )
 
     assert response.status_code == 422
-    assert '<input type="hidden" name="back" value="/~anime?sort=new">' in response.text
+    assert 'name="back"' not in response.text
+
+
+@pytest.mark.parametrize(
+    ("referer", "written"),
+    [
+        ("http://testserver/~anime?sort=new&utm=x", "/~anime?sort=new"),
+        ("http://testserver/~anime/abc123", "/~anime/abc123"),
+        ("http://evil.example/~anime", None),
+        (None, None),
+    ],
+)
+def test_add_invalid_writes_origin(
+    client: TestClient,
+    holder: Viewer,
+    mod_note_service: MagicMock,
+    referer: str | None,
+    written: str | None,
+) -> None:
+    mod_note_service.add.side_effect = _invalid(text="", post="abc123")
+    mod_note_service.history.return_value = (SUBJECT, [])
+
+    response = client.post(
+        "/mod/notes/SomeOne",
+        data={"type": "general", "post": "abc123"},
+        headers={"referer": referer} if referer else {},
+    )
+
+    assert response.status_code == 422
+    assert "Mod notes on SomeOne" in response.text
+    if written is None:
+        assert 'name="back"' not in response.text
+    else:
+        assert f'<input type="hidden" name="back" value="{written}">' in response.text

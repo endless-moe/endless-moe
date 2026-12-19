@@ -2,6 +2,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from html import escape
 from unittest.mock import MagicMock
 from urllib.parse import quote
 
@@ -2508,7 +2509,7 @@ def test_post_log_redact_control(
     sidebar = _sidebar(client.get(post.url_path).text)
     assert '<details class="redact-control">' in sidebar
     assert 'action="/mod/post-log/ent111/redact"' in sidebar
-    assert '<input type="hidden" name="back" value="">' in sidebar
+    assert 'name="back"' not in sidebar
 
     mod_log_service.post_log.return_value = [_log_entry(redact_slug=None)]
     assert "redact-control" not in client.get(post.url_path).text
@@ -2663,65 +2664,69 @@ def test_moderate_post_htmx(
 
 
 @pytest.mark.parametrize("headers", [{}, HTMX])
-def test_moderate_post_back_to_reports(
+@pytest.mark.parametrize(
+    ("action", "origin"),
+    [("lock", "/mod/reports?after=abc123"), ("restore", "/mod/mail/cv2abc34")],
+)
+def test_moderate_post_origin_mod_page(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
     make_post: Callable[..., Post],
     headers: dict[str, str],
+    action: str,
+    origin: str,
 ) -> None:
-    _log_in_holder(client, auth, Grant.POST_LOCK)
+    _log_in_holder(client, auth, Grant.POST_REMOVE, Grant.POST_LOCK)
     moderation_service.set_post_locked.return_value = make_post()
+    moderation_service.set_post_removed.return_value = make_post()
 
     response = client.post(
-        "/~anime/abc123/mod/lock", data={"reason": "", "back": "reports"}, headers=headers
+        f"/~anime/abc123/mod/{action}", data={"reason": ""}, headers={**headers, **_from(origin)}
     )
 
     # see_other: a 303, or an htmx redirect; never the post
     if headers:
         assert response.status_code == 204
-        assert response.headers["hx-redirect"] == "/mod/reports"
+        assert response.headers["hx-redirect"] == origin
     else:
         assert response.status_code == 303
-        assert response.headers["location"] == "/mod/reports"
+        assert response.headers["location"] == origin
 
 
-@pytest.mark.parametrize("headers", [{}, HTMX])
-def test_moderate_post_back_to_conversation(
-    client: TestClient,
-    auth: MagicMock,
-    moderation_service: MagicMock,
-    make_post: Callable[..., Post],
-    headers: dict[str, str],
-) -> None:
-    _log_in_holder(client, auth, Grant.POST_REMOVE)
-    moderation_service.set_post_removed.return_value = make_post()
-
-    response = client.post(
-        "/~anime/abc123/mod/restore", data={"back": "mail-cv2abc34"}, headers=headers
-    )
-
-    if headers:
-        assert response.status_code == 204
-        assert response.headers["hx-redirect"] == "/mod/mail/cv2abc34"
-    else:
-        assert response.status_code == 303
-        assert response.headers["location"] == "/mod/mail/cv2abc34"
-
-
-@pytest.mark.parametrize("back", ["item", "//evil.example", "mail-a/b"])
-def test_moderate_post_back_ignored(
+@pytest.mark.parametrize(
+    ("back", "referer"),
+    [
+        ("", "http://testserver/~anime/abc123"),
+        ("", "http://testserver//evil.example"),
+        ("", "https://evil.example/"),
+        ("", "http://testserver/\\evil"),
+        ("", "http://user@testserver/"),
+        ("", "http://testserver.evil.example/~anime"),
+        ("", "http://testserver/~anime?sort=junk"),
+        # a non-empty back that fails gives no origin, never the Referer's
+        ("//evil.example", "http://testserver/~anime?sort=new"),
+        ("item", "http://testserver/~anime?sort=new"),
+        ("mail-cv2abc34", None),
+    ],
+)
+def test_moderate_post_origin_ignored(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
     make_post: Callable[..., Post],
     back: str,
+    referer: str | None,
 ) -> None:
     _log_in_holder(client, auth, Grant.POST_REMOVE)
     post = make_post()
     moderation_service.set_post_removed.return_value = post
 
-    response = client.post("/~anime/abc123/mod/remove", data={"back": back})
+    response = client.post(
+        "/~anime/abc123/mod/remove",
+        data={"back": back},
+        headers={"referer": referer} if referer else {},
+    )
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
@@ -4188,7 +4193,20 @@ def test_submit_header_context_group(
 
 
 LISTING_BACK = "/~anime?sort=new&period=7d"
-LISTING_BACK_FIELD = '<input type="hidden" name="back" value="/~anime?sort=new&amp;period=7d">'
+
+
+def _from(path: str) -> dict[str, str]:
+    """Return the Referer header of a request sent from `path` on this site."""
+    return {"referer": f"http://testserver{path}"}
+
+
+LISTING_HTMX = {**HTMX, **_from(LISTING_BACK)}
+
+
+def _form(html: str, form_id: str) -> str:
+    """Return the form with id `form_id` in `html`, through its closing tag."""
+    form = html[html.index(f'<form id="{form_id}"') :]
+    return form[: form.index("</form>")]
 
 
 def _listing_row(client: TestClient, post_service: MagicMock, post: Post) -> str:
@@ -4228,7 +4246,9 @@ def test_listing_actions_author(
     # title and text stay an edit on the post page
     assert "edit-control" not in row
     assert "/edit" not in row
-    assert row.count("<form") == row.count(LISTING_BACK_FIELD) == 2
+    # their routes read the listing out of Referer
+    assert row.count("<form") == 2
+    assert 'name="back"' not in row
 
 
 def test_listing_actions_holder(
@@ -4252,15 +4272,13 @@ def test_listing_actions_holder(
     assert "Remove" in row and "Lock comments" in row and "Add mod note" in row
     # no edit history on the listing
     assert "edit-versions" not in row
-    # every form returns to the listing; the Ban link carries it to the ban page
-    assert row.count("<form") == row.count(LISTING_BACK_FIELD) == 5
-    assert (
-        '<a class="ban-link" href="/mod/bans/MyUser?post=abc123&amp;back=%2F~anime%3Fsort%3Dnew'
-        '%26period%3D7d">Ban</a>'
-    ) in row
+    # the forms' routes and the ban page read the listing out of Referer
+    assert row.count("<form") == 5
+    assert 'name="back"' not in row
+    assert '<a class="ban-link" href="/mod/bans/MyUser?post=abc123">Ban</a>' in row
 
 
-def test_listing_approve_returns_to_listing(
+def test_listing_approve_no_back(
     client: TestClient,
     auth: MagicMock,
     post_service: MagicMock,
@@ -4286,7 +4304,8 @@ def test_listing_approve_returns_to_listing(
 
     assert '<span class="report-count-open">(1, 1 open)</span>' in row
     approve = row[row.index('<form id="item-approve-post-abc123"') :]
-    assert approve[: approve.index("</form>")].count(LISTING_BACK_FIELD) == 1
+    # its route reads the listing out of Referer
+    assert 'name="back"' not in approve[: approve.index("</form>")]
 
 
 def test_listing_actions_hidden_deleted_for_holder(
@@ -4299,103 +4318,137 @@ def test_listing_actions_hidden_deleted_for_holder(
     assert _listing_row(client, post_service, post) == ""
 
 
-def test_listing_back_drops_unknown_query(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+def test_listing_origin_drops_unknown_query(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
 ) -> None:
-    post = make_post()
-    post.user_id = logged_in.id
-    post_service.front_page.return_value = PostPage([post], None)
+    _log_in_holder(client, auth)
 
-    text = client.get("/?sort=new&utm=x").text
+    response = client.post(
+        "/~anime/abc123/report", data={"text": "bad"}, headers=_from("/?sort=new&utm=x")
+    )
 
-    assert '<input type="hidden" name="back" value="/?sort=new">' in text
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?sort=new"
 
 
 @pytest.mark.parametrize(
-    ("back", "location"),
+    ("origin", "location"),
     [
         ("/~anime?sort=new", "/~anime?sort=new"),
         ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
-        ("//evil.example", None),
+        ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ("/~anime/abc123", None),
+        ("/~anime/abc123/some_title", None),
+        ("/\\evil", None),
+        ("/~anime?sort=junk", None),
     ],
 )
-def test_moderate_post_back_to_listing(
+def test_moderate_post_origin(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
     make_post: Callable[..., Post],
-    back: str,
+    origin: str,
     location: str | None,
 ) -> None:
     _log_in_holder(client, auth, Grant.POST_REMOVE)
     post = make_post()
     moderation_service.set_post_removed.return_value = post
 
-    response = client.post("/~anime/abc123/mod/remove", data={"back": back})
+    response = client.post("/~anime/abc123/mod/remove", headers=_from(origin))
 
     assert response.status_code == 303
     assert response.headers["location"] == (location or post.url_path)
 
 
 @pytest.mark.parametrize(
-    ("back", "location"),
-    [("/~anime?sort=new", "/~anime?sort=new"), ("/~anime/abc123", None), ("/\\evil", None)],
+    ("origin", "location"),
+    [
+        ("/~anime?sort=new", "/~anime?sort=new"),
+        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ("/~anime/abc123", None),
+        ("/~anime/abc123/some_title", None),
+        ("/\\evil", None),
+        ("/~anime?sort=junk", None),
+    ],
 )
-def test_delete_post_back_to_listing(
+def test_delete_post_origin(
     client: TestClient,
     post_service: MagicMock,
     make_post: Callable[..., Post],
     logged_in: Viewer,
-    back: str,
+    origin: str,
     location: str | None,
 ) -> None:
     post = make_post()
     post.deleted_at = DELETED_AT
     post_service.delete_post.return_value = post
 
-    response = client.post("/~anime/abc123/delete", data={"back": back})
+    response = client.post("/~anime/abc123/delete", headers=_from(origin))
 
     assert response.status_code == 303
     assert response.headers["location"] == (location or post.url_path)
 
 
 @pytest.mark.parametrize(
-    ("back", "location"),
-    [("/~anime?sort=new", "/~anime?sort=new"), ("https://evil.example/", None)],
+    ("origin", "location"),
+    [
+        ("/~anime?sort=new", "/~anime?sort=new"),
+        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ("/~anime/abc123", None),
+        ("/~anime/abc123/some_title", None),
+        ("/\\evil", None),
+        ("/~anime?sort=junk", None),
+    ],
 )
-def test_grant_edit_back_to_listing(
+def test_grant_edit_origin(
     client: TestClient,
     auth: MagicMock,
     post_service: MagicMock,
     make_post: Callable[..., Post],
-    back: str,
+    origin: str,
     location: str | None,
 ) -> None:
     _log_in_holder(client, auth, Grant.ALL)
     post = make_post(title="New")
     post_service.edit_post_by_grant.return_value = post
 
-    response = client.post("/~anime/abc123/mod-edit", data={"tags": "a", "back": back})
+    response = client.post("/~anime/abc123/mod-edit", data={"tags": "a"}, headers=_from(origin))
 
     assert response.status_code == 303
     assert response.headers["location"] == (location or post.url_path)
 
 
 @pytest.mark.parametrize(
-    ("back", "location"), [("/~anime?sort=new", "/~anime?sort=new"), ("/mod/reports", None)]
+    ("origin", "location"),
+    [
+        ("/~anime?sort=new", "/~anime?sort=new"),
+        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ("/~anime/abc123", None),
+        ("/~anime/abc123/some_title", None),
+        ("/\\evil", None),
+        ("/~anime?sort=junk", None),
+    ],
 )
-def test_edit_post_tags_back_to_listing(
+def test_edit_post_tags_origin(
     client: TestClient,
     post_service: MagicMock,
     make_post: Callable[..., Post],
     logged_in: Viewer,
-    back: str,
+    origin: str,
     location: str | None,
 ) -> None:
     post = make_post()
     post_service.edit_post_tags.return_value = post
 
-    response = client.post("/~anime/abc123/tags", data={"tags": "a", "back": back})
+    response = client.post("/~anime/abc123/tags", data={"tags": "a"}, headers=_from(origin))
 
     assert response.status_code == 303
     assert response.headers["location"] == (location or post.url_path)
@@ -4426,11 +4479,12 @@ def test_moderate_post_htmx_user_page_item(
 
     text = _item(
         client.post(
-            "/~anime/abc123/mod/remove", data={"back": "/user/SomeOne?after=xyz789"}, headers=HTMX
+            "/~anime/abc123/mod/remove",
+            headers={**HTMX, **_from("/user/SomeOne?after=xyz789")},
         )
     )
 
-    assert '<input type="hidden" name="back" value="/user/SomeOne?after=xyz789">' in text
+    assert 'name="back"' not in _form(text, "remove-form-post-abc123")
 
 
 def test_listing_item_has_id(
@@ -4458,15 +4512,15 @@ def test_moderate_post_htmx_listing_removal(
     post.removed_at = DELETED_AT if removed else None
     moderation_service.set_post_removed.return_value = post
 
-    text = _item(
-        client.post(f"/~anime/abc123/mod/{action}", data={"back": LISTING_BACK}, headers=HTMX)
-    )
+    text = _item(client.post(f"/~anime/abc123/mod/{action}", headers=LISTING_HTMX))
 
     assert ('<span class="removed-label">Removed</span>' in text) is removed
     assert ("<summary>Restore</summary>" in text) is removed
     assert ("<summary>Remove</summary>" in text) is not removed
-    # the item's forms keep returning to the listing
-    assert LISTING_BACK_FIELD in text
+    # the next action reads the listing out of Referer again
+    assert 'name="back"' not in _form(
+        text, f"{'restore' if removed else 'remove'}-form-post-abc123"
+    )
     report_service.listing_reports.assert_awaited_once_with(holder, [post])
     mod_note_service.summaries.assert_awaited_once_with(holder, {7})
 
@@ -4481,9 +4535,7 @@ def test_moderate_post_htmx_listing_admin_delete(
     post = _admin_deleted_post(make_post)
     moderation_service.admin_delete_post.return_value = post
 
-    text = _item(
-        client.post("/~anime/abc123/mod/delete", data={"back": LISTING_BACK}, headers=HTMX)
-    )
+    text = _item(client.post("/~anime/abc123/mod/delete", headers=LISTING_HTMX))
 
     assert '<span class="deleted-label">Deleted by an admin</span>' in text
 
@@ -4496,7 +4548,7 @@ def test_delete_post_htmx_listing(
     post.deleted_at = DELETED_AT
     post_service.delete_post.return_value = post
 
-    text = _item(client.post("/~anime/abc123/delete", data={"back": LISTING_BACK}, headers=HTMX))
+    text = _item(client.post("/~anime/abc123/delete", headers=LISTING_HTMX))
 
     assert f'<a href="{post.url_path}">[deleted]</a>' in text
     assert '<span class="deleted-label">Deleted</span>' in text
@@ -4515,7 +4567,7 @@ def test_moderate_post_htmx_listing_lock(
     post.locked_at = DELETED_AT
     moderation_service.set_post_locked.return_value = post
 
-    text = _item(client.post("/~anime/abc123/mod/lock", data={"back": LISTING_BACK}, headers=HTMX))
+    text = _item(client.post("/~anime/abc123/mod/lock", headers=LISTING_HTMX))
 
     assert "<summary>Unlock comments</summary>" in text
 
@@ -4532,12 +4584,30 @@ def test_moderate_post_htmx_listing_distinguish(
     post.distinguished_as = DistinguishedAs.MODERATOR
     moderation_service.set_post_distinguished.return_value = post
 
-    text = _item(
-        client.post("/~anime/abc123/mod/distinguish", data={"back": LISTING_BACK}, headers=HTMX)
-    )
+    text = _item(client.post("/~anime/abc123/mod/distinguish", headers=LISTING_HTMX))
 
     assert '<span class="official-label official-moderator">' in text
     assert "Undistinguish" in text
+    # the author's delete, tags and undistinguish forms
+    assert 'name="back"' not in text
+
+
+def test_moderate_post_htmx_listing_without_referer(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.DISTINGUISH)
+    post = make_post()
+    post.distinguished_as = DistinguishedAs.MODERATOR
+    moderation_service.set_post_distinguished.return_value = post
+    # a stripped Referer: htmx's own page URL picks the listing item swap
+    headers = {"hx-request": "true", "hx-current-url": "http://testserver/~anime?sort=new"}
+
+    text = _item(client.post("/~anime/abc123/mod/distinguish", headers=headers))
+
+    assert '<span class="official-label official-moderator">' in text
 
 
 def test_grant_edit_htmx_listing_title(
@@ -4546,11 +4616,7 @@ def test_grant_edit_htmx_listing_title(
     _log_in_holder(client, auth, Grant.ALL)
     post_service.edit_post_by_grant.return_value = make_post(title="Fixed title")
 
-    text = _item(
-        client.post(
-            GRANT_EDIT_URL, data={"title": "Fixed title", "back": LISTING_BACK}, headers=HTMX
-        )
-    )
+    text = _item(client.post(GRANT_EDIT_URL, data={"title": "Fixed title"}, headers=LISTING_HTMX))
 
     assert ">Fixed title</a>" in text
 
@@ -4564,9 +4630,7 @@ def test_grant_edit_htmx_listing_tags_gate(
     post_service.edit_post_by_grant.return_value = post
 
     text = _item(
-        client.post(
-            GRANT_EDIT_URL, data={"tags": "spoiler.frieren", "back": LISTING_BACK}, headers=HTMX
-        )
+        client.post(GRANT_EDIT_URL, data={"tags": "spoiler.frieren"}, headers=LISTING_HTMX)
     )
 
     assert '<li class="tag-spoiler">spoiler.frieren</li>' in text
@@ -4585,9 +4649,7 @@ def test_edit_post_tags_htmx_listing(
     post.user_id = logged_in.id
     post_service.edit_post_tags.return_value = post
 
-    text = _item(
-        client.post(TAGS_URL, data={"tags": "frieren", "back": LISTING_BACK}, headers=HTMX)
-    )
+    text = _item(client.post(TAGS_URL, data={"tags": "frieren"}, headers=LISTING_HTMX))
 
     assert "<li>frieren</li>" in text
     assert 'id="tags-form-post-abc123"' in text
@@ -4599,9 +4661,7 @@ def test_report_post_htmx_listing_sent(
 ) -> None:
     _log_in_holder(client, auth)
 
-    response = client.post(
-        "/~anime/ABC123/report", data={"text": "bad", "back": LISTING_BACK}, headers=HTMX
-    )
+    response = client.post("/~anime/ABC123/report", data={"text": "bad"}, headers=LISTING_HTMX)
 
     assert response.status_code == 200
     assert "hx-retarget" not in response.headers
@@ -4618,11 +4678,12 @@ def test_report_post_htmx_listing_invalid(
         {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
     )
 
-    response = client.post("/~anime/abc123/report", data={"back": LISTING_BACK}, headers=HTMX)
+    response = client.post("/~anime/abc123/report", data={}, headers=LISTING_HTMX)
 
     assert response.status_code == 422
     assert response.text.lstrip().startswith('<form id="report-form-post-abc123"')
-    assert LISTING_BACK_FIELD in response.text
+    # swapped into the listing, whose URL stays the Referer
+    assert 'name="back"' not in response.text
 
 
 @pytest.mark.parametrize("action", ["distinguish", "undistinguish"])
@@ -4661,7 +4722,9 @@ def test_moderate_post_htmx_distinguish_swaps_article(
         ("delete", "admin_delete_post"),
     ],
 )
-@pytest.mark.parametrize("back", ["", "//evil.example"])
+@pytest.mark.parametrize(
+    "headers", [{}, _from("/~anime/abc123"), {"referer": "http://evil.example/~anime"}]
+)
 def test_moderate_post_htmx_reloads(
     client: TestClient,
     auth: MagicMock,
@@ -4669,13 +4732,13 @@ def test_moderate_post_htmx_reloads(
     make_post: Callable[..., Post],
     action: str,
     method: str,
-    back: str,
+    headers: dict[str, str],
 ) -> None:
     _log_in_admin(client, auth)
     post = make_post()
     getattr(moderation_service, method).return_value = post
 
-    response = client.post(f"/~anime/abc123/mod/{action}", data={"back": back}, headers=HTMX)
+    response = client.post(f"/~anime/abc123/mod/{action}", headers={**HTMX, **headers})
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == post.url_path
@@ -4702,14 +4765,13 @@ def test_grant_edit_invalid_htmx_listing(
         make_post(), {"tags": "typed", "reason": ""}, {"tags": "Bad tags."}
     )
 
-    response = client.post(
-        GRANT_EDIT_URL, data={"tags": "typed", "back": LISTING_BACK}, headers=HTMX
-    )
+    response = client.post(GRANT_EDIT_URL, data={"tags": "typed"}, headers=LISTING_HTMX)
 
     assert response.status_code == 422
     assert response.text.lstrip().startswith('<form id="grant-edit-form-post-abc123"')
     assert 'id="grant-tags-post-abc123"' in response.text
-    assert LISTING_BACK_FIELD in response.text
+    # the swapped form stays on the listing, whose URL a resubmit sends as Referer
+    assert 'name="back"' not in response.text
 
 
 def test_edit_post_tags_invalid_htmx_listing(
@@ -4719,12 +4781,105 @@ def test_edit_post_tags_invalid_htmx_listing(
         make_post(), {"tags": "typed"}, {"tags": "Bad tags."}
     )
 
-    response = client.post(TAGS_URL, data={"tags": "typed", "back": LISTING_BACK}, headers=HTMX)
+    response = client.post(TAGS_URL, data={"tags": "typed"}, headers=LISTING_HTMX)
 
     assert response.status_code == 422
     assert response.text.lstrip().startswith('<form id="tags-form-post-abc123"')
     assert 'id="change-tags-post-abc123"' in response.text
-    assert LISTING_BACK_FIELD in response.text
+    assert 'name="back"' not in response.text
+
+
+@pytest.mark.parametrize(
+    ("headers", "back"),
+    [({}, None), (_from(LISTING_BACK), LISTING_BACK), (_from("/~anime/abc123"), "/~anime/abc123")],
+)
+def test_edit_post_tags_invalid_no_js_back(
+    client: TestClient,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    headers: dict[str, str],
+    back: str | None,
+) -> None:
+    post = make_post()
+    post.user_id = logged_in.id
+    post_service.edit_post_tags.side_effect = PostEditInvalid(
+        post, {"tags": "typed"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(TAGS_URL, data={"tags": "typed"}, headers=headers)
+
+    assert response.status_code == 422
+    # a resubmit's Referer is the route's URL, so the form carries the page it came from
+    form = _form(response.text, "tags-form-post")
+    if back is None:
+        assert 'name="back"' not in form
+    else:
+        assert f'<input type="hidden" name="back" value="{escape(back)}">' in form
+
+
+@pytest.mark.parametrize(
+    ("headers", "back"),
+    [({}, None), (_from("/mod/reports?after=abc123"), "/mod/reports?after=abc123")],
+)
+def test_grant_edit_invalid_no_js_back(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    headers: dict[str, str],
+    back: str | None,
+) -> None:
+    _log_in_holder(client, auth, Grant.ALL)
+    post_service.edit_post_by_grant.side_effect = PostEditInvalid(
+        make_post(), {"title": "", "reason": ""}, {"title": "Bad title."}
+    )
+
+    response = client.post(GRANT_EDIT_URL, data={"title": ""}, headers=headers)
+
+    assert response.status_code == 422
+    form = _form(response.text, "grant-edit-form-post")
+    if back is None:
+        assert 'name="back"' not in form
+    else:
+        assert f'<input type="hidden" name="back" value="{escape(back)}">' in form
+
+
+def test_edit_post_tags_resubmit_back(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post_service.edit_post_tags.return_value = make_post()
+
+    # the 422 page's form, sent from that page: its back wins over the Referer
+    response = client.post(
+        TAGS_URL, data={"tags": "a", "back": LISTING_BACK}, headers=_from(TAGS_URL)
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == LISTING_BACK
+
+
+def test_moderate_post_htmx_post_page_origin(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.DISTINGUISH, Grant.POST_REMOVE, user_id=7)
+    post = make_post()
+    post.user_id = viewer.id
+    post.distinguished_as = DistinguishedAs.MODERATOR
+    moderation_service.set_post_distinguished.return_value = post
+    moderation_service.set_post_removed.return_value = post
+    headers = {**HTMX, **_from("/~anime/abc123/some_title")}
+
+    # never the listing item: the post page swaps its article or reloads
+    distinguished = client.post("/~anime/abc123/mod/distinguish", headers=headers)
+    assert distinguished.status_code == 200
+    assert distinguished.headers["hx-retarget"] == "#post"
+    removed = client.post("/~anime/abc123/mod/remove", headers=headers)
+    assert removed.status_code == 204
+    assert removed.headers["hx-redirect"] == post.url_path
 
 
 @pytest.mark.parametrize("admin", [False, True])
@@ -4751,16 +4906,13 @@ def test_post_page_ids_unique(
 
 
 @pytest.mark.parametrize("action", ["remove", "restore", "lock", "unlock", "delete"])
-@pytest.mark.parametrize(
-    ("back", "field"), [("", False), (LISTING_BACK, True), ("//evil.example", False)]
-)
+@pytest.mark.parametrize("headers", [{}, _from(LISTING_BACK), _from("/~anime/abc123")])
 def test_moderate_post_htmx_invalid_reason(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
     action: str,
-    back: str,
-    field: bool,
+    headers: dict[str, str],
 ) -> None:
     _log_in_admin(client, auth)
     error = ValueError("Reasons can't contain line breaks or control characters.")
@@ -4768,7 +4920,7 @@ def test_moderate_post_htmx_invalid_reason(
         getattr(moderation_service, method).side_effect = error
 
     response = client.post(
-        f"/~anime/ABC123/mod/{action}", data={"reason": "a\tb", "back": back}, headers=HTMX
+        f"/~anime/ABC123/mod/{action}", data={"reason": "a\tb"}, headers={**HTMX, **headers}
     )
 
     assert response.status_code == 422
@@ -4786,7 +4938,7 @@ def test_moderate_post_htmx_invalid_reason(
         f'<p class="form-error" id="{action}-reason-error-post-abc123">'
         "Reasons can&#39;t contain line breaks or control characters.</p>"
     ) in text
-    assert (LISTING_BACK_FIELD in text) is field
+    assert 'name="back"' not in text
     assert "<html" not in text
 
 
