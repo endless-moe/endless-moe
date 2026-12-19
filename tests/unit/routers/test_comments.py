@@ -1710,53 +1710,73 @@ def test_moderate_comment_htmx_hidden(
 
 
 @pytest.mark.parametrize("headers", [{}, HTMX])
-def test_moderate_comment_back_to_reports(
+@pytest.mark.parametrize(
+    "origin", ["/mod/reports?after=abc123", "/mod/mail/cv2abc34", "/~anime?sort=new"]
+)
+def test_moderate_comment_origin(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
     post: Post,
     headers: dict[str, str],
+    origin: str,
 ) -> None:
     _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
     moderation_service.set_comment_removed.return_value = _comment(1, "k3x9qa")
 
     response = client.post(
-        f"{COMMENTS_URL}/k3x9qa/mod/remove", data={"back": "reports"}, headers=headers
+        f"{COMMENTS_URL}/k3x9qa/mod/remove",
+        headers={**headers, "referer": f"http://testserver{origin}"},
     )
 
-    # checked before the htmx fragment, which targets a comment the queue page lacks
+    # checked before the htmx fragment, which targets a comment only the post page has
     if headers:
         assert response.status_code == 204
-        assert response.headers["hx-redirect"] == "/mod/reports"
+        assert response.headers["hx-redirect"] == origin
         assert "hx-retarget" not in response.headers
     else:
         assert response.status_code == 303
-        assert response.headers["location"] == "/mod/reports"
+        assert response.headers["location"] == origin
 
 
+@pytest.mark.parametrize(
+    ("back", "referer"),
+    [
+        ("", "http://testserver/~anime/abc123"),
+        ("", "http://testserver/~anime/abc123/some_title"),
+        ("", None),
+        ("", "http://evil.example/mod/reports"),
+        ("reports", "http://testserver/mod/reports"),
+        ("mail-cv2abc34", None),
+    ],
+)
 @pytest.mark.parametrize("headers", [{}, HTMX])
-def test_moderate_comment_back_to_conversation(
+def test_moderate_comment_origin_default(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
+    comment_service: MagicMock,
     post: Post,
+    back: str,
+    referer: str | None,
     headers: dict[str, str],
 ) -> None:
     _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
     moderation_service.set_comment_removed.return_value = _comment(1, "k3x9qa")
+    comment_service.comment_html.return_value = "<p>words</p>"
 
     response = client.post(
-        f"{COMMENTS_URL}/k3x9qa/mod/restore", data={"back": "mail-cv2abc34"}, headers=headers
+        f"{COMMENTS_URL}/k3x9qa/mod/remove",
+        data={"back": back},
+        headers={**headers, "referer": referer} if referer else headers,
     )
 
-    # checked before the htmx fragment, which targets a comment the conversation page lacks
     if headers:
-        assert response.status_code == 204
-        assert response.headers["hx-redirect"] == "/mod/mail/cv2abc34"
-        assert "hx-retarget" not in response.headers
+        assert response.status_code == 200
+        assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     else:
         assert response.status_code == 303
-        assert response.headers["location"] == "/mod/mail/cv2abc34"
+        assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
 
 
 def test_moderate_comment_unknown_action(

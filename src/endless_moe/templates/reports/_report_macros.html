@@ -9,7 +9,10 @@
 {% from "macros/htmx.html" import form_attrs %}
 {% from "mod/_report_macros.html" import report_list %}
 
-{# back: the listing's path and query, on a listing; see routers.listing_back #}
+{#
+  back: the origin a refused report's page without htmx writes, since a resubmit's Referer is
+  that page's URL; see routers.page_origin
+#}
 {% macro report_form(action, suffix, reasons, values, errors, back=none) -%}
 {% set chosen = values.get("reasons", []) %}
 <form id="report-form-{{ suffix }}" method="post" action="{{ action }}#report-form-{{ suffix }}" class="report-form"
@@ -56,10 +59,9 @@
   none; shown above the form, with Approve posting to approve_action while any are open.
   can_report: whether the form shows; false on the holder's own or a deleted item.
   modmail: whether the viewer holds the modmail grant, for the history's Reply links.
-  back: the listing's path and query, on a listing: the form and Approve return there; else
-  Approve returns to the item.
+  The form's and Approve's routes read the page they came from out of Referer.
 #}
-{% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false, back=none) -%}
+{% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false) -%}
 {% set mine = submitted if submitted and submitted["target"] == suffix else none %}
 <details class="report-control" name="actions-{{ suffix }}"{% if mine %} open{% endif %}>
   {# open reports coloured like the listing's new comment count #}
@@ -68,7 +70,6 @@
   {% if history.open %}
   {{ report_list(history.open, modmail) }}
   <form id="item-approve-{{ suffix }}" class="item-approve" method="post" action="{{ approve_action }}">
-    <input type="hidden" name="back" value="{{ back or 'item' }}">
     <button class="btn btn-primary" type="submit">Approve</button>
   </form>
   {% endif %}
@@ -84,7 +85,7 @@
   {{ report_sent(suffix) }}
   {% else %}
   {# subscripts: mine.values would be the dict method #}
-  {{ report_form(action, suffix, reasons, mine["values"] if mine else {}, mine["errors"] if mine else {}, back) }}
+  {{ report_form(action, suffix, reasons, mine["values"] if mine else {}, mine["errors"] if mine else {}, mine["back"] if mine else none) }}
   {% endif %}
   {% endif %}
 </details>

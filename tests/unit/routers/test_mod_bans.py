@@ -400,20 +400,30 @@ def test_unban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> No
 
 
 @pytest.mark.parametrize(
-    ("back", "location"),
+    ("referer", "location"),
     [
-        ("mail-cv2abc34", "/mod/mail/cv2abc34"),
-        ("//evil.example", "/mod/bans/SomeOne"),
-        ("mail-a/b", "/mod/bans/SomeOne"),
+        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        # the bans page's own form
+        ("http://testserver/mod/bans/SomeOne", "/mod/bans/SomeOne"),
+        ("https://evil.example/mod/mail/cv2abc34", "/mod/bans/SomeOne"),
     ],
 )
-def test_unban_back(
-    client: TestClient, holder: Viewer, ban_service: MagicMock, back: str, location: str
+def test_unban_origin(
+    client: TestClient, holder: Viewer, ban_service: MagicMock, referer: str, location: str
 ) -> None:
-    response = client.post("/mod/bans/SomeOne/unban", data={"back": back})
+    response = client.post("/mod/bans/SomeOne/unban", headers={"referer": referer})
 
     assert response.status_code == 303
     assert response.headers["location"] == location
+
+
+def test_unban_back_token_ignored(
+    client: TestClient, holder: Viewer, ban_service: MagicMock
+) -> None:
+    response = client.post("/mod/bans/SomeOne/unban", data={"back": "mail-cv2abc34"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod/bans/SomeOne"
 
 
 def test_unban_no_reason(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
@@ -458,40 +468,100 @@ def test_page_header_context(client: TestClient, holder: Viewer, ban_service: Ma
     assert '<a href="/user/SomeOne">SomeOne</a>' in header
 
 
-def test_page_carries_listing_back(
-    client: TestClient, holder: Viewer, ban_service: MagicMock
+@pytest.mark.parametrize(
+    ("referer", "back"),
+    [
+        # the team conversation's Bans link and the queue carry the origin
+        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ("http://testserver/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        # a link without an item from a profile or the log: the ban returns to the bans page
+        ("http://testserver/user/SomeOne", None),
+        ("http://testserver/mod/log", None),
+        ("http://testserver/~anime", None),
+    ],
+)
+def test_page_without_item_carries_mod_origin_only(
+    client: TestClient,
+    holder: Viewer,
+    ban_service: MagicMock,
+    referer: str,
+    back: str | None,
+) -> None:
+    text = _text(client.get("/mod/bans/SomeOne", headers={"referer": referer}).text)
+
+    if back is None:
+        assert 'name="back"' not in text
+    else:
+        assert f'<input type="hidden" name="back" value="{back}">' in text
+
+
+@pytest.mark.parametrize(
+    ("referer", "back"),
+    [
+        ("http://testserver/~anime?sort=new&utm=x#top", "/~anime?sort=new"),
+        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        # the post page: the ban returns to the bans page
+        ("http://testserver/~anime/abc123/a_title", None),
+        ("http://testserver.evil.example/~anime", None),
+        ("http://testserver/~anime?sort=junk", None),
+        (None, None),
+    ],
+)
+def test_page_carries_origin(
+    client: TestClient,
+    holder: Viewer,
+    ban_service: MagicMock,
+    referer: str | None,
+    back: str | None,
 ) -> None:
     response = client.get(
-        "/mod/bans/SomeOne", params={"post": "abc123", "back": "/~anime?a=1&sort=new"}
+        "/mod/bans/SomeOne",
+        params={"post": "abc123"},
+        headers={"referer": referer} if referer else {},
     )
-    # an unknown query key: not a listing, so no back field
-    assert 'name="back"' not in _text(response.text)
 
-    response = client.get(
-        "/mod/bans/SomeOne", params={"post": "abc123", "back": "/~anime?sort=new&period=7d"}
-    )
     text = _text(response.text)
-    assert '<input type="hidden" name="back" value="/~anime?sort=new&amp;period=7d">' in text
+    if back is None:
+        assert 'name="back"' not in text
+    else:
+        assert f'<input type="hidden" name="back" value="{back}">' in text
+
+
+def test_page_ignores_back_query(
+    client: TestClient, holder: Viewer, ban_service: MagicMock
+) -> None:
+    response = client.get("/mod/bans/SomeOne", params={"post": "abc123", "back": "/~anime"})
+
+    assert 'name="back"' not in response.text
 
 
 @pytest.mark.parametrize(
     ("back", "location"),
-    [("/~anime?sort=new", "/~anime?sort=new"), ("//evil.example", "/mod/bans/SomeOne")],
+    [
+        ("/~anime?sort=new&after=abc123", "/~anime?sort=new&after=abc123"),
+        ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ("/~anime/abc123", "/mod/bans/SomeOne"),
+        ("//evil.example", "/mod/bans/SomeOne"),
+        ("/\\evil", "/mod/bans/SomeOne"),
+        ("/~anime?sort=junk", "/mod/bans/SomeOne"),
+        ("mail-cv2abc34", "/mod/bans/SomeOne"),
+    ],
 )
-def test_ban_back_to_listing(
+def test_ban_back(
     client: TestClient, holder: Viewer, ban_service: MagicMock, back: str, location: str
 ) -> None:
     response = client.post(
-        "/mod/bans/SomeOne", data={"duration": "permanent", "post": "abc123", "back": back}
+        "/mod/bans/SomeOne",
+        data={"duration": "permanent", "post": "abc123", "back": back},
+        # the form's page; the written back wins
+        headers={"referer": "http://testserver/mod/bans/SomeOne"},
     )
 
     assert response.status_code == 303
     assert response.headers["location"] == location
 
 
-def test_ban_invalid_keeps_listing_back(
-    client: TestClient, holder: Viewer, ban_service: MagicMock
-) -> None:
+def test_ban_invalid_keeps_back(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     response = client.post("/mod/bans/SomeOne", data={"duration": "9", "back": "/~anime"})
 
     assert response.status_code == 422

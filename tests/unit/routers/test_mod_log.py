@@ -183,22 +183,40 @@ def test_redact_back_to_mod_log(
     admin = _admin(client, auth)
     mod_log_service.redact.return_value = PostLogEntry(post=POST)
 
-    response = client.post(REDACT_URL, data={"reason": "Doxxing", "back": "modlog"})
+    response = client.post(
+        REDACT_URL,
+        data={"reason": "Doxxing"},
+        headers={"referer": "http://testserver/mod/log?after=abc123"},
+    )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/mod/log"
+    assert response.headers["location"] == "/mod/log?after=abc123"
     mod_log_service.redact.assert_awaited_once_with(
         actor=admin, slug="ent111", reason="Doxxing", origin=Origin("testclient", "testclient")
     )
 
 
+@pytest.mark.parametrize(
+    ("data", "headers"),
+    [
+        ({}, {}),
+        ({}, {"referer": "http://testserver/~anime/abc123"}),
+        # the removed field is ignored
+        ({"back": "modlog"}, {}),
+        ({}, {"referer": "http://evil.example/mod/log"}),
+    ],
+)
 def test_redact_back_to_post(
-    client: TestClient, auth: MagicMock, mod_log_service: MagicMock
+    client: TestClient,
+    auth: MagicMock,
+    mod_log_service: MagicMock,
+    data: dict[str, str],
+    headers: dict[str, str],
 ) -> None:
     _admin(client, auth)
     mod_log_service.redact.return_value = PostLogEntry(post=POST)
 
-    response = client.post(REDACT_URL)
+    response = client.post(REDACT_URL, data=data, headers=headers)
 
     assert response.status_code == 303
     assert response.headers["location"] == POST.url_path
@@ -233,7 +251,7 @@ def test_mod_log_redact_control_for_admin(
     assert '<details class="redact-control">' in text
     assert REDACT_ACTION in text
     assert 'name="reason" type="text"\n      maxlength="500"' in text
-    assert '<input type="hidden" name="back" value="modlog">' in text
+    assert 'name="back"' not in text
     assert '<button class="btn btn-danger" type="submit">Remove details</button>' in text
 
 

@@ -16,7 +16,7 @@ from endless_moe.models.report import (
     Report,
 )
 from endless_moe.models.viewer import Viewer
-from endless_moe.routers import FormStr, Router, mod_back_url, request_origin, see_other
+from endless_moe.routers import FormStr, OriginKind, Router, page_origin, request_origin, see_other
 from endless_moe.services.modmail import TeamMessageInvalid
 from endless_moe.services.reports import ReasonInvalid, ReportService
 from endless_moe.templating import templates
@@ -49,17 +49,17 @@ async def approve_post_reports(
     viewer: CurrentViewer,
     report_service: ReportServiceDep,
     post_slug: str,
-    # "item" when the form was on the post; else see mod_back_url, then back to the queue
-    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
     post, _ = await report_service.approve(
         actor=viewer, post_slug=post_slug, comment_slug=None, origin=request_origin(request)
     )
-    if back == "item":
-        return see_other(request, post.url_path)
-    return see_other(request, mod_back_url(back) or "/mod/reports")
+    # see page_origin; else back to the post
+    page = page_origin(request)
+    if page is not None and page.kind != OriginKind.POST:
+        return see_other(request, page.url)
+    return see_other(request, post.url_path)
 
 
 @router.post("/mod/reports/item/{post_slug}/{comment_slug}/approve")
@@ -69,17 +69,19 @@ async def approve_comment_reports(
     report_service: ReportServiceDep,
     post_slug: str,
     comment_slug: str,
-    # "item" when the form was on the comment; else see mod_back_url, then back to the queue
-    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
     post, comment = await report_service.approve(
         actor=viewer, post_slug=post_slug, comment_slug=comment_slug, origin=request_origin(request)
     )
-    if back == "item" and comment is not None:
-        return see_other(request, f"{post.url_path}#comment-{comment.slug}")
-    return see_other(request, mod_back_url(back) or "/mod/reports")
+    # see page_origin; else back to the comment
+    page = page_origin(request)
+    if page is not None and page.kind != OriginKind.POST:
+        return see_other(request, page.url)
+    return see_other(
+        request, f"{post.url_path}#comment-{comment.slug}" if comment is not None else post.url_path
+    )
 
 
 def _reply_page(

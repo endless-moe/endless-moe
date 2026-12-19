@@ -5,9 +5,9 @@ from endless_moe.deps import BanServiceDep, CurrentViewer, current_viewer
 from endless_moe.models.ban import BAN_MESSAGE_MAX_LENGTH
 from endless_moe.routers import (
     FormStr,
+    OriginKind,
     Router,
-    listing_back,
-    mod_back_url,
+    page_origin,
     request_origin,
     see_other,
 )
@@ -53,8 +53,6 @@ async def bans(
     # the slugs of the post or comment the "Ban" link was on
     post: str = "",
     comment: str = "",
-    # the listing the link was on; see listing_back
-    back: str = "",
 ) -> Response:
     if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
@@ -63,14 +61,20 @@ async def bans(
         return RedirectResponse(
             f"/mod/bans/{history.user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
+    # see page_origin; the ban form carries it, as the POST's Referer is this page. Only an
+    # item's Ban link, the queue and a team conversation return there; a ban started from a
+    # profile or the log returns to this page and its history.
+    page = page_origin(request)
+    back = ""
+    if page is not None and (
+        page.kind in (OriginKind.REPORTS, OriginKind.MAIL)
+        or (page.kind != OriginKind.POST and (post or comment))
+    ):
+        back = page.url
     return _bans_page(
         request,
         history,
-        values={
-            "post": post.lower(),
-            "comment": comment.lower(),
-            "back": listing_back(back) or "",
-        },
+        values={"post": post.lower(), "comment": comment.lower(), "back": back},
     )
 
 
@@ -86,11 +90,12 @@ async def ban(
     message: FormStr = "",
     post: FormStr = "",
     comment: FormStr = "",
-    # the listing the Ban link was on; see mod_back_url
+    # written by the GET from its Referer; see page_origin
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
+    page = page_origin(request, back)
     # slugs are lowercase; the re-rendered form keeps them
     values = {
         "duration": duration,
@@ -99,7 +104,7 @@ async def ban(
         "message": message,
         "post": post.lower(),
         "comment": comment.lower(),
-        "back": listing_back(back) or "",
+        "back": page.url if page is not None and page.kind != OriginKind.POST else "",
     }
     days: int | None = None
     if duration != "permanent":
@@ -149,8 +154,6 @@ async def unban(
     ban_service: BanServiceDep,
     username: str,
     reason: FormStr = "",
-    # the reference block on a team conversation sends mail-<slug>; see mod_back_url
-    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -166,4 +169,8 @@ async def unban(
             errors={"unban_reason": str(error)},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    return see_other(request, mod_back_url(back) or f"/mod/bans/{username}")
+    # see page_origin; else back to the bans page
+    page = page_origin(request)
+    if page is not None and page.kind != OriginKind.POST:
+        return see_other(request, page.url)
+    return see_other(request, f"/mod/bans/{username}")

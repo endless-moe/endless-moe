@@ -6,10 +6,10 @@ from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user import User
 from endless_moe.routers import (
     FormStr,
+    OriginKind,
     Router,
     is_htmx,
-    listing_back,
-    mod_back_url,
+    page_origin,
     request_origin,
     see_other,
 )
@@ -26,12 +26,19 @@ def _mod_notes_page(
     *,
     values: dict[str, str] | None = None,
     errors: dict[str, str] | None = None,
+    back: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "mod/mod_notes.html",
-        {"subject": subject, "views": views, "values": values or {}, "errors": errors or {}},
+        {
+            "subject": subject,
+            "views": views,
+            "values": values or {},
+            "errors": errors or {},
+            "back": back,
+        },
         status_code=status_code,
     )
 
@@ -61,7 +68,7 @@ async def add_mod_note(
     # the slugs of the post or comment the form was on
     post: FormStr = "",
     comment: FormStr = "",
-    # see mod_back_url; else back to the item, or to the notes page
+    # see page_origin; else back to the item, or to the notes page
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
@@ -95,8 +102,6 @@ async def add_mod_note(
                     "errors": error.errors,
                     "post_slug": post_slug,
                     "comment_slug": comment_slug,
-                    # the listing's, kept for the form's next submit
-                    "back": listing_back(back),
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
@@ -107,6 +112,8 @@ async def add_mod_note(
             views,
             values=error.values,
             errors=error.errors,
+            # a resubmit's Referer is this route's URL, so the form carries the origin
+            back=page.url if (page := page_origin(request, back)) is not None else None,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     if is_htmx(request):
@@ -126,13 +133,13 @@ async def add_mod_note(
                 "badge_id": badge_id,
                 "post_slug": post_slug,
                 "comment_slug": comment_slug,
-                "back": listing_back(back),
                 "mod_note_summaries": {note.user_id: summary} if summary is not None else {},
             },
         )
-    back_url = mod_back_url(back)
-    if back_url is not None:
-        return see_other(request, back_url)
+    page = page_origin(request, back)
+    # from the post page, the item's branch below, which adds the comment's fragment
+    if page is not None and page.kind != OriginKind.POST:
+        return see_other(request, page.url)
     if note.post is None:
         return see_other(request, f"/mod/notes/{note.subject.username}")
     if note.comment is not None:

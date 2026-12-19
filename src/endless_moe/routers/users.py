@@ -1,5 +1,4 @@
 from typing import Annotated
-from urllib.parse import urlencode
 
 from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -19,7 +18,7 @@ from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
-from endless_moe.routers import FormStr, Router, is_htmx, listing_back, request_origin
+from endless_moe.routers import FormStr, Router, is_htmx, request_origin
 from endless_moe.services.bans import BanService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
@@ -42,14 +41,12 @@ async def _user_page(
     profile_user: User,
     page: PostPage,
     *,
-    after: str | None,
     invite_count: int | None,
     invites_value: str | None = None,
     invites_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     viewer = request.state.viewer
-    path = f"/user/{profile_user.username}"
     return templates.TemplateResponse(
         request,
         "users/user.html",
@@ -68,9 +65,6 @@ async def _user_page(
                 request.state.viewer, {profile_user.id}
             ),
             "banned_user_ids": await ban_service.markers(request.state.viewer, {profile_user.id}),
-            # the items' forms send it as `back`, to return here
-            "listing_back": listing_back(f"{path}?{urlencode({'after': after})}" if after else path)
-            or path,
             # None: no Report control, for a banned viewer
             "report_reasons": await report_service.form_reasons() if not viewer.banned else None,
             "submitted_report": None,
@@ -147,7 +141,6 @@ async def _invites_invalid_page(
         report_service,
         profile_user,
         page,
-        after=None,
         # the caller checked the viewer is an admin
         invite_count=await invite_service.invitee_count(request.state.viewer, profile_user),
         invites_value=submitted.strip(),
@@ -188,7 +181,6 @@ async def user_page(
         report_service,
         profile_user,
         page,
-        after=after,
         invite_count=invite_count,
     )
 

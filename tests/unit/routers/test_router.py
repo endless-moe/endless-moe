@@ -7,7 +7,14 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from endless_moe import routers
-from endless_moe.routers import Router, is_htmx, listing_back, mod_back_url, see_other
+from endless_moe.routers import (
+    OriginKind,
+    PageOrigin,
+    Router,
+    is_htmx,
+    page_origin,
+    see_other,
+)
 
 
 @pytest.fixture
@@ -119,69 +126,166 @@ def test_see_other_htmx() -> None:
     assert response.body == b""
 
 
-@pytest.mark.parametrize(
-    ("back", "expected"),
-    [
-        ("reports", "/mod/reports"),
-        ("mail-cv2abc34", "/mod/mail/cv2abc34"),
-        ("mail-CV2ABC34", "/mod/mail/cv2abc34"),
-        ("", None),
-        ("item", None),
-        ("https://evil.example/", None),
-        ("//evil.example", None),
-        ("mail-", None),
-        ("mail-/evil", None),
-        ("mail-ab/cd", None),
-        ("mail-ab\x00cd", None),
-        ("/mod/mail/cv2abc34", None),
-        # a listing: see test_listing_back
-        ("/~anime?sort=new", "/~anime?sort=new"),
-        ("/mod/reports", None),
-    ],
-)
-def test_mod_back_url(back: str, expected: str | None) -> None:
-    assert mod_back_url(back) == expected
+def _origin_request(
+    referer: str | None = None, *, current_url: str | None = None, method: str = "POST"
+) -> Request:
+    headers = [(b"host", b"testserver")]
+    if referer is not None:
+        headers.append((b"referer", referer.encode()))
+    if current_url is not None:
+        headers += [(b"hx-request", b"true"), (b"hx-current-url", current_url.encode())]
+    return Request(
+        {
+            "type": "http",
+            "method": method,
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "path": "/x",
+            "query_string": b"",
+            "headers": headers,
+        }
+    )
+
+
+_LISTING = OriginKind.POST_LISTING
+_POST = PageOrigin("/~anime/abc123", OriginKind.POST)
+# paths checked the same whether they arrive as `back` or in `Referer`
+_PATHS: list[tuple[str, PageOrigin | None]] = [
+    ("/", PageOrigin("/", _LISTING)),
+    ("/?sort=new&period=7d", PageOrigin("/?sort=new&period=7d", _LISTING)),
+    ("/~anime", PageOrigin("/~anime", _LISTING)),
+    ("/~anime.manga?after=abc123", PageOrigin("/~anime.manga?after=abc123", _LISTING)),
+    ("/user/SomeOne", PageOrigin("/user/SomeOne", _LISTING)),
+    ("/user/SomeOne?after=abc123", PageOrigin("/user/SomeOne?after=abc123", _LISTING)),
+    ("/~anime/abc123", _POST),
+    ("/~anime/abc123/some_title", _POST),
+    ("/~anime/abc123/%E3%81%82", _POST),
+    ("/mod/reports", PageOrigin("/mod/reports", OriginKind.REPORTS)),
+    ("/mod/reports?after=abc123", PageOrigin("/mod/reports?after=abc123", OriginKind.REPORTS)),
+    ("/mod/mail/cv2abc34", PageOrigin("/mod/mail/cv2abc34", OriginKind.MAIL)),
+    ("/mod/log", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
+    ("/mod/log?after=abc123", PageOrigin("/mod/log?after=abc123", OriginKind.MOD_LOG)),
+    # keys the page doesn't read and the fragment are dropped
+    ("/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
+    ("/~anime?utm", PageOrigin("/~anime", _LISTING)),
+    ("/~anime#top", PageOrigin("/~anime", _LISTING)),
+    ("/user/SomeOne?sort=new", PageOrigin("/user/SomeOne", _LISTING)),
+    ("/mod/mail/cv2abc34?x=1", PageOrigin("/mod/mail/cv2abc34", OriginKind.MAIL)),
+    ("/~anime/abc123?after=abc123", _POST),
+    ("/mod/log?sort=new", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
+    # a value the page wouldn't accept, or a key it reads given twice
+    ("/~anime?sort=junk", None),
+    ("/~anime?period=1y", None),
+    ("/~anime?sort=", None),
+    ("/~anime?sort", None),
+    ("/~anime?sort=new&sort=old", None),
+    ("/~anime?after=x%20y", None),
+    ("/user/SomeOne?after=ABC123", None),
+    ("/mod/reports?after=ABC123", None),
+    ("/mod/log?after=", None),
+    # paths off the allowlist
+    ("/mod/mail/CV2ABC34", None),
+    ("/mod/mail/", None),
+    ("/mod/mail/cv2abc34/x", None),
+    ("/mod/notes/someone", None),
+    ("/mod/reportsx", None),
+    ("/~anime/ABC123", None),
+    ("/~anime/abc123/", None),
+    ("/~anime/abc123/comments/xyz", None),
+    ("/user/SomeOne/invite-tree", None),
+    ("/user/-someone", None),
+    ("/~Anime", None),
+    ("/settings", None),
+    ("/\\evil", None),
+    ("/~anime?sort=new\\", None),
+]
 
 
 @pytest.mark.parametrize(
-    ("back", "expected"),
+    ("referer", "expected"),
     [
-        ("/", "/"),
-        ("/?sort=new&period=7d", "/?sort=new&period=7d"),
-        ("/~anime.manga?after=abc123", "/~anime.manga?after=abc123"),
-        ("/?period=all&sort=comments&after=09z5x", "/?period=all&sort=comments&after=09z5x"),
-        ("/~anime?sort=junk", None),
-        ("/~anime?period=1y", None),
-        ("/~anime?sort=", None),
-        ("/~anime?after=ABC123", None),
-        ("/~anime?after=x%20y", None),
-        ("/~anime?after=", None),
-        ("/~anime", "/~anime"),
-        ("", None),
-        ("//evil.example", None),
-        ("https://evil.example/", None),
-        ("/mod/reports", None),
-        ("/~anime/abc123", None),
-        ("/~anime?next=x", None),
-        ("/\\evil", None),
-        ("/~anime?sort", None),
-        ("/~anime#top", None),
-        ("/~Anime", None),
-        ("~anime", None),
-        ("/~anime?sort=new\\", None),
+        *((f"http://testserver{path}", expected) for path, expected in _PATHS),
+        ("https://testserver/", None),
+        ("http://evil.example/", None),
+        ("http://testserver.evil.example/~anime", None),
+        ("http://user@testserver/", None),
+        ("http://testserver:8080/", None),
+        ("/~anime", None),
+        ("not a url", None),
         ("http://[::1", None),
-        ("/user/SomeOne", "/user/SomeOne"),
-        ("/user/Some_One-2?after=abc123", "/user/Some_One-2?after=abc123"),
-        ("/user/SomeOne?sort=new", None),
-        ("/user/SomeOne?period=7d", None),
-        ("/user/SomeOne?after=ABC123", None),
-        ("/user/SomeOne/invite-tree", None),
-        ("/user/-someone", None),
-        ("/user/ab", None),
-        ("/user/", None),
-        ("/user/SomeOne#top", None),
-        ("//user/SomeOne", None),
     ],
 )
-def test_listing_back(back: str, expected: str | None) -> None:
-    assert listing_back(back) == expected
+def test_page_origin_referer(referer: str, expected: PageOrigin | None) -> None:
+    assert page_origin(_origin_request(referer)) == expected
+
+
+def test_page_origin_no_referer() -> None:
+    assert page_origin(_origin_request()) is None
+
+
+@pytest.mark.parametrize(
+    ("back", "expected"),
+    [
+        *_PATHS,
+        ("//evil.example", None),
+        ("https://evil.example/", None),
+        ("http://testserver/~anime", None),
+        ("~anime", None),
+        ("reports", None),
+        ("item", None),
+        ("modlog", None),
+        ("mail-cv2abc34", None),
+        ("http://[::1", None),
+    ],
+)
+def test_page_origin_back(back: str, expected: PageOrigin | None) -> None:
+    assert page_origin(_origin_request(), back) == expected
+
+
+def test_page_origin_back_over_referer() -> None:
+    request = _origin_request("http://testserver/~anime")
+
+    assert page_origin(request, "/mod/log") == PageOrigin("/mod/log", OriginKind.MOD_LOG)
+
+
+def test_page_origin_invalid_back_ignores_referer() -> None:
+    assert page_origin(_origin_request("http://testserver/~anime"), "/settings") is None
+
+
+def test_page_origin_empty_back_uses_referer() -> None:
+    request = _origin_request("http://testserver/~anime")
+
+    assert page_origin(request, "") == PageOrigin("/~anime", _LISTING)
+
+
+@pytest.mark.parametrize(
+    ("current_url", "expected"),
+    [
+        ("http://testserver/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
+        ("http://testserver/~anime/abc123/a_title", _POST),
+        ("http://evil.example/~anime", None),
+        ("https://testserver/~anime", None),
+        ("/~anime", None),
+    ],
+)
+def test_page_origin_htmx_current_url(current_url: str, expected: PageOrigin | None) -> None:
+    # a Referer-less htmx request: htmx sends the page's URL itself
+    assert page_origin(_origin_request(current_url=current_url)) == expected
+
+
+def test_page_origin_referer_over_current_url() -> None:
+    request = _origin_request("http://testserver/mod/log", current_url="http://testserver/~anime")
+
+    assert page_origin(request) == PageOrigin("/mod/log", OriginKind.MOD_LOG)
+
+
+def test_page_origin_invalid_referer_ignores_current_url() -> None:
+    request = _origin_request("http://evil.example/", current_url="http://testserver/~anime")
+
+    assert page_origin(request) is None
+
+
+def test_page_origin_current_url_needs_htmx_post() -> None:
+    request = _origin_request(current_url="http://testserver/~anime", method="GET")
+
+    assert page_origin(request) is None

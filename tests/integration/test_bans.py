@@ -287,6 +287,24 @@ def test_replace_and_history(cast: Cast) -> None:
     ) in log
 
 
+def test_ban_returns_to_listing(cast: Cast) -> None:
+    a, b, _, _ = cast
+    after = _slugless(_new_post(a.client)).rpartition("/")[2]
+    listing = f"/~anime?sort=new&after={after}"
+
+    page = b.client.get(
+        f"/mod/bans/{a.username}?post={after}", headers={"referer": f"{BASE_URL}{listing}"}
+    ).text
+    match = re.search(r'<input type="hidden" name="back" value="([^"]*)">', page)
+    assert match is not None
+    back = match.group(1).replace("&amp;", "&")
+    assert back == listing
+
+    response = _ban(b.client, a.username, post=after, back=back)
+    assert response.status_code == 303
+    assert response.headers["location"] == listing
+
+
 def test_unban_restores(cast: Cast) -> None:
     a = cast.a
     post_path = _new_post(cast.c.client)

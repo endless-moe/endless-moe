@@ -3,7 +3,7 @@
   comment its author appealed, the ban that started it, or the report a holder answered.
   reference: services.modmail.Reference; conversation and view as in mod/mail_conversation.html.
   Each control and each internal detail needs its own grant. Forms post to the existing
-  moderation routes with back=mail-<slug>, which redirect back here (routers.mod_back_url).
+  moderation routes, which read this page out of Referer and redirect back here.
 #}
 {% from "mod/_report_macros.html" import queue_mod_control %}
 {% from "posts/_post_macros.html" import post_meta with context %}
@@ -13,7 +13,6 @@
 {%- endmacro %}
 
 {% set viewer = request.state.viewer %}
-{% set back = "mail-" ~ conversation.slug %}
 <section class="mail-reference">
 {% if reference.kind == "ban" %}
   {% set ban = reference.ban %}
@@ -39,7 +38,6 @@
       <label class="form-label" for="reference-unban-reason">Internal reason <span class="form-optional">(optional)</span></label>
       <input class="form-input" id="reference-unban-reason" name="reason" type="text" maxlength="500">
     </div>
-    <input type="hidden" name="back" value="{{ back }}">
     <button class="btn btn-primary" type="submit">Unban</button>
   </form>
   {% endif %}
@@ -110,14 +108,13 @@
   <div class="mail-reference-actions">
     {% if may_remove and not item.deleted_at %}
     {% if not item.removed_at %}
-    {{ queue_mod_control(mod_path, "remove", "Remove", entry_id, back) }}
+    {{ queue_mod_control(mod_path, "remove", "Remove", entry_id) }}
     {% elif not report %}
-    {{ queue_mod_control(mod_path, "restore", "Restore", entry_id, back) }}
+    {{ queue_mod_control(mod_path, "restore", "Restore", entry_id) }}
     {% endif %}
     {% endif %}
     {% if report and viewer.may("reports") and not report.closed_at %}
     <form method="post" action="/mod/reports/item/{{ post.slug }}{% if comment %}/{{ comment.slug }}{% endif %}/approve">
-      <input type="hidden" name="back" value="{{ back }}">
       <button class="btn btn-primary" type="submit">Approve</button>
     </form>
     {% endif %}

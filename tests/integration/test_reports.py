@@ -5,7 +5,7 @@ from typing import NamedTuple
 import httpx2
 import pytest
 
-from tests.integration.conftest import Member
+from tests.integration.conftest import BASE_URL, Member
 
 HTMX = {"HX-Request": "true"}
 
@@ -187,7 +187,8 @@ def test_queue_flow(
 
     response = cast.b.client.post(
         f"{_slugless(post_path)}/comments/{slug}/mod/remove",
-        data={"reason": "Abusive", "back": "reports"},
+        data={"reason": "Abusive"},
+        headers={"referer": f"{BASE_URL}/mod/reports"},
     )
 
     assert response.status_code == 303
@@ -252,7 +253,9 @@ def test_approve_and_rereport(
     assert _queue_entry(cast.b.client, post_path) is not None
 
     post_slug = _slugless(post_path).rpartition("/")[2]
-    response = cast.b.client.post(f"/mod/reports/item/{post_slug}/approve")
+    response = cast.b.client.post(
+        f"/mod/reports/item/{post_slug}/approve", headers={"referer": f"{BASE_URL}/mod/reports"}
+    )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/mod/reports"
@@ -277,7 +280,9 @@ def test_lock_keeps_reports_open(
     )
 
     response = cast.b.client.post(
-        f"{_slugless(post_path)}/mod/lock", data={"reason": "", "back": "reports"}
+        f"{_slugless(post_path)}/mod/lock",
+        data={"reason": ""},
+        headers={"referer": f"{BASE_URL}/mod/reports"},
     )
 
     assert response.status_code == 303
@@ -374,7 +379,8 @@ def test_item_page_shows_closed_reports(
     _grant(admin_client, cast.b.username, "reports", "comment.remove")
     _report_three_times(reported, cast, register, "Abusive")
     response = cast.b.client.post(
-        f"{_slugless(post_path)}/comments/{slug}/mod/remove", data={"back": "reports"}
+        f"{_slugless(post_path)}/comments/{slug}/mod/remove",
+        headers={"referer": f"{BASE_URL}/mod/reports"},
     )
     assert response.status_code == 303
 
@@ -402,7 +408,7 @@ def test_item_page_approve(
     )
     assert action is not None
 
-    response = cast.b.client.post(action.group(1), data={"back": "item"})
+    response = cast.b.client.post(action.group(1), headers={"referer": f"{BASE_URL}{post_path}"})
 
     assert response.status_code == 303
     assert response.headers["location"] == f"{post_path}#comment-{slug}"

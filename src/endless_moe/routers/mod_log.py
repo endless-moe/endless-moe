@@ -2,7 +2,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 
 from endless_moe.deps import CurrentViewer, ModLogServiceDep, current_viewer
-from endless_moe.routers import FormStr, Router, request_origin, see_other
+from endless_moe.routers import FormStr, OriginKind, Router, page_origin, request_origin, see_other
 from endless_moe.templating import templates
 
 router = Router(tags=["mod_log"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -32,8 +32,6 @@ async def redact_post_log_entry(
     mod_log_service: ModLogServiceDep,
     slug: str,
     reason: FormStr = "",
-    # "modlog" when the form was on the moderation log; else back to the post
-    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -45,4 +43,8 @@ async def redact_post_log_entry(
         )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    return see_other(request, "/mod/log" if back == "modlog" else entry.post.url_path)
+    # see page_origin; else back to the post
+    page = page_origin(request)
+    if page is not None and page.kind != OriginKind.POST:
+        return see_other(request, page.url)
+    return see_other(request, entry.post.url_path)

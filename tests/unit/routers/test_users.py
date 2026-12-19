@@ -180,22 +180,13 @@ def test_user_page_lists_posts(
     post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
 
 
-@pytest.mark.parametrize(
-    ("url", "back"),
-    [
-        ("/user/SomeOne", "/user/SomeOne"),
-        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
-        # an after value the page can't have linked to: the page path alone
-        ("/user/SomeOne?after=XYZ", "/user/SomeOne"),
-    ],
-)
+@pytest.mark.parametrize("url", ["/user/SomeOne", "/user/SomeOne?after=xyz789"])
 def test_user_page_listing_actions(
     client: TestClient,
     post_service: MagicMock,
     report_service: MagicMock,
     logged_in: Viewer,
     url: str,
-    back: str,
 ) -> None:
     post = _post()
     post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
@@ -204,7 +195,8 @@ def test_user_page_listing_actions(
 
     assert f'<a class="permalink" href="{post.url_path}">Link</a>' in text
     assert 'class="report-control"' in text
-    assert f'<input type="hidden" name="back" value="{back}">' in text
+    # the Report form's route reads the page out of Referer
+    assert 'name="back"' not in text
     assert "View post" not in text
     report_service.listing_reports.assert_awaited_once_with(logged_in, [post])
 
