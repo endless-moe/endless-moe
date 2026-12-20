@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from endless_moe.data.notifications import NotificationNotFound
 from endless_moe.models import Comment, Group, Post, User
 from endless_moe.models.viewer import Viewer
+from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.notifications import NotificationPage, NotificationView
 
 AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
@@ -162,8 +163,11 @@ def test_notifications_no_controls(
     entry = client.get("/notifications").text.split('<article class="notification', 1)[1]
     entry = entry.split("</article>")[0]
 
-    for word in ("Reply", "Report", "Remove", "Edit", "Delete", "Lock", "<form"):
+    for word in ("Reply", "Report", "Remove", "Edit", "Delete", "Lock"):
         assert word not in entry
+    # the bookmark toggle is the only form
+    assert entry.count("<form") == 1
+    assert '<form class="bookmark-control"' in entry
 
 
 def test_entry_hidden_post_title_deleted(
@@ -397,6 +401,21 @@ def test_notification_comment_on_tagged_post_gated(
     assert "<p>Nice reply</p>" in gate
 
 
+def test_notification_comment_on_hidden_post_gated(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    post = _post(
+        user_id=9, user=User(id=9, username="Poster"), tags=["spoiler.frieren"], removed_at=AT
+    )
+    _page(notification_service, read=[_comment_view(post=post, visible=False)])
+
+    gate = _gate(client.get("/notifications").text)
+
+    # the post page hides a removed post's sub-tags
+    assert '<span class="concealed-label">Spoiler</span>' in gate
+    assert "<p>Nice reply</p>" in gate
+
+
 def test_notification_comment_tags_gated(
     client: TestClient, logged_in: Viewer, notification_service: MagicMock
 ) -> None:
@@ -450,3 +469,51 @@ def test_notification_untagged_not_gated(
     _page(notification_service, read=[_post_mention_view(post), _comment_view()])
 
     assert "<details" not in client.get("/notifications").text
+
+
+def test_notification_comment_bookmarked(
+    client: TestClient,
+    logged_in: Viewer,
+    notification_service: MagicMock,
+    bookmark_service: MagicMock,
+) -> None:
+    view = _comment_view()
+    post = _post(id=2, slug="def456")
+    _page(notification_service, unread=[view], read=[_post_mention_view(post)])
+    bookmark_service.state.return_value = BookmarkState(comment_ids=frozenset({3}))
+
+    text = client.get("/notifications").text
+
+    assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in text
+    assert 'action="/~anime/def456/bookmark"' in text
+    bookmark_service.state.assert_awaited_once_with(
+        logged_in, posts=[post], comments=[view.comment]
+    )
+
+
+def test_notification_post_mention_bookmarked(
+    client: TestClient,
+    logged_in: Viewer,
+    notification_service: MagicMock,
+    bookmark_service: MagicMock,
+) -> None:
+    _page(notification_service, read=[_post_mention_view(_post())])
+    bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({1}))
+
+    assert 'action="/~anime/abc123/unbookmark"' in client.get("/notifications").text
+
+
+def test_notification_hidden_comment_bookmark(
+    client: TestClient,
+    logged_in: Viewer,
+    notification_service: MagicMock,
+    bookmark_service: MagicMock,
+) -> None:
+    _page(notification_service, read=[_comment_view(removed_at=AT)])
+
+    assert "bookmark-control" not in client.get("/notifications").text
+
+    bookmark_service.state.return_value = BookmarkState(comment_ids=frozenset({3}))
+    text = client.get("/notifications").text
+    assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in text
+    assert 'action="/~anime/abc123/comments/cmt123/bookmark"' not in text

@@ -9,6 +9,7 @@ from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
     get_auth,
     get_ban_service,
+    get_bookmark_service,
     get_comment_service,
     get_conversation_service,
     get_mod_log_service,
@@ -25,6 +26,7 @@ from endless_moe.models import Group, Post, User
 from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
+from endless_moe.services.bookmarks import BookmarkService, BookmarkState
 from endless_moe.services.comments import CommentService, Thread
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.mod_log import ModLogPage, ModLogService
@@ -171,6 +173,13 @@ def report_service() -> MagicMock:
 
 
 @pytest.fixture
+def bookmark_service() -> MagicMock:
+    mock: MagicMock = create_autospec(BookmarkService, instance=True)
+    mock.state.return_value = BookmarkState()
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -184,6 +193,7 @@ def client(
     modmail_service: MagicMock,
     report_service: MagicMock,
     notification_service: MagicMock,
+    bookmark_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
@@ -197,6 +207,7 @@ def client(
     app.dependency_overrides[get_preview_service] = lambda: preview_service
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_notification_service] = lambda: notification_service
+    app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

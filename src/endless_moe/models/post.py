@@ -21,7 +21,7 @@ from endless_moe.models.base import (
     TimestampMixin,
 )
 from endless_moe.models.group import Group
-from endless_moe.models.tags import TAGS_MAX_COUNT
+from endless_moe.models.tags import TAGS_MAX_COUNT, tag_kind
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
@@ -191,6 +191,19 @@ class Post(
                 viewer.id == self.user_id or viewer.may(Grant.POST_REMOVE)
             )
         return True
+
+    def entry_gate_tags(self, viewer: Viewer) -> list[str]:
+        """
+        Return the post's tags that gate a comment shown apart from the post, as on the
+        bookmarks and notifications pages: the post's own gate, which its author doesn't see.
+        For a post `viewer` can't see, only the bare kinds ("spoiler", "nsfw"), since the post
+        page hides its sub-tags.
+        """
+        if self.user_id == viewer.id:
+            return []
+        if not self.visible_to(viewer):
+            return sorted({kind for tag in self.tags if (kind := tag_kind(tag)) is not None})
+        return self.tags
 
     @property
     def excerpt_cut(self) -> bool:

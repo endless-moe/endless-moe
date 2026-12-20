@@ -210,3 +210,21 @@ def test_new_comments_since_last_visit(register: Callable[[], Member]) -> None:
     front = reader.get("/?sort=new").text
     assert f'<a href="{post_path}#comments">1 comment</a>' in front
     assert listing not in front
+
+
+def test_bookmark_comment(register: Callable[[], Member]) -> None:
+    author, reader = register().client, register().client
+    post_path = _new_post(author)
+    slug = _comment_slug(_comment(author, post_path), post_path)
+    _, group, post_slug, _ = post_path.split("/")
+    comment_url = f"/{group}/{post_slug}/comments/{slug}"
+
+    response = reader.post(f"{comment_url}/bookmark", headers={"Referer": f"{BASE_URL}{post_path}"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/{group}/{post_slug}#comment-{slug}"
+    section = _section(reader.get(post_path).text)
+    assert f'action="{comment_url}/unbookmark"' in section
+    assert '<button type="submit">Unbookmark</button>' in section
+    with httpx2.Client(base_url=reader.base_url) as logged_out:
+        assert "bookmark-control" not in logged_out.get(post_path).text

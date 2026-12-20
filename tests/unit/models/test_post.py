@@ -364,3 +364,34 @@ def test_sort_columns() -> None:
     ddl = _ddl(CreateTable(_posts()))
     assert "last_activity_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in ddl
     assert "comment_count INTEGER DEFAULT '0' NOT NULL" in ddl
+
+
+TAGS = ["spoiler.frieren", "nsfw", "anime"]
+
+
+def _member(name: str) -> Viewer:
+    viewer = _viewer(name)
+    assert viewer is not None
+    return viewer
+
+
+def test_entry_gate_tags_visible() -> None:
+    post = _post()
+    post.tags = TAGS
+
+    assert post.entry_gate_tags(_member("member")) == TAGS
+
+
+def test_entry_gate_tags_author() -> None:
+    post = _post(removed=True)
+    post.tags = TAGS
+
+    assert post.entry_gate_tags(_member("author")) == []
+
+
+def test_entry_gate_tags_hidden() -> None:
+    post = _post(removed=True)
+    post.tags = TAGS
+
+    # the post page hides a hidden post's sub-tags
+    assert post.entry_gate_tags(_member("member")) == ["nsfw", "spoiler"]

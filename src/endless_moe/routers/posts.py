@@ -10,6 +10,7 @@ from endless_moe.data.posts import PostPage, PostSort
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     AppSettings,
+    BookmarkServiceDep,
     CommentServiceDep,
     CurrentViewer,
     ModerationServiceDep,
@@ -21,6 +22,7 @@ from endless_moe.deps import (
     current_viewer,
 )
 from endless_moe.errors import Banned
+from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
@@ -33,6 +35,7 @@ from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.routers import (
+    LISTING_KINDS,
     FormStr,
     OriginKind,
     Router,
@@ -43,6 +46,7 @@ from endless_moe.routers import (
     see_other,
     too_many_attempts,
 )
+from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, CommentService
 from endless_moe.services.mod_log import ModLogService
@@ -79,6 +83,7 @@ async def _listing_page(
     request: Request,
     mod_note_service: ModNoteService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
     page: PostPage,
     sort: PostSort,
     period: ListingPeriod,
@@ -104,6 +109,7 @@ async def _listing_page(
             else None,
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, page.posts),
+            "bookmarks": await bookmark_service.state(viewer, posts=page.posts),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -153,6 +159,7 @@ async def front_page(
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     after: str | None = None,
     sort: str = "activity",
     period: str = "all",
@@ -160,7 +167,7 @@ async def front_page(
     post_sort, listing_period = _parse_listing(sort, period)
     page = await post_service.front_page(after, post_sort, listing_period, request.state.viewer)
     return await _listing_page(
-        request, mod_note_service, report_service, page, post_sort, listing_period
+        request, mod_note_service, report_service, bookmark_service, page, post_sort, listing_period
     )
 
 
@@ -170,6 +177,7 @@ async def group_page(
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     group_path: str,
     after: str | None = None,
     sort: str = "activity",
@@ -183,7 +191,14 @@ async def group_page(
         query = request.url.query
         return _moved(f"/~{group.path}?{query}" if query else f"/~{group.path}")
     return await _listing_page(
-        request, mod_note_service, report_service, page, post_sort, listing_period, group
+        request,
+        mod_note_service,
+        report_service,
+        bookmark_service,
+        page,
+        post_sort,
+        listing_period,
+        group,
     )
 
 
@@ -194,6 +209,7 @@ async def _post_page(
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
     settings: Settings,
     slug: str,
     requested_path: str,
@@ -224,18 +240,21 @@ async def _post_page(
         mod_log_service,
         mod_note_service,
         report_service,
+        bookmark_service,
         settings,
         post,
         last_visit=last_visit,
     )
 
 
-def _comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> dict[str, object]:
+def comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> dict[str, object]:
     """
     Return what the macros in comments/_comment_macros.html read, other than the request, as
     `viewer` may use them.
     """
     return {
+        # the post's tags each comment's gate adds; the post page gates the post instead
+        "gate_post_tags": [],
         "purge_retention": settings.purge_retention,
         # by slug only: url_path can end in a title slug
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
@@ -294,6 +313,7 @@ async def _render_post(
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
     settings: Settings,
     post: Post,
     *,
@@ -316,7 +336,7 @@ async def _render_post(
         "post_edits": thread.post_edits,
         "thread": thread,
         "submit_url": _submit_url(post.group),
-        **_comments_context(post, settings, viewer),
+        **comments_context(post, settings, viewer),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
@@ -336,6 +356,11 @@ async def _render_post(
             post,
             [token.node.comment for token in thread.tokens if token.node is not None],
         ),
+        "bookmarks": await bookmark_service.state(
+            viewer,
+            posts=[post],
+            comments=[token.node.comment for token in thread.tokens if token.node is not None],
+        ),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
 
@@ -348,6 +373,7 @@ async def post_page(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -359,6 +385,7 @@ async def post_page(
         mod_log_service,
         mod_note_service,
         report_service,
+        bookmark_service,
         settings,
         slug,
         f"/~{group_path}/{slug}",
@@ -429,6 +456,7 @@ async def post_page_titled(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -441,6 +469,7 @@ async def post_page_titled(
         mod_log_service,
         mod_note_service,
         report_service,
+        bookmark_service,
         settings,
         slug,
         f"/~{group_path}/{slug}/{title_slug}",
@@ -457,6 +486,7 @@ async def comment(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     text: FormStr = "",
@@ -481,7 +511,7 @@ async def comment(
                 request,
                 "comments/_comment_form.html",
                 {
-                    **_comments_context(post, settings, viewer),
+                    **comments_context(post, settings, viewer),
                     "parent_slug": error.parent_slug,
                     "values": error.values,
                     "errors": error.errors,
@@ -495,6 +525,7 @@ async def comment(
             mod_log_service,
             mod_note_service,
             report_service,
+            bookmark_service,
             settings,
             post,
             submitted_comment={
@@ -505,6 +536,10 @@ async def comment(
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+    page = page_origin(request)
+    if page is not None and page.kind == OriginKind.BOOKMARKS:
+        # the bookmarks page shows the replied-to comment alone, so the reply is shown on its post
+        return see_other(request, f"{post.url_path}#comment-{comment.slug}")
     if is_htmx(request):
         # depth 0 with no "Reply to" link, whatever the comment's place in the tree: the next
         # page load renders it at its depth. htmx-forms.js nests it under its parent.
@@ -513,12 +548,13 @@ async def comment(
             request,
             "comments/_comment_created.html",
             {
-                **_comments_context(post, settings, viewer),
+                **comments_context(post, settings, viewer),
                 "submitted_comment": None,
                 "token": token,
                 # slugs are lowercase; submit found the parent case-insensitively
                 "parent_slug": parent.lower() or None,
                 "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
+                "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
             },
             status_code=status.HTTP_201_CREATED,
         )
@@ -533,6 +569,7 @@ async def _report(
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
     settings: Settings,
     *,
     post_slug: str,
@@ -551,7 +588,7 @@ async def _report(
     # the htmx fragments' ids: the post's form on a listing ends in its key, post-<slug>
     suffix = (
         f"post-{post_slug.lower()}"
-        if target == "post" and page is not None and page.kind == OriginKind.POST_LISTING
+        if target == "post" and page is not None and page.kind in LISTING_KINDS
         else target
     )
     limited: RateLimited | None = None
@@ -609,6 +646,7 @@ async def _report(
             mod_log_service,
             mod_note_service,
             report_service,
+            bookmark_service,
             settings,
             post,
             # a resubmit's Referer is this route's URL; the form carries the origin instead
@@ -631,6 +669,7 @@ async def report_post(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     reasons: Annotated[list[str] | None, Form()] = None,
@@ -649,6 +688,7 @@ async def report_post(
         mod_log_service,
         mod_note_service,
         report_service,
+        bookmark_service,
         settings,
         post_slug=post_slug,
         comment_slug=None,
@@ -667,6 +707,7 @@ async def report_comment(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -686,6 +727,7 @@ async def report_comment(
         mod_log_service,
         mod_note_service,
         report_service,
+        bookmark_service,
         settings,
         post_slug=post_slug,
         comment_slug=comment_slug,
@@ -695,6 +737,122 @@ async def report_comment(
     )
 
 
+def _bookmark_toggled(
+    request: Request, viewer: Viewer, post: Post, *, bookmarked: bool
+) -> Response:
+    """
+    Answer a post's bookmark toggle: with htmx the opposite button, swapped in place, or an
+    empty body after unbookmarking a post `viewer` can't see, which can't be bookmarked again;
+    without htmx, back to the page the form was on (see `page_origin`), else to the post.
+    """
+    if is_htmx(request):
+        if not post.visible_to(viewer):
+            return Response()
+        return templates.TemplateResponse(
+            request,
+            "bookmarks/_bookmark_toggle.html",
+            # by slug only: url_path can end in a title slug
+            {"url": f"/~{post.group.path}/{post.slug}", "bookmarked": bookmarked},
+        )
+    page = page_origin(request)
+    return see_other(request, page.url if page is not None else post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/bookmark")
+async def bookmark_post(
+    request: Request,
+    viewer: CurrentViewer,
+    bookmark_service: BookmarkServiceDep,
+    post_slug: str,
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await bookmark_service.bookmark_post(viewer, post_slug)
+    return _bookmark_toggled(request, viewer, post, bookmarked=True)
+
+
+@router.post("/~{group_path}/{post_slug}/unbookmark")
+async def unbookmark_post(
+    request: Request,
+    viewer: CurrentViewer,
+    bookmark_service: BookmarkServiceDep,
+    post_slug: str,
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await bookmark_service.unbookmark_post(viewer, post_slug)
+    return _bookmark_toggled(request, viewer, post, bookmarked=False)
+
+
+def _comment_bookmark_toggled(
+    request: Request, viewer: Viewer, post: Post, comment: Comment, *, bookmarked: bool
+) -> Response:
+    """
+    Answer a comment's bookmark toggle: with htmx the opposite button, swapped in place, or an
+    empty body after unbookmarking a comment `viewer` can't see, which can't be bookmarked
+    again; without htmx, back to the page the form was on (see `page_origin`), at the comment
+    on the post page, else to the comment on its post.
+    """
+    if is_htmx(request):
+        if not comment.visible_to(viewer):
+            return Response()
+        return templates.TemplateResponse(
+            request,
+            "bookmarks/_bookmark_toggle.html",
+            # by slug only: url_path can end in a title slug
+            {
+                "url": f"/~{post.group.path}/{post.slug}/comments/{comment.slug}",
+                "bookmarked": bookmarked,
+            },
+        )
+    page = page_origin(request)
+    if page is None:
+        return see_other(request, f"{post.url_path}#comment-{comment.slug}")
+    if page.kind == OriginKind.POST:
+        return see_other(request, f"{page.url}#comment-{comment.slug}")
+    return see_other(request, page.url)
+
+
+@router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/bookmark")
+async def bookmark_comment(
+    request: Request,
+    viewer: CurrentViewer,
+    post_service: PostServiceDep,
+    bookmark_service: BookmarkServiceDep,
+    post_slug: str,
+    comment_slug: str,
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await post_service.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    comment = await bookmark_service.bookmark_comment(viewer, post, comment_slug)
+    return _comment_bookmark_toggled(request, viewer, post, comment, bookmarked=True)
+
+
+@router.post("/~{group_path}/{post_slug}/comments/{comment_slug}/unbookmark")
+async def unbookmark_comment(
+    request: Request,
+    viewer: CurrentViewer,
+    post_service: PostServiceDep,
+    bookmark_service: BookmarkServiceDep,
+    post_slug: str,
+    comment_slug: str,
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await post_service.post(post_slug)
+    if post is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    comment = await bookmark_service.unbookmark_comment(viewer, post, comment_slug)
+    return _comment_bookmark_toggled(request, viewer, post, comment, bookmarked=False)
+
+
 @router.post("/~{group_path}/{post_slug}/delete")
 async def delete_post(
     request: Request,
@@ -702,6 +860,7 @@ async def delete_post(
     post_service: PostServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     post_slug: str,
     # see page_origin; else back to the post
     back: FormStr = "",
@@ -711,12 +870,13 @@ async def delete_post(
     # found by slug only; the group in the URL is ignored
     post = await post_service.delete_post(actor=viewer, slug=post_slug)
     page = page_origin(request, back)
-    if page is not None and page.kind == OriginKind.POST_LISTING and is_htmx(request):
+    if page is not None and page.kind in LISTING_KINDS and is_htmx(request):
         return await _listing_item_response(
             request,
             post,
             mod_note_service=mod_note_service,
             report_service=report_service,
+            bookmark_service=bookmark_service,
         )
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
@@ -740,6 +900,9 @@ async def delete_comment(
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     comment = await comment_service.delete_comment(actor=viewer, post=post, slug=comment_slug)
+    page = page_origin(request)
+    if page is not None and page.kind == OriginKind.BOOKMARKS:
+        return see_other(request, page.url)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
@@ -747,6 +910,7 @@ async def _article_swap(
     request: Request,
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
+    bookmark_service: BookmarkService,
     settings: Settings,
     post: Post,
 ) -> HTMLResponse:
@@ -762,6 +926,7 @@ async def _article_swap(
             "text_html": post.text_html,
             "post_edits": [],
             "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
+            "bookmarks": await bookmark_service.state(viewer, posts=[post]),
         }
     )
     post_log = templates.get_template("posts/_post_log.html").render(
@@ -782,6 +947,7 @@ async def _listing_item_response(
     *,
     mod_note_service: ModNoteService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
 ) -> HTMLResponse:
     """
     Return the post's listing item, replacing the one on the page: the htmx response to an
@@ -801,6 +967,7 @@ async def _listing_item_response(
             else None,
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, [post]),
+            "bookmarks": await bookmark_service.state(viewer, posts=[post]),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -821,6 +988,7 @@ async def edit_post(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no title field, so the title stays
@@ -861,6 +1029,7 @@ async def edit_post(
             mod_log_service,
             mod_note_service,
             report_service,
+            bookmark_service,
             settings,
             refused,
             submitted_edit={
@@ -875,7 +1044,9 @@ async def edit_post(
     # a form with a title field may have changed the title, and with it the page's URL, heading
     # and <title>: those reload. Otherwise only the article changed.
     if is_htmx(request) and title is None:
-        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
+        return await _article_swap(
+            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+        )
     # no fragment: htmx sets location.href, and a URL that differs from the page's only in its
     # fragment would scroll without loading
     return see_other(request, post.url_path)
@@ -890,6 +1061,7 @@ async def edit_post_tags(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     tags: FormStr = "",
@@ -916,7 +1088,7 @@ async def edit_post_tags(
                     "errors": error.errors,
                     # as post_actions' key
                     "key": f"post-{refused.slug}"
-                    if page is not None and page.kind == OriginKind.POST_LISTING
+                    if page is not None and page.kind in LISTING_KINDS
                     else "post",
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -927,6 +1099,7 @@ async def edit_post_tags(
             mod_log_service,
             mod_note_service,
             report_service,
+            bookmark_service,
             settings,
             refused,
             submitted_tags_edit={
@@ -938,18 +1111,21 @@ async def edit_post_tags(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     page = page_origin(request, back)
-    if page is not None and page.kind == OriginKind.POST_LISTING and is_htmx(request):
+    if page is not None and page.kind in LISTING_KINDS and is_htmx(request):
         return await _listing_item_response(
             request,
             post,
             mod_note_service=mod_note_service,
             report_service=report_service,
+            bookmark_service=bookmark_service,
         )
     # from the post page, its own branch below: the article swap or a reload
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
     if is_htmx(request):
-        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
+        return await _article_swap(
+            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+        )
     return see_other(request, post.url_path)
 
 
@@ -962,6 +1138,7 @@ async def edit_post_by_grant(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no such field, so it stays
@@ -998,7 +1175,7 @@ async def edit_post_by_grant(
                     "errors": error.errors,
                     # as post_actions' key
                     "key": f"post-{refused.slug}"
-                    if page is not None and page.kind == OriginKind.POST_LISTING
+                    if page is not None and page.kind in LISTING_KINDS
                     else "post",
                 },
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -1009,6 +1186,7 @@ async def edit_post_by_grant(
             mod_log_service,
             mod_note_service,
             report_service,
+            bookmark_service,
             settings,
             refused,
             submitted_grant_edit={
@@ -1020,12 +1198,13 @@ async def edit_post_by_grant(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     page = page_origin(request, back)
-    if page is not None and page.kind == OriginKind.POST_LISTING and is_htmx(request):
+    if page is not None and page.kind in LISTING_KINDS and is_htmx(request):
         return await _listing_item_response(
             request,
             post,
             mod_note_service=mod_note_service,
             report_service=report_service,
+            bookmark_service=bookmark_service,
         )
     # from the post page, its own branch below: the article swap or a reload
     if page is not None and page.kind != OriginKind.POST:
@@ -1033,7 +1212,9 @@ async def edit_post_by_grant(
     # a form with a title field may have changed the title, and with it the page's URL, heading
     # and <title>: those reload. Otherwise only the article changed.
     if is_htmx(request) and title is None:
-        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
+        return await _article_swap(
+            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+        )
     return see_other(request, post.url_path)
 
 
@@ -1047,6 +1228,7 @@ async def edit_comment(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -1066,14 +1248,14 @@ async def edit_comment(
     except CommentEditInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
-            comments_context = _comments_context(post, settings, viewer)
+            context = comments_context(post, settings, viewer)
             # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
                 "comments/_comment_edit_form.html",
                 {
-                    **comments_context,
-                    "action": f"{comments_context['comments_url']}/{error.slug}/edit",
+                    **context,
+                    "action": f"{context['comments_url']}/{error.slug}/edit",
                     "slug": error.slug,
                     "values": error.values,
                     "errors": error.errors,
@@ -1087,6 +1269,7 @@ async def edit_comment(
             mod_log_service,
             mod_note_service,
             report_service,
+            bookmark_service,
             settings,
             post,
             submitted_edit={
@@ -1097,6 +1280,8 @@ async def edit_comment(
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+    page = page_origin(request)
+    on_bookmarks = page is not None and page.kind == OriginKind.BOOKMARKS
     if is_htmx(request):
         # the comment without its replies, replacing the one on the page. Rendered as in a tree
         # at depth 0: a comment flattened past the nesting cap loses its "Reply to" link until
@@ -1106,16 +1291,20 @@ async def edit_comment(
             request,
             "comments/_comment_edited.html",
             {
-                **_comments_context(post, settings, viewer),
+                **comments_context(post, settings, viewer),
+                "gate_post_tags": post.entry_gate_tags(viewer) if on_bookmarks else [],
                 "submitted_comment": None,
                 "token": token,
                 "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
+                "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
             },
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",
                 "hx-reswap": "outerHTML",
             },
         )
+    if page is not None and on_bookmarks:
+        return see_other(request, page.url)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
@@ -1152,6 +1341,7 @@ async def moderate_post(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     action: str,
@@ -1207,19 +1397,22 @@ async def moderate_post(
             )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     page = page_origin(request, back)
-    if page is not None and page.kind == OriginKind.POST_LISTING and is_htmx(request):
+    if page is not None and page.kind in LISTING_KINDS and is_htmx(request):
         return await _listing_item_response(
             request,
             post,
             mod_note_service=mod_note_service,
             report_service=report_service,
+            bookmark_service=bookmark_service,
         )
     # from the post page, its own branch below: the article swap or a reload
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
     # distinguishing changes only the article and the post log
     if is_htmx(request) and state == "distinguished":
-        return await _article_swap(request, mod_log_service, mod_note_service, settings, post)
+        return await _article_swap(
+            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+        )
     # a reload: removal and deletion change the page's URL, heading and <title>, a lock the
     # comment form and Reply controls
     return see_other(request, post.url_path)
@@ -1234,6 +1427,7 @@ async def moderate_comment(
     moderation_service: ModerationServiceDep,
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
+    bookmark_service: BookmarkServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -1302,10 +1496,15 @@ async def moderate_comment(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    # before the htmx branch: pages other than the post page have no comment to swap the
-    # fragment into
     page = page_origin(request, back)
-    if page is not None and page.kind != OriginKind.POST:
+    on_bookmarks = page is not None and page.kind == OriginKind.BOOKMARKS
+    # before the htmx branch: pages other than the post page and the bookmarks page have no
+    # comment to swap the fragment into
+    if (
+        page is not None
+        and page.kind != OriginKind.POST
+        and not (on_bookmarks and is_htmx(request))
+    ):
         return see_other(request, page.url)
     if is_htmx(request):
         # the comment without its replies, as after an edit; hidden when the actor can't see it
@@ -1318,13 +1517,16 @@ async def moderate_comment(
             "hx-reswap": "outerHTML",
         }
         context = {
-            **_comments_context(post, settings, viewer),
+            **comments_context(post, settings, viewer),
+            "gate_post_tags": post.entry_gate_tags(viewer) if on_bookmarks else [],
             "request": request,
             "submitted_comment": None,
             "token": token,
             "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
+            "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
         }
-        if state != "distinguished":
+        # the bookmarks page has no post log to update
+        if state != "distinguished" or on_bookmarks:
             return templates.TemplateResponse(
                 request, "comments/_comment_edited.html", context, headers=headers
             )

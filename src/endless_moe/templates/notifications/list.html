@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "macros/tags.html" import concealed, tag_list with context %}
 {% from "posts/_post_macros.html" import official_label %}
+{% from "bookmarks/_bookmark_macros.html" import bookmark_toggle %}
 
 {% block title %}Notifications{% endblock %}
 
@@ -29,11 +30,11 @@
   {% if comment %}{{ tag_list(comment.tags) }}{% endif %}
   {% if entry.content_html %}
   {#
-    Gated as on the post page. A comment's gate: the post's tags unless the viewer wrote the
-    post, plus the comment's tags unless the post covers them.
+    Gated as on the post page. A comment's gate: the post's gate (see Post.entry_gate_tags),
+    plus the comment's tags unless the post covers them.
   #}
   {% if comment %}
-  {% set post_tags = entry.post.tags if entry.post.user_id != viewer.id else [] %}
+  {% set post_tags = entry.post.entry_gate_tags(viewer) %}
   {% set comment_tags = [] if covers(entry.post.tags, comment.tags) else comment.tags %}
   {% set gate_tags = (post_tags + comment_tags) | unique | list %}
   {% set gate_author = comment.user_id %}
@@ -48,6 +49,19 @@
   {% endif %}
   <div class="actions">
     <a class="permalink" href="{{ entry.url }}">Link</a>
+    {# by slug only: url_path can end in a title slug #}
+    {% set post_url = "/~" ~ entry.post.group.path ~ "/" ~ entry.post.slug %}
+    {% if comment %}
+    {% set bookmarked = comment.id in bookmarks.comment_ids %}
+    {% set bookmark_url = post_url ~ "/comments/" ~ comment.slug %}
+    {% else %}
+    {% set bookmarked = entry.post.id in bookmarks.post_ids %}
+    {% set bookmark_url = post_url %}
+    {% endif %}
+    {# a hidden item offers only Unbookmark, so it can leave the viewer's list #}
+    {% if bookmarked or (comment or entry.post).visible_to(viewer) %}
+    {{ bookmark_toggle(bookmark_url, bookmarked) }}
+    {% endif %}
   </div>
 </article>
 {% endmacro %}

@@ -650,6 +650,43 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   text-decoration: none;
 }
 
+/* switches between a page's sections (bookmarks' Posts and Comments), unlike sort controls,
+   which reorder one list */
+.tabs {
+  margin: 0 0 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs ul {
+  display: flex;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tabs a,
+.tabs a:visited {
+  display: block;
+  /* the bottom border sits over the bar's */
+  margin-bottom: -1px;
+  padding: 0.4rem 0.9rem;
+  border-bottom: 2px solid transparent;
+  color: var(--foreground-secondary);
+  font-weight: bold;
+  text-decoration: none;
+}
+
+.tabs a:hover {
+  color: var(--foreground);
+  border-bottom-color: var(--border);
+}
+
+.tabs a[aria-current="page"] {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+
 /* rows span main's full width: the negative inline margin cancels main's 0.8rem padding */
 .post-listing {
   margin: 0 -0.8rem;
@@ -1180,6 +1217,19 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   padding-left: 0.5rem;
 }
 
+.bookmark-entry {
+  padding: 0.4rem 0;
+}
+
+.bookmark-entry + .bookmark-entry {
+  border-top: 1px solid var(--border);
+}
+
+.bookmark-comment-on {
+  margin: 0 0 0.3rem;
+  color: var(--foreground-secondary);
+}
+
 .conversation-list,
 .message-list {
   margin: 0;
@@ -1541,8 +1591,10 @@ summary.comment-header::-webkit-details-marker {
   cursor: pointer;
 }
 
-/* Distinguish and Undistinguish: a plain button in the .actions row, looking like the summaries */
+/* Distinguish, Undistinguish, Bookmark, Unbookmark: a plain button in the .actions row, looking
+   like the summaries */
 .actions > .distinguish-control,
+.actions > .bookmark-control,
 .comment-mod-actions > .distinguish-control,
 .post-mod-actions > .distinguish-control {
   display: contents;
@@ -1550,6 +1602,7 @@ summary.comment-header::-webkit-details-marker {
 
 /* Hide replies / Show replies and the thread controls (comment-tree.js) look the same */
 .actions > .distinguish-control > button,
+.actions > .bookmark-control > button,
 .comment-mod-actions > .distinguish-control > button,
 .post-mod-actions > .distinguish-control > button,
 .actions > .comment-replies-toggle,

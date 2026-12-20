@@ -1,7 +1,12 @@
 from fastapi import Depends, Request, status
 from fastapi.responses import RedirectResponse, Response
 
-from endless_moe.deps import CurrentViewer, NotificationServiceDep, current_viewer
+from endless_moe.deps import (
+    BookmarkServiceDep,
+    CurrentViewer,
+    NotificationServiceDep,
+    current_viewer,
+)
 from endless_moe.routers import Router
 from endless_moe.templating import templates
 
@@ -15,6 +20,7 @@ async def notifications(
     request: Request,
     viewer: CurrentViewer,
     notification_service: NotificationServiceDep,
+    bookmark_service: BookmarkServiceDep,
     after: str | None = None,
 ) -> Response:
     if viewer is None:
@@ -24,4 +30,13 @@ async def notifications(
     request.state.unread_notifications = max(
         request.state.unread_notifications - len(page.unread), 0
     )
-    return templates.TemplateResponse(request, "notifications/list.html", {"page": page})
+    entries = page.unread + page.read
+    bookmarks = await bookmark_service.state(
+        viewer,
+        # a post mention's entry is the post; every other entry is a comment
+        posts=[entry.post for entry in entries if entry.comment is None],
+        comments=[entry.comment for entry in entries if entry.comment is not None],
+    )
+    return templates.TemplateResponse(
+        request, "notifications/list.html", {"page": page, "bookmarks": bookmarks}
+    )

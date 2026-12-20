@@ -15,6 +15,7 @@ from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import DistinguishedAs
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
+from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import (
     CommentEditInvalid,
@@ -2977,3 +2978,384 @@ def test_moderate_comment_invalid_reason_no_js(
     # the error page, as before
     assert response.status_code == 422
     assert "<html" in response.text
+
+
+# bookmarks
+
+CMT_URL = f"{COMMENTS_URL}/cmt123"
+
+
+@pytest.mark.parametrize(
+    ("route", "method", "word", "action"),
+    [
+        ("bookmark", "bookmark_comment", "Unbookmark", f"{CMT_URL}/unbookmark"),
+        ("unbookmark", "unbookmark_comment", "Bookmark", f"{CMT_URL}/bookmark"),
+    ],
+)
+def test_bookmark_comment_htmx(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+    route: str,
+    method: str,
+    word: str,
+    action: str,
+) -> None:
+    getattr(bookmark_service, method).return_value = _comment(1, "cmt123")
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(f"/~manga/abc123/comments/cmt123/{route}", headers=HTMX)
+
+    assert response.status_code == 200
+    assert f'<form class="bookmark-control" method="post" action="{action}"' in response.text
+    assert f'<button type="submit">{word}</button>' in response.text
+    assert "<html" not in response.text
+    post_service.post.assert_awaited_once_with("abc123")
+    getattr(bookmark_service, method).assert_awaited_once_with(logged_in, post, "cmt123")
+
+
+def test_unbookmark_hidden_comment_htmx(
+    client: TestClient, bookmark_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    comment = _comment(1, "cmt123")
+    comment.removed_at = datetime(2026, 10, 19, tzinfo=UTC)
+    bookmark_service.unbookmark_comment.return_value = comment
+
+    response = client.post(f"{CMT_URL}/unbookmark", headers=HTMX)
+
+    # a Bookmark button would be refused: the control goes away
+    assert response.status_code == 200
+    assert response.text == ""
+
+
+BOOKMARK_ROUTES = pytest.mark.parametrize(
+    ("route", "method"), [("bookmark", "bookmark_comment"), ("unbookmark", "unbookmark_comment")]
+)
+
+
+@BOOKMARK_ROUTES
+@pytest.mark.parametrize(
+    ("headers", "location"),
+    [
+        (
+            {"referer": "http://testserver/~anime/abc123/ngnl_season_2_announced"},
+            "/~anime/abc123#comment-cmt123",
+        ),
+        (
+            {"referer": "http://testserver/notifications?after=abc123"},
+            "/notifications?after=abc123",
+        ),
+        ({}, "/~anime/abc123/ngnl_season_2_announced#comment-cmt123"),
+    ],
+)
+def test_bookmark_comment_no_js(
+    client: TestClient,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+    route: str,
+    method: str,
+    headers: dict[str, str],
+    location: str,
+) -> None:
+    getattr(bookmark_service, method).return_value = _comment(1, "cmt123")
+
+    response = client.post(f"{CMT_URL}/{route}", headers=headers)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+@BOOKMARK_ROUTES
+def test_bookmark_comment_logged_out(
+    client: TestClient, bookmark_service: MagicMock, post: Post, route: str, method: str
+) -> None:
+    response = client.post(f"{CMT_URL}/{route}")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    getattr(bookmark_service, method).assert_not_awaited()
+
+
+@BOOKMARK_ROUTES
+def test_bookmark_comment_unknown_post(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    logged_in: Viewer,
+    route: str,
+    method: str,
+) -> None:
+    post_service.post.return_value = None
+
+    assert client.post(f"{CMT_URL}/{route}", headers=HTMX).status_code == 404
+    getattr(bookmark_service, method).assert_not_awaited()
+
+
+@BOOKMARK_ROUTES
+def test_bookmark_comment_not_found(
+    client: TestClient,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+    route: str,
+    method: str,
+) -> None:
+    getattr(bookmark_service, method).side_effect = CommentNotFound("cmt123")
+
+    assert client.post(f"{CMT_URL}/{route}", headers=HTMX).status_code == 404
+
+
+def test_post_page_comment_bookmark_state(
+    client: TestClient,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+) -> None:
+    comments = [_comment(1, "c1"), _comment(2, "c2")]
+    comment_service.thread.return_value = _thread(comments)
+    bookmark_service.state.return_value = BookmarkState(comment_ids=frozenset({1}))
+
+    text = client.get(post.url_path).text
+
+    first = _actions(text, "c1")
+    assert f'action="{COMMENTS_URL}/c1/unbookmark"' in first
+    # after Link
+    assert first.index('class="permalink"') < first.index('class="bookmark-control"')
+    assert f'action="{COMMENTS_URL}/c2/bookmark"' in _actions(text, "c2")
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=comments)
+
+
+@pytest.mark.parametrize("bookmarked", [True, False])
+def test_post_page_hidden_comment_bookmark(
+    client: TestClient,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+    bookmarked: bool,
+) -> None:
+    comment = _removed(_comment(1, "c1"))
+    comment_service.thread.return_value = _hidden_thread(comment)
+    bookmark_service.state.return_value = BookmarkState(
+        comment_ids=frozenset({1}) if bookmarked else frozenset()
+    )
+
+    article = _actions(client.get(post.url_path).text, "c1")
+
+    assert (f'action="{COMMENTS_URL}/c1/unbookmark"' in article) is bookmarked
+    assert f'action="{COMMENTS_URL}/c1/bookmark"' not in article
+    assert 'class="permalink"' not in article
+
+
+def test_post_page_comment_bookmark_logged_out(
+    client: TestClient, comment_service: MagicMock, post: Post
+) -> None:
+    comment_service.thread.return_value = _thread([_comment(1, "c1")])
+
+    assert "bookmark-control" not in client.get(post.url_path).text
+
+
+BOOKMARKED_COMMENT = BookmarkState(comment_ids=frozenset({1}))
+
+
+def test_comment_created_bookmark_state(
+    client: TestClient,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+) -> None:
+    comment = _comment(1, "c1")
+    comment_service.submit.return_value = comment
+    bookmark_service.state.return_value = BOOKMARKED_COMMENT
+
+    response = client.post(COMMENTS_URL, data={"text": "Hi"}, headers=HTMX)
+
+    assert response.status_code == 201
+    assert f'action="{COMMENTS_URL}/c1/unbookmark"' in response.text
+    bookmark_service.state.assert_awaited_once_with(logged_in, comments=[comment])
+
+
+def test_comment_edited_bookmark_state(
+    client: TestClient,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+) -> None:
+    comment = _own(_comment(1, "k3x9qa"), logged_in)
+    comment_service.edit_comment.return_value = comment
+    bookmark_service.state.return_value = BOOKMARKED_COMMENT
+
+    response = client.post(EDIT_URL, data={"text": "x"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert f'action="{COMMENTS_URL}/k3x9qa/unbookmark"' in response.text
+    bookmark_service.state.assert_awaited_once_with(logged_in, comments=[comment])
+
+
+def test_comment_moderated_bookmark_state(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    comment = _removed(_comment(1, "k3x9qa"), reason=None)
+    moderation_service.set_comment_removed.return_value = comment
+    comment_service.comment_html.return_value = "<p>words</p>"
+    bookmark_service.state.return_value = BOOKMARKED_COMMENT
+
+    response = client.post(
+        f"{COMMENTS_URL}/k3x9qa/mod/remove",
+        headers={**HTMX, "referer": f"http://testserver{post.url_path}"},
+    )
+
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert f'action="{COMMENTS_URL}/k3x9qa/unbookmark"' in response.text
+    bookmark_service.state.assert_awaited_once_with(holder, comments=[comment])
+
+
+# actions on the bookmarks page's Comments tab
+
+BOOKMARKS_PAGE = "/bookmarks?type=comment&after=1734567890123456"
+FROM_BOOKMARKS = {"referer": f"http://testserver{BOOKMARKS_PAGE}"}
+
+
+def test_edit_comment_htmx_from_bookmarks(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    post.tags = ["spoiler.frieren"]
+    post.user_id = 9
+    comment = _own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in)
+    comment_service.edit_comment.return_value = comment
+
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers={**HTMX, **FROM_BOOKMARKS})
+
+    # the entry's comment is swapped in place, as on the post page
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert "<p>new words</p>" in response.text
+    # the post's gate applies, but the viewer wrote the comment
+    assert 'class="concealed' not in response.text
+
+
+@pytest.mark.parametrize(
+    ("post_user_id", "headers", "gated"),
+    [
+        # the post's gate, which the bookmarks page adds unless the viewer wrote the post
+        (7, FROM_BOOKMARKS, True),
+        (9, FROM_BOOKMARKS, False),
+        # the post page gates the post instead
+        (7, {}, False),
+    ],
+)
+def test_moderate_comment_htmx_bookmarks_gate(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    comment_service: MagicMock,
+    post: Post,
+    post_user_id: int,
+    headers: dict[str, str],
+    gated: bool,
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    post.tags = ["spoiler.frieren"]
+    post.user_id = post_user_id
+    moderation_service.set_comment_removed.return_value = _removed(_comment(1, "k3x9qa"))
+    comment_service.comment_html.return_value = "<p>words</p>"
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers={**HTMX, **headers})
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert ('<details class="concealed">' in response.text) is gated
+    assert "<p>words</p>" in response.text
+
+
+def test_moderate_comment_distinguish_htmx_from_bookmarks(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    mod_log_service: MagicMock,
+    post: Post,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
+    comment = _own(_comment(1, "k3x9qa", text_html="<p>words</p>"), holder)
+    comment.distinguished_as = "moderator"
+    moderation_service.set_comment_distinguished.return_value = comment
+
+    response = client.post(
+        f"{COMMENTS_URL}/k3x9qa/mod/distinguish", headers={**HTMX, **FROM_BOOKMARKS}
+    )
+
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
+    assert "mod/undistinguish" in response.text
+    # the bookmarks page has no post log
+    assert "post-log" not in response.text
+    mod_log_service.post_log.assert_not_awaited()
+
+
+def test_edit_comment_from_bookmarks(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
+
+    response = client.post(EDIT_URL, data={"text": "words"}, headers=FROM_BOOKMARKS)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == BOOKMARKS_PAGE
+
+
+def test_delete_comment_from_bookmarks(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    comment_service.delete_comment.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/delete", headers=FROM_BOOKMARKS)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == BOOKMARKS_PAGE
+
+
+def test_moderate_comment_from_bookmarks(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
+    moderation_service.set_comment_removed.return_value = _comment(1, "k3x9qa")
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers=FROM_BOOKMARKS)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == BOOKMARKS_PAGE
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX])
+def test_comment_reply_from_bookmarks(
+    client: TestClient,
+    comment_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
+    headers: dict[str, str],
+) -> None:
+    comment_service.submit.return_value = _comment(2, "m4y8rb", 1)
+
+    response = client.post(
+        COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"}, headers={**headers, **FROM_BOOKMARKS}
+    )
+
+    # the reply is shown on its post, which the bookmarks page leaves out
+    if headers:
+        assert response.status_code == 204
+        assert response.headers["hx-redirect"] == f"{post.url_path}#comment-m4y8rb"
+    else:
+        assert response.status_code == 303
+        assert response.headers["location"] == f"{post.url_path}#comment-m4y8rb"

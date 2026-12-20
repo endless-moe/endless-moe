@@ -14,6 +14,7 @@ from endless_moe.data.users import PASSWORD_MIN_LENGTH
 from endless_moe.deps import (
     get_auth,
     get_ban_service,
+    get_bookmark_service,
     get_conversation_service,
     get_mod_note_service,
     get_modmail_service,
@@ -126,6 +127,7 @@ def client(
     ban_service: MagicMock,
     notification_service: MagicMock,
     report_service: MagicMock,
+    bookmark_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_notification_service] = lambda: notification_service
@@ -137,6 +139,7 @@ def client(
     app.dependency_overrides[get_post_service] = lambda: post_service
     app.dependency_overrides[get_recovery_service] = lambda: recovery
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -671,6 +674,7 @@ def test_logged_in_sidebar(client: TestClient, account: Viewer) -> None:
     response = client.get("/")
 
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in response.text
+    assert '<a class="logged-in-user-bookmarks" href="/bookmarks">Bookmarks</a>' in response.text
     assert 'action="/logout"' in response.text
     assert 'href="/register"' not in response.text
     assert 'href="/login"' not in response.text

@@ -10,6 +10,7 @@ from endless_moe.data.users import UserNotFound
 from endless_moe.deps import (
     get_auth,
     get_ban_service,
+    get_bookmark_service,
     get_conversation_service,
     get_grant_service,
     get_invite_service,
@@ -26,6 +27,7 @@ from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.auth import AuthService
+from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService, InviteTree
@@ -127,6 +129,7 @@ def client(
     modmail_service: MagicMock,
     notification_service: MagicMock,
     report_service: MagicMock,
+    bookmark_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_notification_service] = lambda: notification_service
@@ -138,6 +141,7 @@ def client(
     app.dependency_overrides[get_grant_service] = lambda: grant_service
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     app.dependency_overrides[get_ban_service] = lambda: ban_service
+    app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -199,6 +203,22 @@ def test_user_page_listing_actions(
     assert 'name="back"' not in text
     assert "View post" not in text
     report_service.listing_reports.assert_awaited_once_with(logged_in, [post])
+
+
+def test_user_page_bookmark_state(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    logged_in: Viewer,
+) -> None:
+    post = _post()
+    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+    bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({post.id}))
+
+    text = client.get("/user/SomeOne").text
+
+    assert 'action="/~anime/abc123/unbookmark"' in text
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post])
 
 
 def test_user_page_banned_no_report(
@@ -264,6 +284,8 @@ def test_user_page_admin_deleted_for_author(
     older.slug = "def456"
     older.title = "Older post"
     deleted = _admin_deleted(_post())
+    # the viewer wrote it: the admin deletion is named only to the author and holders
+    deleted.user_id = logged_in.id
     deleted.link = "https://example.com/x"
     deleted.removed_at = datetime(2026, 10, 19, tzinfo=UTC)
     post_service.user_page.return_value = (_profile_user(), PostPage([deleted, older], None))

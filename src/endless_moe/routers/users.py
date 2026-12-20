@@ -6,6 +6,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from endless_moe.data.posts import PostPage
 from endless_moe.deps import (
     BanServiceDep,
+    BookmarkServiceDep,
     CurrentViewer,
     GrantServiceDep,
     InviteServiceDep,
@@ -20,6 +21,7 @@ from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin
 from endless_moe.services.bans import BanService
+from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
@@ -38,6 +40,7 @@ async def _user_page(
     ban_service: BanService,
     grant_service: GrantService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
     profile_user: User,
     page: PostPage,
     *,
@@ -69,6 +72,7 @@ async def _user_page(
             "report_reasons": await report_service.form_reasons() if not viewer.banned else None,
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, page.posts),
+            "bookmarks": await bookmark_service.state(viewer, posts=page.posts),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -115,6 +119,7 @@ async def _invites_invalid_page(
     ban_service: BanService,
     grant_service: GrantService,
     report_service: ReportService,
+    bookmark_service: BookmarkService,
     username: str,
     submitted: str,
 ) -> HTMLResponse:
@@ -139,6 +144,7 @@ async def _invites_invalid_page(
         ban_service,
         grant_service,
         report_service,
+        bookmark_service,
         profile_user,
         page,
         # the caller checked the viewer is an admin
@@ -159,6 +165,7 @@ async def user_page(
     ban_service: BanServiceDep,
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     username: str,
     after: str | None = None,
 ) -> Response:
@@ -179,6 +186,7 @@ async def user_page(
         ban_service,
         grant_service,
         report_service,
+        bookmark_service,
         profile_user,
         page,
         invite_count=invite_count,
@@ -222,6 +230,7 @@ async def set_invites_available(
     ban_service: BanServiceDep,
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
+    bookmark_service: BookmarkServiceDep,
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
@@ -243,6 +252,7 @@ async def set_invites_available(
             ban_service,
             grant_service,
             report_service,
+            bookmark_service,
             username,
             invites_available,
         )
@@ -255,6 +265,7 @@ async def set_invites_available(
             ban_service,
             grant_service,
             report_service,
+            bookmark_service,
             username,
             invites_available,
         )

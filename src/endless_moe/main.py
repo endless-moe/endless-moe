@@ -15,6 +15,7 @@ from endless_moe.errors import Banned, NotAllowed, NotFound
 from endless_moe.middleware import CrossOriginProtection, NulRejection, SecurityHeaders
 from endless_moe.routers import (
     auth,
+    bookmarks,
     messages,
     mod_bans,
     mod_log,
@@ -85,6 +86,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(mod_reports.router)
     app.include_router(messages.router)
     app.include_router(notifications.router)
+    app.include_router(bookmarks.router)
     app.include_router(user_settings.router)
     app.include_router(preferences.router)
     app.include_router(auth.router)
