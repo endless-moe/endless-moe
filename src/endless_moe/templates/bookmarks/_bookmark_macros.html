@@ -1,0 +1,13 @@
+{% from "macros/htmx.html" import form_attrs -%}
+
+{#
+  The Bookmark or Unbookmark button in an item's actions row. url: the item's base path
+  (/~<group>/<slug>, or with /comments/<slug> for a comment). The route answers htmx with the
+  opposite button (bookmarks/_bookmark_toggle.html), swapped in place.
+#}
+{% macro bookmark_toggle(url, bookmarked) -%}
+{% set action = url ~ ("/unbookmark" if bookmarked else "/bookmark") %}
+<form class="bookmark-control" method="post" action="{{ action }}" {{ form_attrs(action) }}>
+  <button type="submit">{% if bookmarked %}Unbookmark{% else %}Bookmark{% endif %}</button>
+</form>
+{%- endmacro %}

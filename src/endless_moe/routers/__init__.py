@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from endless_moe.data.bookmarks import BookmarkCursor
 from endless_moe.data.posts import PostSort
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.lib.group_paths import GROUP_PATH_PATTERN
@@ -103,6 +104,12 @@ class OriginKind(StrEnum):
     REPORTS = "reports"
     MAIL = "mail"
     MOD_LOG = "mod_log"
+    NOTIFICATIONS = "notifications"
+    BOOKMARKS = "bookmarks"
+
+
+# pages whose post entries are listing items, swapped as one by an htmx action on them
+LISTING_KINDS = frozenset({OriginKind.POST_LISTING, OriginKind.BOOKMARKS})
 
 
 @dataclass(frozen=True)
@@ -129,6 +136,16 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
     (re.compile("/mod/reports"), OriginKind.REPORTS, _MOD_LISTING_QUERY),
     (re.compile("/mod/mail/(?P<slug>[^/]+)"), OriginKind.MAIL, {}),
     (re.compile("/mod/log"), OriginKind.MOD_LOG, _MOD_LISTING_QUERY),
+    # the page cursor is a notification slug
+    (re.compile("/notifications"), OriginKind.NOTIFICATIONS, {"after": is_slug}),
+    (
+        re.compile("/bookmarks"),
+        OriginKind.BOOKMARKS,
+        {
+            "type": lambda value: value in {"post", "comment"},
+            "after": lambda value: BookmarkCursor.parse(value) is not None,
+        },
+    ),
 ]
 
 

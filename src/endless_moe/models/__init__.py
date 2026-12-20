@@ -15,6 +15,7 @@ from endless_moe.models.base import (
     SoftDeleteMixin,
     TimestampMixin,
 )
+from endless_moe.models.bookmark import CommentBookmark, PostBookmark
 from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.conversation import Conversation, ConversationParticipant, Message
@@ -39,6 +40,7 @@ __all__ = [
     "Ban",
     "Base",
     "Comment",
+    "CommentBookmark",
     "CommentEdit",
     "Conversation",
     "ConversationParticipant",
@@ -51,6 +53,7 @@ __all__ = [
     "ModNote",
     "Notification",
     "Post",
+    "PostBookmark",
     "PostEdit",
     "PostLogEntry",
     "PostVisit",

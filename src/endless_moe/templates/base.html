@@ -83,6 +83,7 @@
     <span><a class="logged-in-user-notifications" href="/notifications">Notifications</a>{% if request.state.unread_notifications %} <span class="unread-count">{{ request.state.unread_notifications }}</span>{% endif %}</span>
     {# unread_messages is set with viewer by current_viewer; the span keeps the count beside the link #}
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
+    <a class="logged-in-user-bookmarks" href="/bookmarks">Bookmarks</a>
     {# grants lists a banned user's rows; may() refuses them #}
     {% if (viewer.is_admin or viewer.grants) and not viewer.banned %}
     <a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>

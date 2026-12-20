@@ -12,6 +12,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
+from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
@@ -179,6 +180,13 @@ def get_notification_service(session: DbSession) -> NotificationService:
 
 
 NotificationServiceDep = Annotated[NotificationService, Depends(get_notification_service)]
+
+
+def get_bookmark_service(session: DbSession) -> BookmarkService:
+    return BookmarkService(session)
+
+
+BookmarkServiceDep = Annotated[BookmarkService, Depends(get_bookmark_service)]
 
 
 async def current_viewer(

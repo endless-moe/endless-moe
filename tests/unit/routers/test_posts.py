@@ -21,6 +21,7 @@ from endless_moe.models.audit_event import Origin
 from endless_moe.models.post import TITLE_MAX_LENGTH, DistinguishedAs
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
@@ -4246,8 +4247,8 @@ def test_listing_actions_author(
     # title and text stay an edit on the post page
     assert "edit-control" not in row
     assert "/edit" not in row
-    # their routes read the listing out of Referer
-    assert row.count("<form") == 2
+    # delete, tags and Bookmark; their routes read the listing out of Referer
+    assert row.count("<form") == 3
     assert 'name="back"' not in row
 
 
@@ -4272,8 +4273,8 @@ def test_listing_actions_holder(
     assert "Remove" in row and "Lock comments" in row and "Add mod note" in row
     # no edit history on the listing
     assert "edit-versions" not in row
-    # the forms' routes and the ban page read the listing out of Referer
-    assert row.count("<form") == 5
+    # Bookmark among them; the forms' routes and the ban page read the listing out of Referer
+    assert row.count("<form") == 6
     assert 'name="back"' not in row
     assert '<a class="ban-link" href="/mod/bans/MyUser?post=abc123">Ban</a>' in row
 
@@ -4608,6 +4609,91 @@ def test_moderate_post_htmx_listing_without_referer(
     text = _item(client.post("/~anime/abc123/mod/distinguish", headers=headers))
 
     assert '<span class="official-label official-moderator">' in text
+
+
+BOOKMARKS_BACK = "/bookmarks?type=post&after=1734567890123456"
+
+
+def test_moderate_post_htmx_from_bookmarks(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post.removed_at = DELETED_AT
+    moderation_service.set_post_removed.return_value = post
+    bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({post.id}))
+
+    text = _item(
+        client.post("/~anime/abc123/mod/remove", headers={**HTMX, **_from(BOOKMARKS_BACK)})
+    )
+
+    assert '<span class="removed-label">Removed</span>' in text
+    assert ">Unbookmark</button>" in text
+    bookmark_service.state.assert_awaited_once_with(holder, posts=[post])
+
+
+def test_moderate_post_no_js_from_bookmarks(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_REMOVE)
+    moderation_service.set_post_removed.return_value = make_post()
+
+    response = client.post("/~anime/abc123/mod/remove", headers=_from(BOOKMARKS_BACK))
+
+    assert response.status_code == 303
+    assert response.headers["location"] == BOOKMARKS_BACK
+
+
+def test_delete_post_htmx_from_bookmarks(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post()
+    post.user_id = logged_in.id
+    post.deleted_at = DELETED_AT
+    post_service.delete_post.return_value = post
+
+    text = _item(client.post("/~anime/abc123/delete", headers={**HTMX, **_from(BOOKMARKS_BACK)}))
+
+    assert f'<a href="{post.url_path}">[deleted]</a>' in text
+
+
+def test_edit_post_tags_invalid_htmx_from_bookmarks(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post_service.edit_post_tags.side_effect = PostEditInvalid(
+        make_post(), {"tags": "typed"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post(
+        TAGS_URL, data={"tags": "typed"}, headers={**HTMX, **_from(BOOKMARKS_BACK)}
+    )
+
+    assert response.status_code == 422
+    # the listing item's form ids
+    assert 'id="change-tags-post-abc123"' in response.text
+
+
+def test_report_post_htmx_from_bookmarks_invalid(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth)
+    report_service.submit.side_effect = ReportInvalid(
+        {"text": "", "reasons": []}, {"form": "Choose a reason or describe the problem."}
+    )
+
+    response = client.post(
+        "/~anime/abc123/report", data={}, headers={**HTMX, **_from(BOOKMARKS_BACK)}
+    )
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<form id="report-form-post-abc123"')
 
 
 def test_grant_edit_htmx_listing_title(
@@ -4953,3 +5039,274 @@ def test_moderate_post_invalid_reason_no_js(
     # the error page, as before
     assert response.status_code == 422
     assert "<html" in response.text
+
+
+BOOKMARKED = BookmarkState(post_ids=frozenset({1}))
+UNBOOKMARK_ACTION = 'action="/~anime/abc123/unbookmark"'
+BOOKMARK_ACTION = 'action="/~anime/abc123/bookmark"'
+
+
+@pytest.mark.parametrize(
+    ("route", "method", "word", "action"),
+    [
+        ("bookmark", "bookmark_post", "Unbookmark", "/~anime/abc123/unbookmark"),
+        ("unbookmark", "unbookmark_post", "Bookmark", "/~anime/abc123/bookmark"),
+    ],
+)
+def test_bookmark_post_htmx(
+    client: TestClient,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    route: str,
+    method: str,
+    word: str,
+    action: str,
+) -> None:
+    getattr(bookmark_service, method).return_value = make_post()
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(f"/~manga/abc123/{route}", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.strip() == (
+        f'<form class="bookmark-control" method="post" action="{action}" {_hx_form(action)}>\n'
+        f'  <button type="submit">{word}</button>\n</form>'
+    )
+    getattr(bookmark_service, method).assert_awaited_once_with(logged_in, "abc123")
+
+
+def test_unbookmark_hidden_post_htmx(
+    client: TestClient,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post()
+    post.user_id = 9
+    post.removed_at = datetime(2026, 10, 19, tzinfo=UTC)
+    bookmark_service.unbookmark_post.return_value = post
+
+    response = client.post("/~anime/abc123/unbookmark", headers=HTMX)
+
+    # a Bookmark button would be refused: the control goes away
+    assert response.status_code == 200
+    assert response.text == ""
+
+
+@pytest.mark.parametrize(
+    ("route", "method"), [("bookmark", "bookmark_post"), ("unbookmark", "unbookmark_post")]
+)
+@pytest.mark.parametrize(
+    ("headers", "location"),
+    [
+        (_from("/~anime?sort=new"), "/~anime?sort=new"),
+        (_from("/~anime/abc123/ngnl_season_2_announced"), "/~anime/abc123"),
+        ({}, "/~anime/abc123/ngnl_season_2_announced"),
+    ],
+)
+def test_bookmark_post_no_js(
+    client: TestClient,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    route: str,
+    method: str,
+    headers: dict[str, str],
+    location: str,
+) -> None:
+    getattr(bookmark_service, method).return_value = make_post()
+
+    response = client.post(f"/~anime/abc123/{route}", headers=headers)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
+    ("route", "method"), [("bookmark", "bookmark_post"), ("unbookmark", "unbookmark_post")]
+)
+def test_bookmark_post_logged_out(
+    client: TestClient, bookmark_service: MagicMock, route: str, method: str
+) -> None:
+    response = client.post(f"/~anime/abc123/{route}")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    getattr(bookmark_service, method).assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("route", "method"), [("bookmark", "bookmark_post"), ("unbookmark", "unbookmark_post")]
+)
+def test_bookmark_post_not_found(
+    client: TestClient, bookmark_service: MagicMock, logged_in: Viewer, route: str, method: str
+) -> None:
+    getattr(bookmark_service, method).side_effect = PostNotFound("abc123")
+
+    assert client.post(f"/~anime/abc123/{route}", headers=HTMX).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/", "/~anime"])
+def test_listing_bookmark_state(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    path: str,
+) -> None:
+    post = make_post()
+    post_service.front_page.return_value = PostPage([post], None)
+    post_service.group_page.return_value = (post.group, PostPage([post], None))
+    bookmark_service.state.return_value = BOOKMARKED
+
+    text = client.get(path).text
+
+    assert UNBOOKMARK_ACTION in text
+    assert '<button type="submit">Unbookmark</button>' in text
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post])
+
+
+def test_listing_bookmark_offered(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    row = _listing_row(client, post_service, make_post())
+
+    assert BOOKMARK_ACTION in row
+    # after Link
+    assert row.index('class="permalink"') < row.index('class="bookmark-control"')
+
+
+def test_listing_bookmark_logged_out(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.front_page.return_value = PostPage([make_post()], None)
+
+    assert "bookmark-control" not in client.get("/").text
+
+
+@pytest.mark.parametrize("bookmarked", [True, False])
+def test_listing_hidden_post_bookmark(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    bookmarked: bool,
+) -> None:
+    # admin-deleted: listed to its author with its content hidden
+    post = _admin_deleted_post(make_post)
+    bookmark_service.state.return_value = BOOKMARKED if bookmarked else BookmarkState()
+
+    row = _listing_row(client, post_service, post)
+
+    assert (UNBOOKMARK_ACTION in row) is bookmarked
+    assert BOOKMARK_ACTION not in row
+    assert 'class="permalink"' not in row
+
+
+def test_post_page_bookmark_state(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+    bookmark_service.state.return_value = BOOKMARKED
+
+    actions = _actions(client.get(post.url_path).text)
+
+    assert UNBOOKMARK_ACTION in actions
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[])
+
+
+@pytest.mark.parametrize("bookmarked", [True, False])
+def test_post_page_hidden_post_bookmark(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    bookmarked: bool,
+) -> None:
+    post_service.post.return_value = _removed_post(make_post)
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+    bookmark_service.state.return_value = BOOKMARKED if bookmarked else BookmarkState()
+
+    text = client.get("/~anime/abc123").text
+
+    assert (UNBOOKMARK_ACTION in text) is bookmarked
+    assert BOOKMARK_ACTION not in text
+
+
+def test_post_page_bookmark_logged_out(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+
+    assert "bookmark-control" not in client.get(post.url_path).text
+
+
+def test_article_swap_bookmark_state(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = _distinguished_post(make_post)
+    moderation_service.set_post_distinguished.return_value = post
+    bookmark_service.state.return_value = BOOKMARKED
+
+    response = client.post(
+        "/~anime/abc123/mod/distinguish", headers={**HTMX, **_from("/~anime/abc123")}
+    )
+
+    assert response.headers["hx-retarget"] == "#post"
+    assert UNBOOKMARK_ACTION in response.text
+    bookmark_service.state.assert_awaited_once_with(viewer, posts=[post])
+
+
+def test_listing_item_response_bookmark_state(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post.removed_at = DELETED_AT
+    moderation_service.set_post_removed.return_value = post
+    bookmark_service.state.return_value = BOOKMARKED
+
+    text = _item(client.post("/~anime/abc123/mod/remove", headers=LISTING_HTMX))
+
+    assert UNBOOKMARK_ACTION in text
+    bookmark_service.state.assert_awaited_once_with(viewer, posts=[post])
+
+
+def test_refused_edit_page_bookmark_state(
+    client: TestClient,
+    post_service: MagicMock,
+    bookmark_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post()
+    post.user_id = 7
+    post_service.edit_post.side_effect = PostEditInvalid(
+        post, {"title": "NGNL", "text": "typed", "tags": "x"}, {"tags": "Bad tags."}
+    )
+    bookmark_service.state.return_value = BOOKMARKED
+
+    response = client.post(EDIT_URL, data={"text": "typed", "tags": "x"})
+
+    assert response.status_code == 422
+    assert UNBOOKMARK_ACTION in _actions(response.text)

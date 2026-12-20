@@ -1,0 +1,13 @@
+{#
+  A bookmarked comment on the bookmarks page: the line naming its post and group, then the
+  comment as the comment tree renders it, without its replies. Reads what
+  comments/_comment_macros.html reads, plus post (the comment's post).
+-#}
+{% from "comments/_comment_macros.html" import comment_body with context -%}
+{% set viewer = request.state.viewer %}
+<section class="bookmark-entry">
+  <p class="bookmark-comment-on">Comment on {% if post.visible_to(viewer) %}<a href="{{ post.url_path }}">{{ post.title }}</a>{% else %}{% if post.deleted_at %}[deleted]{% else %}[removed]{% endif %}{% endif %} in <a href="/~{{ post.group.path }}">~{{ post.group.path }}</a></p>
+  {% set comment = token.node.comment %}
+  {# replies are left out; comment-tree.js reads the counts for the replies button and header count #}
+  <article id="comment-{{ comment.slug }}" class="comment{% if comment.deleted_at and token.node.text_html is not none %} deleted-visible{% endif %}" data-comment-depth="0" data-comment-replies="0" data-comment-descendants="0">{{ comment_body(token) }}</article>
+</section>

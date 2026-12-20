@@ -1,6 +1,7 @@
 {#
   A post's actions row, with its Mod menu. Import with context: reads request.state.viewer,
-  report_reasons, submitted_report, purge_retention, submitted_tags_edit and the tag limits,
+  bookmarks (services.bookmarks.BookmarkState), report_reasons, submitted_report,
+  purge_retention, submitted_tags_edit and the tag limits,
   and on the post page post_edits, submitted_edit, submitted_grant_edit, title_editable and the
   other field limits.
 -#}
@@ -8,6 +9,7 @@
 {% from "reports/_report_macros.html" import report_control -%}
 {% from "mod/_mod_note_macros.html" import mod_note_control with context -%}
 {% from "macros/htmx.html" import form_attrs -%}
+{% from "bookmarks/_bookmark_macros.html" import bookmark_toggle -%}
 
 {#
   The form of a moderation action with a reason ("remove", "restore", "lock", "unlock" or the
@@ -47,7 +49,7 @@
   (actions-<key>) and suffixes the ids of its forms. The Mod menu's items form their own group,
   mod-post-<slug>, on both pages.
   hidden: the viewer may not see the post's content; the row leaves out Link, Source, Report
-  and Change tags.
+  and Change tags, and offers Unbookmark only when the post is bookmarked.
   report_history: the post's services.reports.ItemReports for a holder of the reports grant,
   else none.
   The forms' routes and the ban page read the page they came from out of Referer. The post page
@@ -59,6 +61,7 @@
 {% set group = "actions-" ~ key %}
 {% set mod_group = "mod-post-" ~ post.slug %}
 {% set post_page = key == "post" %}
+{% set bookmarked = post.id in bookmarks.post_ids %}
 {% set own = viewer and viewer.id == post.user_id and not post.deleted_at %}
 {# on their own post a grant-holder uses the author's form #}
 {% set others = viewer and viewer.id != post.user_id and not post.deleted_at %}
@@ -82,10 +85,13 @@
 {% set can_ban = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.ban") %}
 {% set can_mod = can_distinguish or can_undistinguish or edits or can_remove or can_lock or can_delete
   or can_mod_note or can_ban %}
-{% if not hidden or own or can_mod or report_history %}
+{% if not hidden or own or can_mod or report_history or (viewer and bookmarked) %}
 <div class="actions">
 {% if not hidden %}
 <a class="permalink" href="{{ post.url_path }}">Link</a>
+{% endif %}
+{% if viewer and (bookmarked or not hidden) %}
+{{ bookmark_toggle(path, bookmarked) }}
 {% endif %}
 {% if own and post_page %}
 {# subscripts: edit_refused.values would be the dict method #}

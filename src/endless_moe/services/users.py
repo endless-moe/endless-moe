@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
+from endless_moe.data.bookmarks import delete_user_bookmarks
 from endless_moe.data.comments import delete_user_comments
 from endless_moe.data.conversations import delete_user_messages, delete_user_subjects
 from endless_moe.data.email_confirmations import cancel_email_confirmation
@@ -79,9 +80,9 @@ class UserService:
         settings forms that check the current password.
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
-        email and its note, admin role, invites, unused invite codes, notifications and
-        preferences go, and so do any pending email confirmation and password reset. Deleting
-        content closes its open reports as `deleted`, with no closer. Records an
+        email and its note, admin role, invites, unused invite codes, notifications,
+        preferences and bookmarks go, and so do any pending email confirmation and password
+        reset. Deleting content closes its open reports as `deleted`, with no closer. Records an
         `account_deleted` audit event only when the account is deleted. The caller ends the
         login session.
         """
@@ -126,6 +127,7 @@ class UserService:
         await delete_user_grants(self.session, user_id=locked.id)
         await delete_user_preferences(self.session, user_id=locked.id)
         await delete_user_post_visits(self.session, user_id=locked.id)
+        await delete_user_bookmarks(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         await delete_user_notifications(self.session, recipient_id=locked.id)
         if delete_content:

@@ -13,6 +13,7 @@ from endless_moe.deps import (
     current_viewer,
     get_auth,
     get_ban_service,
+    get_bookmark_service,
     get_comment_service,
     get_conversation_service,
     get_grant_service,
@@ -37,6 +38,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
+from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationService
@@ -177,6 +179,15 @@ def test_get_ban_service_wraps_session() -> None:
     session = cast(AsyncSession, object())
 
     assert get_ban_service(session).session is session
+
+
+def test_get_bookmark_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    service = get_bookmark_service(session)
+
+    assert isinstance(service, BookmarkService)
+    assert service.session is session
 
 
 def test_get_mod_note_service_wraps_session() -> None:

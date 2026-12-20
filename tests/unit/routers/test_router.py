@@ -165,6 +165,17 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/mod/mail/cv2abc34", PageOrigin("/mod/mail/cv2abc34", OriginKind.MAIL)),
     ("/mod/log", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
     ("/mod/log?after=abc123", PageOrigin("/mod/log?after=abc123", OriginKind.MOD_LOG)),
+    ("/notifications", PageOrigin("/notifications", OriginKind.NOTIFICATIONS)),
+    (
+        "/notifications?after=abc123",
+        PageOrigin("/notifications?after=abc123", OriginKind.NOTIFICATIONS),
+    ),
+    ("/bookmarks", PageOrigin("/bookmarks", OriginKind.BOOKMARKS)),
+    (
+        "/bookmarks?type=post&after=1734567890123456",
+        PageOrigin("/bookmarks?type=post&after=1734567890123456", OriginKind.BOOKMARKS),
+    ),
+    ("/bookmarks?type=comment", PageOrigin("/bookmarks?type=comment", OriginKind.BOOKMARKS)),
     # keys the page doesn't read and the fragment are dropped
     ("/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
     ("/~anime?utm", PageOrigin("/~anime", _LISTING)),
@@ -183,6 +194,10 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/user/SomeOne?after=ABC123", None),
     ("/mod/reports?after=ABC123", None),
     ("/mod/log?after=", None),
+    ("/notifications?after=ABC", None),
+    ("/bookmarks?type=junk", None),
+    ("/bookmarks?after=1734567890123456-abc12", None),
+    ("/bookmarks?after=12-ABC", None),
     # paths off the allowlist
     ("/mod/mail/CV2ABC34", None),
     ("/mod/mail/", None),
