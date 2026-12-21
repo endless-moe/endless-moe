@@ -64,8 +64,11 @@ def _page(
     unread: list[NotificationView] | None = None,
     read: list[NotificationView] | None = None,
     next_after: str | None = None,
+    prev_before: str | None = None,
 ) -> None:
-    notification_service.page.return_value = NotificationPage(unread or [], read or [], next_after)
+    notification_service.page.return_value = NotificationPage(
+        unread or [], read or [], next_after, prev_before
+    )
 
 
 def test_notifications_logged_out(client: TestClient, notification_service: MagicMock) -> None:
@@ -82,7 +85,7 @@ def test_notifications_bad_after(
     notification_service.page.side_effect = NotificationNotFound("nope")
 
     assert client.get("/notifications?after=nope").status_code == 404
-    notification_service.page.assert_awaited_once_with(logged_in, "nope")
+    notification_service.page.assert_awaited_once_with(logged_in, "nope", None)
 
 
 def test_notifications_passes_viewer_and_no_after(
@@ -92,7 +95,7 @@ def test_notifications_passes_viewer_and_no_after(
 
     assert response.status_code == 200
     assert ">Notifications</h1>" in response.text
-    notification_service.page.assert_awaited_once_with(logged_in, None)
+    notification_service.page.assert_awaited_once_with(logged_in, None, None)
 
 
 def test_notifications_empty(client: TestClient, logged_in: Viewer) -> None:
@@ -308,12 +311,51 @@ def test_notifications_next_link(
     assert '<nav class="pagination"><a href="?after=n0000003" rel="next">Next</a></nav>' in text
 
 
+def test_notifications_prev_link(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    _page(
+        notification_service,
+        read=[_comment_view()],
+        next_after="n0000003",
+        prev_before="n0000001",
+    )
+
+    text = client.get("/notifications?before=n0000004").text
+
+    assert (
+        '<nav class="pagination"><a href="?before=n0000001" rel="prev">Prev</a>'
+        '<a href="?after=n0000003" rel="next">Next</a></nav>'
+    ) in text
+    notification_service.page.assert_awaited_once_with(logged_in, None, "n0000004")
+
+
+def test_notifications_first_page_has_no_prev(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    _page(notification_service, read=[_comment_view()])
+
+    text = client.get("/notifications").text
+
+    assert 'rel="prev"' not in text
+    assert 'class="pagination"' not in text
+
+
+def test_notifications_both_cursors(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    response = client.get("/notifications?after=n0000003&before=n0000001")
+
+    assert response.status_code == 404
+    notification_service.page.assert_not_awaited()
+
+
 def test_notifications_after_passed_to_service(
     client: TestClient, logged_in: Viewer, notification_service: MagicMock
 ) -> None:
     client.get("/notifications?after=n0000003")
 
-    notification_service.page.assert_awaited_once_with(logged_in, "n0000003")
+    notification_service.page.assert_awaited_once_with(logged_in, "n0000003", None)
 
 
 def test_header_link_without_count(client: TestClient, logged_in: Viewer) -> None:

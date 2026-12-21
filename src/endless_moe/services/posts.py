@@ -9,7 +9,7 @@ take a session.
 Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
+from endless_moe.data.comments import list_user_comments
 from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, list_groups
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
@@ -34,6 +35,7 @@ from endless_moe.data.posts import (
     create_post,
     get_post,
     list_posts,
+    list_user_posts,
     normalize_link,
     normalize_text,
 )
@@ -45,10 +47,13 @@ from endless_moe.data.rate_limits import (
     retry_after,
 )
 from endless_moe.data.reports import close_open_reports
+from endless_moe.data.user_activity import list_user_items
 from endless_moe.data.users import UserNotFound, get_user_by_username
 from endless_moe.errors import Banned, NotAllowed
+from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.lib.markdown import plain_excerpt, render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.mod_action import ModAction, validate_reason
 from endless_moe.models.post import (
@@ -89,6 +94,21 @@ _PERIOD_WINDOWS = {
 }
 
 NO_GROUP = "Choose a group to post in."
+
+
+@dataclass(frozen=True)
+class UserPage:
+    """
+    One page of a user's posts, comments, or both, newest first. `next_after` is the position of the
+    last item on this page, `None` when this is the last page. `prev_before` is the position of
+    the first item, `None` on the first page. `new_comments` maps post ids to the viewer's new
+    comment counts; posts without new comments are left out.
+    """
+
+    items: list[Post | Comment]
+    next_after: TimeCursor | None
+    new_comments: dict[int, int]
+    prev_before: TimeCursor | None = None
 
 
 def title_locked(grace: timedelta) -> str:
@@ -580,18 +600,28 @@ class PostService:
         return replace(page, new_comments=new_comments)
 
     async def front_page(
-        self, after: str | None, sort: PostSort, period: ListingPeriod, viewer: Viewer | None
+        self,
+        after: str | None,
+        before: str | None,
+        sort: PostSort,
+        period: ListingPeriod,
+        viewer: Viewer | None,
     ) -> PostPage:
         """
         Return a page of every group's posts ordered by `sort`, created within `period`, with
-        `viewer`'s new comment counts.
+        `viewer`'s new comment counts. `after` and `before` page as in `list_posts`.
 
-        Raises `PostNotFound` for an unknown `after`.
+        Raises `PostNotFound` for an unknown `after` or `before`.
         """
         window = period.window
         since = None if window is None else datetime.now(UTC) - window
         page = await list_posts(
-            self.session, limit=POSTS_PER_PAGE, after=after, sort=sort, since=since
+            self.session,
+            limit=POSTS_PER_PAGE,
+            after=after,
+            before=before,
+            sort=sort,
+            since=since,
         )
         return await self._with_new_comments(page, viewer)
 
@@ -599,15 +629,18 @@ class PostService:
         self,
         path: str,
         after: str | None,
+        before: str | None,
         sort: PostSort,
         period: ListingPeriod,
         viewer: Viewer | None,
     ) -> tuple[Group, PostPage]:
         """
         Return the group at `path` and a page of its posts, subgroups included, ordered by
-        `sort`, created within `period`, with `viewer`'s new comment counts.
+        `sort`, created within `period`, with `viewer`'s new comment counts. `after` and
+        `before` page as in `list_posts`.
 
-        Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after`.
+        Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after` or
+        `before`.
         """
         group = await get_group(self.session, path)
         if group is None:
@@ -615,33 +648,82 @@ class PostService:
         window = period.window
         since = None if window is None else datetime.now(UTC) - window
         page = await list_posts(
-            self.session, limit=POSTS_PER_PAGE, group=group, after=after, sort=sort, since=since
+            self.session,
+            limit=POSTS_PER_PAGE,
+            group=group,
+            after=after,
+            before=before,
+            sort=sort,
+            since=since,
         )
         return group, await self._with_new_comments(page, viewer)
 
     async def user_page(
-        self, username: str, after: str | None, viewer: Viewer
-    ) -> tuple[User, PostPage]:
+        self,
+        username: str,
+        kind: ItemKind | None,
+        after: TimeCursor | None,
+        before: TimeCursor | None,
+        viewer: Viewer,
+    ) -> tuple[User, UserPage]:
         """
-        Return the user named `username`, case-insensitively, and a page of their posts, with
-        `viewer`'s new comment counts. Removed posts, and posts an admin deleted, are included
-        when `viewer` is that user or holds `Grant.POST_REMOVE`.
+        Return the user named `username`, case-insensitively, and a page of their items of
+        `kind` (posts and comments together when `None`), newest first, with `viewer`'s new
+        comment counts on posts. Removed and admin-deleted posts are included when `viewer` is
+        that user or holds `Grant.POST_REMOVE`; removed and admin-deleted comments when `viewer`
+        is that user or holds `Grant.COMMENT_REMOVE`. `after` and `before` page as in
+        `list_user_items`.
 
-        Raises `UserNotFound` for an unknown `username`, `PostNotFound` for an unknown `after`.
+        Raises `UserNotFound` for an unknown `username`.
         """
         user = await get_user_by_username(self.session, username)
         if user is None:
             raise UserNotFound(username)
-        moderated = viewer.id == user.id or viewer.may(Grant.POST_REMOVE)
-        page = await list_posts(
+        own = viewer.id == user.id
+        if kind is None:
+            item_page = await list_user_items(
+                self.session,
+                user_id=user.id,
+                limit=POSTS_PER_PAGE,
+                after=after,
+                before=before,
+                include_hidden_posts=own or viewer.may(Grant.POST_REMOVE),
+                include_hidden_comments=own or viewer.may(Grant.COMMENT_REMOVE),
+            )
+            new_comments = await count_new_comments(
+                self.session,
+                user_id=viewer.id,
+                post_ids=[item.id for item in item_page.items if isinstance(item, Post)],
+            )
+            return user, UserPage(
+                item_page.items, item_page.next_after, new_comments, item_page.prev_before
+            )
+        if kind is ItemKind.COMMENT:
+            comment_page = await list_user_comments(
+                self.session,
+                user_id=user.id,
+                limit=POSTS_PER_PAGE,
+                after=after,
+                before=before,
+                include_hidden=own or viewer.may(Grant.COMMENT_REMOVE),
+            )
+            return user, UserPage(
+                list(comment_page.comments), comment_page.next_after, {}, comment_page.prev_before
+            )
+        post_page = await list_user_posts(
             self.session,
+            user_id=user.id,
             limit=POSTS_PER_PAGE,
-            user=user,
             after=after,
-            include_removed=moderated,
-            include_admin_deleted=moderated,
+            before=before,
+            include_hidden=own or viewer.may(Grant.POST_REMOVE),
         )
-        return user, await self._with_new_comments(page, viewer)
+        new_comments = await count_new_comments(
+            self.session, user_id=viewer.id, post_ids=[post.id for post in post_page.posts]
+        )
+        return user, UserPage(
+            list(post_page.posts), post_page.next_after, new_comments, post_page.prev_before
+        )
 
     async def post(self, slug: str) -> Post | None:
         """Return the post with `slug`, case-insensitively, with its group and author loaded."""

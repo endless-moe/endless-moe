@@ -580,7 +580,7 @@ def _queue_comment(post: Post, **values: object) -> Comment:
 
 async def test_queue_needs_grant(service: ReportService, calls: Calls) -> None:
     with pytest.raises(NotAllowed):
-        await service.queue(_holder(Grant.MODMAIL), None)
+        await service.queue(_holder(Grant.MODMAIL), None, None)
 
     calls.list_open_items.assert_not_awaited()
 
@@ -597,7 +597,7 @@ async def test_queue_groups_by_item(
     # newest first, across items
     calls.list_item_reports.return_value = [on_comment[0], on_post[0], on_comment[1]]
 
-    page = await service.queue(_holder(Grant.REPORTS), None)
+    page = await service.queue(_holder(Grant.REPORTS), None, None)
 
     calls.list_open_items.assert_awaited_once_with(
         session,
@@ -605,6 +605,7 @@ async def test_queue_groups_by_item(
         see_removed_comments=False,
         limit=REPORT_ENTRIES_PER_PAGE + 1,
         after_id=None,
+        before_id=None,
     )
     calls.list_item_reports.assert_awaited_once_with(session, items)
     assert page.next_after is None
@@ -626,7 +627,7 @@ async def test_queue_renders_live(service: ReportService, session: MagicMock, ca
     calls.list_item_reports.return_value = reports
     calls.render_markdown.side_effect = ["<p>c</p>", "<p>p</p>"]
 
-    page = await service.queue(_holder(Grant.REPORTS), None)
+    page = await service.queue(_holder(Grant.REPORTS), None, None)
 
     assert [entry.content_html for entry in page.entries] == ["<p>c</p>", "<p>p</p>"]
     # group paths load once
@@ -642,7 +643,7 @@ async def test_queue_post_without_text(service: ReportService, calls: Calls) -> 
     calls.list_open_items.return_value = [_item(report)]
     calls.list_item_reports.return_value = [report]
 
-    page = await service.queue(_holder(Grant.REPORTS), None)
+    page = await service.queue(_holder(Grant.REPORTS), None, None)
 
     assert page.entries[0].content_html is None
     calls.render_markdown.assert_not_called()
@@ -660,7 +661,7 @@ async def test_queue_reason_counts(service: ReportService, calls: Calls) -> None
     calls.list_open_items.return_value = [_item(reports[0])]
     calls.list_item_reports.return_value = reports
 
-    page = await service.queue(_holder(Grant.REPORTS), None)
+    page = await service.queue(_holder(Grant.REPORTS), None, None)
 
     # in the form's order
     assert page.entries[0].reason_counts == [("Spam", 2), ("Illegal content", 1)]
@@ -676,7 +677,7 @@ async def test_queue_closed_under_reopened_item(service: ReportService, calls: C
     calls.list_open_items.return_value = [_item(reports[0])]
     calls.list_item_reports.return_value = reports
 
-    entry = (await service.queue(_holder(Grant.REPORTS), None)).entries[0]
+    entry = (await service.queue(_holder(Grant.REPORTS), None, None)).entries[0]
 
     assert [view.slug for view in entry.open] == ["rep00009"]
     assert entry.closed == [
@@ -704,7 +705,7 @@ async def test_queue_reply_slugs(service: ReportService, session: MagicMock, cal
     calls.list_item_reports.return_value = reports
     calls.team_conversation_slugs_for_reports.return_value = {9: ["convaaaa", "convbbbb"]}
 
-    entry = (await service.queue(_holder(Grant.REPORTS), None)).entries[0]
+    entry = (await service.queue(_holder(Grant.REPORTS), None, None)).entries[0]
 
     calls.team_conversation_slugs_for_reports.assert_awaited_once_with(session, {9, 4})
     assert entry.open[0].reply_slugs == ["convaaaa", "convbbbb"]
@@ -716,7 +717,7 @@ async def _only_view(
 ) -> ReportView:
     calls.list_open_items.return_value = [_item(report)]
     calls.list_item_reports.return_value = [report]
-    return (await service.queue(viewer, None)).entries[0].open[0]
+    return (await service.queue(viewer, None, None)).entries[0].open[0]
 
 
 async def test_queue_hides_reporter(service: ReportService, calls: Calls) -> None:
@@ -760,7 +761,7 @@ async def test_queue_comment_under_removed_post(service: ReportService, calls: C
     calls.list_open_items.return_value = [_item(report)]
     calls.list_item_reports.return_value = [report]
 
-    entry = (await service.queue(_holder(Grant.REPORTS), None)).entries[0]
+    entry = (await service.queue(_holder(Grant.REPORTS), None, None)).entries[0]
 
     assert not entry.post_visible
     assert entry.content_html == "<p>comment</p>"
@@ -772,7 +773,7 @@ async def test_queue_comment_under_deleted_post(service: ReportService, calls: C
     calls.list_open_items.return_value = [_item(report)]
     calls.list_item_reports.return_value = [report]
 
-    entry = (await service.queue(_holder(Grant.REPORTS, Grant.POST_REMOVE), None)).entries[0]
+    entry = (await service.queue(_holder(Grant.REPORTS, Grant.POST_REMOVE), None, None)).entries[0]
 
     assert not entry.post_visible
 
@@ -780,8 +781,8 @@ async def test_queue_comment_under_deleted_post(service: ReportService, calls: C
 async def test_queue_passes_removal_sight(
     service: ReportService, session: MagicMock, calls: Calls
 ) -> None:
-    await service.queue(_holder(Grant.REPORTS, Grant.POST_REMOVE), None)
-    await service.queue(_holder(Grant.REPORTS, Grant.COMMENT_REMOVE), None)
+    await service.queue(_holder(Grant.REPORTS, Grant.POST_REMOVE), None, None)
+    await service.queue(_holder(Grant.REPORTS, Grant.COMMENT_REMOVE), None, None)
 
     assert calls.list_open_items.call_args_list == [
         call(
@@ -790,6 +791,7 @@ async def test_queue_passes_removal_sight(
             see_removed_comments=False,
             limit=REPORT_ENTRIES_PER_PAGE + 1,
             after_id=None,
+            before_id=None,
         ),
         call(
             session,
@@ -797,20 +799,27 @@ async def test_queue_passes_removal_sight(
             see_removed_comments=True,
             limit=REPORT_ENTRIES_PER_PAGE + 1,
             after_id=None,
+            before_id=None,
         ),
     ]
 
 
-async def test_queue_next_after(service: ReportService, session: MagicMock, calls: Calls) -> None:
+def _queue_reports(count: int) -> list[Report]:
+    """`count` reports, newest first, each on its own post."""
     post = _queue_post()
-    reports = [_report(100 - n, post=post) for n in range(REPORT_ENTRIES_PER_PAGE + 1)]
+    reports = [_report(100 - n, post=post) for n in range(count)]
     # each a separate item: distinct post ids
     for n, report in enumerate(reports):
         report.post_id = n
+    return reports
+
+
+async def test_queue_next_after(service: ReportService, session: MagicMock, calls: Calls) -> None:
+    reports = _queue_reports(REPORT_ENTRIES_PER_PAGE + 1)
     calls.list_open_items.return_value = [_item(report) for report in reports]
     calls.list_item_reports.return_value = reports[:REPORT_ENTRIES_PER_PAGE]
 
-    page = await service.queue(_holder(Grant.REPORTS), "rep00200")
+    page = await service.queue(_holder(Grant.REPORTS), "rep00200", None)
 
     calls.report_id_for_cursor.assert_awaited_once_with(session, "rep00200")
     assert calls.list_open_items.call_args.kwargs["after_id"] == 50
@@ -825,8 +834,87 @@ async def test_queue_unknown_after(service: ReportService, calls: Calls) -> None
     calls.report_id_for_cursor.return_value = None
 
     with pytest.raises(ReportNotFound):
-        await service.queue(_holder(Grant.REPORTS), "nope1234")
+        await service.queue(_holder(Grant.REPORTS), "nope1234", None)
 
+    calls.list_open_items.assert_not_awaited()
+
+
+async def test_queue_after_sets_prev(service: ReportService, calls: Calls) -> None:
+    reports = _queue_reports(2)
+    calls.list_open_items.return_value = [_item(report) for report in reports]
+    calls.list_item_reports.return_value = reports
+
+    page = await service.queue(_holder(Grant.REPORTS), "rep00200", None)
+
+    assert page.next_after is None
+    assert page.prev_before == reports[0].slug
+
+
+async def test_queue_before(service: ReportService, session: MagicMock, calls: Calls) -> None:
+    reports = _queue_reports(REPORT_ENTRIES_PER_PAGE + 1)
+    calls.list_open_items.return_value = [_item(report) for report in reports]
+    calls.list_item_reports.return_value = reports[1:]
+
+    page = await service.queue(_holder(Grant.REPORTS), None, "rep00050")
+
+    calls.report_id_for_cursor.assert_awaited_once_with(session, "rep00050")
+    calls.list_open_items.assert_awaited_once_with(
+        session,
+        see_removed_posts=False,
+        see_removed_comments=False,
+        limit=REPORT_ENTRIES_PER_PAGE + 1,
+        after_id=None,
+        before_id=50,
+    )
+    # the item farthest from the cursor is the extra one
+    calls.list_item_reports.assert_awaited_once_with(
+        session, [_item(report) for report in reports[1:]]
+    )
+    assert len(page.entries) == REPORT_ENTRIES_PER_PAGE
+    assert page.prev_before == reports[1].slug
+    assert page.next_after == reports[-1].slug
+
+
+async def test_queue_before_reaches_start(
+    service: ReportService, session: MagicMock, calls: Calls
+) -> None:
+    reports = _queue_reports(REPORT_ENTRIES_PER_PAGE + 1)
+    first_page = [_item(report) for report in reports]
+    calls.list_open_items.side_effect = [first_page[:2], first_page]
+    calls.list_item_reports.return_value = reports[:REPORT_ENTRIES_PER_PAGE]
+
+    page = await service.queue(_holder(Grant.REPORTS, Grant.POST_REMOVE), None, "rep00050")
+
+    assert calls.list_open_items.call_args_list == [
+        call(
+            session,
+            see_removed_posts=True,
+            see_removed_comments=False,
+            limit=REPORT_ENTRIES_PER_PAGE + 1,
+            after_id=None,
+            before_id=50,
+        ),
+        call(
+            session,
+            see_removed_posts=True,
+            see_removed_comments=False,
+            limit=REPORT_ENTRIES_PER_PAGE + 1,
+            after_id=None,
+            before_id=None,
+        ),
+    ]
+    calls.list_item_reports.assert_awaited_once_with(session, first_page[:REPORT_ENTRIES_PER_PAGE])
+    assert page.prev_before is None
+    assert page.next_after == reports[REPORT_ENTRIES_PER_PAGE - 1].slug
+
+
+async def test_queue_unknown_before(service: ReportService, calls: Calls) -> None:
+    calls.report_id_for_cursor.return_value = None
+
+    with pytest.raises(ReportNotFound) as raised:
+        await service.queue(_holder(Grant.REPORTS), None, "nope1234")
+
+    assert raised.value.slug == "nope1234"
     calls.list_open_items.assert_not_awaited()
 
 

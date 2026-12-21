@@ -31,10 +31,12 @@ from endless_moe.models.post import (
     DistinguishedAs,
     Post,
 )
+from endless_moe.models.report import ReportReason
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.routers import (
+    COMMENT_ENTRY_KINDS,
     LISTING_KINDS,
     FormStr,
     OriginKind,
@@ -46,11 +48,11 @@ from endless_moe.routers import (
     see_other,
     too_many_attempts,
 )
-from endless_moe.services.bookmarks import BookmarkService
+from endless_moe.services.bookmarks import BookmarkService, BookmarkState
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, CommentService
 from endless_moe.services.mod_log import ModLogService
-from endless_moe.services.mod_notes import ModNoteService
+from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.posts import (
     ListingPeriod,
     PostEditInvalid,
@@ -72,7 +74,12 @@ def _submit_url(group: Group | None) -> str:
     return f"/submit?group={group.path}" if group is not None else "/submit"
 
 
-def _parse_listing(sort: str, period: str) -> tuple[PostSort, ListingPeriod]:
+def _parse_listing(
+    sort: str, period: str, after: str | None, before: str | None
+) -> tuple[PostSort, ListingPeriod]:
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     try:
         return PostSort(sort), ListingPeriod(period)
     except ValueError:
@@ -97,6 +104,7 @@ async def _listing_page(
         {
             "posts": page.posts,
             "next_after": page.next_after,
+            "prev_before": page.prev_before,
             "new_comments": page.new_comments,
             "group": group,
             "sort": sort,
@@ -161,11 +169,14 @@ async def front_page(
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
     after: str | None = None,
+    before: str | None = None,
     sort: str = "activity",
     period: str = "all",
 ) -> Response:
-    post_sort, listing_period = _parse_listing(sort, period)
-    page = await post_service.front_page(after, post_sort, listing_period, request.state.viewer)
+    post_sort, listing_period = _parse_listing(sort, period, after, before)
+    page = await post_service.front_page(
+        after, before, post_sort, listing_period, request.state.viewer
+    )
     return await _listing_page(
         request, mod_note_service, report_service, bookmark_service, page, post_sort, listing_period
     )
@@ -180,12 +191,13 @@ async def group_page(
     bookmark_service: BookmarkServiceDep,
     group_path: str,
     after: str | None = None,
+    before: str | None = None,
     sort: str = "activity",
     period: str = "all",
 ) -> Response:
-    post_sort, listing_period = _parse_listing(sort, period)
+    post_sort, listing_period = _parse_listing(sort, period, after, before)
     group, page = await post_service.group_page(
-        group_path, after, post_sort, listing_period, request.state.viewer
+        group_path, after, before, post_sort, listing_period, request.state.viewer
     )
     if group.path != group_path:
         query = request.url.query
@@ -283,6 +295,45 @@ def comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> d
         # without them until the next page load
         "item_reports": {},
     }
+
+
+async def comment_entry_html(
+    request: Request,
+    comment: Comment,
+    *,
+    viewer: Viewer,
+    settings: Settings,
+    comment_service: CommentService,
+    report_service: ReportService,
+    report_reasons: list[ReportReason] | None,
+    bookmarks: BookmarkState,
+    mod_note_summaries: dict[int, ModNoteSummary],
+) -> str:
+    """
+    Return `comment` rendered as a listing entry, headed by its post, for `viewer`. The
+    comment's post, author and remover must be loaded. `report_reasons` `None` leaves out the
+    Report control.
+    """
+    post = comment.post
+    token = TreeToken(
+        kind="comment_start",
+        node=CommentNode(comment, await comment_service.comment_html(comment, viewer)),
+    )
+    # rendered one at a time: the comment macros read the entry's own post's context
+    return templates.get_template("comments/_comment_entry.html").render(
+        {
+            **comments_context(post, settings, viewer),
+            "request": request,
+            "post": post,
+            "token": token,
+            "gate_post_tags": post.entry_gate_tags(viewer),
+            "submitted_comment": None,
+            "report_reasons": report_reasons,
+            "item_reports": await report_service.item_reports(viewer, post, [comment]),
+            "bookmarks": bookmarks,
+            "mod_note_summaries": mod_note_summaries,
+        }
+    )
 
 
 def _post_article_context(post: Post, settings: Settings) -> dict[str, object]:
@@ -537,8 +588,8 @@ async def comment(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     page = page_origin(request)
-    if page is not None and page.kind == OriginKind.BOOKMARKS:
-        # the bookmarks page shows the replied-to comment alone, so the reply is shown on its post
+    if page is not None and page.kind in COMMENT_ENTRY_KINDS:
+        # entry pages show the replied-to comment alone, so the reply is shown on its post
         return see_other(request, f"{post.url_path}#comment-{comment.slug}")
     if is_htmx(request):
         # depth 0 with no "Reply to" link, whatever the comment's place in the tree: the next
@@ -901,7 +952,7 @@ async def delete_comment(
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     comment = await comment_service.delete_comment(actor=viewer, post=post, slug=comment_slug)
     page = page_origin(request)
-    if page is not None and page.kind == OriginKind.BOOKMARKS:
+    if page is not None and page.kind in COMMENT_ENTRY_KINDS:
         return see_other(request, page.url)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
@@ -1281,7 +1332,7 @@ async def edit_comment(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     page = page_origin(request)
-    on_bookmarks = page is not None and page.kind == OriginKind.BOOKMARKS
+    on_entry_page = page is not None and page.kind in COMMENT_ENTRY_KINDS
     if is_htmx(request):
         # the comment without its replies, replacing the one on the page. Rendered as in a tree
         # at depth 0: a comment flattened past the nesting cap loses its "Reply to" link until
@@ -1292,7 +1343,7 @@ async def edit_comment(
             "comments/_comment_edited.html",
             {
                 **comments_context(post, settings, viewer),
-                "gate_post_tags": post.entry_gate_tags(viewer) if on_bookmarks else [],
+                "gate_post_tags": post.entry_gate_tags(viewer) if on_entry_page else [],
                 "submitted_comment": None,
                 "token": token,
                 "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
@@ -1303,7 +1354,7 @@ async def edit_comment(
                 "hx-reswap": "outerHTML",
             },
         )
-    if page is not None and on_bookmarks:
+    if page is not None and on_entry_page:
         return see_other(request, page.url)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
@@ -1497,13 +1548,13 @@ async def moderate_comment(
             )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     page = page_origin(request, back)
-    on_bookmarks = page is not None and page.kind == OriginKind.BOOKMARKS
-    # before the htmx branch: pages other than the post page and the bookmarks page have no
+    on_entry_page = page is not None and page.kind in COMMENT_ENTRY_KINDS
+    # before the htmx branch: pages other than the post page and comment entry pages have no
     # comment to swap the fragment into
     if (
         page is not None
         and page.kind != OriginKind.POST
-        and not (on_bookmarks and is_htmx(request))
+        and not (on_entry_page and is_htmx(request))
     ):
         return see_other(request, page.url)
     if is_htmx(request):
@@ -1518,15 +1569,15 @@ async def moderate_comment(
         }
         context = {
             **comments_context(post, settings, viewer),
-            "gate_post_tags": post.entry_gate_tags(viewer) if on_bookmarks else [],
+            "gate_post_tags": post.entry_gate_tags(viewer) if on_entry_page else [],
             "request": request,
             "submitted_comment": None,
             "token": token,
             "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
             "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
         }
-        # the bookmarks page has no post log to update
-        if state != "distinguished" or on_bookmarks:
+        # comment entry pages have no post log to update
+        if state != "distinguished" or on_entry_page:
             return templates.TemplateResponse(
                 request, "comments/_comment_edited.html", context, headers=headers
             )

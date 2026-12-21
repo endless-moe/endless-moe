@@ -149,26 +149,51 @@ def _origin_request(
 
 _LISTING = OriginKind.POST_LISTING
 _POST = PageOrigin("/~anime/abc123", OriginKind.POST)
+_USER = OriginKind.USER
 # paths checked the same whether they arrive as `back` or in `Referer`
 _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/", PageOrigin("/", _LISTING)),
     ("/?sort=new&period=7d", PageOrigin("/?sort=new&period=7d", _LISTING)),
     ("/~anime", PageOrigin("/~anime", _LISTING)),
     ("/~anime.manga?after=abc123", PageOrigin("/~anime.manga?after=abc123", _LISTING)),
-    ("/user/SomeOne", PageOrigin("/user/SomeOne", _LISTING)),
-    ("/user/SomeOne?after=abc123", PageOrigin("/user/SomeOne?after=abc123", _LISTING)),
+    ("/?sort=old&before=abc123", PageOrigin("/?sort=old&before=abc123", _LISTING)),
+    ("/~anime?before=abc123", PageOrigin("/~anime?before=abc123", _LISTING)),
+    ("/user/SomeOne", PageOrigin("/user/SomeOne", _USER)),
+    (
+        "/user/SomeOne?type=comment&after=1734567890123456",
+        PageOrigin("/user/SomeOne?type=comment&after=1734567890123456", _USER),
+    ),
+    ("/user/SomeOne?type=post", PageOrigin("/user/SomeOne?type=post", _USER)),
+    (
+        "/user/SomeOne?type=post&before=1734567890123456",
+        PageOrigin("/user/SomeOne?type=post&before=1734567890123456", _USER),
+    ),
+    (
+        "/user/SomeOne?before=1734567890123456",
+        PageOrigin("/user/SomeOne?before=1734567890123456", _USER),
+    ),
+    (
+        "/user/SomeOne?after=1734567890123456",
+        PageOrigin("/user/SomeOne?after=1734567890123456", _USER),
+    ),
     ("/~anime/abc123", _POST),
     ("/~anime/abc123/some_title", _POST),
     ("/~anime/abc123/%E3%81%82", _POST),
     ("/mod/reports", PageOrigin("/mod/reports", OriginKind.REPORTS)),
     ("/mod/reports?after=abc123", PageOrigin("/mod/reports?after=abc123", OriginKind.REPORTS)),
+    ("/mod/reports?before=abc123", PageOrigin("/mod/reports?before=abc123", OriginKind.REPORTS)),
     ("/mod/mail/cv2abc34", PageOrigin("/mod/mail/cv2abc34", OriginKind.MAIL)),
     ("/mod/log", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
     ("/mod/log?after=abc123", PageOrigin("/mod/log?after=abc123", OriginKind.MOD_LOG)),
+    ("/mod/log?before=abc123", PageOrigin("/mod/log?before=abc123", OriginKind.MOD_LOG)),
     ("/notifications", PageOrigin("/notifications", OriginKind.NOTIFICATIONS)),
     (
         "/notifications?after=abc123",
         PageOrigin("/notifications?after=abc123", OriginKind.NOTIFICATIONS),
+    ),
+    (
+        "/notifications?before=abc123",
+        PageOrigin("/notifications?before=abc123", OriginKind.NOTIFICATIONS),
     ),
     ("/bookmarks", PageOrigin("/bookmarks", OriginKind.BOOKMARKS)),
     (
@@ -176,11 +201,24 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
         PageOrigin("/bookmarks?type=post&after=1734567890123456", OriginKind.BOOKMARKS),
     ),
     ("/bookmarks?type=comment", PageOrigin("/bookmarks?type=comment", OriginKind.BOOKMARKS)),
+    (
+        "/bookmarks?type=comment&before=1734567890123456",
+        PageOrigin("/bookmarks?type=comment&before=1734567890123456", OriginKind.BOOKMARKS),
+    ),
+    (
+        "/bookmarks?before=1734567890123456",
+        PageOrigin("/bookmarks?before=1734567890123456", OriginKind.BOOKMARKS),
+    ),
+    # the All tab has no type
+    (
+        "/bookmarks?after=1734567890123456",
+        PageOrigin("/bookmarks?after=1734567890123456", OriginKind.BOOKMARKS),
+    ),
     # keys the page doesn't read and the fragment are dropped
     ("/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
     ("/~anime?utm", PageOrigin("/~anime", _LISTING)),
     ("/~anime#top", PageOrigin("/~anime", _LISTING)),
-    ("/user/SomeOne?sort=new", PageOrigin("/user/SomeOne", _LISTING)),
+    ("/user/SomeOne?sort=new", PageOrigin("/user/SomeOne", _USER)),
     ("/mod/mail/cv2abc34?x=1", PageOrigin("/mod/mail/cv2abc34", OriginKind.MAIL)),
     ("/~anime/abc123?after=abc123", _POST),
     ("/mod/log?sort=new", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
@@ -191,13 +229,23 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/~anime?sort", None),
     ("/~anime?sort=new&sort=old", None),
     ("/~anime?after=x%20y", None),
-    ("/user/SomeOne?after=ABC123", None),
+    ("/~anime?before=x%20y", None),
+    # a post slug, the user page's cursor before the time cursor
+    ("/user/SomeOne?after=abc123", None),
+    ("/user/SomeOne?before=abc123", None),
+    ("/user/SomeOne?type=all", None),
+    ("/user/SomeOne?type=junk", None),
     ("/mod/reports?after=ABC123", None),
     ("/mod/log?after=", None),
+    ("/mod/reports?before=ABC123", None),
+    ("/mod/log?before=", None),
     ("/notifications?after=ABC", None),
+    ("/notifications?before=ABC", None),
     ("/bookmarks?type=junk", None),
+    ("/bookmarks?type=all", None),
     ("/bookmarks?after=1734567890123456-abc12", None),
     ("/bookmarks?after=12-ABC", None),
+    ("/bookmarks?before=12-ABC", None),
     # paths off the allowlist
     ("/mod/mail/CV2ABC34", None),
     ("/mod/mail/", None),

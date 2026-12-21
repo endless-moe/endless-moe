@@ -1217,15 +1217,20 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   padding-left: 0.5rem;
 }
 
-.bookmark-entry {
+.comment-entry {
   padding: 0.4rem 0;
 }
 
-.bookmark-entry + .bookmark-entry {
+/* a listing row pads its entry */
+.post-listing .comment-entry {
+  padding: 0;
+}
+
+.comment-entry + .comment-entry {
   border-top: 1px solid var(--border);
 }
 
-.bookmark-comment-on {
+.comment-entry-on {
   margin: 0 0 0.3rem;
   color: var(--foreground-secondary);
 }
@@ -1720,6 +1725,8 @@ summary.comment-header::-webkit-details-marker {
 }
 
 .pagination {
+  display: flex;
+  gap: 1rem;
   margin-top: 0.8rem;
 }
 

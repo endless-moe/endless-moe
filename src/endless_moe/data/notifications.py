@@ -1,5 +1,6 @@
 """Notification rows: recording, listing and deleting."""
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, tuple_, update
@@ -123,27 +124,45 @@ async def list_unread_notifications(session: AsyncSession, recipient_id: int) ->
     return list(await session.scalars(query))
 
 
+@dataclass(frozen=True)
+class ReadNotificationPage:
+    rows: list[Notification]
+    # the `after` value for the next page; None on the last page
+    next_after: str | None
+    # the `before` value for the previous page; None on the first page
+    prev_before: str | None
+    # True when the page served is the first one, cursor or not
+    first_page: bool
+
+
 async def list_read_notifications(
-    session: AsyncSession, recipient_id: int, *, limit: int, after: str | None
-) -> tuple[list[Notification], str | None]:
+    session: AsyncSession,
+    recipient_id: int,
+    *,
+    limit: int,
+    after: str | None,
+    before: str | None,
+) -> ReadNotificationPage:
     """
-    Return up to `limit` read notifications of user `recipient_id`, newest first, and the slug
-    to pass as `after` for the next page (`None` on the last page).
+    Return up to `limit` read notifications of user `recipient_id`, newest first, with the
+    cursors for the pages next to it.
 
     `after` is the slug of one of the recipient's rows, case-insensitive: the page starts
-    with the row ordered right after it. Raises `NotificationNotFound` for any other `after`.
-    Filtering and loading as in `list_unread_notifications`.
+    with the row ordered right after it. `before`, given in place of `after`, is one too: the
+    page ends with the row ordered right before it. When fewer than `limit + 1` rows come
+    before it, the first page is returned instead. Raises `NotificationNotFound` for any other
+    `after` or `before`. Filtering and loading as in `list_unread_notifications`.
     """
     # one extra row tells whether a next page exists
     query = (
         select(Notification)
         .where(*_shown(recipient_id), Notification.read_at.is_not(None))
         .options(*_LOADS)
-        .order_by(Notification.created_at.desc(), Notification.id.desc())
         .limit(limit + 1)
     )
-    if after is not None:
-        slug = after.lower()
+    cursor_slug = before if before is not None else after
+    if cursor_slug is not None:
+        slug = cursor_slug.lower()
         cursor = None
         # as in data.posts.get_post
         if is_slug(slug):
@@ -155,15 +174,29 @@ async def list_read_notifications(
                 )
             ).one_or_none()
         if cursor is None:
-            raise NotificationNotFound(after)
+            raise NotificationNotFound(cursor_slug)
+        position = tuple_(Notification.created_at, Notification.id)
+        cursor_position = tuple_(cursor.created_at, cursor.id)
         query = query.where(
-            tuple_(Notification.created_at, Notification.id) < tuple_(cursor.created_at, cursor.id)
+            position > cursor_position if before is not None else position < cursor_position
         )
 
+    if before is not None:
+        # read backwards from the cursor, then put back in display order
+        query = query.order_by(Notification.created_at.asc(), Notification.id.asc())
+        rows = list(await session.scalars(query))
+        if len(rows) <= limit:
+            return await list_read_notifications(
+                session, recipient_id, limit=limit, after=None, before=None
+            )
+        shown = rows[:limit][::-1]
+        return ReadNotificationPage(shown, shown[-1].slug, shown[0].slug, first_page=False)
+
+    query = query.order_by(Notification.created_at.desc(), Notification.id.desc())
     rows = list(await session.scalars(query))
-    if len(rows) > limit:
-        return rows[:limit], rows[limit - 1].slug
-    return rows, None
+    prev_before = rows[0].slug if after is not None and rows else None
+    next_after = rows[limit - 1].slug if len(rows) > limit else None
+    return ReadNotificationPage(rows[:limit], next_after, prev_before, first_page=after is None)
 
 
 async def count_unread_notifications(session: AsyncSession, recipient_id: int) -> int:

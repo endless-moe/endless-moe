@@ -128,34 +128,41 @@ class TeamConversationView:
 
 @dataclass(frozen=True)
 class TeamInboxPage:
-    """A page of the team inbox in one state; `next_after` is `None` on the last page."""
+    """
+    A page of the team inbox in one state; `next_after` is `None` on the last page,
+    `prev_before` on the first.
+    """
 
     rows: list[TeamInboxRow]
     next_after: str | None
+    prev_before: str | None = None
 
 
 class ModmailService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def inbox(self, actor: Viewer, state: TeamState, after: str | None) -> TeamInboxPage:
+    async def inbox(
+        self, actor: Viewer, state: TeamState, after: str | None, before: str | None
+    ) -> TeamInboxPage:
         """
         Return a page of team conversations in `state`, most recently active first, with
         `actor`'s unread marks.
 
         Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`; `ConversationNotFound` for an
-        unknown `after`.
+        unknown `after` or `before`.
         """
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed("team inbox refused")
-        rows, next_after = await list_team_conversations(
+        rows, next_after, prev_before = await list_team_conversations(
             self.session,
             holder_id=actor.id,
             state=state,
             limit=TEAM_CONVERSATIONS_PER_PAGE,
             after=after,
+            before=before,
         )
-        return TeamInboxPage(rows, next_after)
+        return TeamInboxPage(rows, next_after, prev_before)
 
     async def unread_count(self, actor: Viewer) -> int:
         """

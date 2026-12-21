@@ -170,10 +170,14 @@ class AppealTarget:
 
 @dataclass(frozen=True)
 class ConversationPage:
-    """A page of a user's conversations; `next_after` is `None` on the last page."""
+    """
+    A page of a user's conversations; `next_after` is `None` on the last page, `prev_before` on
+    the first.
+    """
 
     rows: list[ConversationRow]
     next_after: str | None
+    prev_before: str | None = None
 
 
 def _start_fields(recipient: User | None, subject: str, text: str) -> tuple[str, str]:
@@ -591,16 +595,23 @@ class ConversationService:
         assert other is not None
         return ConversationView(conversation, other, views, self.may_send(actor, other))
 
-    async def inbox(self, viewer: Viewer, after: str | None) -> ConversationPage:
+    async def inbox(
+        self, viewer: Viewer, after: str | None, before: str | None
+    ) -> ConversationPage:
         """
         Return a page of `viewer`'s conversations, most recently active first.
 
-        Raises `ConversationNotFound` for an unknown `after` or one `viewer` isn't in.
+        Raises `ConversationNotFound` for an unknown `after` or `before`, or one `viewer` isn't
+        in.
         """
-        rows, next_after = await list_conversations(
-            self.session, user_id=viewer.id, limit=CONVERSATIONS_PER_PAGE, after=after
+        rows, next_after, prev_before = await list_conversations(
+            self.session,
+            user_id=viewer.id,
+            limit=CONVERSATIONS_PER_PAGE,
+            after=after,
+            before=before,
         )
-        return ConversationPage(rows, next_after)
+        return ConversationPage(rows, next_after, prev_before)
 
     async def unread_count(self, viewer: Viewer) -> int:
         """Return how many of `viewer`'s conversations are unread for them."""

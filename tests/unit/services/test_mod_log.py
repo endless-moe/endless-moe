@@ -106,7 +106,9 @@ def list_post_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 @pytest.fixture
 def list_mod_actions(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(mod_actions_module.list_mod_actions, return_value=([], None))
+    mock: MagicMock = create_autospec(
+        mod_actions_module.list_mod_actions, return_value=([], None, None)
+    )
     monkeypatch.setattr(mod_log_module, "list_mod_actions", mock)
     return mock
 
@@ -377,16 +379,16 @@ async def test_post_log_redact_slug(service: ModLogService, list_post_log: Magic
 
 
 async def test_mod_log_admin(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    page = await service.mod_log(ADMIN, None)
+    page = await service.mod_log(ADMIN, None, None)
 
-    assert page == ModLogPage([], None)
+    assert page == ModLogPage([], None, None)
     list_mod_actions.assert_awaited_once_with(
-        service.session, limit=MOD_LOG_PER_PAGE, actions=None, after=None
+        service.session, limit=MOD_LOG_PER_PAGE, actions=None, after=None, before=None
     )
 
 
 async def test_mod_log_all_grant(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    await service.mod_log(_user(Grant.ALL), None)
+    await service.mod_log(_user(Grant.ALL), None, None)
 
     assert list_mod_actions.await_args.kwargs["actions"] is None
 
@@ -408,7 +410,7 @@ async def test_mod_log_filters_by_grant(
     grants: tuple[Grant, ...],
     actions: set[ModAction],
 ) -> None:
-    await service.mod_log(_user(*grants), None)
+    await service.mod_log(_user(*grants), None, None)
 
     assert list_mod_actions.await_args.kwargs["actions"] == frozenset(actions)
 
@@ -416,7 +418,7 @@ async def test_mod_log_filters_by_grant(
 async def test_mod_log_admin_deletions_need_all(
     service: ModLogService, list_mod_actions: MagicMock
 ) -> None:
-    await service.mod_log(_user(*(grant for grant in Grant if grant != Grant.ALL)), None)
+    await service.mod_log(_user(*(grant for grant in Grant if grant != Grant.ALL)), None, None)
 
     actions = list_mod_actions.await_args.kwargs["actions"]
     assert ModAction.POST_REMOVED in actions
@@ -426,7 +428,7 @@ async def test_mod_log_admin_deletions_need_all(
 
 async def test_mod_log_no_grants(service: ModLogService, list_mod_actions: MagicMock) -> None:
     with pytest.raises(NotAllowed):
-        await service.mod_log(_user(), None)
+        await service.mod_log(_user(), None, None)
     list_mod_actions.assert_not_awaited()
 
 
@@ -439,7 +441,7 @@ async def test_mod_log_banned_holder(
     )
 
     with pytest.raises(NotAllowed):
-        await service.mod_log(viewer, None)
+        await service.mod_log(viewer, None, None)
     list_mod_actions.assert_not_awaited()
 
 
@@ -461,9 +463,10 @@ async def test_mod_log_reads_entry_values(
             ),
         ],
         "mod222",
+        None,
     )
 
-    page = await service.mod_log(ADMIN, None)
+    page = await service.mod_log(ADMIN, None, None)
 
     assert page.next_after == "mod222"
     first, second = page.entries
@@ -489,9 +492,10 @@ async def test_mod_log_grant_row(service: ModLogService, list_mod_actions: Magic
     list_mod_actions.return_value = (
         [_mod_row(action="grant_added", details={"grant": "all"}, target_user=AUTHOR)],
         None,
+        None,
     )
 
-    page = await service.mod_log(ADMIN, None)
+    page = await service.mod_log(ADMIN, None, None)
 
     assert page.entries[0].description == 'gave the grant "Everything"'
     assert page.entries[0].target_user is AUTHOR
@@ -522,11 +526,11 @@ async def test_mod_log_ban_conversation_slug(
     list_mod_actions: MagicMock,
     slugs_for_bans: MagicMock,
 ) -> None:
-    list_mod_actions.return_value = (_ban_rows(), None)
+    list_mod_actions.return_value = (_ban_rows(), None, None)
     # ban 51 has no conversation
     slugs_for_bans.return_value = {52: "convaaaa"}
 
-    page = await service.mod_log(_user(Grant.USER_BAN, Grant.MODMAIL), None)
+    page = await service.mod_log(_user(Grant.USER_BAN, Grant.MODMAIL), None, None)
 
     slugs_for_bans.assert_awaited_once_with(session, {51, 52})
     assert [entry.conversation_slug for entry in page.entries] == [None, "convaaaa", None]
@@ -535,9 +539,9 @@ async def test_mod_log_ban_conversation_slug(
 async def test_mod_log_ban_link_needs_modmail(
     service: ModLogService, list_mod_actions: MagicMock, slugs_for_bans: MagicMock
 ) -> None:
-    list_mod_actions.return_value = (_ban_rows(), None)
+    list_mod_actions.return_value = (_ban_rows(), None, None)
 
-    page = await service.mod_log(_user(Grant.USER_BAN), None)
+    page = await service.mod_log(_user(Grant.USER_BAN), None, None)
 
     slugs_for_bans.assert_not_awaited()
     assert [entry.conversation_slug for entry in page.entries] == [None, None, None]
@@ -549,9 +553,10 @@ async def test_mod_log_no_bans_no_lookup(
     list_mod_actions.return_value = (
         [_mod_row(action="grant_added", details={"grant": "all"}, target_user=AUTHOR)],
         None,
+        None,
     )
 
-    page = await service.mod_log(_user(Grant.ALL), None)
+    page = await service.mod_log(_user(Grant.ALL), None, None)
 
     slugs_for_bans.assert_not_awaited()
     assert page.entries[0].conversation_slug is None
@@ -562,9 +567,10 @@ async def test_mod_log_redaction_row(service: ModLogService, list_mod_actions: M
     list_mod_actions.return_value = (
         [_mod_row(action="log_redacted", reason="Doxxing", post=_post(), entry=blanked)],
         None,
+        None,
     )
 
-    page = await service.mod_log(ADMIN, None)
+    page = await service.mod_log(ADMIN, None, None)
 
     assert page.entries[0].description == "removed the details of a log entry"
     assert page.entries[0].reason == "Doxxing"
@@ -575,10 +581,10 @@ async def test_mod_log_hides_deleted_post_from_non_admin(
     service: ModLogService, list_mod_actions: MagicMock
 ) -> None:
     post = _post(deleted=True)
-    list_mod_actions.return_value = ([_mod_row(post=post, entry=_log_row())], None)
+    list_mod_actions.return_value = ([_mod_row(post=post, entry=_log_row())], None, None)
 
-    hidden = await service.mod_log(_user(Grant.ALL), None)
-    shown = await service.mod_log(ADMIN, None)
+    hidden = await service.mod_log(_user(Grant.ALL), None, None)
+    shown = await service.mod_log(ADMIN, None, None)
 
     assert hidden.entries[0].post is None
     assert shown.entries[0].post is post
@@ -587,9 +593,13 @@ async def test_mod_log_hides_deleted_post_from_non_admin(
 async def test_mod_log_hides_purged_post(
     service: ModLogService, list_mod_actions: MagicMock
 ) -> None:
-    list_mod_actions.return_value = ([_mod_row(post=_post(purged=True), entry=_log_row())], None)
+    list_mod_actions.return_value = (
+        [_mod_row(post=_post(purged=True), entry=_log_row())],
+        None,
+        None,
+    )
 
-    page = await service.mod_log(ADMIN, None)
+    page = await service.mod_log(ADMIN, None, None)
 
     assert page.entries[0].post is None
     assert page.entries[0].description == "changed the tags"
@@ -601,8 +611,19 @@ async def test_mod_log_cursor_passthrough(
     list_mod_actions.side_effect = mod_actions_module.ModActionNotFound("nope00")
 
     with pytest.raises(mod_actions_module.ModActionNotFound):
-        await service.mod_log(ADMIN, "nope00")
+        await service.mod_log(ADMIN, "nope00", None)
     assert list_mod_actions.await_args.kwargs["after"] == "nope00"
+
+
+async def test_mod_log_before(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    list_mod_actions.return_value = ([_mod_row(slug="mod111")], "mod111", "mod111")
+
+    page = await service.mod_log(ADMIN, None, "mod000")
+
+    assert (page.next_after, page.prev_before) == ("mod111", "mod111")
+    list_mod_actions.assert_awaited_once_with(
+        service.session, limit=MOD_LOG_PER_PAGE, actions=None, after=None, before="mod000"
+    )
 
 
 @pytest.fixture
@@ -873,9 +894,10 @@ async def test_mod_log_comment_entry_carries_comment(
     list_mod_actions.return_value = (
         [_mod_row(action="comment_removed", reason="off topic", post=_post(), comment=comment)],
         None,
+        None,
     )
 
-    page = await service.mod_log(_user(Grant.COMMENT_REMOVE), None)
+    page = await service.mod_log(_user(Grant.COMMENT_REMOVE), None, None)
 
     (entry,) = page.entries
     assert entry.comment is comment
@@ -887,6 +909,7 @@ async def test_mod_log_comment_entry_carries_comment(
         limit=MOD_LOG_PER_PAGE,
         actions=frozenset({ModAction.COMMENT_REMOVED, ModAction.COMMENT_UNREMOVED}),
         after=None,
+        before=None,
     )
 
 
@@ -1047,9 +1070,10 @@ async def test_mod_log_describes_distinguish_from_entry(
     list_mod_actions.return_value = (
         [_mod_row(action="comment_distinguished", post=_post(), entry=entry, comment=comment)],
         None,
+        None,
     )
 
-    page = await service.mod_log(_user(Grant.DISTINGUISH), None)
+    page = await service.mod_log(_user(Grant.DISTINGUISH), None, None)
 
     (line,) = page.entries
     assert line.description == "marked a comment as official (Admin)"
@@ -1067,4 +1091,5 @@ async def test_mod_log_describes_distinguish_from_entry(
             }
         ),
         after=None,
+        before=None,
     )

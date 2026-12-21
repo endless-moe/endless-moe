@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "posts/_post_listing_macros.html" import post_listing_item with context %}
+{% from "macros/pagination.html" import pagination %}
 
 {% block title %}Bookmarks{% endblock %}
 
@@ -8,15 +9,27 @@
 {% block content %}
 <nav class="tabs" aria-label="Bookmark type">
   <ul>
-    <li><a href="/bookmarks"{% if tab == "post" %} aria-current="page"{% endif %}>Posts</a></li>
+    <li><a href="/bookmarks"{% if tab == "all" %} aria-current="page"{% endif %}>All</a></li>
+    <li><a href="/bookmarks?type=post"{% if tab == "post" %} aria-current="page"{% endif %}>Posts</a></li>
     <li><a href="/bookmarks?type=comment"{% if tab == "comment" %} aria-current="page"{% endif %}>Comments</a></li>
   </ul>
 </nav>
 
-{% if tab == "comment" %}
+{% if tab == "all" %}
+{% if entries %}
+<ol class="post-listing">
+  {# comment entries are rendered by the route from comments/_comment_entry.html #}
+  {% for kind, entry in entries %}
+  <li>{% if kind == "post" %}{{ post_listing_item(entry) }}{% else %}{{ entry | safe }}{% endif %}</li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>No bookmarks</p>
+{% endif %}
+{% elif tab == "comment" %}
 {% if comment_entries %}
-<div class="bookmark-comments">
-  {# rendered by the route from bookmarks/_comment_entry.html #}
+<div class="comment-entries">
+  {# rendered by the route from comments/_comment_entry.html #}
   {% for entry in comment_entries %}{{ entry | safe }}{% endfor %}
 </div>
 {% else %}
@@ -30,7 +43,9 @@
 <p>No bookmarked posts</p>
 {% endif %}
 
-{% if next_after %}
-<nav class="pagination"><a href="/bookmarks?{{ [("type", tab), ("after", next_after | string)] | urlencode }}" rel="next">Next</a></nav>
-{% endif %}
+{% set tab_query = [] if tab == "all" else [("type", tab)] %}
+{{ pagination(
+  "/bookmarks?" ~ ((tab_query + [("before", prev_before | string)]) | urlencode) if prev_before else none,
+  "/bookmarks?" ~ ((tab_query + [("after", next_after | string)]) | urlencode) if next_after else none,
+) }}
 {% endblock %}

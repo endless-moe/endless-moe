@@ -107,12 +107,13 @@ def test_list(client: TestClient, logged_in: Viewer, conversation_service: Magic
             ),
         ],
         "cv3abc34",
+        "cv2abc34",
     )
 
     response = client.get("/messages?after=cv1abc34")
 
     assert response.status_code == 200
-    conversation_service.inbox.assert_awaited_once_with(logged_in, "cv1abc34")
+    conversation_service.inbox.assert_awaited_once_with(logged_in, "cv1abc34", None)
     text = response.text
     assert '<li class="conversation-row unread">' in text
     assert '<li class="conversation-row">' in text
@@ -121,7 +122,30 @@ def test_list(client: TestClient, logged_in: Viewer, conversation_service: Magic
     assert '<a class="conversation-subject" href="/messages/cv3abc34">Second one</a>' in text
     assert '<a class="message-author" href="/user/SomeOne">SomeOne</a>' in text
     assert '<a class="message-author" href="/user/Another">Another</a>' in text
-    assert '<a href="?after=cv3abc34" rel="next">Next</a>' in text
+    assert (
+        '<nav class="pagination"><a href="?before=cv2abc34" rel="prev">Prev</a>'
+        '<a href="?after=cv3abc34" rel="next">Next</a></nav>'
+    ) in text
+
+
+def test_list_before(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    conversation_service.inbox.return_value = ConversationPage([], None)
+
+    response = client.get("/messages?before=cv1abc34")
+
+    assert response.status_code == 200
+    conversation_service.inbox.assert_awaited_once_with(logged_in, None, "cv1abc34")
+
+
+def test_list_both_cursors(
+    client: TestClient, logged_in: Viewer, conversation_service: MagicMock
+) -> None:
+    response = client.get("/messages?after=cv1abc34&before=cv2abc34")
+
+    assert response.status_code == 404
+    conversation_service.inbox.assert_not_awaited()
 
 
 def test_list_deleted_other_and_subject(
@@ -149,7 +173,7 @@ def test_list_deleted_other_and_subject(
     assert '<a class="conversation-subject" href="/messages/cv2abc34">[deleted]</a>' in text
     assert '<a class="conversation-subject" href="/messages/cv3abc34">[deleted]</a>' in text
     assert "About the rewatch" not in text
-    assert 'rel="next"' not in text
+    assert 'class="pagination"' not in text
 
 
 def test_list_empty(client: TestClient, logged_in: Viewer, conversation_service: MagicMock) -> None:

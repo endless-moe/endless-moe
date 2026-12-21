@@ -42,9 +42,10 @@ async def _list(
     limit: int = 50,
     actions: frozenset[ModAction] | None = None,
     after: str | None = None,
-) -> tuple[list[ModActionEntry], str | None]:
+    before: str | None = None,
+) -> tuple[list[ModActionEntry], str | None, str | None]:
     return await list_mod_actions(
-        cast(AsyncSession, session), limit=limit, actions=actions, after=after
+        cast(AsyncSession, session), limit=limit, actions=actions, after=after, before=before
     )
 
 
@@ -117,7 +118,7 @@ async def test_list_mod_actions_all(session: MagicMock) -> None:
     rows = [ModActionEntry(slug="a1"), ModActionEntry(slug="a2")]
     session.scalars.return_value = rows
 
-    assert await _list(session, limit=2) == (rows, None)
+    assert await _list(session, limit=2) == (rows, None, None)
 
     statement = _listed(session)
     sql = _sql(statement)
@@ -240,7 +241,79 @@ async def test_list_mod_actions_next_cursor(session: MagicMock) -> None:
         ModActionEntry(slug="a3"),
     ]
 
-    rows, next_after = await _list(session, limit=2)
+    rows, next_after, prev_before = await _list(session, limit=2)
 
     assert [row.slug for row in rows] == ["a1", "a2"]
     assert next_after == "a2"
+    assert prev_before is None
+
+
+async def test_list_mod_actions_after_sets_prev(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.scalars.return_value = [ModActionEntry(slug="a1"), ModActionEntry(slug="a2")]
+
+    _, next_after, prev_before = await _list(session, limit=2, after="a0")
+
+    assert next_after is None
+    assert prev_before == "a1"
+
+
+async def test_list_mod_actions_before(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=4))
+    # oldest first, as the reversed query returns them
+    session.scalars.return_value = [
+        ModActionEntry(slug="a3"),
+        ModActionEntry(slug="a2"),
+        ModActionEntry(slug="a1"),
+    ]
+
+    rows, next_after, prev_before = await _list(
+        session, limit=2, actions=frozenset({ModAction.GRANT_ADDED}), before="A4"
+    )
+
+    assert [row.slug for row in rows] == ["a2", "a3"]
+    assert next_after == "a3"
+    assert prev_before == "a2"
+    assert session.execute.await_args is not None
+    assert _params(session.execute.await_args.args[0]) == {"slug_1": "a4"}
+    statement = _listed(session)
+    sql = _sql(statement)
+    assert "AND (mod_actions.created_at, mod_actions.id) > (" in sql
+    assert sql.endswith(
+        "ORDER BY mod_actions.created_at ASC, mod_actions.id ASC LIMIT %(param_3)s::INTEGER"
+    )
+    params = _params(statement)
+    assert (params["param_1"], params["param_2"], params["param_3"]) == (CREATED, 4, 3)
+
+
+async def test_list_mod_actions_before_reaches_start(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=4))
+    first_page = [ModActionEntry(slug="a1"), ModActionEntry(slug="a2")]
+    session.scalars.side_effect = [[ModActionEntry(slug="a2")], first_page]
+    actions = frozenset({ModAction.GRANT_ADDED})
+
+    assert await _list(session, limit=2, actions=actions, before="a4") == (
+        first_page,
+        None,
+        None,
+    )
+
+    assert session.scalars.await_count == 2
+    statement = _listed(session)
+    sql = _sql(statement)
+    assert "(mod_actions.created_at, mod_actions.id)" not in sql
+    assert "WHERE mod_actions.action IN (__[POSTCOMPILE_" in sql
+    assert sql.endswith(
+        "ORDER BY mod_actions.created_at DESC, mod_actions.id DESC LIMIT %(param_1)s::INTEGER"
+    )
+    assert ["grant_added"] in _params(statement).values()
+
+
+async def test_list_mod_actions_unknown_before(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(None)
+
+    with pytest.raises(ModActionNotFound) as raised:
+        await _list(session, before="zzzzzz")
+
+    assert raised.value.slug == "zzzzzz"
+    session.scalars.assert_not_awaited()

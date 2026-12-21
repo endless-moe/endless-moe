@@ -43,7 +43,7 @@ def test_front_page_empty(client: TestClient, post_service: MagicMock) -> None:
     assert response.status_code == 200
     assert "No posts yet." in response.text
     post_service.front_page.assert_awaited_once_with(
-        None, PostSort.ACTIVITY, ListingPeriod.ALL, None
+        None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
@@ -81,7 +81,7 @@ def test_front_page_sort_and_period(client: TestClient, post_service: MagicMock)
     client.get("/?sort=comments&period=3d")
 
     post_service.front_page.assert_awaited_once_with(
-        None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None
+        None, None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None
     )
 
 
@@ -89,7 +89,7 @@ def test_group_page_sort_and_period(client: TestClient, post_service: MagicMock)
     client.get("/~anime?sort=old")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, PostSort.OLD, ListingPeriod.ALL, None
+        "anime", None, None, PostSort.OLD, ListingPeriod.ALL, None
     )
 
 
@@ -116,6 +116,81 @@ def test_listing_next_link_keeps_params(
     assert match is not None
     assert match.group(1) == "?sort=comments&amp;period=7d&amp;after=p2"
     assert re.search(r'href="\?after=p2" rel="next"', client.get("/").text)
+
+
+def test_listing_prev_link_keeps_params(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.front_page.return_value = PostPage([make_post()], "p3", prev_before="p2")
+
+    text = client.get("/?sort=comments&period=7d&after=p1").text
+
+    assert (
+        '<nav class="pagination"><a href="?sort=comments&amp;period=7d&amp;before=p2" rel="prev">'
+        'Prev</a><a href="?sort=comments&amp;period=7d&amp;after=p3" rel="next">Next</a></nav>'
+    ) in text
+
+
+def test_listing_prev_without_next(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.group_page.return_value = (
+        Group(id=1, path="anime"),
+        PostPage([make_post()], None, prev_before="p2"),
+    )
+
+    text = client.get("/~anime?sort=new&after=p1").text
+
+    assert (
+        '<nav class="pagination"><a href="?sort=new&amp;before=p2" rel="prev">Prev</a></nav>'
+    ) in text
+    assert 'rel="next"' not in text
+
+
+def test_listing_first_page_without_prev(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    post_service.front_page.return_value = PostPage([make_post()], "p2")
+
+    text = client.get("/").text
+
+    assert 'rel="prev"' not in text
+    assert '<nav class="pagination"><a href="?after=p2" rel="next">Next</a></nav>' in text
+
+
+def test_listing_without_pages_has_no_pagination(client: TestClient) -> None:
+    assert 'class="pagination"' not in client.get("/").text
+
+
+def test_front_page_before(client: TestClient, post_service: MagicMock) -> None:
+    client.get("/?sort=old&period=3d&before=xyz789")
+
+    post_service.front_page.assert_awaited_once_with(
+        None, "xyz789", PostSort.OLD, ListingPeriod.THREE_DAYS, None
+    )
+
+
+def test_group_page_before(client: TestClient, post_service: MagicMock) -> None:
+    client.get("/~anime?before=xyz789")
+
+    post_service.group_page.assert_awaited_once_with(
+        "anime", None, "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None
+    )
+
+
+@pytest.mark.parametrize("path", ["/", "/~anime"])
+def test_listing_both_cursors_404(client: TestClient, post_service: MagicMock, path: str) -> None:
+    response = client.get(f"{path}?after=p1&before=p2")
+
+    assert response.status_code == 404
+    post_service.front_page.assert_not_awaited()
+    post_service.group_page.assert_not_awaited()
+
+
+def test_unknown_before_not_found(client: TestClient, post_service: MagicMock) -> None:
+    post_service.front_page.side_effect = PostNotFound("gone")
+
+    assert client.get("/?before=gone").status_code == 404
 
 
 def test_listing_sort_links(client: TestClient) -> None:
@@ -175,7 +250,7 @@ def test_listing_new_comment_count(
     new_label = '<span class="post-new-comments">(3 new)</span>'
     assert f'<a href="{post.url_path}#comments">12 comments {new_label}</a>' in text
     post_service.front_page.assert_awaited_once_with(
-        None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
+        None, None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
     )
 
 
@@ -200,7 +275,7 @@ def test_group_page_passes_viewer(
     client.get("/~anime")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
+        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
     )
 
 
@@ -216,7 +291,7 @@ def test_front_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/?after=xyz789")
 
     post_service.front_page.assert_awaited_once_with(
-        "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None
+        "xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
@@ -264,7 +339,7 @@ def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, PostSort.ACTIVITY, ListingPeriod.ALL, None
+        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
@@ -272,7 +347,7 @@ def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?after=xyz789")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None
+        "anime", "xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
@@ -4336,7 +4411,10 @@ def test_listing_origin_drops_unknown_query(
     ("origin", "location"),
     [
         ("/~anime?sort=new", "/~anime?sort=new"),
-        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        (
+            "/user/SomeOne?type=post&after=1734567890123456",
+            "/user/SomeOne?type=post&after=1734567890123456",
+        ),
         ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
         ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
         ("/~anime/abc123", None),
@@ -4367,7 +4445,10 @@ def test_moderate_post_origin(
     ("origin", "location"),
     [
         ("/~anime?sort=new", "/~anime?sort=new"),
-        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        (
+            "/user/SomeOne?type=post&after=1734567890123456",
+            "/user/SomeOne?type=post&after=1734567890123456",
+        ),
         ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
         ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
         ("/~anime/abc123", None),
@@ -4398,7 +4479,10 @@ def test_delete_post_origin(
     ("origin", "location"),
     [
         ("/~anime?sort=new", "/~anime?sort=new"),
-        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        (
+            "/user/SomeOne?type=post&after=1734567890123456",
+            "/user/SomeOne?type=post&after=1734567890123456",
+        ),
         ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
         ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
         ("/~anime/abc123", None),
@@ -4429,7 +4513,10 @@ def test_grant_edit_origin(
     ("origin", "location"),
     [
         ("/~anime?sort=new", "/~anime?sort=new"),
-        ("/user/SomeOne?after=xyz789", "/user/SomeOne?after=xyz789"),
+        (
+            "/user/SomeOne?type=post&after=1734567890123456",
+            "/user/SomeOne?type=post&after=1734567890123456",
+        ),
         ("/mod/reports?after=abc123", "/mod/reports?after=abc123"),
         ("/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
         ("/~anime/abc123", None),
@@ -4481,7 +4568,7 @@ def test_moderate_post_htmx_user_page_item(
     text = _item(
         client.post(
             "/~anime/abc123/mod/remove",
-            headers={**HTMX, **_from("/user/SomeOne?after=xyz789")},
+            headers={**HTMX, **_from("/user/SomeOne?type=post&after=1734567890123456")},
         )
     )
 

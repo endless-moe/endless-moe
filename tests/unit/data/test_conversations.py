@@ -341,10 +341,10 @@ async def test_lock_message_not_slug(session: MagicMock, slug: str) -> None:
 
 
 async def _list(
-    session: MagicMock, *, limit: int = 25, after: str | None = None
-) -> tuple[list[ConversationRow], str | None]:
+    session: MagicMock, *, limit: int = 25, after: str | None = None, before: str | None = None
+) -> tuple[list[ConversationRow], str | None, str | None]:
     return await list_conversations(
-        cast(AsyncSession, session), user_id=3, limit=limit, after=after
+        cast(AsyncSession, session), user_id=3, limit=limit, after=after, before=before
     )
 
 
@@ -354,10 +354,11 @@ async def test_list_conversations_order(session: MagicMock) -> None:
     alice, bob = User(id=7), User(id=8)
     session.execute.return_value = _result(rows=[(first, alice, True), (second, bob, False)])
 
-    rows, next_after = await _list(session)
+    rows, next_after, prev_before = await _list(session)
 
     assert rows == [ConversationRow(first, alice, True), ConversationRow(second, bob, False)]
     assert next_after is None
+    assert prev_before is None
     session.execute.assert_awaited_once()
     statement = _executed(session)
     sql = _sql(statement)
@@ -391,7 +392,7 @@ async def test_list_conversations_team_row_has_no_other(session: MagicMock) -> N
     team = Conversation(id=2, slug="abcd2345", team_state=TeamState.IN_PROGRESS)
     session.execute.return_value = _result(rows=[(team, None, True)])
 
-    rows, _ = await _list(session)
+    rows, _, _ = await _list(session)
 
     assert rows == [ConversationRow(team, None, True)]
 
@@ -419,7 +420,7 @@ async def test_list_conversations_after(session: MagicMock) -> None:
         _result(rows=[]),
     ]
 
-    assert await _list(session, after="ABCD2345") == ([], None)
+    assert await _list(session, after="ABCD2345") == ([], None, None)
 
     cursor_statement = _executed(session, 0)
     cursor_sql = _sql(cursor_statement)
@@ -460,10 +461,79 @@ async def test_list_conversations_next_cursor(session: MagicMock) -> None:
     found = [(Conversation(id=10 - i, slug=f"abcd234{i}"), User(id=7), False) for i in range(3)]
     session.execute.return_value = _result(rows=found)
 
-    rows, next_after = await _list(session, limit=2)
+    rows, next_after, _ = await _list(session, limit=2)
 
     assert [row.conversation.slug for row in rows] == ["abcd2340", "abcd2341"]
     assert next_after == "abcd2341"
+
+
+async def test_list_conversations_after_sets_prev(session: MagicMock) -> None:
+    found = [(Conversation(id=10 - i, slug=f"abcd234{i}"), User(id=7), False) for i in range(2)]
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=11)),
+        _result(rows=found),
+    ]
+
+    _, next_after, prev_before = await _list(session, limit=2, after="abcd2349")
+
+    assert next_after is None
+    assert prev_before == "abcd2340"
+
+
+async def test_list_conversations_before(session: MagicMock) -> None:
+    # oldest first, as the reversed query returns them
+    found = [(Conversation(id=5 + i, slug=f"abcd234{i}"), User(id=7), False) for i in range(3)]
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=4)),
+        _result(rows=found),
+    ]
+
+    rows, next_after, prev_before = await _list(session, limit=2, before="ABCD2349")
+
+    assert [row.conversation.slug for row in rows] == ["abcd2341", "abcd2340"]
+    assert next_after == "abcd2340"
+    assert prev_before == "abcd2341"
+    assert _params(_executed(session, 0))["slug_1"] == "abcd2349"
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert (
+        "WHERE (conversations.last_activity_at, conversations.id) "
+        "> (%(param_1)s::TIMESTAMP WITH TIME ZONE, %(param_2)s::INTEGER)" in sql
+    )
+    assert "ORDER BY conversations.last_activity_at ASC, conversations.id ASC LIMIT" in sql
+    assert _params(statement)["param_3"] == 3
+
+
+async def test_list_conversations_before_reaches_start(session: MagicMock) -> None:
+    first_page = [(Conversation(id=9, slug="abcd2340"), User(id=7), False)]
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=4)),
+        _result(rows=[(Conversation(id=9, slug="abcd2340"), User(id=7), False)]),
+        _result(rows=first_page),
+    ]
+
+    rows, next_after, prev_before = await _list(session, limit=2, before="abcd2349")
+
+    assert [row.conversation.slug for row in rows] == ["abcd2340"]
+    assert next_after is None
+    assert prev_before is None
+    assert session.execute.await_count == 3
+    sql = _sql(_executed(session))
+    assert "(conversations.last_activity_at, conversations.id)" not in sql
+    assert sql.endswith(
+        "ORDER BY conversations.last_activity_at DESC, conversations.id DESC "
+        "LIMIT %(param_1)s::INTEGER"
+    )
+
+
+async def test_list_conversations_unknown_before(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    with pytest.raises(ConversationNotFound) as raised:
+        await _list(session, before="abcd2345")
+
+    assert raised.value.slug == "abcd2345"
+    session.execute.assert_awaited_once()
 
 
 async def test_unread_other_message_after_read(session: MagicMock) -> None:
@@ -894,9 +964,15 @@ async def _list_team(
     state: TeamState = TeamState.NEW,
     limit: int = 25,
     after: str | None = None,
-) -> tuple[list[TeamInboxRow], str | None]:
+    before: str | None = None,
+) -> tuple[list[TeamInboxRow], str | None, str | None]:
     return await list_team_conversations(
-        cast(AsyncSession, session), holder_id=4, state=state, limit=limit, after=after
+        cast(AsyncSession, session),
+        holder_id=4,
+        state=state,
+        limit=limit,
+        after=after,
+        before=before,
     )
 
 
@@ -906,10 +982,11 @@ async def test_list_team_conversations_by_state(session: MagicMock, state: TeamS
     user = User(id=7)
     session.execute.return_value = _result(rows=[(conversation, user, True)])
 
-    rows, next_after = await _list_team(session, state=state)
+    rows, next_after, prev_before = await _list_team(session, state=state)
 
     assert rows == [TeamInboxRow(conversation, user, True)]
     assert next_after is None
+    assert prev_before is None
     session.execute.assert_awaited_once()
     statement = _executed(session)
     sql = _sql(statement)
@@ -947,10 +1024,76 @@ async def test_list_team_conversations_next_cursor(session: MagicMock) -> None:
     found = [(Conversation(id=10 - i, slug=f"abcd234{i}"), User(id=7), False) for i in range(3)]
     session.execute.return_value = _result(rows=found)
 
-    rows, next_after = await _list_team(session, limit=2)
+    rows, next_after, _ = await _list_team(session, limit=2)
 
     assert [row.conversation.slug for row in rows] == ["abcd2340", "abcd2341"]
     assert next_after == "abcd2341"
+
+
+async def test_list_team_conversations_after_sets_prev(session: MagicMock) -> None:
+    found = [(Conversation(id=10 - i, slug=f"abcd234{i}"), User(id=7), False) for i in range(2)]
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=11)),
+        _result(rows=found),
+    ]
+
+    _, next_after, prev_before = await _list_team(session, limit=2, after="abcd2349")
+
+    assert next_after is None
+    assert prev_before == "abcd2340"
+
+
+async def test_list_team_conversations_before(session: MagicMock) -> None:
+    # oldest first, as the reversed query returns them
+    found = [(Conversation(id=5 + i, slug=f"abcd234{i}"), User(id=7), False) for i in range(3)]
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=4)),
+        _result(rows=found),
+    ]
+
+    rows, next_after, prev_before = await _list_team(session, limit=2, before="ABCD2349")
+
+    assert [row.conversation.slug for row in rows] == ["abcd2341", "abcd2340"]
+    assert next_after == "abcd2340"
+    assert prev_before == "abcd2341"
+    assert _params(_executed(session, 0))["slug_1"] == "abcd2349"
+    sql = _sql(_executed(session))
+    assert (
+        "AND (conversations.last_activity_at, conversations.id) "
+        "> (%(param_1)s::TIMESTAMP WITH TIME ZONE, %(param_2)s::INTEGER)" in sql
+    )
+    assert "ORDER BY conversations.last_activity_at ASC, conversations.id ASC LIMIT" in sql
+
+
+async def test_list_team_conversations_before_reaches_start(session: MagicMock) -> None:
+    first_page = [(Conversation(id=9, slug="abcd2340"), User(id=7), False)]
+    session.execute.side_effect = [
+        _result(one_or_none=SimpleNamespace(last_activity_at=AT, id=4)),
+        _result(rows=[(Conversation(id=9, slug="abcd2340"), User(id=7), False)]),
+        _result(rows=first_page),
+    ]
+
+    rows, next_after, prev_before = await _list_team(
+        session, state=TeamState.ARCHIVED, limit=2, before="abcd2349"
+    )
+
+    assert [row.conversation.slug for row in rows] == ["abcd2340"]
+    assert (next_after, prev_before) == (None, None)
+    statement = _executed(session)
+    sql = _sql(statement)
+    assert "(conversations.last_activity_at, conversations.id)" not in sql
+    assert "ORDER BY conversations.last_activity_at DESC, conversations.id DESC LIMIT" in sql
+    assert _params(statement)["team_state_1"] is TeamState.ARCHIVED
+
+
+async def test_list_team_conversations_unknown_before(session: MagicMock) -> None:
+    session.execute.return_value = _result(one_or_none=None)
+
+    with pytest.raises(ConversationNotFound) as raised:
+        await _list_team(session, before="abcd2345")
+
+    assert raised.value.slug == "abcd2345"
+    session.execute.assert_awaited_once()
 
 
 async def test_list_team_conversations_after(session: MagicMock) -> None:
@@ -959,7 +1102,7 @@ async def test_list_team_conversations_after(session: MagicMock) -> None:
         _result(rows=[]),
     ]
 
-    assert await _list_team(session, after="ABCD2345") == ([], None)
+    assert await _list_team(session, after="ABCD2345") == ([], None, None)
 
     cursor_statement = _executed(session, 0)
     # any state: a thread that changed state since the last page still marks the position

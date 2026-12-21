@@ -1,3 +1,4 @@
+import html
 import re
 import secrets
 from collections.abc import Callable
@@ -126,6 +127,33 @@ def test_after_pages_past_a_post(member: httpx2.Client) -> None:
 
     assert newer not in page
     assert older in _first_item(page)
+
+
+POST_ITEM_ID = re.compile(r'<article id="(post-item-[a-z0-9]+)" class="post-listing-item">')
+
+
+def _page_link(page: str, rel: str) -> str:
+    match = re.search(rf'<a href="([^"]*)" rel="{rel}">', page)
+    assert match is not None
+    # the listing links are query-only, relative to the front page
+    return "/" + html.unescape(match.group(1))
+
+
+def test_next_then_prev_returns_to_first_page(member: httpx2.Client) -> None:
+    # more than one page of posts
+    for _ in range(26):
+        _submit(member)
+    first = member.get("/?sort=new").text
+    first_ids = POST_ITEM_ID.findall(first)
+    assert len(first_ids) == 25
+    assert 'rel="prev"' not in first
+
+    second = member.get(_page_link(first, "next")).text
+    assert POST_ITEM_ID.findall(second)[0] not in first_ids
+    back = member.get(_page_link(second, "prev")).text
+
+    assert POST_ITEM_ID.findall(back) == first_ids
+    assert 'rel="prev"' not in back
 
 
 def test_invalid_submission_refused(member: httpx2.Client) -> None:

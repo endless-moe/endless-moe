@@ -8,12 +8,16 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
+from endless_moe.data.comments import UserCommentPage
 from endless_moe.data.groups import GroupNotFound
-from endless_moe.data.posts import PostNotFound, PostPage, PostSort
+from endless_moe.data.posts import PostNotFound, PostPage, PostSort, UserPostPage
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
+from endless_moe.data.user_activity import UserItemPage
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
+from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.models import (
+    Comment,
     Group,
     ModActionEntry,
     Post,
@@ -34,6 +38,7 @@ from endless_moe.services.posts import (
     PostEditInvalid,
     PostService,
     SubmissionInvalid,
+    UserPage,
     title_locked,
 )
 
@@ -69,6 +74,9 @@ _PATCHED = (
     "create_post",
     "get_post",
     "list_posts",
+    "list_user_posts",
+    "list_user_comments",
+    "list_user_items",
     "get_user_by_username",
     "attempt_count",
     "count_attempt",
@@ -98,6 +106,9 @@ class Calls:
     create_post: MagicMock
     get_post: MagicMock
     list_posts: MagicMock
+    list_user_posts: MagicMock
+    list_user_comments: MagicMock
+    list_user_items: MagicMock
     get_user_by_username: MagicMock
     attempt_count: MagicMock
     count_attempt: MagicMock
@@ -132,6 +143,9 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
+    calls.list_user_posts.return_value = UserPostPage([], None)
+    calls.list_user_comments.return_value = UserCommentPage([], None)
+    calls.list_user_items.return_value = UserItemPage([], None)
     calls.count_new_comments.return_value = {}
     calls.get_user_by_username.return_value = USER
     calls.attempt_count.return_value = 0
@@ -362,13 +376,14 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
 async def test_front_page_passes_sort_and_since(
     service: PostService, session: MagicMock, calls: Calls, frozen_now: datetime
 ) -> None:
-    page = await service.front_page("p2", PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None)
+    page = await service.front_page("p2", None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None)
 
     assert page is calls.list_posts.return_value
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
         after="p2",
+        before=None,
         sort=PostSort.COMMENTS,
         since=frozen_now - timedelta(days=3),
     )
@@ -378,17 +393,17 @@ async def test_front_page_passes_sort_and_since(
 async def test_front_page_all_time_no_since(
     service: PostService, session: MagicMock, calls: Calls
 ) -> None:
-    await service.front_page(None, PostSort.NEW, ListingPeriod.ALL, None)
+    await service.front_page(None, "p9", PostSort.NEW, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_awaited_once_with(
-        session, limit=POSTS_PER_PAGE, after=None, sort=PostSort.NEW, since=None
+        session, limit=POSTS_PER_PAGE, after=None, before="p9", sort=PostSort.NEW, since=None
     )
 
 
 async def test_group_page_passes_sort_and_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group, frozen_now: datetime
 ) -> None:
-    result = await service.group_page("Anime", None, PostSort.OLD, ListingPeriod.WEEK, None)
+    result = await service.group_page("Anime", None, "p9", PostSort.OLD, ListingPeriod.WEEK, None)
 
     assert result == (group, calls.list_posts.return_value)
     calls.get_group.assert_awaited_once_with(session, "Anime")
@@ -397,6 +412,7 @@ async def test_group_page_passes_sort_and_since(
         limit=POSTS_PER_PAGE,
         group=group,
         after=None,
+        before="p9",
         sort=PostSort.OLD,
         since=frozen_now - timedelta(days=7),
     )
@@ -410,7 +426,7 @@ async def test_front_page_new_comments(
     calls.list_posts.return_value = PostPage(posts, "def34")
     calls.count_new_comments.return_value = {3: 2}
 
-    page = await service.front_page(None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
+    page = await service.front_page(None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
 
     assert page == PostPage(posts, "def34", {3: 2})
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 5])
@@ -419,13 +435,14 @@ async def test_front_page_new_comments(
 async def test_group_page_all_time_no_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
-    await service.group_page("Anime", "p2", PostSort.ACTIVITY, ListingPeriod.ALL, None)
+    await service.group_page("Anime", "p2", None, PostSort.ACTIVITY, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
         group=group,
         after="p2",
+        before=None,
         sort=PostSort.ACTIVITY,
         since=None,
     )
@@ -438,7 +455,7 @@ async def test_group_page_new_comments(
     calls.list_posts.return_value = PostPage(posts, None)
     calls.count_new_comments.return_value = {3: 4}
 
-    result = await service.group_page("Anime", None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
+    result = await service.group_page("Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
 
     assert result == (group, PostPage(posts, None, {3: 4}))
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3])
@@ -448,64 +465,147 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
-        await service.group_page("nope", None, PostSort.NEW, ListingPeriod.ALL, None)
+        await service.group_page("nope", None, None, PostSort.NEW, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_not_awaited()
 
 
-async def test_user_page(service: PostService, session: MagicMock, calls: Calls) -> None:
-    viewer = _holder(user_id=8)
-    posts = [Post(id=3, slug="abc12")]
-    calls.list_posts.return_value = PostPage(posts, None)
+CURSOR = TimeCursor(datetime(2026, 12, 20, 12, 0, tzinfo=UTC))
+PREV = TimeCursor(datetime(2026, 12, 20, 13, 0, tzinfo=UTC))
+
+
+async def test_user_page_all(service: PostService, session: MagicMock, calls: Calls) -> None:
+    items: list[Post | Comment] = [Comment(id=9, slug="c9xxxx"), Post(id=3, slug="abc12")]
+    calls.list_user_items.return_value = UserItemPage(items, CURSOR, PREV)
     calls.count_new_comments.return_value = {3: 1}
 
-    assert await service.user_page("myuser", "p2", viewer) == (
+    assert await service.user_page("myuser", None, CURSOR, None, _holder(Grant.COMMENT_REMOVE)) == (
         USER,
-        PostPage(posts, None, {3: 1}),
+        UserPage(items, CURSOR, {3: 1}, PREV),
+    )
+    calls.list_user_items.assert_awaited_once_with(
+        session,
+        user_id=USER.id,
+        limit=POSTS_PER_PAGE,
+        after=CURSOR,
+        before=None,
+        include_hidden_posts=False,
+        include_hidden_comments=True,
+    )
+    # new comment counts are for posts only
+    calls.count_new_comments.assert_awaited_once_with(session, user_id=9, post_ids=[3])
+    calls.list_user_posts.assert_not_awaited()
+    calls.list_user_comments.assert_not_awaited()
+
+
+async def test_user_page_all_post_grant(service: PostService, calls: Calls) -> None:
+    await service.user_page("myuser", None, None, None, _holder(Grant.POST_REMOVE))
+
+    assert calls.list_user_items.await_args is not None
+    assert calls.list_user_items.await_args.kwargs["include_hidden_posts"] is True
+    assert calls.list_user_items.await_args.kwargs["include_hidden_comments"] is False
+
+
+async def test_user_page_posts(service: PostService, session: MagicMock, calls: Calls) -> None:
+    viewer = _holder(user_id=8)
+    posts = [Post(id=3, slug="abc12")]
+    calls.list_user_posts.return_value = UserPostPage(posts, CURSOR, PREV)
+    calls.count_new_comments.return_value = {3: 1}
+
+    assert await service.user_page("myuser", ItemKind.POST, None, PREV, viewer) == (
+        USER,
+        UserPage([*posts], CURSOR, {3: 1}, PREV),
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=8, post_ids=[3])
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
-    calls.list_posts.assert_awaited_once_with(
+    calls.list_user_posts.assert_awaited_once_with(
         session,
+        user_id=USER.id,
         limit=POSTS_PER_PAGE,
-        user=USER,
-        after="p2",
-        include_removed=False,
-        include_admin_deleted=False,
+        after=None,
+        before=PREV,
+        include_hidden=False,
     )
+    calls.list_user_comments.assert_not_awaited()
 
 
-async def test_user_page_includes_removed_for_owner(service: PostService, calls: Calls) -> None:
-    await service.user_page("myuser", None, _holder(user_id=USER.id))
+async def test_user_page_posts_for_owner(service: PostService, calls: Calls) -> None:
+    await service.user_page("myuser", ItemKind.POST, None, None, _holder(user_id=USER.id))
 
-    assert calls.list_posts.await_args is not None
-    assert calls.list_posts.await_args.kwargs["include_removed"] is True
-
-
-async def test_user_page_includes_removed_for_holder(service: PostService, calls: Calls) -> None:
-    await service.user_page("myuser", None, _holder(Grant.POST_REMOVE, user_id=8))
-
-    assert calls.list_posts.await_args is not None
-    assert calls.list_posts.await_args.kwargs["include_removed"] is True
+    assert calls.list_user_posts.await_args is not None
+    assert calls.list_user_posts.await_args.kwargs["include_hidden"] is True
 
 
-async def test_user_page_not_for_other(service: PostService, calls: Calls) -> None:
-    # the other remove grant and the lock grants don't show removed posts
-    await service.user_page(
-        "myuser", None, _holder(Grant.COMMENT_REMOVE, Grant.POST_LOCK, user_id=8)
+@pytest.mark.parametrize(
+    ("grants", "include_hidden"),
+    [
+        ((Grant.POST_REMOVE,), True),
+        # the other remove grant and the lock grants don't show removed posts
+        ((Grant.COMMENT_REMOVE, Grant.POST_LOCK), False),
+    ],
+)
+async def test_user_page_posts_grant(
+    service: PostService, calls: Calls, grants: tuple[Grant, ...], include_hidden: bool
+) -> None:
+    await service.user_page("myuser", ItemKind.POST, None, None, _holder(*grants, user_id=8))
+
+    assert calls.list_user_posts.await_args is not None
+    assert calls.list_user_posts.await_args.kwargs["include_hidden"] is include_hidden
+
+
+async def test_user_page_comments(service: PostService, session: MagicMock, calls: Calls) -> None:
+    comments = [Comment(id=5, post_id=3)]
+    calls.list_user_comments.return_value = UserCommentPage(comments, CURSOR, PREV)
+
+    assert await service.user_page(
+        "myuser", ItemKind.COMMENT, CURSOR, None, _holder(user_id=8)
+    ) == (USER, UserPage([*comments], CURSOR, {}, PREV))
+    calls.list_user_comments.assert_awaited_once_with(
+        session,
+        user_id=USER.id,
+        limit=POSTS_PER_PAGE,
+        after=CURSOR,
+        before=None,
+        include_hidden=False,
     )
+    calls.list_user_posts.assert_not_awaited()
+    # new comment counts are shown on post entries only
+    calls.count_new_comments.assert_not_awaited()
 
-    assert calls.list_posts.await_args is not None
-    assert calls.list_posts.await_args.kwargs["include_removed"] is False
+
+async def test_user_page_comments_hidden_for_others(service: PostService, calls: Calls) -> None:
+    # the post remove grant and the lock grants don't show removed comments
+    viewer = _holder(Grant.POST_REMOVE, Grant.COMMENT_LOCK, user_id=8)
+
+    await service.user_page("myuser", ItemKind.COMMENT, None, None, viewer)
+
+    assert calls.list_user_comments.await_args is not None
+    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is False
 
 
-async def test_user_page_unknown(service: PostService, calls: Calls) -> None:
+async def test_user_page_comments_author(service: PostService, calls: Calls) -> None:
+    await service.user_page("myuser", ItemKind.COMMENT, None, None, _holder(user_id=USER.id))
+
+    assert calls.list_user_comments.await_args is not None
+    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is True
+
+
+async def test_user_page_comments_grant_holder(service: PostService, calls: Calls) -> None:
+    await service.user_page("myuser", ItemKind.COMMENT, None, None, _holder(Grant.COMMENT_REMOVE))
+
+    assert calls.list_user_comments.await_args is not None
+    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is True
+
+
+@pytest.mark.parametrize("kind", list(ItemKind))
+async def test_user_page_unknown_user(service: PostService, calls: Calls, kind: ItemKind) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
-        await service.user_page("nobody", None, _holder(user_id=8))
+        await service.user_page("nobody", kind, None, None, _holder(user_id=8))
 
-    calls.list_posts.assert_not_awaited()
+    calls.list_user_posts.assert_not_awaited()
+    calls.list_user_comments.assert_not_awaited()
 
 
 async def test_post(service: PostService, session: MagicMock, calls: Calls) -> None:

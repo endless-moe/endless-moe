@@ -17,9 +17,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.data.bookmarks import BookmarkCursor
 from endless_moe.data.posts import PostSort
 from endless_moe.data.rate_limits import RateLimited
+from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.lib.group_paths import GROUP_PATH_PATTERN
 from endless_moe.lib.slug import is_slug
 from endless_moe.lib.usernames import USERNAME_PATTERN
@@ -88,12 +88,17 @@ _LISTING_PATH = re.compile(rf"/(~{GROUP_PATH_PATTERN})?")
 _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "sort": lambda value: value in PostSort,
     "period": lambda value: value in ListingPeriod,
-    # a post slug
+    # post slugs
     "after": is_slug,
+    "before": is_slug,
 }
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
-# the user page reads only the page cursor
-_USER_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug}
+# the user and bookmarks pages read their tab and the page cursors, time cursors
+_TIME_LISTING_QUERY: dict[str, Callable[[str], bool]] = {
+    "type": lambda value: value in ItemKind,
+    "after": lambda value: TimeCursor.parse(value) is not None,
+    "before": lambda value: TimeCursor.parse(value) is not None,
+}
 
 
 class OriginKind(StrEnum):
@@ -106,10 +111,13 @@ class OriginKind(StrEnum):
     MOD_LOG = "mod_log"
     NOTIFICATIONS = "notifications"
     BOOKMARKS = "bookmarks"
+    USER = "user"
 
 
 # pages whose post entries are listing items, swapped as one by an htmx action on them
-LISTING_KINDS = frozenset({OriginKind.POST_LISTING, OriginKind.BOOKMARKS})
+LISTING_KINDS = frozenset({OriginKind.POST_LISTING, OriginKind.BOOKMARKS, OriginKind.USER})
+# pages listing comments as entries, each headed by its post, without replies
+COMMENT_ENTRY_KINDS = frozenset({OriginKind.BOOKMARKS, OriginKind.USER})
 
 
 @dataclass(frozen=True)
@@ -120,13 +128,13 @@ class PageOrigin:
     kind: OriginKind
 
 
-# a mod listing reads only its page cursor, a slug
-_MOD_LISTING_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug}
+# a mod listing reads only its page cursors, slugs
+_MOD_LISTING_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug, "before": is_slug}
 # path, kind, and the query keys the page reads, each with whether a value is one it accepts.
 # A "slug" group must be a slug; a "page" group is the URL returned in place of the whole path.
 _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str], bool]]]] = [
     (_LISTING_PATH, OriginKind.POST_LISTING, _LISTING_QUERY),
-    (_USER_PATH, OriginKind.POST_LISTING, _USER_QUERY),
+    (_USER_PATH, OriginKind.USER, _TIME_LISTING_QUERY),
     # the title segment is optional and not checked: the post route redirects to its own
     (
         re.compile(rf"(?P<page>/~{GROUP_PATH_PATTERN}/(?P<slug>[^/]+))(/[^/]+)?"),
@@ -137,15 +145,12 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
     (re.compile("/mod/mail/(?P<slug>[^/]+)"), OriginKind.MAIL, {}),
     (re.compile("/mod/log"), OriginKind.MOD_LOG, _MOD_LISTING_QUERY),
     # the page cursor is a notification slug
-    (re.compile("/notifications"), OriginKind.NOTIFICATIONS, {"after": is_slug}),
     (
-        re.compile("/bookmarks"),
-        OriginKind.BOOKMARKS,
-        {
-            "type": lambda value: value in {"post", "comment"},
-            "after": lambda value: BookmarkCursor.parse(value) is not None,
-        },
+        re.compile("/notifications"),
+        OriginKind.NOTIFICATIONS,
+        {"after": is_slug, "before": is_slug},
     ),
+    (re.compile("/bookmarks"), OriginKind.BOOKMARKS, _TIME_LISTING_QUERY),
 ]
 
 

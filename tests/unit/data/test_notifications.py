@@ -14,6 +14,7 @@ from endless_moe import db
 from endless_moe.data import notifications
 from endless_moe.data.notifications import (
     NotificationNotFound,
+    ReadNotificationPage,
     add_notification,
     count_unread_notifications,
     delete_mention_notifications,
@@ -58,9 +59,11 @@ def _executed(session: MagicMock) -> Any:
 
 
 async def _read(
-    session: MagicMock, *, limit: int = 25, after: str | None = None
-) -> tuple[list[Notification], str | None]:
-    return await list_read_notifications(cast(AsyncSession, session), 7, limit=limit, after=after)
+    session: MagicMock, *, limit: int = 25, after: str | None = None, before: str | None = None
+) -> ReadNotificationPage:
+    return await list_read_notifications(
+        cast(AsyncSession, session), 7, limit=limit, after=after, before=before
+    )
 
 
 @pytest.fixture
@@ -265,7 +268,7 @@ async def test_list_read_notifications_first_page(session: MagicMock) -> None:
     rows = [Notification(slug="a1"), Notification(slug="a2")]
     session.scalars.return_value = rows
 
-    assert await _read(session, limit=2) == (rows, None)
+    assert await _read(session, limit=2) == ReadNotificationPage(rows, None, None, first_page=True)
 
     statement = _listed(session)
     sql = _sql(statement)
@@ -287,10 +290,12 @@ async def test_list_read_cursor(session: MagicMock) -> None:
         Notification(slug="a3"),
     ]
 
-    rows, next_after = await _read(session, limit=2, after="A2")
+    page = await _read(session, limit=2, after="A2")
 
-    assert [row.slug for row in rows] == ["a1", "a2"]
-    assert next_after == "a2"
+    assert [row.slug for row in page.rows] == ["a1", "a2"]
+    assert page.next_after == "a2"
+    assert page.prev_before == "a1"
+    assert page.first_page is False
     cursor_query = _executed(session)
     assert _sql(cursor_query) == (
         "SELECT notifications.created_at, notifications.id FROM notifications"
@@ -309,7 +314,68 @@ async def test_list_read_cursor_last_page(session: MagicMock) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
     session.scalars.return_value = [Notification(slug="a1"), Notification(slug="a2")]
 
-    assert (await _read(session, limit=2, after="a9"))[1] is None
+    assert (await _read(session, limit=2, after="a9")).next_after is None
+
+
+async def test_list_read_cursor_past_the_end(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    session.scalars.return_value = []
+
+    page = await _read(session, limit=2, after="a9")
+
+    assert page == ReadNotificationPage([], None, None, first_page=False)
+
+
+async def test_list_read_before(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    # oldest first, as the reversed query returns them
+    session.scalars.return_value = [
+        Notification(slug="a3"),
+        Notification(slug="a2"),
+        Notification(slug="a1"),
+    ]
+
+    page = await _read(session, limit=2, before="A4")
+
+    assert [row.slug for row in page.rows] == ["a2", "a3"]
+    assert page.next_after == "a3"
+    assert page.prev_before == "a2"
+    assert page.first_page is False
+    assert _params(_executed(session))["slug_1"] == "a4"
+    statement = _listed(session)
+    sql = _sql(statement)
+    assert "AND (notifications.created_at, notifications.id) > (" in sql
+    assert "ORDER BY notifications.created_at ASC, notifications.id ASC LIMIT" in sql
+    values = _params(statement).values()
+    assert CREATED in values
+    assert 3 in values  # limit + 1
+
+
+async def test_list_read_before_reaches_start(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
+    first_page = [Notification(slug="a1"), Notification(slug="a2"), Notification(slug="a3")]
+    session.scalars.side_effect = [[Notification(slug="a1")], first_page]
+
+    page = await _read(session, limit=2, before="a2")
+
+    assert page == ReadNotificationPage(first_page[:2], "a2", None, first_page=True)
+    assert session.scalars.await_count == 2
+    sql = _sql(session.scalars.await_args_list[1].args[0])
+    assert "(notifications.created_at, notifications.id)" not in sql
+    assert sql.endswith(
+        "ORDER BY notifications.created_at DESC, notifications.id DESC LIMIT %(param_1)s::INTEGER"
+    )
+    session.execute.assert_awaited_once()
+
+
+async def test_list_read_before_unknown(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(None)
+
+    with pytest.raises(NotificationNotFound) as raised:
+        await _read(session, before="zzzzzzzz")
+
+    assert raised.value.slug == "zzzzzzzz"
+    session.scalars.assert_not_awaited()
 
 
 async def test_list_read_cursor_unknown_or_other_recipients(session: MagicMock) -> None:

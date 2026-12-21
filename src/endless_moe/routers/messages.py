@@ -1,4 +1,4 @@
-from fastapi import Depends, Request, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
@@ -143,12 +143,18 @@ async def message_list(
     viewer: CurrentViewer,
     conversations: ConversationServiceDep,
     after: str | None = None,
+    before: str | None = None,
 ) -> Response:
     if viewer is None:
         return _to_login()
-    page = await conversations.inbox(viewer, after)
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    page = await conversations.inbox(viewer, after, before)
     return templates.TemplateResponse(
-        request, "messages/list.html", {"rows": page.rows, "next_after": page.next_after}
+        request,
+        "messages/list.html",
+        {"rows": page.rows, "next_after": page.next_after, "prev_before": page.prev_before},
     )
 
 

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "macros/pagination.html" import pagination %}
 {% from "messages/_message_macros.html" import message_author, team_author %}
 
 {% block title %}Messages{% endblock %}
@@ -27,7 +28,8 @@
 <p>No messages yet.</p>
 {% endif %}
 
-{% if next_after %}
-<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
-{% endif %}
+{{ pagination(
+  "?before=" ~ prev_before if prev_before else none,
+  "?after=" ~ next_after if next_after else none,
+) }}
 {% endblock %}

@@ -75,7 +75,7 @@ def test_modlog_bad_after(
     mod_log_service.mod_log.side_effect = ModActionNotFound("nope00")
 
     assert client.get("/mod/log?after=nope00").status_code == 404
-    mod_log_service.mod_log.assert_awaited_once_with(logged_in, "nope00")
+    mod_log_service.mod_log.assert_awaited_once_with(logged_in, "nope00", None)
 
 
 def test_mod_log_renders_entries(
@@ -93,7 +93,7 @@ def test_mod_log_renders_entries(
     assert "Reason: Spoiler for episode 3" in response.text
     assert f'<a class="log-post" href="{POST.url_path}">A post</a>' in response.text
     assert 'rel="next"' not in response.text
-    mod_log_service.mod_log.assert_awaited_once_with(logged_in, None)
+    mod_log_service.mod_log.assert_awaited_once_with(logged_in, None, None)
 
 
 def test_mod_log_empty(client: TestClient, logged_in: Viewer) -> None:
@@ -129,7 +129,31 @@ def test_mod_log_next_link(
 ) -> None:
     mod_log_service.mod_log.return_value = ModLogPage([_entry()], "mod111")
 
-    assert '<a href="?after=mod111" rel="next">Next</a>' in client.get("/mod/log").text
+    text = client.get("/mod/log").text
+
+    assert '<a href="?after=mod111" rel="next">Next</a>' in text
+    assert 'rel="prev"' not in text
+
+
+def test_mod_log_prev_link(
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
+) -> None:
+    mod_log_service.mod_log.return_value = ModLogPage([_entry()], "mod222", "mod111")
+
+    text = client.get("/mod/log?before=mod000").text
+
+    assert (
+        '<nav class="pagination"><a href="?before=mod111" rel="prev">Prev</a>'
+        '<a href="?after=mod222" rel="next">Next</a></nav>'
+    ) in text
+    mod_log_service.mod_log.assert_awaited_once_with(logged_in, None, "mod000")
+
+
+def test_mod_log_both_cursors(
+    client: TestClient, logged_in: Viewer, mod_log_service: MagicMock
+) -> None:
+    assert client.get("/mod/log?after=mod111&before=mod222").status_code == 404
+    mod_log_service.mod_log.assert_not_awaited()
 
 
 def test_mod_log_deleted_actor(

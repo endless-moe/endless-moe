@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, call, create_autospec
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.data.notifications import NotificationNotFound
+from endless_moe.data.notifications import NotificationNotFound, ReadNotificationPage
 from endless_moe.models import Comment, Group, Notification, Post, User
 from endless_moe.models.notification import NotificationKind
 from endless_moe.models.viewer import Viewer
@@ -73,7 +73,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.linked_usernames.return_value = []
     calls.count_unread_notifications.return_value = 0
     calls.list_group_paths.return_value = {"anime"}
-    calls.list_read_notifications.return_value = ([], None)
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [], None, None, first_page=True
+    )
     calls.list_unread_notifications.return_value = []
     calls.mark_notifications_read.return_value = None
     return calls
@@ -502,13 +504,15 @@ async def test_page_first_lists_unread_and_read(
     service: NotificationService, mock_session: MagicMock, calls: Calls
 ) -> None:
     calls.list_unread_notifications.return_value = [_row(1), _row(2, kind=NotificationKind.MENTION)]
-    calls.list_read_notifications.return_value = ([_row(3, kind=NotificationKind.POST_REPLY)], None)
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3, kind=NotificationKind.POST_REPLY)], None, None, first_page=True
+    )
 
-    page = await service.page(RECIPIENT, None)
+    page = await service.page(RECIPIENT, None, None)
 
     calls.list_unread_notifications.assert_awaited_once_with(mock_session, 5)
     calls.list_read_notifications.assert_awaited_once_with(
-        mock_session, 5, limit=NOTIFICATIONS_PER_PAGE, after=None
+        mock_session, 5, limit=NOTIFICATIONS_PER_PAGE, after=None, before=None
     )
     assert [(v.kind, v.text, v.new) for v in page.unread] == [
         ("comment_reply", "replied to your comment", True),
@@ -530,9 +534,11 @@ async def test_page_marks_only_shown(
     service: NotificationService, mock_session: MagicMock, calls: Calls
 ) -> None:
     calls.list_unread_notifications.return_value = [_row(1), _row(2)]
-    calls.list_read_notifications.return_value = ([_row(3)], None)
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3)], None, None, first_page=True
+    )
 
-    await service.page(RECIPIENT, None)
+    await service.page(RECIPIENT, None, None)
 
     calls.mark_notifications_read.assert_awaited_once()
     assert calls.mark_notifications_read.await_args is not None
@@ -544,9 +550,11 @@ async def test_page_marks_only_shown(
 async def test_page_nothing_unread_no_write(
     service: NotificationService, mock_session: MagicMock, calls: Calls
 ) -> None:
-    calls.list_read_notifications.return_value = ([_row(3)], None)
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3)], None, None, first_page=True
+    )
 
-    await service.page(RECIPIENT, None)
+    await service.page(RECIPIENT, None, None)
 
     calls.mark_notifications_read.assert_not_awaited()
     mock_session.commit.assert_not_awaited()
@@ -555,26 +563,71 @@ async def test_page_nothing_unread_no_write(
 async def test_page_after_has_no_unread_and_marks_nothing(
     service: NotificationService, mock_session: MagicMock, calls: Calls
 ) -> None:
-    calls.list_read_notifications.return_value = ([_row(3)], None)
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3)], None, "n0000003", first_page=False
+    )
 
-    page = await service.page(RECIPIENT, "n0000009")
+    page = await service.page(RECIPIENT, "n0000009", None)
 
     calls.list_unread_notifications.assert_not_awaited()
     calls.list_read_notifications.assert_awaited_once_with(
-        mock_session, 5, limit=NOTIFICATIONS_PER_PAGE, after="n0000009"
+        mock_session, 5, limit=NOTIFICATIONS_PER_PAGE, after="n0000009", before=None
     )
     assert page.unread == []
     assert len(page.read) == 1
+    assert page.prev_before == "n0000003"
     calls.mark_notifications_read.assert_not_awaited()
     mock_session.commit.assert_not_awaited()
 
 
 async def test_page_next_after(service: NotificationService, calls: Calls) -> None:
-    calls.list_read_notifications.return_value = ([_row(3)], "n0000003")
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3)], "n0000003", None, first_page=True
+    )
 
-    page = await service.page(RECIPIENT, None)
+    page = await service.page(RECIPIENT, None, None)
 
     assert page.next_after == "n0000003"
+    assert page.prev_before is None
+
+
+async def test_page_before(
+    service: NotificationService, mock_session: MagicMock, calls: Calls
+) -> None:
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3)], "n0000003", "n0000003", first_page=False
+    )
+
+    page = await service.page(RECIPIENT, None, "n0000002")
+
+    calls.list_read_notifications.assert_awaited_once_with(
+        mock_session, 5, limit=NOTIFICATIONS_PER_PAGE, after=None, before="n0000002"
+    )
+    calls.list_unread_notifications.assert_not_awaited()
+    assert page.unread == []
+    assert [view.new for view in page.read] == [False]
+    assert (page.next_after, page.prev_before) == ("n0000003", "n0000003")
+    calls.mark_notifications_read.assert_not_awaited()
+    mock_session.commit.assert_not_awaited()
+
+
+async def test_page_before_reaches_start(
+    service: NotificationService, mock_session: MagicMock, calls: Calls
+) -> None:
+    calls.list_unread_notifications.return_value = [_row(1)]
+    calls.list_read_notifications.return_value = ReadNotificationPage(
+        [_row(3)], None, None, first_page=True
+    )
+
+    page = await service.page(RECIPIENT, None, "n0000002")
+
+    calls.list_unread_notifications.assert_awaited_once_with(mock_session, 5)
+    assert [view.new for view in page.unread] == [True]
+    assert [view.new for view in page.read] == [False]
+    assert page.prev_before is None
+    assert calls.mark_notifications_read.await_args is not None
+    assert calls.mark_notifications_read.await_args.args == (mock_session, [1])
+    mock_session.commit.assert_awaited_once()
 
 
 async def test_page_bad_cursor_raises(
@@ -583,7 +636,7 @@ async def test_page_bad_cursor_raises(
     calls.list_read_notifications.side_effect = NotificationNotFound("nope")
 
     with pytest.raises(NotificationNotFound):
-        await service.page(RECIPIENT, "nope")
+        await service.page(RECIPIENT, "nope", None)
 
     calls.mark_notifications_read.assert_not_awaited()
     mock_session.commit.assert_not_awaited()
@@ -596,7 +649,7 @@ async def test_page_live_render_when_no_stored_html(
         _row(1, comment_text="**bold**", comment_html=None)
     ]
 
-    page = await service.page(RECIPIENT, None)
+    page = await service.page(RECIPIENT, None, None)
 
     calls.list_group_paths.assert_awaited_once_with(mock_session)
     assert "<strong>bold</strong>" in page.unread[0].content_html
@@ -607,7 +660,7 @@ async def test_page_stored_html_skips_group_paths(
 ) -> None:
     calls.list_unread_notifications.return_value = [_row(1)]
 
-    await service.page(RECIPIENT, None)
+    await service.page(RECIPIENT, None, None)
 
     calls.list_group_paths.assert_not_awaited()
 
@@ -626,7 +679,7 @@ async def test_page_post_mention(service: NotificationService, calls: Calls) -> 
         _row(1, kind=NotificationKind.MENTION, post=post, on_post=True)
     ]
 
-    page = await service.page(RECIPIENT, None)
+    page = await service.page(RECIPIENT, None, None)
 
     view = page.unread[0]
     assert view.comment is None
@@ -638,7 +691,7 @@ async def test_page_post_mention(service: NotificationService, calls: Calls) -> 
 async def test_page_item_without_text(service: NotificationService, calls: Calls) -> None:
     calls.list_unread_notifications.return_value = [_row(1, comment_text=None, comment_html=None)]
 
-    page = await service.page(RECIPIENT, None)
+    page = await service.page(RECIPIENT, None, None)
 
     assert page.unread[0].content_html == ""
     calls.list_group_paths.assert_not_awaited()
@@ -657,7 +710,7 @@ async def test_page_post_visible_flag(service: NotificationService, calls: Calls
     hidden = _row(2, post=hidden_post)
     calls.list_unread_notifications.return_value = [visible, hidden]
 
-    page = await service.page(RECIPIENT, None)
+    page = await service.page(RECIPIENT, None, None)
 
     assert [v.post_visible for v in page.unread] == [True, False]
     assert page.unread[1].url == "/~anime/del123#comment-c00002"

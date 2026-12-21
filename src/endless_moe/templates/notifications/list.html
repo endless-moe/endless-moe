@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "macros/pagination.html" import pagination %}
 {% from "macros/tags.html" import concealed, tag_list with context %}
 {% from "posts/_post_macros.html" import official_label %}
 {% from "bookmarks/_bookmark_macros.html" import bookmark_toggle %}
@@ -81,7 +82,8 @@
 <p>Nothing yet.</p>
 {% endif %}
 
-{% if page.next_after %}
-<nav class="pagination"><a href="?after={{ page.next_after }}" rel="next">Next</a></nav>
-{% endif %}
+{{ pagination(
+  "?before=" ~ page.prev_before if page.prev_before else none,
+  "?after=" ~ page.next_after if page.next_after else none,
+) }}
 {% endblock %}

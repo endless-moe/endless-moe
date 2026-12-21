@@ -184,6 +184,8 @@ class QueuePage:
     entries: list[QueueEntry]
     # the `after` value for the next page; None on the last page
     next_after: str | None
+    # the `before` value for the previous page; None on the first page
+    prev_before: str | None = None
 
 
 def _report_view(report: Report, viewer: Viewer, reply_slugs: dict[int, list[str]]) -> ReportView:
@@ -321,35 +323,63 @@ class ReportService:
         await count_attempt(self.redis, limit_key)
         return report
 
-    async def queue(self, viewer: Viewer, after: str | None) -> QueuePage:
+    async def queue(self, viewer: Viewer, after: str | None, before: str | None) -> QueuePage:
         """
         Return a page of the report queue for `viewer`: one entry per item with open reports,
         the one with the newest open report first, starting after the entry whose newest open
-        report has slug `after`.
+        report has slug `after`, or ending before the entry whose newest open report has slug
+        `before`. A `before` page with fewer than a full page before it is the first page.
 
         Raises `NotAllowed` without `Grant.REPORTS`, and `ReportNotFound` for an unknown
-        `after`. Removed posts and comments are listed only to holders of the matching remove
-        grant. Text without stored HTML is rendered now and not saved.
+        `after` or `before`. Removed posts and comments are listed only to holders of the
+        matching remove grant. Text without stored HTML is rendered now and not saved.
         """
         if not viewer.may(Grant.REPORTS):
             raise NotAllowed("report queue refused")
-        after_id = None
-        if after is not None:
-            after_id = await report_id_for_cursor(self.session, after)
-            if after_id is None:
-                raise ReportNotFound(after)
-        # one more than a page, to learn whether a next page exists
+        after_id = before_id = None
+        cursor = before if before is not None else after
+        if cursor is not None:
+            cursor_id = await report_id_for_cursor(self.session, cursor)
+            if cursor_id is None:
+                raise ReportNotFound(cursor)
+            if before is not None:
+                before_id = cursor_id
+            else:
+                after_id = cursor_id
+        see_removed_posts = viewer.may(Grant.POST_REMOVE)
+        see_removed_comments = viewer.may(Grant.COMMENT_REMOVE)
+        # one more than a page, to learn whether a next (or, with `before`, previous) page exists
         items = await list_open_items(
             self.session,
-            see_removed_posts=viewer.may(Grant.POST_REMOVE),
-            see_removed_comments=viewer.may(Grant.COMMENT_REMOVE),
+            see_removed_posts=see_removed_posts,
+            see_removed_comments=see_removed_comments,
             limit=REPORT_ENTRIES_PER_PAGE + 1,
             after_id=after_id,
+            before_id=before_id,
         )
-        next_after = None
-        if len(items) > REPORT_ENTRIES_PER_PAGE:
-            items = items[:REPORT_ENTRIES_PER_PAGE]
+        if before_id is not None and len(items) <= REPORT_ENTRIES_PER_PAGE:
+            # the start was reached: the first page
+            before_id = None
+            items = await list_open_items(
+                self.session,
+                see_removed_posts=see_removed_posts,
+                see_removed_comments=see_removed_comments,
+                limit=REPORT_ENTRIES_PER_PAGE + 1,
+                after_id=None,
+                before_id=None,
+            )
+        next_after = prev_before = None
+        if before_id is not None:
+            # newest first, so the extra item is the one farthest from the cursor
+            items = items[1:]
+            prev_before = items[0].latest_slug
             next_after = items[-1].latest_slug
+        else:
+            if after_id is not None and items:
+                prev_before = items[0].latest_slug
+            if len(items) > REPORT_ENTRIES_PER_PAGE:
+                items = items[:REPORT_ENTRIES_PER_PAGE]
+                next_after = items[-1].latest_slug
         all_reports = await list_item_reports(self.session, items)
         by_item: dict[tuple[int | None, int | None], list[Report]] = {}
         for report in all_reports:
@@ -392,7 +422,7 @@ class ReportService:
                     reason_counts=[(reason.label, counts[reason.id]) for reason in ordered],
                 )
             )
-        return QueuePage(entries, next_after)
+        return QueuePage(entries, next_after, prev_before)
 
     async def open_count(self, viewer: Viewer) -> int:
         """Return how many entries `viewer`'s report queue has over every page."""

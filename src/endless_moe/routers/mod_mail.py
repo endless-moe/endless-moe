@@ -85,6 +85,7 @@ async def inbox(
     modmail: ModmailServiceDep,
     state: str = TeamState.NEW,
     after: str | None = None,
+    before: str | None = None,
 ) -> Response:
     if viewer is None:
         return _to_login()
@@ -92,11 +93,19 @@ async def inbox(
         team_state = TeamState(state)
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND) from None
-    page = await modmail.inbox(viewer, team_state, after)
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    page = await modmail.inbox(viewer, team_state, after, before)
     return templates.TemplateResponse(
         request,
         "mod/mail.html",
-        {"state": team_state, "rows": page.rows, "next_after": page.next_after},
+        {
+            "state": team_state,
+            "rows": page.rows,
+            "next_after": page.next_after,
+            "prev_before": page.prev_before,
+        },
     )
 
 

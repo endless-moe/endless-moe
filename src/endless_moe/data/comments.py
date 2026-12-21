@@ -4,21 +4,44 @@ Comment creation, deletion, purging, and post page queries.
 Also the versions edits save: adding, listing and purging them.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy import CursorResult, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
+from endless_moe.data.posts import _RELATIONS
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
+from endless_moe.lib.cursors import TimeCursor
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.post import Post
 from endless_moe.models.user import User
+
+# a listed comment's author, remover, and post with its group, author and remover
+COMMENT_ENTRY_RELATIONS = (
+    joinedload(Comment.user, innerjoin=True),
+    joinedload(Comment.removed_by),
+    joinedload(Comment.post, innerjoin=True).options(*_RELATIONS),
+)
+
+
+@dataclass(frozen=True)
+class UserCommentPage:
+    """
+    One page of a user's comments, newest first. `next_after` is the position of the last
+    comment on this page, `None` when this is the last page. `prev_before` is the position of
+    the first comment, `None` on the first page.
+    """
+
+    comments: list[Comment]
+    next_after: TimeCursor | None
+    prev_before: TimeCursor | None = None
 
 
 class CommentNotFound(NotFound):
@@ -159,3 +182,64 @@ async def list_comments(session: AsyncSession, post: Post) -> list[Comment]:
         .order_by(Comment.created_at, Comment.id)
     )
     return list(await session.scalars(query))
+
+
+async def list_user_comments(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    limit: int,
+    after: TimeCursor | None,
+    before: TimeCursor | None,
+    include_hidden: bool,
+) -> UserCommentPage:
+    """
+    Return up to `limit` comments by user `user_id`, with author, remover and post (with its
+    group, author and remover) loaded, ordered by creation time descending, ties by id
+    descending. Removed comments and comments an admin deleted are included only with
+    `include_hidden`; comments their author deleted are left out. With `after`, only comments
+    created before its time. With `before`, in place of `after`, the `limit` comments created
+    after its time nearest to it; when fewer than `limit + 1` comments come after it, the first
+    page is returned instead.
+    """
+    query = (
+        select(Comment)
+        .where(
+            Comment.user_id == user_id,
+            or_(Comment.deleted_at.is_(None), Comment.admin_deleted)
+            if include_hidden
+            else Comment.deleted_at.is_(None),
+        )
+        .options(*COMMENT_ENTRY_RELATIONS)
+        # one extra row tells whether a next page exists
+        .limit(limit + 1)
+    )
+    if not include_hidden:
+        query = query.where(Comment.removed_at.is_(None))
+    if before is not None:
+        # read backwards from the cursor, then put back in display order
+        query = query.where(Comment.created_at > before.at).order_by(
+            Comment.created_at.asc(), Comment.id.asc()
+        )
+        rows = list(await session.scalars(query))
+        if len(rows) <= limit:
+            return await list_user_comments(
+                session,
+                user_id=user_id,
+                limit=limit,
+                after=None,
+                before=None,
+                include_hidden=include_hidden,
+            )
+        shown = rows[:limit][::-1]
+        return UserCommentPage(
+            shown, TimeCursor(shown[-1].created_at), TimeCursor(shown[0].created_at)
+        )
+    query = query.order_by(Comment.created_at.desc(), Comment.id.desc())
+    if after is not None:
+        query = query.where(Comment.created_at < after.at)
+    rows = list(await session.scalars(query))
+    prev_before = TimeCursor(rows[0].created_at) if after is not None and rows else None
+    if len(rows) > limit:
+        return UserCommentPage(rows[:limit], TimeCursor(rows[limit - 1].created_at), prev_before)
+    return UserCommentPage(rows, None, prev_before)

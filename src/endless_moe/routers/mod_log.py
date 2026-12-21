@@ -14,14 +14,22 @@ async def mod_log(
     viewer: CurrentViewer,
     mod_log_service: ModLogServiceDep,
     after: str | None = None,
+    before: str | None = None,
 ) -> Response:
     if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    page = await mod_log_service.mod_log(viewer, after)
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    page = await mod_log_service.mod_log(viewer, after, before)
     return templates.TemplateResponse(
         request,
         "mod/log.html",
-        {"entries": page.entries, "next_after": page.next_after},
+        {
+            "entries": page.entries,
+            "next_after": page.next_after,
+            "prev_before": page.prev_before,
+        },
     )
 
 

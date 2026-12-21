@@ -211,25 +211,34 @@ async def list_open_items(
     see_removed_comments: bool,
     limit: int,
     after_id: int | None,
+    before_id: int | None,
 ) -> list[OpenItem]:
     """
     Return up to `limit` items with open reports, the one with the newest open report first.
 
-    With `after_id`, only items whose newest open report's id is below it. Deleted items are
-    left out; so are removed posts unless `see_removed_posts`, and removed comments unless
-    `see_removed_comments`. A comment's post doesn't affect it.
+    With `after_id`, only items whose newest open report's id is below it. With `before_id`,
+    only items whose newest open report's id is above it: the `limit` nearest to it, still
+    newest first. Deleted items are left out; so are removed posts unless
+    `see_removed_posts`, and removed comments unless `see_removed_comments`. A comment's post
+    doesn't affect it.
     """
     query = _open_items(
         see_removed_posts=see_removed_posts, see_removed_comments=see_removed_comments
     )
     latest_id = query.selected_columns.latest_id
-    query = query.order_by(latest_id.desc()).limit(limit)
+    query = query.limit(limit)
     if after_id is not None:
         query = query.where(latest_id < after_id)
-    return [
+    if before_id is not None:
+        # a `before_id` page reads upwards from its cursor, then is put back in display order
+        query = query.where(latest_id > before_id).order_by(latest_id.asc())
+    else:
+        query = query.order_by(latest_id.desc())
+    items = [
         OpenItem(post_id, comment_id, latest_id, latest_slug)
         for post_id, comment_id, latest_id, latest_slug in (await session.execute(query)).all()
     ]
+    return items[::-1] if before_id is not None else items
 
 
 async def count_open_items(

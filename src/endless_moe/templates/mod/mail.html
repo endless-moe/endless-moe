@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "macros/pagination.html" import pagination %}
 {% from "messages/_message_macros.html" import message_author %}
 
 {% block title %}Modmail{% endblock %}
@@ -36,7 +37,8 @@
 <p>Nothing here.</p>
 {% endif %}
 
-{% if next_after %}
-<nav class="pagination"><a href="?state={{ state }}&amp;after={{ next_after }}" rel="next">Next</a></nav>
-{% endif %}
+{{ pagination(
+  "?" ~ ({"state": state.value, "before": prev_before} | urlencode) if prev_before else none,
+  "?" ~ ({"state": state.value, "after": next_after} | urlencode) if next_after else none,
+) }}
 {% endblock %}
