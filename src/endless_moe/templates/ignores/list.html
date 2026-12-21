@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "posts/_post_listing_macros.html" import post_listing_item with context %}
+{% from "macros/pagination.html" import pagination %}
+
+{% block title %}Ignored posts{% endblock %}
+
+{% block main_heading %}Ignored posts{% endblock %}
+
+{% block content %}
+{% if posts %}
+<ol class="post-listing">
+  {% for post in posts %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
+</ol>
+{% else %}
+<p>No ignored posts</p>
+{% endif %}
+
+{{ pagination(
+  "/ignored?" ~ ([("before", prev_before | string)] | urlencode) if prev_before else none,
+  "/ignored?" ~ ([("after", next_after | string)] | urlencode) if next_after else none,
+) }}
+{% endblock %}

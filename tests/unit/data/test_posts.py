@@ -144,6 +144,7 @@ async def _list(
     include_removed: bool = False,
     sort: PostSort = PostSort.NEW,
     since: datetime | None = None,
+    ignored_by: int | None = None,
 ) -> PostPage:
     return await list_posts(
         cast(AsyncSession, session),
@@ -154,6 +155,7 @@ async def _list(
         include_removed=include_removed,
         sort=sort,
         since=since,
+        ignored_by=ignored_by,
     )
 
 
@@ -294,6 +296,41 @@ async def test_list_posts_in_group_includes_subgroups(session: MagicMock) -> Non
     # "_" is a LIKE wildcard; escaped, it only matches a literal underscore. The trailing
     # "." keeps "anime" from matching "animation".
     assert "light/_novels." in values
+
+
+async def test_list_posts_ignored_by(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, ignored_by=7)
+
+    sql = _plain_sql(_listed(session)).replace("\n", "")
+    assert (
+        "NOT (EXISTS (SELECT * FROM post_ignores"
+        " WHERE post_ignores.user_id = ?::BIGINT AND post_ignores.post_id = posts.id))"
+    ) in sql
+    assert 7 in _params(_listed(session)).values()
+
+
+async def test_list_posts_without_ignored_by(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session)
+
+    assert "post_ignores" not in _sql(_listed(session))
+
+
+async def test_list_posts_after_ignored_cursor(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
+    session.scalars.return_value = []
+
+    await _list(session, after="p2", ignored_by=7)
+
+    # the cursor post is found even when the viewer ignored it
+    assert session.execute.await_args is not None
+    assert "post_ignores" not in _sql(session.execute.await_args.args[0])
+    sql = _sql(_listed(session))
+    assert "post_ignores" in sql
+    assert "(posts.created_at, posts.id) < (" in sql
 
 
 def _plain_sql(statement: Any) -> str:
@@ -508,6 +545,19 @@ async def test_list_posts_before_reaches_start(session: MagicMock) -> None:
     assert "posts.group_id IN (SELECT groups.id" in sql
     assert "posts.created_at >= " in sql
     session.execute.assert_awaited_once()
+
+
+async def test_list_posts_before_reaches_start_keeps_ignored_by(session: MagicMock) -> None:
+    session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
+    session.scalars.side_effect = [[Post(slug="p1")], [Post(slug="p1")]]
+
+    await _list(session, limit=2, before="p2", ignored_by=7)
+
+    rerun = session.scalars.await_args_list[1].args[0]
+    sql = _sql(rerun)
+    assert "(posts.created_at, posts.id)" not in sql
+    assert "NOT (EXISTS (SELECT * FROM post_ignores" in sql.replace("\n", "")
+    assert 7 in _params(rerun).values()
 
 
 async def test_list_posts_after_sets_prev(session: MagicMock) -> None:

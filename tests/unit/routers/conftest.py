@@ -12,6 +12,7 @@ from endless_moe.deps import (
     get_bookmark_service,
     get_comment_service,
     get_conversation_service,
+    get_ignore_service,
     get_mod_log_service,
     get_mod_note_service,
     get_moderation_service,
@@ -29,6 +30,7 @@ from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService, BookmarkState
 from endless_moe.services.comments import CommentService, Thread
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_log import ModLogPage, ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.moderation import ModerationService
@@ -180,6 +182,13 @@ def bookmark_service() -> MagicMock:
 
 
 @pytest.fixture
+def ignore_service() -> MagicMock:
+    mock: MagicMock = create_autospec(IgnoreService, instance=True)
+    mock.ignored.return_value = frozenset()
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -194,6 +203,7 @@ def client(
     report_service: MagicMock,
     notification_service: MagicMock,
     bookmark_service: MagicMock,
+    ignore_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
@@ -208,6 +218,7 @@ def client(
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
+    app.dependency_overrides[get_ignore_service] = lambda: ignore_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

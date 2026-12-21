@@ -6,6 +6,7 @@ from endless_moe.deps import (
     BookmarkServiceDep,
     CommentServiceDep,
     CurrentViewer,
+    IgnoreServiceDep,
     ModNoteServiceDep,
     ReportServiceDep,
     current_viewer,
@@ -25,6 +26,7 @@ async def bookmarks(
     request: Request,
     viewer: CurrentViewer,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     comment_service: CommentServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
@@ -91,6 +93,7 @@ async def bookmarks(
                 "prev_before": page.prev_before,
                 "new_comments": page.new_comments,
                 "bookmarks": page.state,
+                "ignored": await ignore_service.ignored(viewer, posts),
                 "mod_note_summaries": summaries,
                 "report_reasons": report_reasons,
                 "listing_reports": await report_service.listing_reports(viewer, posts),
@@ -144,6 +147,7 @@ async def bookmarks(
             "prev_before": post_page.prev_before,
             "new_comments": post_page.new_comments,
             "bookmarks": post_page.state,
+            "ignored": await ignore_service.ignored(viewer, post_page.posts),
             "mod_note_summaries": await mod_note_service.summaries(
                 viewer, {post.user_id for post in post_page.posts}
             ),

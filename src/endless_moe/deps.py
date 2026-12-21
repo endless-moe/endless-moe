@@ -16,6 +16,7 @@ from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
+from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService
@@ -187,6 +188,13 @@ def get_bookmark_service(session: DbSession) -> BookmarkService:
 
 
 BookmarkServiceDep = Annotated[BookmarkService, Depends(get_bookmark_service)]
+
+
+def get_ignore_service(session: DbSession) -> IgnoreService:
+    return IgnoreService(session)
+
+
+IgnoreServiceDep = Annotated[IgnoreService, Depends(get_ignore_service)]
 
 
 async def current_viewer(

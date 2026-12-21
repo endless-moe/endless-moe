@@ -609,7 +609,8 @@ class PostService:
     ) -> PostPage:
         """
         Return a page of every group's posts ordered by `sort`, created within `period`, with
-        `viewer`'s new comment counts. `after` and `before` page as in `list_posts`.
+        `viewer`'s new comment counts. Posts `viewer` ignored are left out. `after` and `before`
+        page as in `list_posts`.
 
         Raises `PostNotFound` for an unknown `after` or `before`.
         """
@@ -622,6 +623,7 @@ class PostService:
             before=before,
             sort=sort,
             since=since,
+            ignored_by=None if viewer is None else viewer.id,
         )
         return await self._with_new_comments(page, viewer)
 
@@ -636,8 +638,8 @@ class PostService:
     ) -> tuple[Group, PostPage]:
         """
         Return the group at `path` and a page of its posts, subgroups included, ordered by
-        `sort`, created within `period`, with `viewer`'s new comment counts. `after` and
-        `before` page as in `list_posts`.
+        `sort`, created within `period`, with `viewer`'s new comment counts. Posts `viewer`
+        ignored are left out. `after` and `before` page as in `list_posts`.
 
         Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after` or
         `before`.
@@ -655,6 +657,7 @@ class PostService:
             before=before,
             sort=sort,
             since=since,
+            ignored_by=None if viewer is None else viewer.id,
         )
         return group, await self._with_new_comments(page, viewer)
 

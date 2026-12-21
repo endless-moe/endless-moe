@@ -17,6 +17,7 @@ from endless_moe.deps import (
     get_comment_service,
     get_conversation_service,
     get_grant_service,
+    get_ignore_service,
     get_invite_service,
     get_mailer,
     get_mod_log_service,
@@ -40,6 +41,7 @@ from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationService
 from endless_moe.services.reports import ReportService
@@ -187,6 +189,15 @@ def test_get_bookmark_service_wraps_session() -> None:
     service = get_bookmark_service(session)
 
     assert isinstance(service, BookmarkService)
+    assert service.session is session
+
+
+def test_get_ignore_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    service = get_ignore_service(session)
+
+    assert isinstance(service, IgnoreService)
     assert service.session is session
 
 

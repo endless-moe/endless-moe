@@ -4322,8 +4322,8 @@ def test_listing_actions_author(
     # title and text stay an edit on the post page
     assert "edit-control" not in row
     assert "/edit" not in row
-    # delete, tags and Bookmark; their routes read the listing out of Referer
-    assert row.count("<form") == 3
+    # delete, tags, Bookmark and Ignore; their routes read the listing out of Referer
+    assert row.count("<form") == 4
     assert 'name="back"' not in row
 
 
@@ -4348,8 +4348,9 @@ def test_listing_actions_holder(
     assert "Remove" in row and "Lock comments" in row and "Add mod note" in row
     # no edit history on the listing
     assert "edit-versions" not in row
-    # Bookmark among them; the forms' routes and the ban page read the listing out of Referer
-    assert row.count("<form") == 6
+    # Bookmark and Ignore among them; the forms' routes and the ban page read the listing out
+    # of Referer
+    assert row.count("<form") == 7
     assert 'name="back"' not in row
     assert '<a class="ban-link" href="/mod/bans/MyUser?post=abc123">Ban</a>' in row
 
@@ -4765,6 +4766,31 @@ def test_edit_post_tags_invalid_htmx_from_bookmarks(
     assert response.status_code == 422
     # the listing item's form ids
     assert 'id="change-tags-post-abc123"' in response.text
+
+
+def test_moderate_post_htmx_from_ignored(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post.removed_at = DELETED_AT
+    moderation_service.set_post_removed.return_value = post
+    ignore_service.ignored.return_value = frozenset({post.id})
+
+    text = _item(
+        client.post(
+            "/~anime/abc123/mod/remove",
+            headers={**HTMX, **_from("/ignored?after=1734567890123456")},
+        )
+    )
+
+    assert '<span class="removed-label">Removed</span>' in text
+    assert ">Unignore</button>" in text
+    ignore_service.ignored.assert_awaited_once_with(holder, [post])
 
 
 def test_report_post_htmx_from_bookmarks_invalid(
@@ -5397,3 +5423,254 @@ def test_refused_edit_page_bookmark_state(
 
     assert response.status_code == 422
     assert UNBOOKMARK_ACTION in _actions(response.text)
+
+
+IGNORED = frozenset({1})
+IGNORED_CURSOR = "1734567890123456"
+UNIGNORE_ACTION = 'action="/~anime/abc123/unignore"'
+IGNORE_ACTION = 'action="/~anime/abc123/ignore"'
+
+
+@pytest.mark.parametrize(
+    ("route", "method", "word", "action"),
+    [
+        ("ignore", "ignore_post", "Unignore", "/~anime/abc123/unignore"),
+        ("unignore", "unignore_post", "Ignore", "/~anime/abc123/ignore"),
+    ],
+)
+def test_ignore_post_htmx(
+    client: TestClient,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    route: str,
+    method: str,
+    word: str,
+    action: str,
+) -> None:
+    getattr(ignore_service, method).return_value = make_post()
+
+    # the group in the URL is ignored: the post is found by slug
+    response = client.post(f"/~manga/abc123/{route}", headers=HTMX)
+
+    assert response.status_code == 200
+    assert response.text.strip() == (
+        f'<form class="ignore-control" method="post" action="{action}" {_hx_form(action)}>\n'
+        f'  <button type="submit">{word}</button>\n</form>'
+    )
+    getattr(ignore_service, method).assert_awaited_once_with(logged_in, "abc123")
+
+
+def test_unignore_hidden_post_htmx(
+    client: TestClient,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post()
+    post.user_id = 9
+    post.removed_at = datetime(2026, 10, 19, tzinfo=UTC)
+    ignore_service.unignore_post.return_value = post
+
+    response = client.post("/~anime/abc123/unignore", headers=HTMX)
+
+    # an Ignore button would be refused: the control goes away
+    assert response.status_code == 200
+    assert response.text == ""
+
+
+@pytest.mark.parametrize(
+    ("route", "method"), [("ignore", "ignore_post"), ("unignore", "unignore_post")]
+)
+@pytest.mark.parametrize(
+    ("headers", "location"),
+    [
+        (_from("/~anime?sort=new"), "/~anime?sort=new"),
+        (_from(f"/ignored?after={IGNORED_CURSOR}"), f"/ignored?after={IGNORED_CURSOR}"),
+        ({}, "/~anime/abc123/ngnl_season_2_announced"),
+    ],
+)
+def test_ignore_post_no_js(
+    client: TestClient,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    route: str,
+    method: str,
+    headers: dict[str, str],
+    location: str,
+) -> None:
+    getattr(ignore_service, method).return_value = make_post()
+
+    response = client.post(f"/~anime/abc123/{route}", headers=headers)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+
+
+@pytest.mark.parametrize(
+    ("route", "method"), [("ignore", "ignore_post"), ("unignore", "unignore_post")]
+)
+def test_ignore_post_logged_out(
+    client: TestClient, ignore_service: MagicMock, route: str, method: str
+) -> None:
+    response = client.post(f"/~anime/abc123/{route}")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    getattr(ignore_service, method).assert_not_awaited()
+
+
+def test_ignore_post_not_found(
+    client: TestClient, ignore_service: MagicMock, logged_in: Viewer
+) -> None:
+    ignore_service.ignore_post.side_effect = PostNotFound("abc123")
+
+    assert client.post("/~anime/abc123/ignore", headers=HTMX).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/", "/~anime"])
+def test_listing_ignore_state(
+    client: TestClient,
+    post_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    path: str,
+) -> None:
+    post = make_post()
+    post_service.front_page.return_value = PostPage([post], None)
+    post_service.group_page.return_value = (post.group, PostPage([post], None))
+    ignore_service.ignored.return_value = IGNORED
+
+    text = client.get(path).text
+
+    assert UNIGNORE_ACTION in text
+    assert '<button type="submit">Unignore</button>' in text
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
+
+
+def test_listing_ignore_offered(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    row = _listing_row(client, post_service, make_post())
+
+    assert IGNORE_ACTION in row
+    # after Bookmark
+    assert row.index('class="bookmark-control"') < row.index('class="ignore-control"')
+
+
+def test_listing_ignore_logged_out(
+    client: TestClient,
+    post_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    post = make_post()
+    post_service.front_page.return_value = PostPage([post], None)
+
+    assert "ignore-control" not in client.get("/").text
+    ignore_service.ignored.assert_awaited_once_with(None, [post])
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_listing_hidden_post_ignore(
+    client: TestClient,
+    post_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+    ignored: bool,
+) -> None:
+    # admin-deleted: listed to its author with its content hidden
+    post = _admin_deleted_post(make_post)
+    ignore_service.ignored.return_value = IGNORED if ignored else frozenset()
+
+    row = _listing_row(client, post_service, post)
+
+    assert (UNIGNORE_ACTION in row) is ignored
+    assert ("ignore-control" in row) is ignored
+    assert 'class="permalink"' not in row
+
+
+def test_listing_hidden_post_ignored_only(
+    client: TestClient,
+    post_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    # removed by a mod, listed to a viewer who isn't its author: the row has Unignore alone
+    post = _removed_post(make_post)
+    ignore_service.ignored.return_value = IGNORED
+
+    row = _listing_row(client, post_service, post)
+
+    assert UNIGNORE_ACTION in row
+    assert row.count("<form") == 1
+
+
+def test_post_page_ignore_state(
+    client: TestClient,
+    post_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+    logged_in: Viewer,
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+    ignore_service.ignored.return_value = IGNORED
+
+    actions = _actions(client.get(post.url_path).text)
+
+    assert UNIGNORE_ACTION in actions
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
+
+
+def test_post_page_ignore_offered(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post = make_post()
+    post_service.post.return_value = post
+
+    assert IGNORE_ACTION in _actions(client.get(post.url_path).text)
+
+
+def test_article_swap_ignore_state(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.DISTINGUISH, user_id=7)
+    post = _distinguished_post(make_post)
+    moderation_service.set_post_distinguished.return_value = post
+    ignore_service.ignored.return_value = IGNORED
+
+    response = client.post(
+        "/~anime/abc123/mod/distinguish", headers={**HTMX, **_from("/~anime/abc123")}
+    )
+
+    assert response.headers["hx-retarget"] == "#post"
+    assert UNIGNORE_ACTION in response.text
+    ignore_service.ignored.assert_awaited_once_with(viewer, [post])
+
+
+def test_listing_item_response_ignore_state(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    ignore_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    viewer = _log_in_holder(client, auth, Grant.POST_REMOVE)
+    post = make_post()
+    post.removed_at = DELETED_AT
+    moderation_service.set_post_removed.return_value = post
+    ignore_service.ignored.return_value = IGNORED
+
+    text = _item(client.post("/~anime/abc123/mod/remove", headers=LISTING_HTMX))
+
+    assert UNIGNORE_ACTION in text
+    ignore_service.ignored.assert_awaited_once_with(viewer, [post])

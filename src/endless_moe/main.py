@@ -16,6 +16,7 @@ from endless_moe.middleware import CrossOriginProtection, NulRejection, Security
 from endless_moe.routers import (
     auth,
     bookmarks,
+    ignores,
     messages,
     mod_bans,
     mod_log,
@@ -87,6 +88,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(messages.router)
     app.include_router(notifications.router)
     app.include_router(bookmarks.router)
+    app.include_router(ignores.router)
     app.include_router(user_settings.router)
     app.include_router(preferences.router)
     app.include_router(auth.router)
