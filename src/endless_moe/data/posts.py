@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, or_, select, tuple_, update
+from sqlalchemy import CursorResult, delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -22,6 +22,7 @@ from endless_moe.lib.cursors import TimeCursor
 from endless_moe.lib.slug import is_slug
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
+from endless_moe.models.ignore import PostIgnore
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
@@ -229,6 +230,7 @@ async def list_posts(
     include_admin_deleted: bool = False,
     sort: PostSort = PostSort.NEW,
     since: datetime | None = None,
+    ignored_by: int | None = None,
 ) -> PostPage:
     """
     Return up to `limit` posts ordered by `sort`, with group, author and remover loaded; removed
@@ -246,6 +248,7 @@ async def list_posts(
     has one position. When the cursor post's `last_activity_at` or `comment_count` changed since
     the previous page was served, the next page starts from its new position, so posts can
     repeat or be skipped. With `since`, only posts created at or after it.
+    With `ignored_by`, posts that user ignored are left out.
     Raises `PostNotFound` for an unknown `after` or `before`.
     """
     column = _SORT_COLUMNS[sort]
@@ -278,12 +281,16 @@ async def list_posts(
             )
         )
         query = query.where(Post.group_id.in_(subtree))
+    if ignored_by is not None:
+        query = query.where(
+            ~exists().where(PostIgnore.user_id == ignored_by, PostIgnore.post_id == Post.id)
+        )
     cursor_slug = before if before is not None else after
     if cursor_slug is not None:
         slug = cursor_slug.lower()
         cursor = None
-        # the cursor post may have been deleted or removed since the page linking here was
-        # served; either way, its position is where the page starts
+        # the cursor post may have been deleted, removed or ignored since the page linking here
+        # was served; in each case, its position is where the page starts
         # as in get_post
         if is_slug(slug):
             cursor = (
@@ -308,6 +315,7 @@ async def list_posts(
                 include_admin_deleted=include_admin_deleted,
                 sort=sort,
                 since=since,
+                ignored_by=ignored_by,
             )
         shown = rows[:limit][::-1]
         return PostPage(shown, shown[-1].slug, prev_before=shown[0].slug)

@@ -11,6 +11,7 @@ from endless_moe.deps import (
     CommentServiceDep,
     CurrentViewer,
     GrantServiceDep,
+    IgnoreServiceDep,
     InviteServiceDep,
     ModNoteServiceDep,
     PostServiceDep,
@@ -28,6 +29,7 @@ from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.grants import GrantService
+from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import PostService, UserPage
@@ -46,6 +48,7 @@ async def _user_page(
     grant_service: GrantService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     comment_service: CommentService,
     settings: Settings,
     profile_user: User,
@@ -108,6 +111,7 @@ async def _user_page(
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, posts),
             "bookmarks": bookmarks,
+            "ignored": await ignore_service.ignored(viewer, posts),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -155,6 +159,7 @@ async def _invites_invalid_page(
     grant_service: GrantService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     comment_service: CommentService,
     settings: Settings,
     username: str,
@@ -184,6 +189,7 @@ async def _invites_invalid_page(
         grant_service,
         report_service,
         bookmark_service,
+        ignore_service,
         comment_service,
         settings,
         profile_user,
@@ -208,6 +214,7 @@ async def user_page(
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
     username: str,
@@ -253,6 +260,7 @@ async def user_page(
         grant_service,
         report_service,
         bookmark_service,
+        ignore_service,
         comment_service,
         settings,
         profile_user,
@@ -300,6 +308,7 @@ async def set_invites_available(
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
     username: str,
@@ -324,6 +333,7 @@ async def set_invites_available(
             grant_service,
             report_service,
             bookmark_service,
+            ignore_service,
             comment_service,
             settings,
             username,
@@ -339,6 +349,7 @@ async def set_invites_available(
             grant_service,
             report_service,
             bookmark_service,
+            ignore_service,
             comment_service,
             settings,
             username,

@@ -88,6 +88,19 @@ def test_bookmarks_posts_tab(
     report_service.form_reasons.assert_awaited_once()
 
 
+def test_bookmarks_posts_tab_ignore_state(
+    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, ignore_service: MagicMock
+) -> None:
+    post = _post()
+    _page(bookmark_service, [post])
+    ignore_service.ignored.return_value = frozenset({post.id})
+
+    text = client.get("/bookmarks?type=post").text
+
+    assert 'action="/~anime/abc123/unignore"' in text
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
+
+
 def test_bookmarks_banned_viewer(
     client: TestClient, banned: Viewer, bookmark_service: MagicMock, report_service: MagicMock
 ) -> None:
@@ -512,6 +525,25 @@ def test_bookmarks_all_tab(
     report_service.listing_reports.assert_awaited_once_with(logged_in, [newer, older])
     report_service.item_reports.assert_awaited_once_with(logged_in, comment.post, [comment])
     report_service.form_reasons.assert_awaited_once()
+
+
+def test_bookmarks_all_tab_ignore_state(
+    client: TestClient,
+    logged_in: Viewer,
+    bookmark_service: MagicMock,
+    comment_service: MagicMock,
+    ignore_service: MagicMock,
+) -> None:
+    post = _post()
+    comment = _comment()
+    _item_page(bookmark_service, [post, comment])
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+    ignore_service.ignored.return_value = frozenset({post.id})
+
+    text = client.get("/bookmarks").text
+
+    assert 'action="/~anime/abc123/unignore"' in text
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
 
 
 def test_bookmarks_all_empty(

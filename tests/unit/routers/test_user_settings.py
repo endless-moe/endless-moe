@@ -791,6 +791,7 @@ def test_settings_display_section(client: TestClient, logged_in: Viewer) -> None
     assert section.count('name="action" value="device">Save</button>') == 2
     assert section.count('name="action" value="account">Set as account default</button>') == 2
     assert "Save applies to this device only. Default follows the account setting." in section
+    assert '<p><a href="/ignored">Ignored posts</a></p>' in section
     assert text.index('id="display"') < text.index('id="invites"')
 
 

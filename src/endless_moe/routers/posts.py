@@ -13,6 +13,7 @@ from endless_moe.deps import (
     BookmarkServiceDep,
     CommentServiceDep,
     CurrentViewer,
+    IgnoreServiceDep,
     ModerationServiceDep,
     ModLogServiceDep,
     ModNoteServiceDep,
@@ -51,6 +52,7 @@ from endless_moe.routers import (
 from endless_moe.services.bookmarks import BookmarkService, BookmarkState
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import CommentEditInvalid, CommentInvalid, CommentService
+from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.posts import (
@@ -91,6 +93,7 @@ async def _listing_page(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     page: PostPage,
     sort: PostSort,
     period: ListingPeriod,
@@ -118,6 +121,7 @@ async def _listing_page(
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, page.posts),
             "bookmarks": await bookmark_service.state(viewer, posts=page.posts),
+            "ignored": await ignore_service.ignored(viewer, page.posts),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -168,6 +172,7 @@ async def front_page(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     after: str | None = None,
     before: str | None = None,
     sort: str = "activity",
@@ -178,7 +183,14 @@ async def front_page(
         after, before, post_sort, listing_period, request.state.viewer
     )
     return await _listing_page(
-        request, mod_note_service, report_service, bookmark_service, page, post_sort, listing_period
+        request,
+        mod_note_service,
+        report_service,
+        bookmark_service,
+        ignore_service,
+        page,
+        post_sort,
+        listing_period,
     )
 
 
@@ -189,6 +201,7 @@ async def group_page(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     group_path: str,
     after: str | None = None,
     before: str | None = None,
@@ -207,6 +220,7 @@ async def group_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        ignore_service,
         page,
         post_sort,
         listing_period,
@@ -222,6 +236,7 @@ async def _post_page(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     settings: Settings,
     slug: str,
     requested_path: str,
@@ -253,6 +268,7 @@ async def _post_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        ignore_service,
         settings,
         post,
         last_visit=last_visit,
@@ -365,6 +381,7 @@ async def _render_post(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     settings: Settings,
     post: Post,
     *,
@@ -412,6 +429,7 @@ async def _render_post(
             posts=[post],
             comments=[token.node.comment for token in thread.tokens if token.node is not None],
         ),
+        "ignored": await ignore_service.ignored(viewer, [post]),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
 
@@ -425,6 +443,7 @@ async def post_page(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -437,6 +456,7 @@ async def post_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        ignore_service,
         settings,
         slug,
         f"/~{group_path}/{slug}",
@@ -508,6 +528,7 @@ async def post_page_titled(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     group_path: str,
     slug: str,
@@ -521,6 +542,7 @@ async def post_page_titled(
         mod_note_service,
         report_service,
         bookmark_service,
+        ignore_service,
         settings,
         slug,
         f"/~{group_path}/{slug}/{title_slug}",
@@ -538,6 +560,7 @@ async def comment(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     text: FormStr = "",
@@ -577,6 +600,7 @@ async def comment(
             mod_note_service,
             report_service,
             bookmark_service,
+            ignore_service,
             settings,
             post,
             submitted_comment={
@@ -621,6 +645,7 @@ async def _report(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     settings: Settings,
     *,
     post_slug: str,
@@ -698,6 +723,7 @@ async def _report(
             mod_note_service,
             report_service,
             bookmark_service,
+            ignore_service,
             settings,
             post,
             # a resubmit's Referer is this route's URL; the form carries the origin instead
@@ -721,6 +747,7 @@ async def report_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     reasons: Annotated[list[str] | None, Form()] = None,
@@ -740,6 +767,7 @@ async def report_post(
         mod_note_service,
         report_service,
         bookmark_service,
+        ignore_service,
         settings,
         post_slug=post_slug,
         comment_slug=None,
@@ -759,6 +787,7 @@ async def report_comment(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -779,6 +808,7 @@ async def report_comment(
         mod_note_service,
         report_service,
         bookmark_service,
+        ignore_service,
         settings,
         post_slug=post_slug,
         comment_slug=comment_slug,
@@ -835,6 +865,53 @@ async def unbookmark_post(
     # found by slug only; the group in the URL is ignored
     post = await bookmark_service.unbookmark_post(viewer, post_slug)
     return _bookmark_toggled(request, viewer, post, bookmarked=False)
+
+
+def _ignore_toggled(request: Request, viewer: Viewer, post: Post, *, ignored: bool) -> Response:
+    """
+    Answer a post's ignore toggle: with htmx the opposite button, swapped in place, or an empty
+    body after unignoring a post `viewer` can't see, which can't be ignored again; without
+    htmx, back to the page the form was on (see `page_origin`), else to the post.
+    """
+    if is_htmx(request):
+        if not post.visible_to(viewer):
+            return Response()
+        return templates.TemplateResponse(
+            request,
+            "ignores/_ignore_toggle.html",
+            # by slug only: url_path can end in a title slug
+            {"url": f"/~{post.group.path}/{post.slug}", "ignored": ignored},
+        )
+    page = page_origin(request)
+    return see_other(request, page.url if page is not None else post.url_path)
+
+
+@router.post("/~{group_path}/{post_slug}/ignore")
+async def ignore_post(
+    request: Request,
+    viewer: CurrentViewer,
+    ignore_service: IgnoreServiceDep,
+    post_slug: str,
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await ignore_service.ignore_post(viewer, post_slug)
+    return _ignore_toggled(request, viewer, post, ignored=True)
+
+
+@router.post("/~{group_path}/{post_slug}/unignore")
+async def unignore_post(
+    request: Request,
+    viewer: CurrentViewer,
+    ignore_service: IgnoreServiceDep,
+    post_slug: str,
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    # found by slug only; the group in the URL is ignored
+    post = await ignore_service.unignore_post(viewer, post_slug)
+    return _ignore_toggled(request, viewer, post, ignored=False)
 
 
 def _comment_bookmark_toggled(
@@ -912,6 +989,7 @@ async def delete_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     post_slug: str,
     # see page_origin; else back to the post
     back: FormStr = "",
@@ -928,6 +1006,7 @@ async def delete_post(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            ignore_service=ignore_service,
         )
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
@@ -962,6 +1041,7 @@ async def _article_swap(
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
     settings: Settings,
     post: Post,
 ) -> HTMLResponse:
@@ -978,6 +1058,7 @@ async def _article_swap(
             "post_edits": [],
             "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
             "bookmarks": await bookmark_service.state(viewer, posts=[post]),
+            "ignored": await ignore_service.ignored(viewer, [post]),
         }
     )
     post_log = templates.get_template("posts/_post_log.html").render(
@@ -999,6 +1080,7 @@ async def _listing_item_response(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    ignore_service: IgnoreService,
 ) -> HTMLResponse:
     """
     Return the post's listing item, replacing the one on the page: the htmx response to an
@@ -1019,6 +1101,7 @@ async def _listing_item_response(
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, [post]),
             "bookmarks": await bookmark_service.state(viewer, posts=[post]),
+            "ignored": await ignore_service.ignored(viewer, [post]),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -1040,6 +1123,7 @@ async def edit_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no title field, so the title stays
@@ -1081,6 +1165,7 @@ async def edit_post(
             mod_note_service,
             report_service,
             bookmark_service,
+            ignore_service,
             settings,
             refused,
             submitted_edit={
@@ -1096,7 +1181,13 @@ async def edit_post(
     # and <title>: those reload. Otherwise only the article changed.
     if is_htmx(request) and title is None:
         return await _article_swap(
-            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+            request,
+            mod_log_service,
+            mod_note_service,
+            bookmark_service,
+            ignore_service,
+            settings,
+            post,
         )
     # no fragment: htmx sets location.href, and a URL that differs from the page's only in its
     # fragment would scroll without loading
@@ -1113,6 +1204,7 @@ async def edit_post_tags(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     tags: FormStr = "",
@@ -1151,6 +1243,7 @@ async def edit_post_tags(
             mod_note_service,
             report_service,
             bookmark_service,
+            ignore_service,
             settings,
             refused,
             submitted_tags_edit={
@@ -1169,13 +1262,20 @@ async def edit_post_tags(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            ignore_service=ignore_service,
         )
     # from the post page, its own branch below: the article swap or a reload
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
     if is_htmx(request):
         return await _article_swap(
-            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+            request,
+            mod_log_service,
+            mod_note_service,
+            bookmark_service,
+            ignore_service,
+            settings,
+            post,
         )
     return see_other(request, post.url_path)
 
@@ -1190,6 +1290,7 @@ async def edit_post_by_grant(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     # None: the form had no such field, so it stays
@@ -1238,6 +1339,7 @@ async def edit_post_by_grant(
             mod_note_service,
             report_service,
             bookmark_service,
+            ignore_service,
             settings,
             refused,
             submitted_grant_edit={
@@ -1256,6 +1358,7 @@ async def edit_post_by_grant(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            ignore_service=ignore_service,
         )
     # from the post page, its own branch below: the article swap or a reload
     if page is not None and page.kind != OriginKind.POST:
@@ -1264,7 +1367,13 @@ async def edit_post_by_grant(
     # and <title>: those reload. Otherwise only the article changed.
     if is_htmx(request) and title is None:
         return await _article_swap(
-            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+            request,
+            mod_log_service,
+            mod_note_service,
+            bookmark_service,
+            ignore_service,
+            settings,
+            post,
         )
     return see_other(request, post.url_path)
 
@@ -1280,6 +1389,7 @@ async def edit_comment(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -1321,6 +1431,7 @@ async def edit_comment(
             mod_note_service,
             report_service,
             bookmark_service,
+            ignore_service,
             settings,
             post,
             submitted_edit={
@@ -1393,6 +1504,7 @@ async def moderate_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
     action: str,
@@ -1455,6 +1567,7 @@ async def moderate_post(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            ignore_service=ignore_service,
         )
     # from the post page, its own branch below: the article swap or a reload
     if page is not None and page.kind != OriginKind.POST:
@@ -1462,7 +1575,13 @@ async def moderate_post(
     # distinguishing changes only the article and the post log
     if is_htmx(request) and state == "distinguished":
         return await _article_swap(
-            request, mod_log_service, mod_note_service, bookmark_service, settings, post
+            request,
+            mod_log_service,
+            mod_note_service,
+            bookmark_service,
+            ignore_service,
+            settings,
+            post,
         )
     # a reload: removal and deletion change the page's URL, heading and <title>, a lock the
     # comment form and Reply controls

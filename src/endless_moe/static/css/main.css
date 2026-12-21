@@ -1596,10 +1596,10 @@ summary.comment-header::-webkit-details-marker {
   cursor: pointer;
 }
 
-/* Distinguish, Undistinguish, Bookmark, Unbookmark: a plain button in the .actions row, looking
-   like the summaries */
+/* One-button toggle forms: a plain button in the .actions row, looking like the summaries */
 .actions > .distinguish-control,
 .actions > .bookmark-control,
+.actions > .ignore-control,
 .comment-mod-actions > .distinguish-control,
 .post-mod-actions > .distinguish-control {
   display: contents;
@@ -1608,6 +1608,7 @@ summary.comment-header::-webkit-details-marker {
 /* Hide replies / Show replies and the thread controls (comment-tree.js) look the same */
 .actions > .distinguish-control > button,
 .actions > .bookmark-control > button,
+.actions > .ignore-control > button,
 .comment-mod-actions > .distinguish-control > button,
 .post-mod-actions > .distinguish-control > button,
 .actions > .comment-replies-toggle,

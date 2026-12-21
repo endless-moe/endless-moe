@@ -214,7 +214,17 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
         "/bookmarks?after=1734567890123456",
         PageOrigin("/bookmarks?after=1734567890123456", OriginKind.BOOKMARKS),
     ),
+    ("/ignored", PageOrigin("/ignored", OriginKind.IGNORED)),
+    (
+        "/ignored?after=1734567890123456",
+        PageOrigin("/ignored?after=1734567890123456", OriginKind.IGNORED),
+    ),
+    (
+        "/ignored?before=1734567890123456",
+        PageOrigin("/ignored?before=1734567890123456", OriginKind.IGNORED),
+    ),
     # keys the page doesn't read and the fragment are dropped
+    ("/ignored?type=post", PageOrigin("/ignored", OriginKind.IGNORED)),
     ("/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
     ("/~anime?utm", PageOrigin("/~anime", _LISTING)),
     ("/~anime#top", PageOrigin("/~anime", _LISTING)),
@@ -246,6 +256,8 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/bookmarks?after=1734567890123456-abc12", None),
     ("/bookmarks?after=12-ABC", None),
     ("/bookmarks?before=12-ABC", None),
+    ("/ignored?after=12-ABC", None),
+    ("/ignored?before=abc123", None),
     # paths off the allowlist
     ("/mod/mail/CV2ABC34", None),
     ("/mod/mail/", None),

@@ -16,6 +16,7 @@ from endless_moe.deps import (
     get_ban_service,
     get_bookmark_service,
     get_conversation_service,
+    get_ignore_service,
     get_mod_note_service,
     get_modmail_service,
     get_notification_service,
@@ -128,6 +129,7 @@ def client(
     notification_service: MagicMock,
     report_service: MagicMock,
     bookmark_service: MagicMock,
+    ignore_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_notification_service] = lambda: notification_service
@@ -140,6 +142,7 @@ def client(
     app.dependency_overrides[get_recovery_service] = lambda: recovery
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
+    app.dependency_overrides[get_ignore_service] = lambda: ignore_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

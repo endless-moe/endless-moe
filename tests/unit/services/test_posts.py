@@ -386,6 +386,7 @@ async def test_front_page_passes_sort_and_since(
         before=None,
         sort=PostSort.COMMENTS,
         since=frozen_now - timedelta(days=3),
+        ignored_by=None,
     )
     calls.count_new_comments.assert_not_awaited()
 
@@ -396,7 +397,13 @@ async def test_front_page_all_time_no_since(
     await service.front_page(None, "p9", PostSort.NEW, ListingPeriod.ALL, None)
 
     calls.list_posts.assert_awaited_once_with(
-        session, limit=POSTS_PER_PAGE, after=None, before="p9", sort=PostSort.NEW, since=None
+        session,
+        limit=POSTS_PER_PAGE,
+        after=None,
+        before="p9",
+        sort=PostSort.NEW,
+        since=None,
+        ignored_by=None,
     )
 
 
@@ -415,6 +422,7 @@ async def test_group_page_passes_sort_and_since(
         before="p9",
         sort=PostSort.OLD,
         since=frozen_now - timedelta(days=7),
+        ignored_by=None,
     )
     calls.count_new_comments.assert_not_awaited()
 
@@ -429,6 +437,15 @@ async def test_front_page_new_comments(
     page = await service.front_page(None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
 
     assert page == PostPage(posts, "def34", {3: 2})
+    calls.list_posts.assert_awaited_once_with(
+        session,
+        limit=POSTS_PER_PAGE,
+        after=None,
+        before=None,
+        sort=PostSort.NEW,
+        since=None,
+        ignored_by=7,
+    )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 5])
 
 
@@ -445,6 +462,7 @@ async def test_group_page_all_time_no_since(
         before=None,
         sort=PostSort.ACTIVITY,
         since=None,
+        ignored_by=None,
     )
 
 
@@ -458,6 +476,16 @@ async def test_group_page_new_comments(
     result = await service.group_page("Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
 
     assert result == (group, PostPage(posts, None, {3: 4}))
+    calls.list_posts.assert_awaited_once_with(
+        session,
+        limit=POSTS_PER_PAGE,
+        group=group,
+        after=None,
+        before=None,
+        sort=PostSort.NEW,
+        since=None,
+        ignored_by=7,
+    )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3])
 
 

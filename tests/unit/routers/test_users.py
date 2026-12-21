@@ -13,6 +13,7 @@ from endless_moe.deps import (
     get_comment_service,
     get_conversation_service,
     get_grant_service,
+    get_ignore_service,
     get_invite_service,
     get_mod_note_service,
     get_modmail_service,
@@ -133,6 +134,7 @@ def client(
     notification_service: MagicMock,
     report_service: MagicMock,
     bookmark_service: MagicMock,
+    ignore_service: MagicMock,
     comment_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
@@ -146,6 +148,7 @@ def client(
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
+    app.dependency_overrides[get_ignore_service] = lambda: ignore_service
     app.dependency_overrides[get_comment_service] = lambda: comment_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
@@ -226,6 +229,22 @@ def test_user_page_bookmark_state(
 
     assert 'action="/~anime/abc123/unbookmark"' in text
     bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[])
+
+
+def test_user_page_ignore_state(
+    client: TestClient,
+    post_service: MagicMock,
+    ignore_service: MagicMock,
+    logged_in: Viewer,
+) -> None:
+    post = _post()
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {}))
+    ignore_service.ignored.return_value = frozenset({post.id})
+
+    text = client.get("/user/SomeOne").text
+
+    assert 'action="/~anime/abc123/unignore"' in text
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
 
 
 def test_user_page_banned_no_report(

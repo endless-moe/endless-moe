@@ -112,10 +112,13 @@ class OriginKind(StrEnum):
     NOTIFICATIONS = "notifications"
     BOOKMARKS = "bookmarks"
     USER = "user"
+    IGNORED = "ignored"
 
 
 # pages whose post entries are listing items, swapped as one by an htmx action on them
-LISTING_KINDS = frozenset({OriginKind.POST_LISTING, OriginKind.BOOKMARKS, OriginKind.USER})
+LISTING_KINDS = frozenset(
+    {OriginKind.POST_LISTING, OriginKind.BOOKMARKS, OriginKind.USER, OriginKind.IGNORED}
+)
 # pages listing comments as entries, each headed by its post, without replies
 COMMENT_ENTRY_KINDS = frozenset({OriginKind.BOOKMARKS, OriginKind.USER})
 
@@ -151,6 +154,12 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
         {"after": is_slug, "before": is_slug},
     ),
     (re.compile("/bookmarks"), OriginKind.BOOKMARKS, _TIME_LISTING_QUERY),
+    # the ignored page reads only its page cursors
+    (
+        re.compile("/ignored"),
+        OriginKind.IGNORED,
+        {key: _TIME_LISTING_QUERY[key] for key in ("after", "before")},
+    ),
 ]
 
 
