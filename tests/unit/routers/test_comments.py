@@ -3222,21 +3222,28 @@ def test_comment_moderated_bookmark_state(
     bookmark_service.state.assert_awaited_once_with(holder, comments=[comment])
 
 
-# actions on the bookmarks page's Comments tab
+# actions on comment entries: the bookmarks page's Comments tab and the user page's
 
-BOOKMARKS_PAGE = "/bookmarks?type=comment&after=1734567890123456"
-FROM_BOOKMARKS = {"referer": f"http://testserver{BOOKMARKS_PAGE}"}
+ENTRY_PAGES = [
+    "/bookmarks?type=comment&after=1734567890123456",
+    "/user/SomeOne?type=comment&after=1734567890123456",
+]
 
 
-def test_edit_comment_htmx_from_bookmarks(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+def _from(page: str) -> dict[str, str]:
+    return {"referer": f"http://testserver{page}"}
+
+
+@pytest.mark.parametrize("page", ENTRY_PAGES)
+def test_edit_comment_htmx_from_entry_page(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer, page: str
 ) -> None:
     post.tags = ["spoiler.frieren"]
     post.user_id = 9
     comment = _own(_comment(1, "k3x9qa", text_html="<p>new words</p>"), logged_in)
     comment_service.edit_comment.return_value = comment
 
-    response = client.post(EDIT_URL, data={"text": "new words"}, headers={**HTMX, **FROM_BOOKMARKS})
+    response = client.post(EDIT_URL, data={"text": "new words"}, headers={**HTMX, **_from(page)})
 
     # the entry's comment is swapped in place, as on the post page
     assert response.status_code == 200
@@ -3249,14 +3256,14 @@ def test_edit_comment_htmx_from_bookmarks(
 @pytest.mark.parametrize(
     ("post_user_id", "headers", "gated"),
     [
-        # the post's gate, which the bookmarks page adds unless the viewer wrote the post
-        (7, FROM_BOOKMARKS, True),
-        (9, FROM_BOOKMARKS, False),
+        # the post's gate, which entry pages add unless the viewer wrote the post
+        *((7, _from(page), True) for page in ENTRY_PAGES),
+        *((9, _from(page), False) for page in ENTRY_PAGES),
         # the post page gates the post instead
         (7, {}, False),
     ],
 )
-def test_moderate_comment_htmx_bookmarks_gate(
+def test_moderate_comment_htmx_entry_page_gate(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
@@ -3280,12 +3287,14 @@ def test_moderate_comment_htmx_bookmarks_gate(
     assert "<p>words</p>" in response.text
 
 
-def test_moderate_comment_distinguish_htmx_from_bookmarks(
+@pytest.mark.parametrize("page", ENTRY_PAGES)
+def test_moderate_comment_distinguish_htmx_from_entry_page(
     client: TestClient,
     auth: MagicMock,
     moderation_service: MagicMock,
     mod_log_service: MagicMock,
     post: Post,
+    page: str,
 ) -> None:
     holder = _log_in_holder(client, auth, Grant.DISTINGUISH)
     comment = _own(_comment(1, "k3x9qa", text_html="<p>words</p>"), holder)
@@ -3293,66 +3302,71 @@ def test_moderate_comment_distinguish_htmx_from_bookmarks(
     moderation_service.set_comment_distinguished.return_value = comment
 
     response = client.post(
-        f"{COMMENTS_URL}/k3x9qa/mod/distinguish", headers={**HTMX, **FROM_BOOKMARKS}
+        f"{COMMENTS_URL}/k3x9qa/mod/distinguish", headers={**HTMX, **_from(page)}
     )
 
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-k3x9qa > .comment-itself"
     assert "mod/undistinguish" in response.text
-    # the bookmarks page has no post log
+    # entry pages have no post log
     assert "post-log" not in response.text
     mod_log_service.post_log.assert_not_awaited()
 
 
-def test_edit_comment_from_bookmarks(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+@pytest.mark.parametrize("page", ENTRY_PAGES)
+def test_edit_comment_from_entry_page(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer, page: str
 ) -> None:
     comment_service.edit_comment.return_value = _own(_comment(1, "k3x9qa"), logged_in)
 
-    response = client.post(EDIT_URL, data={"text": "words"}, headers=FROM_BOOKMARKS)
+    response = client.post(EDIT_URL, data={"text": "words"}, headers=_from(page))
 
     assert response.status_code == 303
-    assert response.headers["location"] == BOOKMARKS_PAGE
+    assert response.headers["location"] == page
 
 
-def test_delete_comment_from_bookmarks(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+@pytest.mark.parametrize("page", ENTRY_PAGES)
+def test_delete_comment_from_entry_page(
+    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer, page: str
 ) -> None:
     comment_service.delete_comment.return_value = _comment(1, "k3x9qa")
 
-    response = client.post(f"{COMMENTS_URL}/k3x9qa/delete", headers=FROM_BOOKMARKS)
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/delete", headers=_from(page))
 
     assert response.status_code == 303
-    assert response.headers["location"] == BOOKMARKS_PAGE
+    assert response.headers["location"] == page
 
 
-def test_moderate_comment_from_bookmarks(
-    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+@pytest.mark.parametrize("page", ENTRY_PAGES)
+def test_moderate_comment_from_entry_page(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post, page: str
 ) -> None:
     _log_in_holder(client, auth, Grant.COMMENT_REMOVE)
     moderation_service.set_comment_removed.return_value = _comment(1, "k3x9qa")
 
-    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers=FROM_BOOKMARKS)
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/remove", headers=_from(page))
 
     assert response.status_code == 303
-    assert response.headers["location"] == BOOKMARKS_PAGE
+    assert response.headers["location"] == page
 
 
+@pytest.mark.parametrize("page", ENTRY_PAGES)
 @pytest.mark.parametrize("headers", [{}, HTMX])
-def test_comment_reply_from_bookmarks(
+def test_comment_reply_from_entry_page(
     client: TestClient,
     comment_service: MagicMock,
     post: Post,
     logged_in: Viewer,
     headers: dict[str, str],
+    page: str,
 ) -> None:
     comment_service.submit.return_value = _comment(2, "m4y8rb", 1)
 
     response = client.post(
-        COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"}, headers={**headers, **FROM_BOOKMARKS}
+        COMMENTS_URL, data={"text": "Hi", "parent": "k3x9qa"}, headers={**headers, **_from(page)}
     )
 
-    # the reply is shown on its post, which the bookmarks page leaves out
+    # the reply is shown on its post, which entry pages leave out
     if headers:
         assert response.status_code == 204
         assert response.headers["hx-redirect"] == f"{post.url_path}#comment-m4y8rb"

@@ -340,6 +340,7 @@ async def _list(session: MagicMock, **overrides: Any) -> list[OpenItem]:
         "see_removed_comments": True,
         "limit": 25,
         "after_id": None,
+        "before_id": None,
     }
     kwargs.update(overrides)
     return await list_open_items(cast(AsyncSession, session), **kwargs)
@@ -401,6 +402,21 @@ async def test_list_open_items_after(session: MagicMock) -> None:
     assert _sql(statement) == (
         OPEN_ITEMS.format(g=1) + " AND anon_1.latest_id < %(latest_id_1)s::BIGINT "
         "ORDER BY anon_1.latest_id DESC LIMIT %(param_1)s::INTEGER"
+    )
+    assert _params(statement) == {"latest_id_1": 30, "param_1": 10}
+
+
+async def test_list_open_items_before(session: MagicMock) -> None:
+    # lowest first, as the reversed query returns them
+    _rows(session, [(None, 9, 31, "efgh6789"), (4, None, 40, "abcd2345")])
+
+    items = await _list(session, before_id=30, limit=10)
+
+    assert items == [OpenItem(4, None, 40, "abcd2345"), OpenItem(None, 9, 31, "efgh6789")]
+    statement = _executed(session)
+    assert _sql(statement) == (
+        OPEN_ITEMS.format(g=1) + " AND anon_1.latest_id > %(latest_id_1)s::BIGINT "
+        "ORDER BY anon_1.latest_id ASC LIMIT %(param_1)s::INTEGER"
     )
     assert _params(statement) == {"latest_id_1": 30, "param_1": 10}
 

@@ -149,25 +149,31 @@ class NotificationPage:
     read: list[NotificationView]
     # the `after` value for the next page of read ones; None on the last page
     next_after: str | None
+    # the `before` value for the previous page of read ones; None on the first page
+    prev_before: str | None = None
 
 
 class NotificationService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def page(self, user: Viewer, after: str | None) -> NotificationPage:
+    async def page(self, user: Viewer, after: str | None, before: str | None) -> NotificationPage:
         """
         Return `user`'s notifications, newest first, and mark the unread ones returned as read.
 
-        Without `after`: every unread notification and the first `NOTIFICATIONS_PER_PAGE` read
-        ones. With `after`, the slug of a read one: only the read ones after it. Stored HTML is
-        used where present; the rest is rendered now and not saved. Raises
-        `NotificationNotFound` for an unknown `after`.
+        The first page holds every unread notification and the first `NOTIFICATIONS_PER_PAGE`
+        read ones. With `after` or `before`, the slug of a read one: only the read ones after
+        or before it, unless `before` reaches the start, which serves the first page. Stored
+        HTML is used where present; the rest is rendered now and not saved. Raises
+        `NotificationNotFound` for an unknown `after` or `before`.
         """
-        unread = [] if after is not None else await list_unread_notifications(self.session, user.id)
-        read, next_after = await list_read_notifications(
-            self.session, user.id, limit=NOTIFICATIONS_PER_PAGE, after=after
+        read_page = await list_read_notifications(
+            self.session, user.id, limit=NOTIFICATIONS_PER_PAGE, after=after, before=before
         )
+        unread = (
+            await list_unread_notifications(self.session, user.id) if read_page.first_page else []
+        )
+        read = read_page.rows
         items = [(row, True) for row in unread] + [(row, False) for row in read]
         group_paths: set[str] = set()
         if any(
@@ -181,7 +187,12 @@ class NotificationService:
                 self.session, [row.id for row in unread], at=datetime.now(UTC)
             )
             await self.session.commit()
-        return NotificationPage(views[: len(unread)], views[len(unread) :], next_after)
+        return NotificationPage(
+            views[: len(unread)],
+            views[len(unread) :],
+            read_page.next_after,
+            read_page.prev_before,
+        )
 
     async def unread_count(self, user: Viewer) -> int:
         """Return how many notifications `page` lists as unread for `user`."""

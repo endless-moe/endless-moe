@@ -3,10 +3,12 @@ from typing import Annotated
 from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.data.posts import PostPage
+from endless_moe.config import Settings
 from endless_moe.deps import (
+    AppSettings,
     BanServiceDep,
     BookmarkServiceDep,
+    CommentServiceDep,
     CurrentViewer,
     GrantServiceDep,
     InviteServiceDep,
@@ -15,17 +17,20 @@ from endless_moe.deps import (
     ReportServiceDep,
     current_viewer,
 )
-from endless_moe.models.post import TITLE_MAX_LENGTH
+from endless_moe.lib.cursors import ItemKind, TimeCursor
+from endless_moe.models.post import TITLE_MAX_LENGTH, Post
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin
+from endless_moe.routers.posts import comment_entry_html
 from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService
+from endless_moe.services.comments import CommentService
 from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
-from endless_moe.services.posts import PostService
+from endless_moe.services.posts import PostService, UserPage
 from endless_moe.services.reports import ReportService
 from endless_moe.templating import templates
 
@@ -41,8 +46,11 @@ async def _user_page(
     grant_service: GrantService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    comment_service: CommentService,
+    settings: Settings,
     profile_user: User,
-    page: PostPage,
+    kind: ItemKind | None,
+    page: UserPage,
     *,
     invite_count: int | None,
     invites_value: str | None = None,
@@ -50,6 +58,34 @@ async def _user_page(
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     viewer = request.state.viewer
+    posts = [item for item in page.items if isinstance(item, Post)]
+    comments = [item for item in page.items if not isinstance(item, Post)]
+    # None: no Report control, for a banned viewer
+    report_reasons = await report_service.form_reasons() if not viewer.banned else None
+    bookmarks = await bookmark_service.state(viewer, posts=posts, comments=comments)
+    # every item on the page is the profile user's
+    mod_note_summaries = await mod_note_service.summaries(viewer, {profile_user.id})
+    entries: list[tuple[str, Post | str]] = []
+    for item in page.items:
+        if isinstance(item, Post):
+            entries.append(("post", item))
+        else:
+            entries.append(
+                (
+                    "comment",
+                    await comment_entry_html(
+                        request,
+                        item,
+                        viewer=viewer,
+                        settings=settings,
+                        comment_service=comment_service,
+                        report_service=report_service,
+                        report_reasons=report_reasons,
+                        bookmarks=bookmarks,
+                        mod_note_summaries=mod_note_summaries,
+                    ),
+                )
+            )
     return templates.TemplateResponse(
         request,
         "users/user.html",
@@ -57,22 +93,21 @@ async def _user_page(
             "profile_user": profile_user,
             "profile_grants": await grant_service.site_grants(profile_user),
             "invite_count": invite_count,
-            "posts": page.posts,
+            "tab": "all" if kind is None else kind.value,
+            "entries": entries,
             "next_after": page.next_after,
+            "prev_before": page.prev_before,
             "new_comments": page.new_comments,
             "invites_value": invites_value,
             "invites_error": invites_error,
             "invites_available_max": INVITES_AVAILABLE_MAX,
             "grant_labels": GRANT_LABELS,
-            "mod_note_summaries": await mod_note_service.summaries(
-                request.state.viewer, {profile_user.id}
-            ),
-            "banned_user_ids": await ban_service.markers(request.state.viewer, {profile_user.id}),
-            # None: no Report control, for a banned viewer
-            "report_reasons": await report_service.form_reasons() if not viewer.banned else None,
+            "mod_note_summaries": mod_note_summaries,
+            "banned_user_ids": await ban_service.markers(viewer, {profile_user.id}),
+            "report_reasons": report_reasons,
             "submitted_report": None,
-            "listing_reports": await report_service.listing_reports(viewer, page.posts),
-            "bookmarks": await bookmark_service.state(viewer, posts=page.posts),
+            "listing_reports": await report_service.listing_reports(viewer, posts),
+            "bookmarks": bookmarks,
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
             "title_max_length": TITLE_MAX_LENGTH,
@@ -120,6 +155,8 @@ async def _invites_invalid_page(
     grant_service: GrantService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    comment_service: CommentService,
+    settings: Settings,
     username: str,
     submitted: str,
 ) -> HTMLResponse:
@@ -137,7 +174,9 @@ async def _invites_invalid_page(
             invites_error=INVITES_INVALID,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    profile_user, page = await post_service.user_page(username, None, request.state.viewer)
+    profile_user, page = await post_service.user_page(
+        username, None, None, None, request.state.viewer
+    )
     return await _user_page(
         request,
         mod_note_service,
@@ -145,7 +184,10 @@ async def _invites_invalid_page(
         grant_service,
         report_service,
         bookmark_service,
+        comment_service,
+        settings,
         profile_user,
+        None,
         page,
         # the caller checked the viewer is an admin
         invite_count=await invite_service.invitee_count(request.state.viewer, profile_user),
@@ -166,13 +208,37 @@ async def user_page(
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    comment_service: CommentServiceDep,
+    settings: AppSettings,
     username: str,
+    type: str | None = None,
     after: str | None = None,
+    before: str | None = None,
 ) -> Response:
     # logged out, every username is a 404, so the page can't confirm a username exists
     if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    profile_user, page = await post_service.user_page(username, after, viewer)
+    kind = None
+    if type is not None:
+        if type not in ItemKind:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        kind = ItemKind(type)
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    after_cursor = None
+    if after is not None:
+        after_cursor = TimeCursor.parse(after)
+        if after_cursor is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+    before_cursor = None
+    if before is not None:
+        before_cursor = TimeCursor.parse(before)
+        if before_cursor is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+    profile_user, page = await post_service.user_page(
+        username, kind, after_cursor, before_cursor, viewer
+    )
     if profile_user.username != username:
         return RedirectResponse(
             f"/user/{profile_user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
@@ -187,7 +253,10 @@ async def user_page(
         grant_service,
         report_service,
         bookmark_service,
+        comment_service,
+        settings,
         profile_user,
+        kind,
         page,
         invite_count=invite_count,
     )
@@ -231,6 +300,8 @@ async def set_invites_available(
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    comment_service: CommentServiceDep,
+    settings: AppSettings,
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
@@ -253,6 +324,8 @@ async def set_invites_available(
             grant_service,
             report_service,
             bookmark_service,
+            comment_service,
+            settings,
             username,
             invites_available,
         )
@@ -266,6 +339,8 @@ async def set_invites_available(
             grant_service,
             report_service,
             bookmark_service,
+            comment_service,
+            settings,
             username,
             invites_available,
         )

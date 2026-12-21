@@ -1,12 +1,14 @@
 {% extends "base.html" %}
 {% from "posts/_post_listing_macros.html" import post_listing_item with context %}
 {% from "macros/groups.html" import group_path_link %}
+{% from "macros/pagination.html" import pagination %}
 
 {# the query string for a listing link; values at their default are left out #}
-{% macro listing_query(sort_value, period_value, after=none) -%}
+{% macro listing_query(sort_value, period_value, after=none, before=none) -%}
 ?{{ (([("sort", sort_value)] if sort_value != "activity" else [])
   + ([("period", period_value)] if period_value != "all" else [])
-  + ([("after", after)] if after else [])) | urlencode }}
+  + ([("after", after)] if after else [])
+  + ([("before", before)] if before else [])) | urlencode }}
 {%- endmacro %}
 
 {% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
@@ -45,7 +47,8 @@
 <p>{% if period is defined and period.value != "all" %}No posts in this period.{% else %}No posts yet.{% endif %}</p>
 {% endif %}
 
-{% if next_after %}
-<nav class="pagination"><a href="{{ listing_query(sort.value, period.value, next_after) if sort is defined else "?after=" ~ next_after }}" rel="next">Next</a></nav>
-{% endif %}
+{{ pagination(
+  listing_query(sort.value, period.value, before=prev_before) if prev_before else none,
+  listing_query(sort.value, period.value, next_after) if next_after else none,
+) }}
 {% endblock %}

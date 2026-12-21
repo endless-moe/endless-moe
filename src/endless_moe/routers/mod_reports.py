@@ -32,14 +32,22 @@ async def report_queue(
     viewer: CurrentViewer,
     report_service: ReportServiceDep,
     after: str | None = None,
+    before: str | None = None,
 ) -> Response:
     if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    page = await report_service.queue(viewer, after)
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    page = await report_service.queue(viewer, after, before)
     return templates.TemplateResponse(
         request,
         "mod/reports.html",
-        {"entries": page.entries, "next_after": page.next_after},
+        {
+            "entries": page.entries,
+            "next_after": page.next_after,
+            "prev_before": page.prev_before,
+        },
     )
 
 

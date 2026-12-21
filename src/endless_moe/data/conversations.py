@@ -294,16 +294,20 @@ async def lock_message(session: AsyncSession, *, conversation_id: int, slug: str
 
 
 async def list_conversations(
-    session: AsyncSession, *, user_id: int, limit: int, after: str | None
-) -> tuple[list[ConversationRow], str | None]:
+    session: AsyncSession, *, user_id: int, limit: int, after: str | None, before: str | None
+) -> tuple[list[ConversationRow], str | None, str | None]:
     """
-    Return up to `limit` of user `user_id`'s conversations, most recently active first, and the
-    slug to pass as `after` for the next page (`None` on the last page). The user's `is_team`
-    rows don't count: a team conversation is listed only for its user side.
+    Return up to `limit` of user `user_id`'s conversations, most recently active first, the
+    slug to pass as `after` for the next page (`None` on the last page) and the slug to pass as
+    `before` for the previous page (`None` on the first page). The user's `is_team` rows don't
+    count: a team conversation is listed only for its user side.
 
     `after` is the slug of a conversation the user is in, case-insensitive: the page starts with
-    the conversation ordered right after it. Ties on `last_activity_at` break on `id`. Raises
-    `ConversationNotFound` for an unknown `after` or one the user isn't in.
+    the conversation ordered right after it. `before`, given in place of `after`, is one too:
+    the page ends with the conversation ordered right before it; when fewer than `limit + 1`
+    come before it, the first page is returned instead. Ties on `last_activity_at` break on
+    `id`. Raises `ConversationNotFound` for an unknown `after` or `before`, or one the user
+    isn't in.
     """
     own = aliased(ConversationParticipant)
     other = aliased(ConversationParticipant)
@@ -327,11 +331,11 @@ async def list_conversations(
             ),
         )
         .outerjoin(User, User.id == other.user_id)
-        .order_by(Conversation.last_activity_at.desc(), Conversation.id.desc())
         .limit(limit + 1)
     )
-    if after is not None:
-        slug = after.lower()
+    cursor_slug = before if before is not None else after
+    if cursor_slug is not None:
+        slug = cursor_slug.lower()
         cursor = None
         # as in data.posts.get_post
         if is_slug(slug):
@@ -350,19 +354,36 @@ async def list_conversations(
                 )
             ).one_or_none()
         if cursor is None:
-            raise ConversationNotFound(after)
+            raise ConversationNotFound(cursor_slug)
+        position = tuple_(Conversation.last_activity_at, Conversation.id)
+        cursor_position = tuple_(cursor.last_activity_at, cursor.id)
         query = query.where(
-            tuple_(Conversation.last_activity_at, Conversation.id)
-            < tuple_(cursor.last_activity_at, cursor.id)
+            position > cursor_position if before is not None else position < cursor_position
         )
+    # a `before` page reads backwards from its cursor, then is put back in display order
+    query = query.order_by(
+        *(
+            (Conversation.last_activity_at.asc(), Conversation.id.asc())
+            if before is not None
+            else (Conversation.last_activity_at.desc(), Conversation.id.desc())
+        )
+    )
 
     rows = [
         ConversationRow(conversation, other_user, unread)
         for conversation, other_user, unread in (await session.execute(query)).all()
     ]
+    if before is not None:
+        if len(rows) <= limit:
+            return await list_conversations(
+                session, user_id=user_id, limit=limit, after=None, before=None
+            )
+        shown = rows[:limit][::-1]
+        return shown, shown[-1].conversation.slug, shown[0].conversation.slug
+    prev_before = rows[0].conversation.slug if after is not None and rows else None
     if len(rows) > limit:
-        return rows[:limit], rows[limit - 1].conversation.slug
-    return rows, None
+        return rows[:limit], rows[limit - 1].conversation.slug, prev_before
+    return rows, None, prev_before
 
 
 async def count_unread_conversations(session: AsyncSession, user_id: int) -> int:
@@ -567,15 +588,19 @@ async def list_team_conversations(
     state: TeamState,
     limit: int,
     after: str | None,
-) -> tuple[list[TeamInboxRow], str | None]:
+    before: str | None,
+) -> tuple[list[TeamInboxRow], str | None, str | None]:
     """
     Return up to `limit` team conversations in `state`, most recently active first, with
-    holder `holder_id`'s unread mark, and the slug to pass as `after` for the next page
-    (`None` on the last page).
+    holder `holder_id`'s unread mark, the slug to pass as `after` for the next page (`None` on
+    the last page) and the slug to pass as `before` for the previous page (`None` on the first
+    page).
 
     `after` is the slug of a team conversation, case-insensitive, in any state: the page starts
-    with the conversation ordered right after it. Ties on `last_activity_at` break on `id`.
-    Raises `ConversationNotFound` for an unknown `after`.
+    with the conversation ordered right after it. `before`, given in place of `after`, is one
+    too: the page ends with the conversation ordered right before it; when fewer than
+    `limit + 1` come before it, the first page is returned instead. Ties on `last_activity_at`
+    break on `id`. Raises `ConversationNotFound` for an unknown `after` or `before`.
     """
     team_row = aliased(ConversationParticipant)
     # one extra row tells whether a next page exists
@@ -598,11 +623,11 @@ async def list_team_conversations(
             ),
         )
         .where(Conversation.team_state == state)
-        .order_by(Conversation.last_activity_at.desc(), Conversation.id.desc())
         .limit(limit + 1)
     )
-    if after is not None:
-        slug = after.lower()
+    cursor_slug = before if before is not None else after
+    if cursor_slug is not None:
+        slug = cursor_slug.lower()
         cursor = None
         # as in data.posts.get_post
         if is_slug(slug):
@@ -614,19 +639,36 @@ async def list_team_conversations(
                 )
             ).one_or_none()
         if cursor is None:
-            raise ConversationNotFound(after)
+            raise ConversationNotFound(cursor_slug)
+        position = tuple_(Conversation.last_activity_at, Conversation.id)
+        cursor_position = tuple_(cursor.last_activity_at, cursor.id)
         query = query.where(
-            tuple_(Conversation.last_activity_at, Conversation.id)
-            < tuple_(cursor.last_activity_at, cursor.id)
+            position > cursor_position if before is not None else position < cursor_position
         )
+    # a `before` page reads backwards from its cursor, then is put back in display order
+    query = query.order_by(
+        *(
+            (Conversation.last_activity_at.asc(), Conversation.id.asc())
+            if before is not None
+            else (Conversation.last_activity_at.desc(), Conversation.id.desc())
+        )
+    )
 
     rows = [
         TeamInboxRow(conversation, user, unread)
         for conversation, user, unread in (await session.execute(query)).all()
     ]
+    if before is not None:
+        if len(rows) <= limit:
+            return await list_team_conversations(
+                session, holder_id=holder_id, state=state, limit=limit, after=None, before=None
+            )
+        shown = rows[:limit][::-1]
+        return shown, shown[-1].conversation.slug, shown[0].conversation.slug
+    prev_before = rows[0].conversation.slug if after is not None and rows else None
     if len(rows) > limit:
-        return rows[:limit], rows[limit - 1].conversation.slug
-    return rows, None
+        return rows[:limit], rows[limit - 1].conversation.slug, prev_before
+    return rows, None, prev_before
 
 
 async def count_unread_team_conversations(session: AsyncSession, holder_id: int) -> int:

@@ -132,7 +132,7 @@ def test_queue_unknown_after(
     report_service.queue.side_effect = ReportNotFound("nope1234")
 
     assert client.get("/mod/reports?after=nope1234").status_code == 404
-    report_service.queue.assert_awaited_once_with(logged_in, "nope1234")
+    report_service.queue.assert_awaited_once_with(logged_in, "nope1234", None)
 
 
 def test_queue_empty(client: TestClient, auth: MagicMock, report_service: MagicMock) -> None:
@@ -144,7 +144,7 @@ def test_queue_empty(client: TestClient, auth: MagicMock, report_service: MagicM
     assert "<title>Reports" in response.text
     assert "No open reports." in response.text
     assert 'rel="next"' not in response.text
-    report_service.queue.assert_awaited_once_with(holder, None)
+    report_service.queue.assert_awaited_once_with(holder, None, None)
 
 
 def test_queue_next_link(client: TestClient, auth: MagicMock, report_service: MagicMock) -> None:
@@ -154,6 +154,27 @@ def test_queue_next_link(client: TestClient, auth: MagicMock, report_service: Ma
     response = client.get("/mod/reports")
 
     assert '<a href="?after=rep22222" rel="next">Next</a>' in response.text
+    assert 'rel="prev"' not in response.text
+
+
+def test_queue_prev_link(client: TestClient, auth: MagicMock, report_service: MagicMock) -> None:
+    holder = _log_in(client, auth, Grant.REPORTS)
+    report_service.queue.return_value = QueuePage([_entry()], "rep22222", "rep11111")
+
+    response = client.get("/mod/reports?before=rep00000")
+
+    assert (
+        '<nav class="pagination"><a href="?before=rep11111" rel="prev">Prev</a>'
+        '<a href="?after=rep22222" rel="next">Next</a></nav>'
+    ) in response.text
+    report_service.queue.assert_awaited_once_with(holder, None, "rep00000")
+
+
+def test_queue_both_cursors(
+    client: TestClient, logged_in: Viewer, report_service: MagicMock
+) -> None:
+    assert client.get("/mod/reports?after=rep11111&before=rep22222").status_code == 404
+    report_service.queue.assert_not_awaited()
 
 
 def test_queue_post_entry(client: TestClient, auth: MagicMock, report_service: MagicMock) -> None:

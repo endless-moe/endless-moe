@@ -4,14 +4,20 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
-from endless_moe.data.bookmarks import BookmarkCursor, BookmarkedCommentPage, BookmarkedPostPage
+from endless_moe.data.bookmarks import (
+    BookmarkedCommentPage,
+    BookmarkedItemPage,
+    BookmarkedPostPage,
+)
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
+from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models import Comment, Post
 from endless_moe.models.viewer import Viewer
 from endless_moe.services import bookmarks as bookmarks_module
 from endless_moe.services.bookmarks import (
     BookmarkCommentPage,
+    BookmarkItemPage,
     BookmarkPostPage,
     BookmarkService,
     BookmarkState,
@@ -28,6 +34,7 @@ _PATCHED = (
     "list_bookmarked_comment_ids",
     "list_bookmarked_posts",
     "list_bookmarked_comments",
+    "list_bookmarked_items",
     "count_new_comments",
 )
 
@@ -48,6 +55,7 @@ class Calls:
     list_bookmarked_comment_ids: MagicMock
     list_bookmarked_posts: MagicMock
     list_bookmarked_comments: MagicMock
+    list_bookmarked_items: MagicMock
     count_new_comments: MagicMock
 
 
@@ -254,43 +262,92 @@ async def test_state(
     calls.list_bookmarked_comment_ids.assert_awaited_once_with(session, user_id=7, comment_ids=[12])
 
 
+@pytest.mark.parametrize("before_page", [False, True])
 async def test_posts_page(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer, before_page: bool
 ) -> None:
     removed = _post(removed=True)
     other = Post(id=4, slug="def456", user_id=9, title="Dungeon Meshi")
-    after = BookmarkCursor(REMOVED_AT)
-    next_after = BookmarkCursor(REMOVED_AT - timedelta(days=1))
-    calls.list_bookmarked_posts.return_value = BookmarkedPostPage([removed, other], next_after)
+    cursor = TimeCursor(REMOVED_AT)
+    # the service passes either cursor through as given
+    after, before = (None, cursor) if before_page else (cursor, None)
+    next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
+    prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
+    calls.list_bookmarked_posts.return_value = BookmarkedPostPage(
+        [removed, other], next_after, prev_before
+    )
     calls.count_new_comments.return_value = {4: 2}
 
-    page = await service.posts_page(actor, after)
+    page = await service.posts_page(actor, after, before)
 
     assert page == BookmarkPostPage(
-        [removed, other], next_after, {4: 2}, BookmarkState(post_ids=frozenset({3, 4}))
+        [removed, other],
+        next_after,
+        {4: 2},
+        BookmarkState(post_ids=frozenset({3, 4})),
+        prev_before,
     )
-    calls.list_bookmarked_posts.assert_awaited_once_with(session, user_id=7, limit=25, after=after)
+    calls.list_bookmarked_posts.assert_awaited_once_with(
+        session, user_id=7, limit=25, after=after, before=before
+    )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 4])
     session.commit.assert_not_awaited()
 
 
+@pytest.mark.parametrize("before_page", [False, True])
 async def test_comments_page(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer, before_page: bool
 ) -> None:
     removed = _comment(removed=True)
     other = Comment(id=13, slug="cmt456", post_id=3, user_id=7, text="Mine")
-    after = BookmarkCursor(REMOVED_AT)
-    next_after = BookmarkCursor(REMOVED_AT - timedelta(days=1))
+    cursor = TimeCursor(REMOVED_AT)
+    # the service passes either cursor through as given
+    after, before = (None, cursor) if before_page else (cursor, None)
+    next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
+    prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
     calls.list_bookmarked_comments.return_value = BookmarkedCommentPage(
-        [removed, other], next_after
+        [removed, other], next_after, prev_before
     )
 
-    page = await service.comments_page(actor, after)
+    page = await service.comments_page(actor, after, before)
 
     assert page == BookmarkCommentPage(
-        [removed, other], next_after, BookmarkState(comment_ids=frozenset({12, 13}))
+        [removed, other], next_after, BookmarkState(comment_ids=frozenset({12, 13})), prev_before
     )
     calls.list_bookmarked_comments.assert_awaited_once_with(
-        session, user_id=7, limit=25, after=after
+        session, user_id=7, limit=25, after=after, before=before
     )
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("before_page", [False, True])
+async def test_items_page(
+    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer, before_page: bool
+) -> None:
+    removed = _post(removed=True)
+    comment = Comment(id=13, slug="cmt456", post_id=3, user_id=7, text="Mine")
+    other = Post(id=4, slug="def456", user_id=9, title="Dungeon Meshi")
+    cursor = TimeCursor(REMOVED_AT)
+    # the service passes either cursor through as given
+    after, before = (None, cursor) if before_page else (cursor, None)
+    next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
+    prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
+    calls.list_bookmarked_items.return_value = BookmarkedItemPage(
+        [removed, comment, other], next_after, prev_before
+    )
+    calls.count_new_comments.return_value = {4: 2}
+
+    page = await service.items_page(actor, after, before)
+
+    assert page == BookmarkItemPage(
+        [removed, comment, other],
+        next_after,
+        {4: 2},
+        BookmarkState(post_ids=frozenset({3, 4}), comment_ids=frozenset({13})),
+        prev_before,
+    )
+    calls.list_bookmarked_items.assert_awaited_once_with(
+        session, user_id=7, limit=25, after=after, before=before
+    )
+    calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 4])
     session.commit.assert_not_awaited()

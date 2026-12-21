@@ -137,12 +137,13 @@ def test_inbox(client: TestClient, holder: Viewer, modmail_service: MagicMock) -
             ),
         ],
         "cv3abc34",
+        "cv2abc34",
     )
 
     response = client.get("/mod/mail?state=archived&after=cv1abc34")
 
     assert response.status_code == 200
-    modmail_service.inbox.assert_awaited_once_with(holder, TeamState.ARCHIVED, "cv1abc34")
+    modmail_service.inbox.assert_awaited_once_with(holder, TeamState.ARCHIVED, "cv1abc34", None)
     text = response.text
     assert '<a href="/mod/mail?state=new">New</a>' in text
     assert '<a href="/mod/mail?state=in_progress">In progress</a>' in text
@@ -157,7 +158,26 @@ def test_inbox(client: TestClient, holder: Viewer, modmail_service: MagicMock) -
     assert '<a class="conversation-subject" href="/mod/mail/cv3abc34">[deleted]</a>' in text
     assert '<a class="message-author" href="/user/SomeOne">SomeOne</a>' in text
     assert '<span class="message-author">[deleted]</span>' in text
-    assert '<a href="?state=archived&amp;after=cv3abc34" rel="next">Next</a>' in text
+    assert (
+        '<nav class="pagination"><a href="?state=archived&amp;before=cv2abc34" rel="prev">Prev</a>'
+        '<a href="?state=archived&amp;after=cv3abc34" rel="next">Next</a></nav>'
+    ) in text
+
+
+def test_inbox_before(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
+    modmail_service.inbox.return_value = TeamInboxPage([], None)
+
+    response = client.get("/mod/mail?state=in_progress&before=cv1abc34")
+
+    assert response.status_code == 200
+    modmail_service.inbox.assert_awaited_once_with(holder, TeamState.IN_PROGRESS, None, "cv1abc34")
+
+
+def test_inbox_both_cursors(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
+    response = client.get("/mod/mail?after=cv1abc34&before=cv2abc34")
+
+    assert response.status_code == 404
+    modmail_service.inbox.assert_not_called()
 
 
 def test_inbox_reference_labels(
@@ -187,10 +207,10 @@ def test_inbox_defaults_to_new_and_empty(
 
     text = client.get("/mod/mail").text
 
-    modmail_service.inbox.assert_awaited_once_with(holder, TeamState.NEW, None)
+    modmail_service.inbox.assert_awaited_once_with(holder, TeamState.NEW, None, None)
     assert '<a href="/mod/mail?state=new" aria-current="page">New</a>' in text
     assert "Nothing here." in text
-    assert 'rel="next"' not in text
+    assert 'class="pagination"' not in text
 
 
 def test_inbox_unknown_state(

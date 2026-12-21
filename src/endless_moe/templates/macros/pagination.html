@@ -1,0 +1,12 @@
+{#
+  a listing's Prev and Next links; each URL is `none` when there is no such page. Renders
+  nothing when both are.
+#}
+{% macro pagination(prev_url, next_url) -%}
+{% if prev_url or next_url -%}
+<nav class="pagination">
+  {%- if prev_url %}<a href="{{ prev_url }}" rel="prev">Prev</a>{% endif -%}
+  {%- if next_url %}<a href="{{ next_url }}" rel="next">Next</a>{% endif -%}
+</nav>
+{%- endif %}
+{%- endmacro %}

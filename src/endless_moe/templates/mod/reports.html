@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "macros/pagination.html" import pagination %}
 {% from "mod/_report_macros.html" import report_list, queue_mod_control %}
 {% from "posts/_post_macros.html" import post_meta with context %}
 
@@ -86,7 +87,8 @@
 <p>No open reports.</p>
 {% endif %}
 
-{% if next_after %}
-<nav class="pagination"><a href="?after={{ next_after }}" rel="next">Next</a></nav>
-{% endif %}
+{{ pagination(
+  "?before=" ~ prev_before if prev_before else none,
+  "?after=" ~ next_after if next_after else none,
+) }}
 {% endblock %}

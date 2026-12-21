@@ -1,6 +1,8 @@
-{% extends "posts/listing.html" %}
+{% extends "base.html" %}
+{% from "posts/_post_listing_macros.html" import post_listing_item with context %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
 {% from "macros/ban.html" import ban_marker with context %}
+{% from "macros/pagination.html" import pagination %}
 
 {% block title_full %}{{ profile_user.username }} - {{ site_name }}{% endblock %}
 
@@ -51,4 +53,48 @@
 </a></p>
 {% include "users/_admin_tools.html" %}
 {% endif %}
+{% endblock %}
+
+{% block content %}
+<nav class="tabs" aria-label="Item type">
+  <ul>
+    <li><a href="/user/{{ profile_user.username }}"{% if tab == "all" %} aria-current="page"{% endif %}>All</a></li>
+    <li><a href="/user/{{ profile_user.username }}?type=post"{% if tab == "post" %} aria-current="page"{% endif %}>Posts</a></li>
+    <li><a href="/user/{{ profile_user.username }}?type=comment"{% if tab == "comment" %} aria-current="page"{% endif %}>Comments</a></li>
+  </ul>
+</nav>
+
+{% if tab == "all" %}
+{% if entries %}
+<ol class="post-listing">
+  {# comment entries are rendered by the route from comments/_comment_entry.html #}
+  {% for kind, entry in entries %}
+  <li>{% if kind == "post" %}{{ post_listing_item(entry) }}{% else %}{{ entry | safe }}{% endif %}</li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>No posts or comments yet.</p>
+{% endif %}
+{% elif tab == "comment" %}
+{% if entries %}
+<div class="comment-entries">
+  {# rendered by the route from comments/_comment_entry.html #}
+  {% for _, entry in entries %}{{ entry | safe }}{% endfor %}
+</div>
+{% else %}
+<p>No comments yet.</p>
+{% endif %}
+{% elif entries %}
+<ol class="post-listing">
+  {% for _, post in entries %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
+</ol>
+{% else %}
+<p>No posts yet.</p>
+{% endif %}
+
+{% set tab_query = [] if tab == "all" else [("type", tab)] %}
+{{ pagination(
+  "/user/" ~ profile_user.username ~ "?" ~ ((tab_query + [("before", prev_before | string)]) | urlencode) if prev_before else none,
+  "/user/" ~ profile_user.username ~ "?" ~ ((tab_query + [("after", next_after | string)]) | urlencode) if next_after else none,
+) }}
 {% endblock %}

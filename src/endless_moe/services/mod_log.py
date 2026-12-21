@@ -172,6 +172,8 @@ class ModLogPage:
     entries: list[LogEntry]
     # the `after` value for the next page; None on the last page
     next_after: str | None
+    # the `before` value for the previous page; None on the first page
+    prev_before: str | None = None
 
 
 class ModLogService:
@@ -240,16 +242,16 @@ class ModLogService:
             )
         return entries
 
-    async def mod_log(self, viewer: Viewer, after: str | None) -> ModLogPage:
+    async def mod_log(self, viewer: Viewer, after: str | None, before: str | None) -> ModLogPage:
         """
         Return a page of the moderation log, newest first, starting after the row with slug
-        `after`.
+        `after` or ending before the row with slug `before`.
 
         Admins and holders of `Grant.ALL` see every action; others see the actions their
         grants show (`MOD_LOG_GRANT`); a banned viewer, none. Raises `NotAllowed` when that's
-        none, and `ModActionNotFound` for an unknown `after`. An action with a post log entry
-        is described from the entry's values; a redaction describes itself. A `user_banned`
-        line carries the slug of the conversation the ban started, for a holder of
+        none, and `ModActionNotFound` for an unknown `after` or `before`. An action with a post
+        log entry is described from the entry's values; a redaction describes itself. A
+        `user_banned` line carries the slug of the conversation the ban started, for a holder of
         `Grant.MODMAIL`.
         """
         actions: frozenset[ModAction] | None = None
@@ -259,8 +261,8 @@ class ModLogService:
             )
             if not actions:
                 raise NotAllowed
-        rows, next_slug = await list_mod_actions(
-            self.session, limit=MOD_LOG_PER_PAGE, actions=actions, after=after
+        rows, next_slug, prev_slug = await list_mod_actions(
+            self.session, limit=MOD_LOG_PER_PAGE, actions=actions, after=after, before=before
         )
         ban_ids = {
             ban_id
@@ -312,7 +314,7 @@ class ModLogService:
                     conversation_slug=conversation_slugs.get(cast(int, row.details.get("ban_id"))),
                 )
             )
-        return ModLogPage(entries, next_slug)
+        return ModLogPage(entries, next_slug, prev_slug)
 
     async def redact(
         self, *, actor: Viewer, slug: str, reason: str, origin: Origin

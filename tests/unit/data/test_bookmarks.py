@@ -2,14 +2,13 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec
 
-import pytest
 from sqlalchemy import Result
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.bookmarks import (
-    BookmarkCursor,
     BookmarkedCommentPage,
+    BookmarkedItemPage,
     BookmarkedPostPage,
     add_comment_bookmark,
     add_post_bookmark,
@@ -18,9 +17,11 @@ from endless_moe.data.bookmarks import (
     delete_user_bookmarks,
     list_bookmarked_comment_ids,
     list_bookmarked_comments,
+    list_bookmarked_items,
     list_bookmarked_post_ids,
     list_bookmarked_posts,
 )
+from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models.comment import Comment
 from endless_moe.models.post import Post
 
@@ -164,41 +165,6 @@ async def test_delete_user_bookmarks(session: MagicMock) -> None:
     session.commit.assert_not_awaited()
 
 
-def test_bookmark_cursor_round_trip() -> None:
-    cursor = BookmarkCursor.parse("1734567890123456")
-
-    assert cursor == BookmarkCursor(datetime(2024, 12, 19, 0, 24, 50, 123456, tzinfo=UTC))
-    assert str(cursor) == "1734567890123456"
-
-
-def test_bookmark_cursor_epoch() -> None:
-    assert str(BookmarkCursor(datetime(1970, 1, 1, tzinfo=UTC))) == "0"
-    assert BookmarkCursor.parse("0") == BookmarkCursor(datetime(1970, 1, 1, tzinfo=UTC))
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "abc12",
-        "-1",
-        "1734567890123456-abc12",
-        "x12",
-        "",
-        "+12",
-        "1.5",
-        "١٢",
-        # past datetime's year 9999
-        "999999999999999999",
-        # past timedelta's range
-        "9" * 20,
-        # past int()'s digit limit
-        "9" * 4301,
-    ],
-)
-def test_bookmark_cursor_parse_rejects(value: str) -> None:
-    assert BookmarkCursor.parse(value) is None
-
-
 def _rows(*rows: tuple[Post | Comment, datetime]) -> MagicMock:
     result: MagicMock = create_autospec(Result, instance=True)
     result.all.return_value = list(rows)
@@ -214,7 +180,9 @@ async def test_list_bookmarked_posts_first_page(session: MagicMock) -> None:
     rows = [(Post(slug=f"p{n}"), datetime(2026, 12, 19, 12, n, tzinfo=UTC)) for n in range(1, 4)]
     session.execute.return_value = _rows(*rows)
 
-    page = await list_bookmarked_posts(cast(AsyncSession, session), user_id=7, limit=3, after=None)
+    page = await list_bookmarked_posts(
+        cast(AsyncSession, session), user_id=7, limit=3, after=None, before=None
+    )
 
     assert page == BookmarkedPostPage([post for post, _ in rows], None)
     statement = _listed_bookmarks(session)
@@ -240,10 +208,12 @@ async def test_list_bookmarked_posts_extra_row_means_next_page(session: MagicMoc
     rows = [(Post(slug=f"p{n}"), datetime(2026, 12, 19, 12, n, tzinfo=UTC)) for n in range(1, 27)]
     session.execute.return_value = _rows(*rows)
 
-    page = await list_bookmarked_posts(cast(AsyncSession, session), user_id=7, limit=25, after=None)
+    page = await list_bookmarked_posts(
+        cast(AsyncSession, session), user_id=7, limit=25, after=None, before=None
+    )
 
     assert page.posts == [post for post, _ in rows[:25]]
-    assert page.next_after == BookmarkCursor(datetime(2026, 12, 19, 12, 25, tzinfo=UTC))
+    assert page.next_after == TimeCursor(datetime(2026, 12, 19, 12, 25, tzinfo=UTC))
     assert _params(_listed_bookmarks(session))["param_1"] == 26
 
 
@@ -252,7 +222,7 @@ async def test_list_bookmarked_posts_after(session: MagicMock) -> None:
     session.execute.return_value = _rows()
 
     page = await list_bookmarked_posts(
-        cast(AsyncSession, session), user_id=7, limit=25, after=BookmarkCursor(at)
+        cast(AsyncSession, session), user_id=7, limit=25, after=TimeCursor(at), before=None
     )
 
     assert page == BookmarkedPostPage([], None)
@@ -275,7 +245,7 @@ async def test_list_bookmarked_comments_first_page(session: MagicMock) -> None:
     session.execute.return_value = _rows(*rows)
 
     page = await list_bookmarked_comments(
-        cast(AsyncSession, session), user_id=7, limit=3, after=None
+        cast(AsyncSession, session), user_id=7, limit=3, after=None, before=None
     )
 
     assert page == BookmarkedCommentPage([comment for comment, _ in rows], None)
@@ -309,11 +279,11 @@ async def test_list_bookmarked_comments_extra_row_means_next_page(session: Magic
     session.execute.return_value = _rows(*rows)
 
     page = await list_bookmarked_comments(
-        cast(AsyncSession, session), user_id=7, limit=25, after=None
+        cast(AsyncSession, session), user_id=7, limit=25, after=None, before=None
     )
 
     assert page.comments == [comment for comment, _ in rows[:25]]
-    assert page.next_after == BookmarkCursor(datetime(2026, 12, 19, 12, 25, tzinfo=UTC))
+    assert page.next_after == TimeCursor(datetime(2026, 12, 19, 12, 25, tzinfo=UTC))
     assert _params(_listed_bookmarks(session))["param_1"] == 26
 
 
@@ -322,7 +292,7 @@ async def test_list_bookmarked_comments_after(session: MagicMock) -> None:
     session.execute.return_value = _rows()
 
     page = await list_bookmarked_comments(
-        cast(AsyncSession, session), user_id=7, limit=25, after=BookmarkCursor(at)
+        cast(AsyncSession, session), user_id=7, limit=25, after=TimeCursor(at), before=None
     )
 
     assert page == BookmarkedCommentPage([], None)
@@ -335,3 +305,295 @@ async def test_list_bookmarked_comments_after(session: MagicMock) -> None:
     assert "::TIMESTAMP WITH TIME ZONE ORDER BY comment_bookmarks.created_at DESC" in sql
     assert at in _params(statement).values()
     session.scalar.assert_not_awaited()
+
+
+def _union_rows(*rows: tuple[str, int, datetime]) -> MagicMock:
+    result: MagicMock = create_autospec(Result, instance=True)
+    result.all.return_value = list(rows)
+    return result
+
+
+def _statements(session: MagicMock) -> list[Any]:
+    statements = [session.execute.await_args.args[0]]
+    return statements + [call.args[0] for call in session.scalars.await_args_list]
+
+
+async def test_list_bookmarked_items(session: MagicMock) -> None:
+    rows = [
+        ("comment", 12, datetime(2026, 12, 19, 12, 3, tzinfo=UTC)),
+        ("post", 5, datetime(2026, 12, 19, 12, 2, tzinfo=UTC)),
+        ("comment", 11, datetime(2026, 12, 19, 12, 1, tzinfo=UTC)),
+    ]
+    session.execute.return_value = _union_rows(*rows)
+    post = Post(id=5, slug="p5")
+    comments = [Comment(id=11, slug="c11xxx"), Comment(id=12, slug="c12xxx")]
+    # loaded in an order of the database's choosing
+    session.scalars.side_effect = [[post], comments]
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=3, after=None, before=None
+    )
+
+    assert page == BookmarkedItemPage([comments[1], post, comments[0]], None)
+    union, posts, loaded_comments = _statements(session)
+    sql = _sql(union)
+    assert sql.startswith(
+        "SELECT 'post' AS kind, post_bookmarks.post_id AS id, post_bookmarks.created_at \n"
+        "FROM post_bookmarks \n"
+        "WHERE post_bookmarks.user_id = %(user_id_1)s::BIGINT UNION ALL "
+        "SELECT 'comment' AS kind, comment_bookmarks.comment_id AS id,"
+        " comment_bookmarks.created_at \n"
+        "FROM comment_bookmarks \n"
+        "WHERE comment_bookmarks.user_id = %(user_id_2)s::BIGINT "
+        "ORDER BY created_at DESC, kind DESC, id DESC \n"
+        " LIMIT %(param_1)s::INTEGER"
+    )
+    params = _params(union)
+    assert params["user_id_1"] == params["user_id_2"] == 7
+    assert params["param_1"] == 4
+    post_sql = _sql(posts)
+    assert "WHERE posts.id IN (__[POSTCOMPILE_" in post_sql
+    assert "JOIN groups AS groups_1" in post_sql
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in post_sql
+    assert [5] in _params(posts).values()
+    comment_sql = _sql(loaded_comments)
+    assert "WHERE comments.id IN (__[POSTCOMPILE_" in comment_sql
+    assert "JOIN posts AS posts_1 ON posts_1.id = comments.post_id" in comment_sql
+    assert "JOIN groups AS groups_1 ON groups_1.id = posts_1.group_id" in comment_sql
+    assert "JOIN users AS users_3 ON users_3.id = comments.user_id" in comment_sql
+    assert "LEFT OUTER JOIN users AS users_4 ON users_4.id = comments.removed_by_id" in comment_sql
+    assert [12, 11] in _params(loaded_comments).values()
+
+
+async def test_list_bookmarked_items_extra_row_means_next_page(session: MagicMock) -> None:
+    rows = [("post", n, datetime(2026, 12, 19, 12, n, tzinfo=UTC)) for n in range(1, 27)]
+    session.execute.return_value = _union_rows(*rows)
+    posts = [Post(id=n, slug=f"p{n}") for n in range(1, 26)]
+    session.scalars.return_value = posts
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=25, after=None, before=None
+    )
+
+    assert page.items == posts
+    assert page.next_after == TimeCursor(datetime(2026, 12, 19, 12, 25, tzinfo=UTC))
+    union, loaded = _statements(session)
+    assert _params(union)["param_1"] == 26
+    # only posts are on the page, so comments aren't loaded
+    assert list(range(1, 26)) in _params(loaded).values()
+
+
+async def test_list_bookmarked_items_only_comments(session: MagicMock) -> None:
+    session.execute.return_value = _union_rows(("comment", 12, AT))
+    comment = Comment(id=12, slug="c12xxx")
+    session.scalars.return_value = [comment]
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=25, after=None, before=None
+    )
+
+    assert page == BookmarkedItemPage([comment], None)
+    _, loaded = _statements(session)
+    assert "FROM comments" in _sql(loaded)
+
+
+async def test_list_bookmarked_items_skips_vanished(session: MagicMock) -> None:
+    session.execute.return_value = _union_rows(("post", 5, AT), ("post", 4, AT))
+    post = Post(id=4, slug="p4")
+    # post 5 was deleted between the two queries
+    session.scalars.return_value = [post]
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=25, after=None, before=None
+    )
+
+    assert page == BookmarkedItemPage([post], None)
+
+
+async def test_list_bookmarked_items_after(session: MagicMock) -> None:
+    at = datetime(2026, 12, 19, 12, 0, 0, 5, tzinfo=UTC)
+    session.execute.return_value = _union_rows()
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=25, after=TimeCursor(at), before=None
+    )
+
+    assert page == BookmarkedItemPage([], None)
+    sql = _sql(_listed_bookmarks(session))
+    assert (
+        "WHERE post_bookmarks.user_id = %(user_id_1)s::BIGINT"
+        " AND post_bookmarks.created_at < %(created_at_1)s::TIMESTAMP WITH TIME ZONE UNION ALL"
+        in sql
+    )
+    assert (
+        "WHERE comment_bookmarks.user_id = %(user_id_2)s::BIGINT"
+        " AND comment_bookmarks.created_at < %(created_at_2)s::TIMESTAMP WITH TIME ZONE ORDER BY"
+        in sql
+    )
+    params = _params(_listed_bookmarks(session))
+    assert params["created_at_1"] == params["created_at_2"] == at
+
+
+async def test_list_bookmarked_items_empty(session: MagicMock) -> None:
+    session.execute.return_value = _union_rows()
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=25, after=None, before=None
+    )
+
+    assert page == BookmarkedItemPage([], None)
+    session.scalars.assert_not_awaited()
+
+
+def _at(minute: int) -> datetime:
+    return datetime(2026, 12, 19, 12, minute, tzinfo=UTC)
+
+
+async def test_list_bookmarked_posts_before(session: MagicMock) -> None:
+    # read backwards from the cursor: nearest first
+    posts = [Post(slug=f"p{n}") for n in range(3, 6)]
+    session.execute.return_value = _rows(*[(post, _at(n)) for n, post in enumerate(posts, 3)])
+
+    page = await list_bookmarked_posts(
+        cast(AsyncSession, session), user_id=7, limit=2, after=None, before=TimeCursor(_at(2))
+    )
+
+    assert page == BookmarkedPostPage([posts[1], posts[0]], TimeCursor(_at(3)), TimeCursor(_at(4)))
+    statement = _listed_bookmarks(session)
+    sql = _sql(statement)
+    assert " AND post_bookmarks.created_at > " in sql
+    assert "ORDER BY post_bookmarks.created_at ASC, post_bookmarks.post_id ASC" in sql
+    assert _at(2) in _params(statement).values()
+
+
+async def test_list_bookmarked_posts_before_reaches_start(session: MagicMock) -> None:
+    first_page = [(Post(slug=f"p{n}"), _at(n)) for n in (3, 2, 1)]
+    session.execute.side_effect = [_rows(first_page[0]), _rows(*first_page)]
+
+    page = await list_bookmarked_posts(
+        cast(AsyncSession, session), user_id=7, limit=2, after=None, before=TimeCursor(_at(2))
+    )
+
+    assert page == BookmarkedPostPage([first_page[0][0], first_page[1][0]], TimeCursor(_at(2)))
+    rerun = _sql(_listed_bookmarks(session))
+    assert "post_bookmarks.created_at >" not in rerun
+    assert "post_bookmarks.created_at <" not in rerun
+    assert "ORDER BY post_bookmarks.created_at DESC, post_bookmarks.post_id DESC" in rerun
+
+
+async def test_list_bookmarked_posts_after_sets_prev(session: MagicMock) -> None:
+    post = Post(slug="p5")
+    session.execute.return_value = _rows((post, _at(5)))
+
+    page = await list_bookmarked_posts(
+        cast(AsyncSession, session), user_id=7, limit=25, after=TimeCursor(_at(6)), before=None
+    )
+
+    assert page == BookmarkedPostPage([post], None, TimeCursor(_at(5)))
+
+
+async def test_list_bookmarked_comments_before(session: MagicMock) -> None:
+    comments = [Comment(slug=f"c{n}xxxx") for n in range(3, 6)]
+    session.execute.return_value = _rows(
+        *[(comment, _at(n)) for n, comment in enumerate(comments, 3)]
+    )
+
+    page = await list_bookmarked_comments(
+        cast(AsyncSession, session), user_id=7, limit=2, after=None, before=TimeCursor(_at(2))
+    )
+
+    assert page == BookmarkedCommentPage(
+        [comments[1], comments[0]], TimeCursor(_at(3)), TimeCursor(_at(4))
+    )
+    statement = _listed_bookmarks(session)
+    sql = _sql(statement)
+    assert " AND comment_bookmarks.created_at > " in sql
+    assert "ORDER BY comment_bookmarks.created_at ASC, comment_bookmarks.comment_id ASC" in sql
+    assert _at(2) in _params(statement).values()
+
+
+async def test_list_bookmarked_comments_before_reaches_start(session: MagicMock) -> None:
+    first_page = [(Comment(slug=f"c{n}xxxx"), _at(n)) for n in (3, 2, 1)]
+    session.execute.side_effect = [_rows(first_page[0]), _rows(*first_page)]
+
+    page = await list_bookmarked_comments(
+        cast(AsyncSession, session), user_id=7, limit=2, after=None, before=TimeCursor(_at(2))
+    )
+
+    assert page == BookmarkedCommentPage([first_page[0][0], first_page[1][0]], TimeCursor(_at(2)))
+    rerun = _sql(_listed_bookmarks(session))
+    assert "comment_bookmarks.created_at >" not in rerun
+    assert "comment_bookmarks.created_at <" not in rerun
+    assert "ORDER BY comment_bookmarks.created_at DESC, comment_bookmarks.comment_id DESC" in rerun
+
+
+async def test_list_bookmarked_comments_after_sets_prev(session: MagicMock) -> None:
+    comment = Comment(slug="c5xxxx")
+    session.execute.return_value = _rows((comment, _at(5)))
+
+    page = await list_bookmarked_comments(
+        cast(AsyncSession, session), user_id=7, limit=25, after=TimeCursor(_at(6)), before=None
+    )
+
+    assert page == BookmarkedCommentPage([comment], None, TimeCursor(_at(5)))
+
+
+async def test_list_bookmarked_items_before(session: MagicMock) -> None:
+    # read backwards from the cursor: nearest first
+    session.execute.return_value = _union_rows(
+        ("post", 3, _at(3)), ("comment", 14, _at(4)), ("post", 5, _at(5))
+    )
+    post = Post(id=3, slug="p3")
+    comment = Comment(id=14, slug="c14xxx")
+    session.scalars.side_effect = [[post], [comment]]
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=2, after=None, before=TimeCursor(_at(2))
+    )
+
+    assert page == BookmarkedItemPage([comment, post], TimeCursor(_at(3)), TimeCursor(_at(4)))
+    union, _, _ = _statements(session)
+    sql = _sql(union)
+    assert (
+        " AND post_bookmarks.created_at > %(created_at_1)s::TIMESTAMP WITH TIME ZONE UNION ALL"
+        in sql
+    )
+    assert (
+        " AND comment_bookmarks.created_at > %(created_at_2)s::TIMESTAMP WITH TIME ZONE ORDER BY"
+        in sql
+    )
+    assert "ORDER BY created_at ASC, kind ASC, id ASC" in sql
+    params = _params(union)
+    assert params["created_at_1"] == params["created_at_2"] == _at(2)
+
+
+async def test_list_bookmarked_items_before_reaches_start(session: MagicMock) -> None:
+    first_page = [("post", 3, _at(3)), ("post", 2, _at(2)), ("post", 1, _at(1))]
+    session.execute.side_effect = [_union_rows(("post", 3, _at(3))), _union_rows(*first_page)]
+    posts: list[Post | Comment] = [Post(id=3, slug="p3"), Post(id=2, slug="p2")]
+    session.scalars.return_value = posts
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=2, after=None, before=TimeCursor(_at(2))
+    )
+
+    assert page == BookmarkedItemPage(posts, TimeCursor(_at(2)))
+    rerun = _sql(session.execute.await_args_list[1].args[0])
+    assert "created_at >" not in rerun
+    assert "created_at <" not in rerun
+    assert "ORDER BY created_at DESC, kind DESC, id DESC" in rerun
+    # only the first page's items are loaded
+    session.scalars.assert_awaited_once()
+
+
+async def test_list_bookmarked_items_after_sets_prev(session: MagicMock) -> None:
+    session.execute.return_value = _union_rows(("post", 5, _at(5)), ("comment", 14, _at(4)))
+    post = Post(id=5, slug="p5")
+    comment = Comment(id=14, slug="c14xxx")
+    session.scalars.side_effect = [[post], [comment]]
+
+    page = await list_bookmarked_items(
+        cast(AsyncSession, session), user_id=7, limit=25, after=TimeCursor(_at(6)), before=None
+    )
+
+    assert page == BookmarkedItemPage([post, comment], None, TimeCursor(_at(5)))

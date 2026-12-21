@@ -161,7 +161,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.get_conversation.return_value = (_conversation(), _participant(), OTHER)
     calls.list_messages.return_value = []
     calls.lock_message.return_value = _message()
-    calls.list_conversations.return_value = ([], None)
+    calls.list_conversations.return_value = ([], None, None)
     calls.count_unread_conversations.return_value = 0
     calls.list_group_paths.return_value = {"anime"}
     calls.render_markdown.return_value = "<p>html</p>"
@@ -585,13 +585,13 @@ async def test_inbox_passthrough(
     service: ConversationService, session: MagicMock, calls: Calls
 ) -> None:
     row = ConversationRow(_conversation(), OTHER, unread=True)
-    calls.list_conversations.return_value = ([row], "convslug")
+    calls.list_conversations.return_value = ([row], "convslug", "prevslug")
 
-    page = await service.inbox(VIEWER, "after123")
+    page = await service.inbox(VIEWER, None, "before12")
 
-    assert page == ConversationPage([row], "convslug")
+    assert page == ConversationPage([row], "convslug", "prevslug")
     calls.list_conversations.assert_awaited_once_with(
-        session, user_id=USER.id, limit=CONVERSATIONS_PER_PAGE, after="after123"
+        session, user_id=USER.id, limit=CONVERSATIONS_PER_PAGE, after=None, before="before12"
     )
 
 

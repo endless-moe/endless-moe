@@ -125,7 +125,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.get_team_conversation.return_value = (_conversation(), USER)
     calls.list_messages.return_value = []
     calls.mark_team_read.return_value = None
-    calls.list_team_conversations.return_value = ([], None)
+    calls.list_team_conversations.return_value = ([], None, None)
     calls.count_unread_team_conversations.return_value = 0
     calls.list_group_paths.return_value = {"anime"}
     calls.render_markdown.return_value = "<p>html</p>"
@@ -216,7 +216,7 @@ async def _reply_to_report(
 
 def _operations(service: ModmailService, actor: Viewer) -> list[Callable[[], Awaitable[object]]]:
     return [
-        lambda: service.inbox(actor, TeamState.NEW, None),
+        lambda: service.inbox(actor, TeamState.NEW, None, None),
         lambda: service.unread_count(actor),
         lambda: service.conversation(actor, "convslug"),
         lambda: _reply(service, actor=actor),
@@ -775,17 +775,18 @@ async def test_compose_target(service: ModmailService, session: MagicMock, calls
 
 async def test_inbox_passthrough(service: ModmailService, session: MagicMock, calls: Calls) -> None:
     rows = [TeamInboxRow(_conversation(), USER, unread=True)]
-    calls.list_team_conversations.return_value = (rows, "convslug")
+    calls.list_team_conversations.return_value = (rows, "convslug", "prevslug")
 
-    page = await service.inbox(HOLDER, TeamState.ARCHIVED, "afterslg")
+    page = await service.inbox(HOLDER, TeamState.ARCHIVED, None, "beforesl")
 
-    assert page == TeamInboxPage(rows, "convslug")
+    assert page == TeamInboxPage(rows, "convslug", "prevslug")
     calls.list_team_conversations.assert_awaited_once_with(
         session,
         holder_id=HOLDER.id,
         state=TeamState.ARCHIVED,
         limit=TEAM_CONVERSATIONS_PER_PAGE,
-        after="afterslg",
+        after=None,
+        before="beforesl",
     )
 
 

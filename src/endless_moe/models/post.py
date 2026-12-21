@@ -195,7 +195,7 @@ class Post(
     def entry_gate_tags(self, viewer: Viewer) -> list[str]:
         """
         Return the post's tags that gate a comment shown apart from the post, as on the
-        bookmarks and notifications pages: the post's own gate, which its author doesn't see.
+        bookmarks, notifications and user pages: the post's own gate, which its author doesn't see.
         For a post `viewer` can't see, only the bare kinds ("spoiler", "nsfw"), since the post
         page hides its sub-tags.
         """

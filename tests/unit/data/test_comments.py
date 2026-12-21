@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec
@@ -11,15 +12,18 @@ from endless_moe import db
 from endless_moe.data import comments
 from endless_moe.data.comments import (
     CommentNotFound,
+    UserCommentPage,
     add_comment_edit,
     create_comment,
     delete_user_comments,
     get_comment,
     list_comment_edits,
     list_comments,
+    list_user_comments,
     purge_comment_edits,
     purge_deleted_comments,
 )
+from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models import Comment, CommentEdit, Post, User
 
 
@@ -112,6 +116,140 @@ async def test_list_comments_order_and_load(session: MagicMock) -> None:
     # the remover is NULL on a comment that isn't removed
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in sql
     assert 3 in _params(statement).values()
+
+
+def _plain_sql(statement: Any) -> str:
+    """`statement`'s SQL with each bind parameter written as `?`."""
+    return re.sub(r"%\(\w+\)s", "?", _sql(statement))
+
+
+async def _list_user_comments(
+    session: MagicMock,
+    *,
+    limit: int = 25,
+    after: TimeCursor | None = None,
+    before: TimeCursor | None = None,
+    include_hidden: bool = False,
+) -> UserCommentPage:
+    return await list_user_comments(
+        cast(AsyncSession, session),
+        user_id=7,
+        limit=limit,
+        after=after,
+        before=before,
+        include_hidden=include_hidden,
+    )
+
+
+def _at(minute: int) -> datetime:
+    return datetime(2026, 12, 20, 12, minute, tzinfo=UTC)
+
+
+async def test_list_user_comments_before(session: MagicMock) -> None:
+    # read backwards from the cursor: nearest first
+    rows = [Comment(slug=f"c{n}xxxx", created_at=_at(n)) for n in (3, 4, 5)]
+    session.scalars.return_value = rows
+
+    page = await _list_user_comments(session, limit=2, before=TimeCursor(_at(2)))
+
+    assert page == UserCommentPage([rows[1], rows[0]], TimeCursor(_at(3)), TimeCursor(_at(4)))
+    statement = _listed(session)
+    sql = _plain_sql(statement)
+    assert "comments.created_at > ?::TIMESTAMP WITH TIME ZONE" in sql
+    assert "ORDER BY comments.created_at ASC, comments.id ASC" in sql
+    assert _at(2) in _params(statement).values()
+
+
+async def test_list_user_comments_before_reaches_start(session: MagicMock) -> None:
+    first_page = [Comment(slug=f"c{n}xxxx", created_at=_at(n)) for n in (3, 2, 1)]
+    session.scalars.side_effect = [[Comment(slug="c3xxxx", created_at=_at(3))], first_page]
+
+    page = await _list_user_comments(
+        session, limit=2, before=TimeCursor(_at(2)), include_hidden=True
+    )
+
+    assert page == UserCommentPage(first_page[:2], TimeCursor(_at(2)))
+    rerun = session.scalars.await_args_list[1].args[0]
+    sql = _plain_sql(rerun)
+    assert "comments.created_at >" not in sql
+    assert "comments.created_at <" not in sql
+    assert "ORDER BY comments.created_at DESC, comments.id DESC" in sql
+    assert "comments.admin_deleted" in sql
+
+
+async def test_list_user_comments_after_sets_prev(session: MagicMock) -> None:
+    rows = [Comment(slug=f"c{n}xxxx", created_at=_at(n)) for n in (5, 4)]
+    session.scalars.return_value = rows
+
+    page = await _list_user_comments(session, after=TimeCursor(_at(6)))
+
+    assert page == UserCommentPage(rows, None, TimeCursor(_at(5)))
+
+
+def _listed(session: MagicMock) -> Any:
+    assert session.scalars.await_args is not None
+    return session.scalars.await_args.args[0]
+
+
+async def test_list_user_comments(session: MagicMock) -> None:
+    rows = [
+        Comment(slug=f"c{n}xxxx", created_at=datetime(2026, 12, 20, 12, n, tzinfo=UTC))
+        for n in range(26)
+    ]
+    session.scalars.return_value = rows
+
+    page = await _list_user_comments(session)
+
+    assert page == UserCommentPage(rows[:25], TimeCursor(rows[24].created_at))
+    statement = _listed(session)
+    sql = _plain_sql(statement)
+    assert (
+        "WHERE comments.user_id = ?::BIGINT"
+        " AND comments.deleted_at IS NULL AND comments.removed_at IS NULL"
+        " ORDER BY comments.created_at DESC, comments.id DESC"
+    ) in sql
+    # author, remover, and the post with its group, author and remover are loaded
+    assert "JOIN posts AS posts_1 ON posts_1.id = comments.post_id" in sql
+    assert "JOIN groups AS groups_1 ON groups_1.id = posts_1.group_id" in sql
+    assert "JOIN users AS users_1 ON users_1.id = posts_1.user_id" in sql
+    assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts_1.removed_by_id" in sql
+    assert "JOIN users AS users_3 ON users_3.id = comments.user_id" in sql
+    assert "LEFT OUTER JOIN users AS users_4 ON users_4.id = comments.removed_by_id" in sql
+    params = _params(statement)
+    assert 7 in params.values()
+    assert 26 in params.values()
+    assert "<" not in sql
+
+
+async def test_list_user_comments_last_page(session: MagicMock) -> None:
+    rows = [Comment(slug="c1xxxx", created_at=datetime(2026, 12, 20, tzinfo=UTC))]
+    session.scalars.return_value = rows
+
+    assert await _list_user_comments(session) == UserCommentPage(rows, None)
+
+
+async def test_list_user_comments_after(session: MagicMock) -> None:
+    at = datetime(2026, 12, 20, tzinfo=UTC)
+    session.scalars.return_value = []
+
+    await _list_user_comments(session, after=TimeCursor(at))
+
+    statement = _listed(session)
+    assert "comments.created_at < ?::TIMESTAMP WITH TIME ZONE" in _plain_sql(statement)
+    assert at in _params(statement).values()
+
+
+async def test_list_user_comments_include_hidden(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list_user_comments(session, include_hidden=True)
+
+    # removed and admin-deleted comments are included; comments their author deleted stay out
+    assert (
+        "WHERE comments.user_id = ?::BIGINT"
+        " AND (comments.deleted_at IS NULL OR comments.admin_deleted)"
+        " ORDER BY comments.created_at DESC, comments.id DESC"
+    ) in _plain_sql(_listed(session))
 
 
 async def test_purge_deleted_comments(session: MagicMock) -> None:

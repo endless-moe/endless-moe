@@ -1,4 +1,4 @@
-from fastapi import Depends, Request, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 
 from endless_moe.deps import (
@@ -22,10 +22,14 @@ async def notifications(
     notification_service: NotificationServiceDep,
     bookmark_service: BookmarkServiceDep,
     after: str | None = None,
+    before: str | None = None,
 ) -> Response:
     if viewer is None:
         return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
-    page = await notification_service.page(viewer, after)
+    # the site never writes both cursors in one link
+    if after is not None and before is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    page = await notification_service.page(viewer, after, before)
     # the header's count was read before `page` marked these read
     request.state.unread_notifications = max(
         request.state.unread_notifications - len(page.unread), 0

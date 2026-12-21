@@ -5,12 +5,12 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 from fastapi.testclient import TestClient
 
-from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.users import UserNotFound
 from endless_moe.deps import (
     get_auth,
     get_ban_service,
     get_bookmark_service,
+    get_comment_service,
     get_conversation_service,
     get_grant_service,
     get_invite_service,
@@ -21,8 +21,9 @@ from endless_moe.deps import (
     get_report_service,
 )
 from endless_moe.errors import NotAllowed
+from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.main import app
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Comment, Group, Post, User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
@@ -33,7 +34,9 @@ from endless_moe.services.grants import GrantService
 from endless_moe.services.invites import InviteService, InviteTree
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.modmail import ModmailService
-from endless_moe.services.posts import PostService
+from endless_moe.services.posts import PostService, UserPage
+
+CURSOR = TimeCursor.parse("1734567890123456")
 
 # TestClient's request.client.host and default User-Agent
 ORIGIN = Origin("testclient", "testclient")
@@ -72,7 +75,7 @@ def auth() -> MagicMock:
 @pytest.fixture
 def post_service() -> MagicMock:
     mock: MagicMock = create_autospec(PostService, instance=True)
-    mock.user_page.return_value = (_profile_user(), PostPage([], None))
+    mock.user_page.return_value = (_profile_user(), UserPage([], None, {}))
     return mock
 
 
@@ -130,6 +133,7 @@ def client(
     notification_service: MagicMock,
     report_service: MagicMock,
     bookmark_service: MagicMock,
+    comment_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_notification_service] = lambda: notification_service
@@ -142,6 +146,7 @@ def client(
     app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
+    app.dependency_overrides[get_comment_service] = lambda: comment_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 
@@ -173,18 +178,20 @@ def test_user_page_lists_posts(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post = _post()
-    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {}))
 
-    response = client.get("/user/SomeOne")
+    response = client.get("/user/SomeOne?type=post")
 
     assert response.status_code == 200
     assert '<h1 class="heading-main heading-main-in-header">SomeOne</h1>' in response.text
     assert "<title>SomeOne - endless.moe</title>" in response.text
     assert f'href="{post.url_path}"' in response.text
-    post_service.user_page.assert_awaited_once_with("SomeOne", None, logged_in)
+    post_service.user_page.assert_awaited_once_with("SomeOne", ItemKind.POST, None, None, logged_in)
 
 
-@pytest.mark.parametrize("url", ["/user/SomeOne", "/user/SomeOne?after=xyz789"])
+@pytest.mark.parametrize(
+    "url", ["/user/SomeOne", "/user/SomeOne?type=post", f"/user/SomeOne?type=post&after={CURSOR}"]
+)
 def test_user_page_listing_actions(
     client: TestClient,
     post_service: MagicMock,
@@ -193,7 +200,7 @@ def test_user_page_listing_actions(
     url: str,
 ) -> None:
     post = _post()
-    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {}))
 
     text = client.get(url).text
 
@@ -212,19 +219,19 @@ def test_user_page_bookmark_state(
     logged_in: Viewer,
 ) -> None:
     post = _post()
-    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {}))
     bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({post.id}))
 
     text = client.get("/user/SomeOne").text
 
     assert 'action="/~anime/abc123/unbookmark"' in text
-    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post])
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[])
 
 
 def test_user_page_banned_no_report(
     client: TestClient, post_service: MagicMock, report_service: MagicMock, banned: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], None, {}))
 
     text = client.get("/user/SomeOne").text
 
@@ -237,7 +244,7 @@ def test_user_page_new_comment_count(
 ) -> None:
     post = _post()
     post.comment_count = 5
-    post_service.user_page.return_value = (_profile_user(), PostPage([post], None, {post.id: 2}))
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {post.id: 2}))
 
     text = client.get("/user/SomeOne").text
 
@@ -248,12 +255,12 @@ def test_user_page_new_comment_count(
 def test_user_page_has_no_sort_links(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], "p2"))
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], CURSOR, {}))
 
-    text = client.get("/user/SomeOne").text
+    text = client.get("/user/SomeOne?type=post").text
 
     assert "listing-controls" not in text
-    assert 'href="?after=p2" rel="next"' in text
+    assert 'href="/user/SomeOne?type=post&amp;after=1734567890123456" rel="next"' in text
 
 
 def test_user_page_removed_marker(
@@ -261,7 +268,7 @@ def test_user_page_removed_marker(
 ) -> None:
     post = _post()
     post.removed_at = datetime(2026, 10, 20, tzinfo=UTC)
-    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {}))
 
     text = client.get("/user/SomeOne").text
 
@@ -288,7 +295,7 @@ def test_user_page_admin_deleted_for_author(
     deleted.user_id = logged_in.id
     deleted.link = "https://example.com/x"
     deleted.removed_at = datetime(2026, 10, 19, tzinfo=UTC)
-    post_service.user_page.return_value = (_profile_user(), PostPage([deleted, older], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([deleted, older], None, {}))
 
     text = client.get("/user/SomeOne").text
 
@@ -305,7 +312,7 @@ def test_user_page_admin_deleted_for_admin(
     client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
     post = _admin_deleted(_post())
-    post_service.user_page.return_value = (_profile_user(), PostPage([post], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([post], None, {}))
 
     text = client.get("/user/SomeOne").text
 
@@ -315,7 +322,255 @@ def test_user_page_admin_deleted_for_admin(
 
 
 def test_user_page_empty(client: TestClient, logged_in: Viewer) -> None:
-    assert "No posts yet." in client.get("/user/SomeOne").text
+    assert "No posts yet." in client.get("/user/SomeOne?type=post").text
+
+
+def test_user_page_all_empty(client: TestClient, logged_in: Viewer) -> None:
+    assert "No posts or comments yet." in client.get("/user/SomeOne").text
+
+
+def test_user_page_tabs(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/user/SomeOne?type=post").text
+
+    assert '<nav class="tabs" aria-label="Item type">' in text
+    assert '<a href="/user/SomeOne">All</a>' in text
+    assert '<a href="/user/SomeOne?type=post" aria-current="page">Posts</a>' in text
+    assert '<a href="/user/SomeOne?type=comment">Comments</a>' in text
+
+
+def _comment(post: Post | None = None, **values: object) -> Comment:
+    fields: dict[str, object] = {
+        "id": 5,
+        "slug": "cmt123",
+        "post_id": 1,
+        "user_id": 3,
+        "depth": 0,
+        "text": "Great news",
+        "tags": [],
+        "created_at": datetime(2026, 10, 19, 12, 0, tzinfo=UTC),
+        "post": post or _post(),
+        "user": _profile_user(),
+        "removed_by": None,
+    }
+    return Comment(**(fields | values))
+
+
+def _entry(text: str) -> str:
+    entry = text[text.index('<section class="comment-entry">') :]
+    return entry[: entry.index("</section>")]
+
+
+def test_user_page_comments_tab(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    mod_note_service: MagicMock,
+    report_service: MagicMock,
+    logged_in: Viewer,
+) -> None:
+    comment = _comment()
+    post_service.user_page.return_value = (_profile_user(), UserPage([comment], None, {}))
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+    bookmark_service.state.return_value = BookmarkState(comment_ids=frozenset({comment.id}))
+
+    response = client.get("/user/SomeOne?type=comment")
+
+    assert response.status_code == 200
+    text = response.text
+    assert '<a href="/user/SomeOne?type=post">Posts</a>' in text
+    assert '<a href="/user/SomeOne?type=comment" aria-current="page">Comments</a>' in text
+    entry = _entry(text)
+    assert (
+        '<p class="comment-entry-on">Comment on '
+        '<a href="/~anime/abc123/houseki_no_kuni_season_2_announced">'
+        "Houseki no Kuni season 2 announced</a>"
+        ' in <a href="/~anime">~anime</a></p>'
+    ) in entry
+    assert '<article id="comment-cmt123" class="comment" data-comment-depth="0"' in entry
+    assert "<p>Great news</p>" in entry
+    assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in entry
+    assert '<details class="report-control"' in entry
+    assert "No comments yet." not in text
+    assert 'rel="next"' not in text
+    post_service.user_page.assert_awaited_once_with(
+        "SomeOne", ItemKind.COMMENT, None, None, logged_in
+    )
+    comment_service.comment_html.assert_awaited_once_with(comment, logged_in)
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[], comments=[comment])
+    mod_note_service.summaries.assert_awaited_once_with(logged_in, {3})
+    report_service.item_reports.assert_awaited_once_with(logged_in, comment.post, [comment])
+    report_service.listing_reports.assert_awaited_once_with(logged_in, [])
+
+
+def test_user_page_all_tab(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    bookmark_service: MagicMock,
+    report_service: MagicMock,
+    logged_in: Viewer,
+) -> None:
+    post = _post()
+    comment = _comment()
+    post_service.user_page.return_value = (
+        _profile_user(),
+        UserPage([comment, post], None, {post.id: 2}),
+    )
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+
+    response = client.get("/user/SomeOne")
+
+    assert response.status_code == 200
+    text = response.text
+    assert '<a href="/user/SomeOne" aria-current="page">All</a>' in text
+    assert '<a href="/user/SomeOne?type=post">Posts</a>' in text
+    assert '<a href="/user/SomeOne?type=comment">Comments</a>' in text
+    listing = text[text.index('<ol class="post-listing">') :]
+    # interleaved in the service's order: the comment entry, then the post
+    assert listing.index('<section class="comment-entry">') < listing.index(
+        f'href="{post.url_path}"'
+    )
+    assert "<p>Great news</p>" in listing
+    assert f'<a href="{post.url_path}#comments">' in listing
+    assert "No posts or comments yet." not in text
+    post_service.user_page.assert_awaited_once_with("SomeOne", None, None, None, logged_in)
+    bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[comment])
+    report_service.listing_reports.assert_awaited_once_with(logged_in, [post])
+
+
+def test_user_page_comments_banned_viewer(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    report_service: MagicMock,
+    banned: Viewer,
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), UserPage([_comment()], None, {}))
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+
+    entry = _entry(client.get("/user/SomeOne?type=comment").text)
+
+    assert "<p>Great news</p>" in entry
+    assert "report-control" not in entry
+    report_service.form_reasons.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("values", "placeholder"),
+    [
+        ({"removed_at": datetime(2026, 10, 20, tzinfo=UTC)}, "[removed]"),
+        ({"deleted_at": datetime(2026, 10, 20, tzinfo=UTC)}, "[deleted]"),
+    ],
+)
+def test_user_page_comment_on_hidden_post(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    logged_in: Viewer,
+    values: dict[str, object],
+    placeholder: str,
+) -> None:
+    post = _post()
+    for name, value in values.items():
+        setattr(post, name, value)
+    post_service.user_page.return_value = (_profile_user(), UserPage([_comment(post)], None, {}))
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+
+    entry = _entry(client.get("/user/SomeOne?type=comment").text)
+
+    assert f'Comment on {placeholder} in <a href="/~anime">~anime</a>' in entry
+    assert "Houseki" not in entry
+    # judged apart from its post: the comment is listed
+    assert "<p>Great news</p>" in entry
+
+
+def test_user_page_hidden_comment_for_holder(
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, auth: MagicMock
+) -> None:
+    holder = Viewer(
+        id=8, username="Mod", is_admin=False, grants=frozenset({Grant.COMMENT_REMOVE}), ban=None
+    )
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = holder
+    comment = _comment(removed_at=datetime(2026, 10, 20, tzinfo=UTC), removal_reason=None)
+    post_service.user_page.return_value = (_profile_user(), UserPage([comment], None, {}))
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+
+    entry = _entry(client.get("/user/SomeOne?type=comment").text)
+
+    # labeled as in the comment tree
+    assert "<p>Great news</p>" in entry
+    assert "Removed" in entry
+
+
+@pytest.mark.parametrize(
+    ("post_user_id", "gated"),
+    # the post's gate applies unless the viewer wrote the post
+    [(3, True), (7, False)],
+)
+def test_user_page_comment_gate(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    logged_in: Viewer,
+    post_user_id: int,
+    gated: bool,
+) -> None:
+    post = _post()
+    post.tags = ["spoiler.frieren"]
+    post.user_id = post_user_id
+    post_service.user_page.return_value = (_profile_user(), UserPage([_comment(post)], None, {}))
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+
+    entry = _entry(client.get("/user/SomeOne?type=comment").text)
+
+    assert ('<details class="concealed">' in entry) is gated
+    assert "<p>Great news</p>" in entry
+
+
+def test_user_page_comments_empty(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/user/SomeOne?type=comment").text
+
+    assert "<p>No comments yet.</p>" in text
+    assert "No posts yet." not in text
+
+
+def test_user_page_comments_next_link(
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), UserPage([_comment()], CURSOR, {}))
+
+    text = client.get("/user/SomeOne?type=comment").text
+
+    assert (
+        '<a href="/user/SomeOne?type=comment&amp;after=1734567890123456" rel="next">Next</a>'
+        in text
+    )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "type=junk",
+        "type=",
+        "type=all",
+        "after=abc123",
+        "after=",
+        "type=comment&after=1734567890123456-abc12",
+        "before=abc123",
+        "before=",
+        "type=post&before=1734567890123456-abc12",
+        "after=1734567890123456&before=1734567890123455",
+    ],
+)
+def test_user_page_bad_query(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, query: str
+) -> None:
+    response = client.get(f"/user/SomeOne?{query}")
+
+    assert response.status_code == 404
+    post_service.user_page.assert_not_awaited()
 
 
 def test_user_page_send_message_link(client: TestClient, logged_in: Viewer) -> None:
@@ -335,7 +590,7 @@ def test_user_page_own_no_send_message_link(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     own = User(id=7, username="MyUser", created_at=datetime(2026, 10, 15, tzinfo=UTC))
-    post_service.user_page.return_value = (own, PostPage([], None))
+    post_service.user_page.return_value = (own, UserPage([], None, {}))
 
     assert "user-send-message" not in client.get("/user/MyUser").text
 
@@ -365,7 +620,7 @@ def test_user_page_modmail_link_absent_on_own_page(
     own = User(
         id=viewer.id, username=viewer.username, created_at=datetime(2026, 10, 15, tzinfo=UTC)
     )
-    post_service.user_page.return_value = (own, PostPage([], None))
+    post_service.user_page.return_value = (own, UserPage([], None, {}))
 
     assert "Message as moderators" not in client.get("/user/MyUser").text
 
@@ -380,32 +635,131 @@ def test_user_page_sidebar_join_date(client: TestClient, logged_in: Viewer) -> N
     assert '<time datetime="2026-10-15T01:02:00+00:00">2026-10-15</time>' in text
 
 
-def test_user_page_after(client: TestClient, post_service: MagicMock, logged_in: Viewer) -> None:
-    client.get("/user/SomeOne?after=xyz789")
+@pytest.mark.parametrize(
+    ("query", "kind"),
+    [
+        (f"after={CURSOR}", None),
+        (f"type=post&after={CURSOR}", ItemKind.POST),
+        (f"type=comment&after={CURSOR}", ItemKind.COMMENT),
+    ],
+)
+def test_user_page_after(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: Viewer,
+    query: str,
+    kind: ItemKind | None,
+) -> None:
+    client.get(f"/user/SomeOne?{query}")
 
-    post_service.user_page.assert_awaited_once_with("SomeOne", "xyz789", logged_in)
+    post_service.user_page.assert_awaited_once_with("SomeOne", kind, CURSOR, None, logged_in)
 
 
 def test_user_page_next_link(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], "abc123"))
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], CURSOR, {}))
 
-    assert 'href="?after=abc123"' in client.get("/user/SomeOne").text
+    text = client.get("/user/SomeOne?type=post").text
+
+    assert (
+        '<nav class="pagination"><a href="/user/SomeOne?type=post&amp;after=1734567890123456"'
+        ' rel="next">Next</a></nav>'
+    ) in text
+
+
+def test_user_page_all_next_link(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], CURSOR, {}))
+
+    text = client.get("/user/SomeOne").text
+
+    assert (
+        '<nav class="pagination"><a href="/user/SomeOne?after=1734567890123456"'
+        ' rel="next">Next</a></nav>'
+    ) in text
+
+
+@pytest.mark.parametrize(
+    ("query", "kind"),
+    [
+        (f"before={CURSOR}", None),
+        (f"type=post&before={CURSOR}", ItemKind.POST),
+        (f"type=comment&before={CURSOR}", ItemKind.COMMENT),
+    ],
+)
+def test_user_page_before(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: Viewer,
+    query: str,
+    kind: ItemKind | None,
+) -> None:
+    client.get(f"/user/SomeOne?{query}")
+
+    post_service.user_page.assert_awaited_once_with("SomeOne", kind, None, CURSOR, logged_in)
+
+
+@pytest.mark.parametrize(("query", "tab_query"), [("", ""), ("type=comment", "type=comment&amp;")])
+def test_user_page_prev_link(
+    client: TestClient,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    logged_in: Viewer,
+    query: str,
+    tab_query: str,
+) -> None:
+    prev = TimeCursor.parse("1734571490123456")
+    post_service.user_page.return_value = (
+        _profile_user(),
+        UserPage([_comment()], CURSOR, {}, prev),
+    )
+
+    text = client.get(f"/user/SomeOne?{query}").text
+
+    assert (
+        f'<nav class="pagination"><a href="/user/SomeOne?{tab_query}before={prev}" rel="prev">'
+        f'Prev</a><a href="/user/SomeOne?{tab_query}after={CURSOR}" rel="next">Next</a></nav>'
+    ) in text
+
+
+def test_user_page_prev_without_next(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.user_page.return_value = (
+        _profile_user(),
+        UserPage([_post()], None, {}, CURSOR),
+    )
+
+    text = client.get("/user/SomeOne?type=post").text
+
+    assert (
+        '<nav class="pagination"><a href="/user/SomeOne?type=post&amp;before=1734567890123456"'
+        ' rel="prev">Prev</a></nav>'
+    ) in text
+    assert 'rel="next"' not in text
+
+
+def test_user_page_first_page_without_pagination(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], None, {}))
+
+    assert 'class="pagination"' not in client.get("/user/SomeOne").text
 
 
 def test_user_page_redirects_to_canonical_case(client: TestClient, logged_in: Viewer) -> None:
-    response = client.get("/user/someone?after=xyz789")
+    response = client.get(f"/user/someone?after={CURSOR}")
 
     assert response.status_code == 301
     assert response.headers["location"] == "/user/SomeOne"
 
 
-@pytest.mark.parametrize("error", [UserNotFound("nobody"), PostNotFound("gone")])
 def test_user_page_not_found(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer, error: Exception
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.user_page.side_effect = error
+    post_service.user_page.side_effect = UserNotFound("nobody")
 
     response = client.get("/user/nobody")
 
@@ -433,7 +787,7 @@ def test_admin_sidebar_hidden_from_member(client: TestClient, logged_in: Viewer)
 def test_admin_sidebar_for_admin_target(
     client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
+    post_service.user_page.return_value = (_profile_user(is_admin=True), UserPage([], None, {}))
 
     text = client.get("/user/SomeOne").text
 
@@ -519,7 +873,7 @@ def test_set_invites_out_of_range_rerenders(
     admin: Viewer,
     value: str,
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], None, {}))
 
     response = client.post("/user/someone/invites", data={"invites_available": f" {value} "})
 
@@ -529,7 +883,7 @@ def test_set_invites_out_of_range_rerenders(
     assert 'aria-describedby="invites_available-error"' in response.text
     assert "Houseki no Kuni season 2 announced" in response.text
     invite_service.set_invites_available.assert_not_awaited()
-    post_service.user_page.assert_awaited_once_with("someone", None, admin)
+    post_service.user_page.assert_awaited_once_with("someone", None, None, None, admin)
 
 
 @pytest.mark.parametrize(
@@ -548,7 +902,7 @@ def test_set_invites_unparseable_rerenders(
     assert "Enter a whole number from 0 to 1000." in response.text
     assert f'value="{value.strip()}"' in response.text
     invite_service.set_invites_available.assert_not_awaited()
-    post_service.user_page.assert_awaited_once_with("someone", None, admin)
+    post_service.user_page.assert_awaited_once_with("someone", None, None, None, admin)
 
 
 HTMX = {"HX-Request": "true"}
@@ -661,7 +1015,7 @@ def test_user_page_no_role(
     is_admin: bool,
     grants: tuple[Grant, ...],
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(is_admin=is_admin), PostPage([], None))
+    post_service.user_page.return_value = (_profile_user(is_admin=is_admin), UserPage([], None, {}))
     grant_service.site_grants.return_value = frozenset(grants)
 
     assert "user-role" not in client.get("/user/SomeOne").text
@@ -688,7 +1042,7 @@ def test_grants_form_hidden_from_member(client: TestClient, logged_in: Viewer) -
 def test_grants_form_for_admin_target(
     client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
+    post_service.user_page.return_value = (_profile_user(is_admin=True), UserPage([], None, {}))
 
     assert 'name="grants"' not in client.get("/user/SomeOne").text
 
@@ -979,7 +1333,7 @@ def test_user_page_invite_count_for_admin(
 def test_user_page_invite_count_on_admin_account(
     client: TestClient, post_service: MagicMock, admin: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(is_admin=True), PostPage([], None))
+    post_service.user_page.return_value = (_profile_user(is_admin=True), UserPage([], None, {}))
 
     text = client.get("/user/SomeOne").text
 
@@ -1201,7 +1555,7 @@ def _header(html: str) -> str:
 def test_user_page_header_context(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(), PostPage([_post()], None))
+    post_service.user_page.return_value = (_profile_user(), UserPage([_post()], None, {}))
 
     header = _header(client.get("/user/SomeOne").text)
 
