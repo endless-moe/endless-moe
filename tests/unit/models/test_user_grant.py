@@ -1,9 +1,10 @@
+import pytest
 from sqlalchemy import Table
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
 from endless_moe.models import Base, UserGrant
-from endless_moe.models.user_grant import GRANT_LABELS, Grant
+from endless_moe.models.user_grant import GRANT_LABELS, Grant, role_label
 
 
 def _user_grants() -> Table:
@@ -86,3 +87,17 @@ def test_unique_sitewide_index() -> None:
     assert index.unique
     assert [column.name for column in index.columns] == ["user_id", "grant"]
     assert str(index.dialect_options["postgresql"]["where"]) == "group_id IS NULL"
+
+
+@pytest.mark.parametrize(
+    ("is_admin", "grants", "label"),
+    [
+        (True, frozenset(), "Admin"),
+        (True, frozenset({"all"}), "Admin"),
+        (False, frozenset({"all"}), "Moderator"),
+        (False, frozenset({"post.edit_tags"}), "Trusted user"),
+        (False, frozenset(), None),
+    ],
+)
+def test_role_label(is_admin: bool, grants: frozenset[str], label: str | None) -> None:
+    assert role_label(is_admin=is_admin, grants=grants) == label

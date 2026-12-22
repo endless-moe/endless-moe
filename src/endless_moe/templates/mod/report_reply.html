@@ -1,13 +1,11 @@
-{% extends "base.html" %}
+{% extends "mod/_base.html" %}
 {% from "macros/markdown.html" import markdown_field %}
 
 {% block title %}Reply to a report{% endblock %}
 
-{% block header_context %}<a href="/mod/reports">Reports</a>{% endblock %}
+{% block mod_heading %}Reply to a report{% endblock %}
 
-{% block main_heading %}Reply to a report{% endblock %}
-
-{% block content %}
+{% block mod_content %}
 {% if report.comment %}
 {% set noun, item_path = "comment", report.comment.post.url_path ~ "#comment-" ~ report.comment.slug %}
 {% else %}

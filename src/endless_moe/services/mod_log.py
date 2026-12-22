@@ -13,7 +13,12 @@ from endless_moe.data.post_log import PostLogEntryNotFound, list_post_log, lock_
 from endless_moe.errors import NotAllowed
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
-from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
+from endless_moe.models.mod_action import (
+    MOD_LOG_GRANT,
+    ModAction,
+    may_view_mod_log,
+    validate_reason,
+)
 from endless_moe.models.mod_note import MOD_NOTE_LABELS, ModNoteType
 from endless_moe.models.post import DISTINGUISHED_AS_LABELS, DistinguishedAs, Post
 from endless_moe.models.post_log import (
@@ -254,13 +259,13 @@ class ModLogService:
         `user_banned` line carries the slug of the conversation the ban started, for a holder of
         `Grant.MODMAIL`.
         """
+        if not may_view_mod_log(viewer):
+            raise NotAllowed
         actions: frozenset[ModAction] | None = None
         if not viewer.may(Grant.ALL):
             actions = frozenset(
                 action for action, grant in MOD_LOG_GRANT.items() if viewer.may(grant)
             )
-            if not actions:
-                raise NotAllowed
         rows, next_slug, prev_slug = await list_mod_actions(
             self.session, limit=MOD_LOG_PER_PAGE, actions=actions, after=after, before=before
         )

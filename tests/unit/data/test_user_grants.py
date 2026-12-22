@@ -4,8 +4,13 @@ from unittest.mock import MagicMock
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.data.user_grants import delete_user_grants, list_user_grants, replace_user_grants
-from endless_moe.models import UserGrant
+from endless_moe.data.user_grants import (
+    delete_user_grants,
+    list_site_grant_holders,
+    list_user_grants,
+    replace_user_grants,
+)
+from endless_moe.models import User, UserGrant
 from endless_moe.models.user_grant import Grant
 
 
@@ -106,3 +111,37 @@ async def test_list_user_grants(session: MagicMock) -> None:
     statement = session.scalars.await_args.args[0]
     assert [d["name"] for d in statement.column_descriptions] == ["grant"]
     assert "WHERE user_grants.user_id = 7 AND user_grants.group_id IS NULL" in _sql(statement)
+
+
+async def test_list_site_grant_holders_query(session: MagicMock) -> None:
+    session.execute.return_value = []
+
+    assert await list_site_grant_holders(cast(AsyncSession, session)) == []
+
+    assert session.execute.await_args is not None
+    sql = _sql(session.execute.await_args.args[0])
+    assert (
+        "LEFT OUTER JOIN user_grants ON user_grants.user_id = users.id"
+        " AND user_grants.group_id IS NULL" in sql
+    )
+    assert (
+        "WHERE users.deleted_at IS NULL AND (users.is_admin OR user_grants.id IS NOT NULL)" in sql
+    )
+
+
+async def test_list_site_grant_holders_groups_grants(session: MagicMock) -> None:
+    amy = User(id=1, username="Amy", is_admin=False)
+    bob = User(id=2, username="bob", is_admin=False)
+    root = User(id=3, username="root", is_admin=True)
+    session.execute.return_value = [
+        (amy, "all"),
+        (bob, "post.edit_tags"),
+        (bob, "post.edit_title"),
+        (root, None),
+    ]
+
+    assert await list_site_grant_holders(cast(AsyncSession, session)) == [
+        (amy, frozenset({"all"})),
+        (bob, frozenset({"post.edit_tags", "post.edit_title"})),
+        (root, frozenset()),
+    ]

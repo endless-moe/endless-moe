@@ -72,26 +72,6 @@ def test_user_menu_current_none(path: str) -> None:
     assert str(_menus().user_menu_current(path, "MyUser")) == ""  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize(
-    ("path", "current"),
-    [
-        ("/mod/log", "/mod/log"),
-        ("/mod/mail", "/mod/mail"),
-        ("/mod/mail/abc", "/mod/mail"),
-        ("/mod/mail/to/Other", "/mod/mail"),
-        ("/mod/reports", "/mod/reports"),
-        ("/mod/reports/reply/abc", "/mod/reports"),
-    ],
-)
-def test_mod_menu_current(path: str, current: str) -> None:
-    assert str(_menus().mod_menu_current(path)) == current  # type: ignore[attr-defined]
-
-
-@pytest.mark.parametrize("path", ["/", "/mod/bans/Other", "/mod/notes/Other", "/messages/mods"])
-def test_mod_menu_current_none(path: str) -> None:
-    assert str(_menus().mod_menu_current(path)) == ""  # type: ignore[attr-defined]
-
-
 def test_regular_sidebar_trimmed(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/").text
 
@@ -141,7 +121,8 @@ def test_regular_sidebar_counts(
     assert (
         '<a href="/mod/reports">Reports</a> <span class="unread-count unread-count-mod">4</span>'
     ) in moderation
-    assert '<a href="/mod/log">Moderation log</a>' in moderation
+    assert '<a href="/mod">Mod tools</a>' in moderation
+    assert 'href="/mod/log"' not in moderation
     assert 'aria-current="page"' not in moderation
 
 
@@ -185,26 +166,28 @@ def test_header_context_empty_off_user_menu(client: TestClient, logged_in: Viewe
     assert '<div class="site-header-context"></div>' in text
 
 
-def test_mod_menu_on_mod_page(client: TestClient, auth: MagicMock) -> None:
+def test_mod_section_on_mod_page(client: TestClient, auth: MagicMock) -> None:
     _log_in(client, auth, is_admin=True)
 
     text = client.get("/mod/log").text
 
     moderation = _nav(text, "Moderation")
-    assert '<a href="/mod/log" aria-current="page">Moderation log</a>' in moderation
     assert '<a href="/mod/mail">Modmail</a>' in moderation
     assert '<a href="/mod/reports">Reports</a>' in moderation
+    assert '<a href="/mod">Mod tools</a>' in moderation
+    assert 'href="/mod/log"' not in moderation
+    assert 'aria-current="page"' not in moderation
     assert 'class="logged-in-user"' in text
     assert 'aria-label="User menu"' not in text
 
 
-def test_mod_section_grant_holder_sees_mod_log_only(client: TestClient, auth: MagicMock) -> None:
+def test_mod_section_grant_holder_sees_mod_tools_only(client: TestClient, auth: MagicMock) -> None:
     _log_in(client, auth, grants={Grant.POST_REMOVE})
 
     moderation = _nav(client.get("/").text, "Moderation")
 
     assert "<h2>Moderation</h2>" in moderation
-    assert '<a href="/mod/log">Moderation log</a>' in moderation
+    assert '<a href="/mod">Mod tools</a>' in moderation
     assert 'href="/mod/mail"' not in moderation
     assert 'href="/mod/reports"' not in moderation
 
@@ -217,3 +200,20 @@ def test_mod_section_hidden_when_banned(client: TestClient, auth: MagicMock) -> 
 
 def test_mod_section_absent_for_member(client: TestClient, logged_in: Viewer) -> None:
     assert 'aria-label="Moderation"' not in client.get("/").text
+
+
+def test_moderators_link_for_member(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/").text
+
+    assert '<a class="sidebar-moderators" href="/moderators">Moderators</a>' in text
+    assert text.index('class="sidebar-modmail"') < text.index('class="sidebar-moderators"')
+
+
+def test_moderators_link_for_banned(client: TestClient, auth: MagicMock) -> None:
+    _log_in(client, auth, ban=ViewerBan(id=1, expires_at=None))
+
+    assert 'class="sidebar-moderators"' in client.get("/").text
+
+
+def test_moderators_link_logged_out(client: TestClient) -> None:
+    assert "sidebar-moderators" not in client.get("/").text

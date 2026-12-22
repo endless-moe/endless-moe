@@ -1,0 +1,34 @@
+{# grant holders get the moderation tabs, with Moderators current; others a plain page #}
+{% extends "mod/_base.html" if mod_tabs_shown else "base.html" %}
+
+{% block title %}Moderators{% endblock %}
+
+{% block main_heading %}{% if mod_tabs_shown %}{{ super() }}{% else %}Moderators{% endif %}{% endblock %}
+
+{% block content %}{% if mod_tabs_shown %}{{ super() }}{% else %}{{ self.mod_content() }}{% endif %}{% endblock %}
+
+{% block mod_content %}
+<p>For moderation questions, <a href="/messages/mods">message the moderators</a>.</p>
+{% if entries %}
+<table class="roster">
+  <thead>
+    <tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Permissions</th>{% if request.state.viewer.is_admin %}<td></td>{% endif %}</tr>
+  </thead>
+  <tbody>
+    {% for entry in entries %}
+    <tr>
+      <th scope="row"><a href="/user/{{ entry.user.username }}">{{ entry.user.username }}</a>{% if entry.banned %} <span class="ban-marker">banned</span>{% endif %}</th>
+      <td>{{ entry.role }}</td>
+      <td>{{ entry.grants | join(", ") }}</td>
+      {% if request.state.viewer.is_admin %}
+      {# admins' grants can't be set #}
+      <td>{% if not entry.user.is_admin %}<a href="/user/{{ entry.user.username }}#admin-tools">Edit</a>{% endif %}</td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No moderators yet.</p>
+{% endif %}
+{% endblock %}

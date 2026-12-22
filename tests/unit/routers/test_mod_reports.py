@@ -1000,23 +1000,26 @@ def _header(html: str) -> str:
     return html[start : html.index("</header>", start)]
 
 
-def test_reasons_page_header_context(
+def test_reasons_page_reports_tab(
     client: TestClient, auth: MagicMock, report_service: MagicMock
 ) -> None:
-    _log_in(client, auth, Grant.REPORT_REASONS)
+    _log_in(client, auth, Grant.REPORT_REASONS, Grant.REPORTS)
     report_service.reasons.return_value = _reasons()
 
-    header = _header(client.get("/mod/reports/reasons").text)
+    text = client.get("/mod/reports/reasons").text
 
-    assert '<a href="/mod/reports">Reports</a>' in header
+    assert '<a href="/mod/reports" aria-current="page">Reports</a>' in text
+    assert '<h2 class="heading-mod">Report reasons</h2>' in text
+    assert '<div class="site-header-context"></div>' in _header(text)
 
 
-def test_reply_page_header_context(
+def test_reply_page_reports_tab(
     client: TestClient, auth: MagicMock, modmail_service: MagicMock
 ) -> None:
     _log_in(client, auth, Grant.REPORTS, Grant.MODMAIL)
     modmail_service.report_reply_target.return_value = _target()
 
-    header = _header(client.get("/mod/reports/reply/REP11111").text)
+    text = client.get("/mod/reports/reply/REP11111").text
 
-    assert '<a href="/mod/reports">Reports</a>' in header
+    assert '<a href="/mod/reports" aria-current="page">Reports</a>' in text
+    assert '<div class="site-header-context"></div>' in _header(text)

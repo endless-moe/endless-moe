@@ -96,6 +96,17 @@ def test_mod_log_renders_entries(
     mod_log_service.mod_log.assert_awaited_once_with(logged_in, None, None)
 
 
+def test_mod_log_log_tab(client: TestClient, auth: MagicMock) -> None:
+    _admin(client, auth)
+
+    text = client.get("/mod/log").text
+
+    assert '<h1 class="heading-main">Moderation</h1>' in text
+    assert '<a href="/mod/log" aria-current="page">Log</a>' in text
+    assert '<a href="/moderators">Moderators</a>' in text
+    assert "heading-mod" not in text
+
+
 def test_mod_log_empty(client: TestClient, logged_in: Viewer) -> None:
     assert "No moderation actions yet." in client.get("/mod/log").text
 

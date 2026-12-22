@@ -1,13 +1,11 @@
-{% extends "base.html" %}
+{% extends "mod/_base.html" %}
 {% from "macros/pagination.html" import pagination %}
 {% from "mod/_report_macros.html" import report_list, queue_mod_control %}
 {% from "posts/_post_macros.html" import post_meta with context %}
 
 {% block title %}Reports{% endblock %}
 
-{% block main_heading %}Reports{% endblock %}
-
-{% block content %}
+{% block mod_content %}
 {% set viewer = request.state.viewer %}
 {% if viewer.may("report.reasons") %}
 <p class="report-reasons-link"><a href="/mod/reports/reasons">Report reasons</a></p>

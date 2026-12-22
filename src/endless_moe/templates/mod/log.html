@@ -1,12 +1,10 @@
-{% extends "base.html" %}
+{% extends "mod/_base.html" %}
 {% from "macros/pagination.html" import pagination %}
 {% from "mod/_log_macros.html" import log_entry with context %}
 
 {% block title %}Moderation log{% endblock %}
 
-{% block main_heading %}Moderation log{% endblock %}
-
-{% block content %}
+{% block mod_content %}
 {% if entries %}
 <ol class="log-entries">
   {% for entry in entries %}<li class="log-entry">{{ log_entry(entry, true) }}</li>{% endfor %}

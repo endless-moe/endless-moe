@@ -292,7 +292,7 @@ def test_user_account_deletion(cast: Cast) -> None:
 
     page = _flat(cast.b.client.get(f"/mod/mail/{slug}").text)
     assert 'With <span class="message-author">[deleted]</span>' in page
-    assert '<h1 class="heading-main">[deleted]</h1>' in page
+    assert '<h2 class="heading-mod">[deleted]</h2>' in page
     assert subject not in page
     assert "Why was my post removed?" not in page
     assert '<div class="message-text message-deleted">[deleted]</div>' in page

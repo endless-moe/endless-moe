@@ -1,7 +1,7 @@
 {% from "macros/ban.html" import ban_notice with context -%}
 {% from "macros/theme.html" import theme_control -%}
 {% from "macros/page_width.html" import page_width_control -%}
-{% from "macros/sidebar_menus.html" import user_menu_current, mod_menu_current, user_menu, mod_section with context -%}
+{% from "macros/sidebar_menus.html" import user_menu_current, user_menu, mod_section with context -%}
 <!doctype html>
 <html lang="en"{% if theme != "system" %} data-theme="{{ theme }}"{% endif %}{% if page_width != "narrow" %} data-width="{{ page_width }}"{% endif %}>
 <head>
@@ -93,9 +93,9 @@
   <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
   {% endif %}
   <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>
-  {# grants lists a banned user's rows; may() refuses them #}
-  {% if (viewer.is_admin or viewer.grants) and not viewer.banned %}
-  {{ mod_section(mod_menu_current(request.url.path)) }}
+  <a class="sidebar-moderators" href="/moderators">Moderators</a>
+  {% if shows_mod_section(viewer) %}
+  {{ mod_section() }}
   {% endif %}
   {% endif %}
   {{ sidebar }}

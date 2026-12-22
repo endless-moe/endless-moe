@@ -1,6 +1,7 @@
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant, UserGrant
 
 
@@ -37,3 +38,22 @@ async def list_user_grants(session: AsyncSession, user_id: int) -> frozenset[str
         select(UserGrant.grant).where(UserGrant.user_id == user_id, UserGrant.group_id.is_(None))
     )
     return frozenset(grants)
+
+
+async def list_site_grant_holders(session: AsyncSession) -> list[tuple[User, frozenset[str]]]:
+    """
+    Return each undeleted user who is an admin or holds a site-wide grant, with their site-wide
+    grant values; unordered.
+    """
+    rows = await session.execute(
+        select(User, UserGrant.grant)
+        .outerjoin(UserGrant, and_(UserGrant.user_id == User.id, UserGrant.group_id.is_(None)))
+        .where(User.deleted_at.is_(None), or_(User.is_admin, UserGrant.id.is_not(None)))
+    )
+    holders: dict[int, tuple[User, set[str]]] = {}
+    for user, grant in rows:
+        _, grants = holders.setdefault(user.id, (user, set()))
+        # an admin without grant rows joins to a NULL grant
+        if grant is not None:
+            grants.add(grant)
+    return [(user, frozenset(grants)) for user, grants in holders.values()]

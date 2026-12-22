@@ -7,7 +7,7 @@ import httpx2
 
 from tests.integration.conftest import Member
 
-ROLE = '<dd class="user-role">'
+ROLE = '<dd class="user-role"><a href="/moderators">'
 # the stack's edit grace period; defaults to compose.yaml's
 EDIT_GRACE_SECONDS = float(os.environ.get("EDIT_GRACE_SECONDS", "3"))
 
@@ -18,7 +18,7 @@ def _role(client: httpx2.Client, username: str) -> str | None:
     if ROLE not in text:
         return None
     start = text.index(ROLE) + len(ROLE)
-    return text[start : text.index("</dd>", start)]
+    return text[start : text.index("</a></dd>", start)]
 
 
 def test_admin_grants_edit_tags(
@@ -50,6 +50,10 @@ def test_everything_shows_moderator(
     assert 'value="post.edit_title" checked disabled' in page
 
 
+def test_admin_shows_admin_role(admin_username: str, register: Callable[[], Member]) -> None:
+    assert _role(register().client, admin_username) == "Admin"
+
+
 def test_grants_refused_for_member(register: Callable[[], Member]) -> None:
     member, target = register(), register()
 
@@ -63,7 +67,7 @@ def test_grants_on_admin_refused(admin_client: httpx2.Client, admin_username: st
     response = admin_client.post(f"/user/{admin_username}/grants", data={"grants": "all"})
 
     assert response.status_code == 403
-    assert _role(admin_client, admin_username) is None
+    assert _role(admin_client, admin_username) == "Admin"
 
 
 def test_grants_cleared(admin_client: httpx2.Client, register: Callable[[], Member]) -> None:

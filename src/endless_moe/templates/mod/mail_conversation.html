@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "mod/_base.html" %}
 {% from "messages/_message_macros.html" import message_author, team_author %}
 
 {% set conversation = view.conversation %}
@@ -6,11 +6,9 @@
 
 {% block title %}{{ subject }}{% endblock %}
 
-{% block header_context %}<a href="/mod/mail">Modmail</a>{% endblock %}
+{% block mod_heading %}{{ subject }}{% endblock %}
 
-{% block main_heading %}{{ subject }}{% endblock %}
-
-{% block content %}
+{% block mod_content %}
 <p class="conversation-with">With {{ message_author(view.user) }}</p>
 {% if view.reference %}
 {% set reference = view.reference %}

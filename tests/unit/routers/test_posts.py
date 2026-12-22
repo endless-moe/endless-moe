@@ -2629,7 +2629,7 @@ def test_edit_post_invalid_htmx_has_no_post_log(
     ("is_admin", "grants", "shown"),
     [(True, (), True), (False, (Grant.EDIT_TAGS,), True), (False, (), False)],
 )
-def test_mod_log_link(
+def test_mod_tools_link(
     client: TestClient, auth: MagicMock, is_admin: bool, grants: tuple[Grant, ...], shown: bool
 ) -> None:
     user = Viewer(id=9, username="Someone", is_admin=is_admin, grants=frozenset(grants), ban=None)
@@ -2638,10 +2638,10 @@ def test_mod_log_link(
 
     text = client.get("/").text
 
-    assert ('<a href="/mod/log">Moderation log</a>' in text) is shown
+    assert ('<a href="/mod">Mod tools</a>' in text) is shown
 
 
-def test_mod_log_link_hidden_for_banned_holder(client: TestClient, auth: MagicMock) -> None:
+def test_mod_tools_link_hidden_for_banned_holder(client: TestClient, auth: MagicMock) -> None:
     user = Viewer(
         id=9,
         username="Someone",
@@ -2652,7 +2652,7 @@ def test_mod_log_link_hidden_for_banned_holder(client: TestClient, auth: MagicMo
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
 
-    assert 'href="/mod/log"' not in client.get("/").text
+    assert 'href="/mod"' not in client.get("/").text
 
 
 def test_ban_notice_for_banned_user(client: TestClient, banned: Viewer) -> None:
