@@ -1,10 +1,8 @@
-{% extends "base.html" %}
+{% extends "mod/_base.html" %}
 
 {% block title %}Report reasons{% endblock %}
 
-{% block header_context %}<a href="/mod/reports">Reports</a>{% endblock %}
-
-{% block main_heading %}Report reasons{% endblock %}
+{% block mod_heading %}Report reasons{% endblock %}
 
 {#
   label and description fields; suffix keeps ids unique on the page; field_errors maps a field
@@ -27,7 +25,7 @@
 </div>
 {% endmacro %}
 
-{% block content %}
+{% block mod_content %}
 <p>The report form offers these reasons in this order. Retired reasons are hidden from the form;
 reports that chose them keep showing them.</p>
 

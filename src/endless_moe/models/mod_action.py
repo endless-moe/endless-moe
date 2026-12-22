@@ -12,6 +12,7 @@ from endless_moe.models.post import Post
 from endless_moe.models.post_log import PostLogEntry
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
 
 
 def validate_reason(value: str) -> str | None:
@@ -90,6 +91,11 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
     ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
 }
+
+
+def may_view_mod_log(viewer: Viewer) -> bool:
+    """Return whether `viewer` may see at least one action in the moderation log."""
+    return any(viewer.may(grant) for grant in MOD_LOG_GRANT.values())
 
 
 class ModActionEntry(IdMixin, SlugMixin, Base):

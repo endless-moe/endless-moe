@@ -261,7 +261,8 @@ def test_conversation_page(client: TestClient, holder: Viewer, modmail_service: 
     assert response.status_code == 200
     modmail_service.conversation.assert_awaited_once_with(holder, "cv2abc34")
     text = response.text
-    assert '<h1 class="heading-main">About my removed post</h1>' in text
+    assert '<h1 class="heading-main">Moderation</h1>' in text
+    assert '<h2 class="heading-mod">About my removed post</h2>' in text
     assert 'With <a class="message-author" href="/user/SomeOne">SomeOne</a>' in text
     assert '<article id="message-ms1abcde" class="message">' in text
     assert '<article id="message-ms2abcde" class="message official official-moderator">' in text
@@ -784,7 +785,7 @@ def test_conversation_page_archived_deleted_user(
 
     text = client.get("/mod/mail/cv2abc34").text
 
-    assert '<h1 class="heading-main">[deleted]</h1>' in text
+    assert '<h2 class="heading-mod">[deleted]</h2>' in text
     assert 'With <span class="message-author">[deleted]</span>' in text
     assert '<div class="message-text message-deleted">[deleted]</div>' in text
     assert "text of ms1abcde" not in text
@@ -1036,12 +1037,21 @@ def test_compose_page_header_context(
     assert '<a href="/user/SomeOne">SomeOne</a>' in header
 
 
-def test_conversation_page_header_context(
+def test_compose_page_has_no_tabs(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
+) -> None:
+    modmail_service.compose_target.return_value = MEMBER
+
+    assert '<nav class="tabs" aria-label="Moderation">' not in client.get("/mod/mail/to/x").text
+
+
+def test_conversation_page_modmail_tab(
     client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.conversation.return_value = _view()
 
     text = client.get("/mod/mail/cv2abc34").text
 
-    assert '<a href="/mod/mail">Modmail</a>' in _header(text)
+    assert '<a href="/mod/mail" aria-current="page">Modmail</a>' in text
+    assert '<div class="site-header-context"></div>' in _header(text)
     assert "Back to" in text

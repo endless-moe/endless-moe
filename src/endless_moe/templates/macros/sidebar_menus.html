@@ -1,9 +1,9 @@
 {#
-  The sidebar's user menu and Moderation section. A page whose path matches a menu entry is that
-  menu's page: the user menu replaces the logged-in block there, and the entry is marked.
-  Entries: (label, href, extra paths, request.state count). Extra paths ending in "/" match as
-  prefixes, others exactly. "{}" in an href is the viewer's username. Account lists its form paths:
-  a form error without htmx re-renders the account page at the form's POST path.
+  The sidebar's user menu and Moderation section. A page whose path matches a user menu entry is
+  that menu's page: the user menu replaces the logged-in block there, and the entry is marked.
+  User menu entries: (label, href, extra paths, request.state count). Extra paths ending in "/"
+  match as prefixes, others exactly. "{}" in an href is the viewer's username. Account lists its
+  form paths: a form error without htmx re-renders the account page at the form's POST path.
 -#}
 {% set USER_MENU = [
   ("Profile", [
@@ -26,11 +26,11 @@
     ("Invites", "/invites", [], none),
   ]),
 ] %}
-{# the grant each entry needs; none: shown with the section #}
+{# (label, href, request.state count, the grant it needs); none: shown with the section #}
 {% set MOD_MENU = [
-  ("Moderation log", "/mod/log", [], none, none),
-  ("Modmail", "/mod/mail", ["/mod/mail/"], "unread_modmail", "modmail"),
-  ("Reports", "/mod/reports", ["/mod/reports/"], "open_reports", "reports"),
+  ("Modmail", "/mod/mail", "unread_modmail", "modmail"),
+  ("Reports", "/mod/reports", "open_reports", "reports"),
+  ("Mod tools", "/mod", none, none),
 ] %}
 
 {%- macro _current(entries, path, username) -%}
@@ -48,11 +48,6 @@
 {#- the href of the user menu entry `path` is on, or empty -#}
 {%- macro user_menu_current(path, username) -%}
 {{- _current(USER_MENU | map(attribute=1) | sum(start=[]), path, username) -}}
-{%- endmacro %}
-
-{#- the href of the Moderation entry `path` is on, or empty -#}
-{%- macro mod_menu_current(path) -%}
-{{- _current(MOD_MENU, path, "") -}}
 {%- endmacro %}
 
 {%- macro _entry(label, href, current, count, count_class) -%}
@@ -78,12 +73,12 @@
 </nav>
 {%- endmacro %}
 
-{%- macro mod_section(current) %}
+{%- macro mod_section() %}
 <nav class="sidebar-menu" aria-label="Moderation">
   <h2>Moderation</h2>
   <ul>
-    {% for label, href, _, count, grant in MOD_MENU if not grant or request.state.viewer.may(grant) %}
-    {{ _entry(label, href, current, request.state | attr(count) | default(0) if count else 0, "unread-count unread-count-mod") }}
+    {% for label, href, count, grant in MOD_MENU if not grant or request.state.viewer.may(grant) %}
+    {{ _entry(label, href, "", request.state | attr(count) | default(0) if count else 0, "unread-count unread-count-mod") }}
     {% endfor %}
   </ul>
 </nav>

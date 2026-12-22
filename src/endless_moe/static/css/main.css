@@ -700,6 +700,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 
 .tabs ul {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.2rem;
   margin: 0;
   padding: 0;
@@ -726,6 +727,18 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 .tabs a[aria-current="page"] {
   color: var(--foreground);
   border-bottom-color: var(--primary);
+}
+
+/* a count follows its tab's link on the same line */
+.tabs li {
+  display: flex;
+  align-items: center;
+}
+
+/* the page's own title under the moderation tabs */
+.heading-mod {
+  margin: 0 0 0.8rem;
+  font-size: 1.1rem;
 }
 
 /* rows span main's full width: the negative inline margin cancels main's 0.8rem padding */
@@ -1820,7 +1833,8 @@ body:has(#sidebar > .sidebar-controls:first-child + .post-log:last-child:empty) 
 }
 
 .sidebar-submit,
-.sidebar-modmail {
+.sidebar-modmail,
+.sidebar-moderators {
   display: block;
 }
 
@@ -2201,4 +2215,24 @@ textarea.form-input {
 .report-control > .report-list,
 .report-control > .item-approve {
   margin-top: 0.4rem;
+}
+
+.roster {
+  border-collapse: collapse;
+}
+
+.roster th,
+.roster td {
+  padding: 0.2rem 0.8rem 0.2rem 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.roster thead th {
+  color: var(--foreground-secondary);
+  font-weight: normal;
+}
+
+.roster tbody th {
+  font-weight: normal;
 }

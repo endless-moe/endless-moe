@@ -42,6 +42,17 @@ GRANT_LABELS: dict[Grant, str] = {
 }
 
 
+def role_label(*, is_admin: bool, grants: frozenset[str]) -> str | None:
+    """Return the role shown for a user who is an admin or holds `grants`, or None for neither."""
+    if is_admin:
+        return "Admin"
+    if Grant.ALL in grants:
+        return "Moderator"
+    if grants:
+        return "Trusted user"
+    return None
+
+
 class UserGrant(IdMixin, Base):
     """One permission an admin gave a user. Admins hold every grant without rows."""
 

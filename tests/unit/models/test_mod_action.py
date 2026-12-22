@@ -5,9 +5,15 @@ from sqlalchemy.schema import CreateTable
 
 from endless_moe.models import Base, ModActionEntry
 from endless_moe.models.base import REASON_MAX_LENGTH
-from endless_moe.models.mod_action import MOD_LOG_GRANT, ModAction, validate_reason
+from endless_moe.models.mod_action import (
+    MOD_LOG_GRANT,
+    ModAction,
+    may_view_mod_log,
+    validate_reason,
+)
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
 
 
 def _mod_actions() -> Table:
@@ -206,3 +212,29 @@ def test_indexes() -> None:
         "ix_mod_actions_created_at": ["created_at"],
         "ix_mod_actions_comment_id_created_at": ["comment_id", "created_at"],
     }
+
+
+@pytest.mark.parametrize(
+    ("is_admin", "grants", "banned", "expected"),
+    [
+        (True, (), False, True),
+        (False, ("all",), False, True),
+        (False, ("post.edit_tags",), False, True),
+        (False, ("reports",), False, True),
+        (False, ("modmail",), False, False),
+        (False, ("all",), True, False),
+        (False, (), False, False),
+    ],
+)
+def test_may_view_mod_log(
+    is_admin: bool, grants: tuple[str, ...], banned: bool, expected: bool
+) -> None:
+    viewer = Viewer(
+        id=1,
+        username="Someone",
+        is_admin=is_admin,
+        grants=frozenset(grants),
+        ban=ViewerBan(id=1, expires_at=None) if banned else None,
+    )
+
+    assert may_view_mod_log(viewer) is expected

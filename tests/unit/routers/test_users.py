@@ -1022,22 +1022,31 @@ def test_user_page_role(
 ) -> None:
     grant_service.site_grants.return_value = frozenset(grants)
 
-    assert f'<dd class="user-role">{role}</dd>' in client.get("/user/SomeOne").text
+    assert (
+        f'<dd class="user-role"><a href="/moderators">{role}</a></dd>'
+        in client.get("/user/SomeOne").text
+    )
 
 
-@pytest.mark.parametrize(("is_admin", "grants"), [(False, ()), (True, (Grant.ALL,))])
-def test_user_page_no_role(
+def test_user_page_no_role(client: TestClient, logged_in: Viewer) -> None:
+    assert "user-role" not in client.get("/user/SomeOne").text
+
+
+@pytest.mark.parametrize("grants", [(), (Grant.ALL,)])
+def test_user_page_admin_role(
     client: TestClient,
     post_service: MagicMock,
     grant_service: MagicMock,
     logged_in: Viewer,
-    is_admin: bool,
     grants: tuple[Grant, ...],
 ) -> None:
-    post_service.user_page.return_value = (_profile_user(is_admin=is_admin), UserPage([], None, {}))
+    post_service.user_page.return_value = (_profile_user(is_admin=True), UserPage([], None, {}))
     grant_service.site_grants.return_value = frozenset(grants)
 
-    assert "user-role" not in client.get("/user/SomeOne").text
+    assert (
+        '<dd class="user-role"><a href="/moderators">Admin</a></dd>'
+        in client.get("/user/SomeOne").text
+    )
 
 
 def test_grants_form_shown_to_admin(client: TestClient, admin: Viewer) -> None:

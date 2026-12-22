@@ -1,0 +1,26 @@
+{#
+  Layout of the pages under the moderation tabs: "Moderation" as the page heading, the tab strip,
+  then the page's own title (the mod_heading block, left empty where the tab names the page) and
+  its mod_content block.
+#}
+{% extends "base.html" %}
+
+{% block main_heading %}Moderation{% endblock %}
+
+{% block content %}
+{% set tabs = mod_tabs(request.state.viewer) %}
+{% set current = mod_tab_current(tabs, request.url.path) %}
+<nav class="tabs" aria-label="Moderation">
+  <ul>
+    {% for tab in tabs %}
+    {% set count = request.state | attr(tab.count) | default(0) if tab.count else 0 %}
+    <li><a href="{{ tab.href }}"{% if tab.href == current %} aria-current="page"{% endif %}>{{ tab.label }}</a>{% if count %} <span class="unread-count unread-count-mod">{{ count }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+</nav>
+{% set mod_heading %}{% block mod_heading %}{% endblock %}{% endset %}
+{% if mod_heading %}
+<h2 class="heading-mod">{{ mod_heading }}</h2>
+{% endif %}
+{% block mod_content %}{% endblock %}
+{% endblock %}

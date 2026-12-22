@@ -5,7 +5,8 @@ from fastapi.testclient import TestClient
 
 from endless_moe.config import get_settings
 from endless_moe.main import app
-from endless_moe.templating import templates
+from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.templating import ModTab, mod_tab_current, mod_tabs, shows_mod_section, templates
 
 
 def test_age_filter() -> None:
@@ -144,3 +145,64 @@ def test_page_width_tampered_cookie_not_rendered() -> None:
     assert '<html lang="en">' in text
     assert "data-width" not in text
     assert value not in text
+
+
+def _viewer(*grants: str, is_admin: bool = False, banned: bool = False) -> Viewer:
+    return Viewer(
+        id=1,
+        username="Someone",
+        is_admin=is_admin,
+        grants=frozenset(grants),
+        ban=ViewerBan(id=1, expires_at=None) if banned else None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("viewer", "hrefs"),
+    [
+        (_viewer(is_admin=True), ["/mod/log", "/mod/mail", "/mod/reports", "/moderators"]),
+        (_viewer("modmail"), ["/mod/mail", "/moderators"]),
+        (_viewer("post.edit_tags"), ["/mod/log", "/moderators"]),
+    ],
+)
+def test_mod_tabs(viewer: Viewer, hrefs: list[str]) -> None:
+    assert [tab.href for tab in mod_tabs(viewer)] == hrefs
+
+
+def test_mod_tabs_labels_and_counts() -> None:
+    assert mod_tabs(_viewer(is_admin=True)) == [
+        ModTab("Log", "/mod/log"),
+        ModTab("Modmail", "/mod/mail", "/mod/mail/", "unread_modmail"),
+        ModTab("Reports", "/mod/reports", "/mod/reports/", "open_reports"),
+        ModTab("Moderators", "/moderators"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "current"),
+    [
+        ("/mod/log", "/mod/log"),
+        ("/mod/mail", "/mod/mail"),
+        ("/mod/mail/abc123", "/mod/mail"),
+        ("/mod/reports/reasons", "/mod/reports"),
+        ("/mod/reports/reply/x", "/mod/reports"),
+        ("/moderators", "/moderators"),
+        ("/mod/logx", None),
+    ],
+)
+def test_mod_tab_current(path: str, current: str | None) -> None:
+    assert mod_tab_current(mod_tabs(_viewer(is_admin=True)), path) == current
+
+
+@pytest.mark.parametrize(
+    ("viewer", "shown"),
+    [
+        (_viewer(is_admin=True), True),
+        (_viewer("modmail"), True),
+        (_viewer(), False),
+        (_viewer("all", banned=True), False),
+        (_viewer(is_admin=True, banned=True), False),
+    ],
+)
+def test_shows_mod_section(viewer: Viewer, shown: bool) -> None:
+    assert shows_mod_section(viewer) is shown

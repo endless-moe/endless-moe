@@ -1,12 +1,10 @@
-{% extends "base.html" %}
+{% extends "mod/_base.html" %}
 {% from "macros/pagination.html" import pagination %}
 {% from "messages/_message_macros.html" import message_author %}
 
 {% block title %}Modmail{% endblock %}
 
-{% block main_heading %}Modmail{% endblock %}
-
-{% block content %}
+{% block mod_content %}
 <nav class="mail-states">
   {% for value, label in team_state_labels.items() %}
   <a href="/mod/mail?state={{ value }}"{% if value == state %} aria-current="page"{% endif %}>{{ label }}</a>
