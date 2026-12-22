@@ -1,0 +1,90 @@
+{#
+  The sidebar's user menu and Moderation section. A page whose path matches a menu entry is that
+  menu's page: the user menu replaces the logged-in block there, and the entry is marked.
+  Entries: (label, href, extra paths, request.state count). Extra paths ending in "/" match as
+  prefixes, others exactly. "{}" in an href is the viewer's username. Account lists its form paths:
+  a form error without htmx re-renders the account page at the form's POST path.
+-#}
+{% set USER_MENU = [
+  ("Profile", [
+    ("Your posts", "/user/{}", [], none),
+    ("Bookmarks", "/bookmarks", [], none),
+    ("Ignored posts", "/ignored", [], none),
+  ]),
+  ("Inbox", [
+    ("Notifications", "/notifications", [], "unread_notifications"),
+    ("Messages", "/messages", ["/messages/"], "unread_messages"),
+  ]),
+  ("Settings", [
+    ("Display", "/settings/display", [], none),
+    ("Account", "/settings/account", [
+      "/settings/password", "/settings/email", "/settings/email/remove",
+      "/settings/delete-account", "/settings/email/confirm/",
+    ], none),
+  ]),
+  (none, [
+    ("Invites", "/invites", [], none),
+  ]),
+] %}
+{# the grant each entry needs; none: shown with the section #}
+{% set MOD_MENU = [
+  ("Moderation log", "/mod/log", [], none, none),
+  ("Modmail", "/mod/mail", ["/mod/mail/"], "unread_modmail", "modmail"),
+  ("Reports", "/mod/reports", ["/mod/reports/"], "open_reports", "reports"),
+] %}
+
+{%- macro _current(entries, path, username) -%}
+{%- set ns = namespace(found="") -%}
+{%- for entry in entries if not ns.found -%}
+{%- set href = entry[1].format(username) -%}
+{%- if path == href -%}{%- set ns.found = href -%}{%- endif -%}
+{%- for extra in entry[2] if not ns.found -%}
+{%- if path == extra or (extra.endswith("/") and path.startswith(extra)) -%}{%- set ns.found = href -%}{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{{- ns.found -}}
+{%- endmacro %}
+
+{#- the href of the user menu entry `path` is on, or empty -#}
+{%- macro user_menu_current(path, username) -%}
+{{- _current(USER_MENU | map(attribute=1) | sum(start=[]), path, username) -}}
+{%- endmacro %}
+
+{#- the href of the Moderation entry `path` is on, or empty -#}
+{%- macro mod_menu_current(path) -%}
+{{- _current(MOD_MENU, path, "") -}}
+{%- endmacro %}
+
+{%- macro _entry(label, href, current, count, count_class) -%}
+<li><a href="{{ href }}"{% if href == current %} aria-current="page"{% endif %}>{{ label }}</a>{% if count %} <span class="{{ count_class }}">{{ count }}</span>{% endif %}</li>
+{%- endmacro %}
+
+{%- macro user_menu(current) %}
+<nav class="sidebar-menu" aria-label="User menu">
+  {% for heading, entries in USER_MENU %}
+  {% if heading %}
+  <h2>{{ heading }}</h2>
+  {% endif %}
+  <ul{% if not heading %} class="sidebar-menu-unheaded"{% endif %}>
+    {% for label, href, _, count in entries %}
+    {{ _entry(label, href.format(request.state.viewer.username), current, request.state | attr(count) | default(0) if count else 0, "unread-count") }}
+    {% endfor %}
+    {% if loop.last %}
+    {# POST so a link or prefetch can't log anyone out #}
+    <li><form method="post" action="/logout"><button class="btn-link" type="submit">Log out</button></form></li>
+    {% endif %}
+  </ul>
+  {% endfor %}
+</nav>
+{%- endmacro %}
+
+{%- macro mod_section(current) %}
+<nav class="sidebar-menu" aria-label="Moderation">
+  <h2>Moderation</h2>
+  <ul>
+    {% for label, href, _, count, grant in MOD_MENU if not grant or request.state.viewer.may(grant) %}
+    {{ _entry(label, href, current, request.state | attr(count) | default(0) if count else 0, "unread-count unread-count-mod") }}
+    {% endfor %}
+  </ul>
+</nav>
+{%- endmacro %}

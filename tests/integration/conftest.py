@@ -53,8 +53,8 @@ def new_invite_code(admin_client: httpx2.Client) -> Callable[[], str]:
     """Return a function that generates an invite code as the admin, displayed form."""
 
     def generate() -> str:
-        admin_client.post("/settings/invites")
-        match = _INVITE_CODE.search(admin_client.get("/settings").text)
+        admin_client.post("/invites")
+        match = _INVITE_CODE.search(admin_client.get("/invites").text)
         assert match is not None
         return match.group(1)
 

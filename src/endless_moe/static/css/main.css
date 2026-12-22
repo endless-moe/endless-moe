@@ -585,8 +585,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 .logged-in-user {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 0.8rem;
+  gap: 0.2rem 0.8rem;
   margin: -0.8rem -0.8rem 0.8rem;
   padding: 0.4rem 0.8rem;
   border-bottom: 1px solid var(--border);
@@ -598,13 +597,55 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   border-bottom: 0;
 }
 
+/* the username on its own line, with the count links below it */
 .logged-in-user-username {
+  flex-basis: 100%;
   font-weight: bold;
 }
 
-/* groups Settings, Moderation log and Log out at the right */
-.logged-in-user-settings {
-  margin-left: auto;
+/* the user menu on personal pages, and the Moderation section */
+.sidebar-menu {
+  margin: 0.8rem 0;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-controls + .sidebar-menu {
+  margin-top: 0;
+}
+
+.sidebar-menu:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.sidebar-menu h2 {
+  margin: 0.6rem 0 0.2rem;
+  font-size: 0.9rem;
+  color: var(--foreground-secondary);
+}
+
+.sidebar-menu h2:first-child {
+  margin-top: 0;
+}
+
+#sidebar .sidebar-menu ul {
+  list-style: none;
+  padding-left: 0;
+}
+
+.sidebar-menu .sidebar-menu-unheaded {
+  margin-top: 0.6rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-menu li {
+  margin: 0.1rem 0;
+}
+
+.sidebar-menu [aria-current="page"] {
+  font-weight: bold;
 }
 
 .user-info {

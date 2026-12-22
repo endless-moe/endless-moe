@@ -14,7 +14,7 @@ def _email() -> str:
 
 
 def _recovery_section(client: httpx2.Client) -> str:
-    html = client.get("/settings").text
+    html = client.get("/settings/account").text
     start = html.index('<section class="settings-section" id="recovery">')
     return html[start : html.index("</section>", start)]
 
@@ -25,7 +25,7 @@ def _set_and_confirm(member: Member, mailed_link: Callable[[str, str], str], not
         "/settings/email", data={"email": email, "email_note": note, "password": member.password}
     )
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#recovery"
+    assert response.headers["location"] == "/settings/account#recovery"
     assert "pending confirmation" in _recovery_section(member.client)
 
     path = mailed_link(member.username, CONFIRM_PREFIX)

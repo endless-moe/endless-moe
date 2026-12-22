@@ -558,8 +558,8 @@ def test_nav_link_and_count(client: TestClient, auth: MagicMock, report_service:
     response = client.get("/mod/reports")
 
     assert (
-        '<span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>'
-        ' <span class="unread-count unread-count-mod">3</span></span>'
+        '<li><a href="/mod/reports" aria-current="page">Reports</a>'
+        ' <span class="unread-count unread-count-mod">3</span></li>'
     ) in response.text
     report_service.open_count.assert_awaited_once_with(holder)
 
@@ -569,10 +569,7 @@ def test_nav_link_no_count(client: TestClient, auth: MagicMock, report_service: 
 
     response = client.get("/mod/reports")
 
-    assert (
-        '<span><a class="logged-in-user-reports" href="/mod/reports">Reports</a></span>'
-        in response.text
-    )
+    assert '<li><a href="/mod/reports" aria-current="page">Reports</a></li>' in response.text
 
 
 def test_nav_no_link_for_member(
@@ -580,7 +577,7 @@ def test_nav_no_link_for_member(
 ) -> None:
     response = client.get("/")
 
-    assert "logged-in-user-reports" not in response.text
+    assert 'href="/mod/reports"' not in response.text
     report_service.open_count.assert_not_awaited()
 
 

@@ -231,15 +231,15 @@ def test_nav_link_and_count_for_holder(
 
     modmail_service.unread_count.assert_awaited_once_with(holder)
     assert (
-        '<span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>'
-        ' <span class="unread-count unread-count-mod">4</span></span>'
+        '<li><a href="/mod/mail">Modmail</a>'
+        ' <span class="unread-count unread-count-mod">4</span></li>'
     ) in text
 
 
 def test_nav_link_without_count(client: TestClient, holder: Viewer) -> None:
     text = client.get("/").text
 
-    assert '<a class="logged-in-user-modmail" href="/mod/mail">Modmail</a></span>' in text
+    assert '<li><a href="/mod/mail">Modmail</a></li>' in text
 
 
 def test_nav_link_absent_for_member(
@@ -247,7 +247,7 @@ def test_nav_link_absent_for_member(
 ) -> None:
     text = client.get("/").text
 
-    assert "logged-in-user-modmail" not in text
+    assert 'href="/mod/mail"' not in text
     modmail_service.unread_count.assert_not_called()
 
 

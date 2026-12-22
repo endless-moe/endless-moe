@@ -145,7 +145,13 @@ def logged_in(client: TestClient, auth: MagicMock) -> Viewer:
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("GET", "/settings"), ("POST", "/settings/invites"), ("POST", "/settings/invites/revoke")],
+    [
+        ("GET", "/settings/display"),
+        ("GET", "/settings/account"),
+        ("GET", "/invites"),
+        ("POST", "/invites"),
+        ("POST", "/invites/revoke"),
+    ],
 )
 def test_user_settings_requires_login(
     client: TestClient, invite_service: MagicMock, method: str, path: str
@@ -162,10 +168,10 @@ def test_user_settings_requires_login(
 def test_user_settings_lists_codes(
     client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
-    response = client.get("/settings")
+    response = client.get("/invites")
 
     assert response.status_code == 200
-    assert '<h1 class="heading-main">Settings</h1>' in response.text
+    assert '<h1 class="heading-main">Invites</h1>' in response.text
     assert '<section class="settings-section" id="invites">' in response.text
     assert "<h2>Invites</h2>" in response.text
     assert '<code class="invite-code">ABCDE-FGHJK-MNPQR</code>' in response.text
@@ -181,7 +187,7 @@ def test_user_settings_singular(
 ) -> None:
     invite_service.overview.return_value = InviteOverview([], 1)
 
-    assert "You can generate 1 more invite code." in client.get("/settings").text
+    assert "You can generate 1 more invite code." in client.get("/invites").text
 
 
 def test_user_settings_none_left(
@@ -189,11 +195,11 @@ def test_user_settings_none_left(
 ) -> None:
     invite_service.overview.return_value = InviteOverview([], 0)
 
-    text = client.get("/settings").text
+    text = client.get("/invites").text
 
     assert "You have no invites to give out." in text
     assert 'class="invite-list"' not in text
-    assert 'action="/settings/invites"' not in text
+    assert 'action="/invites"' not in text
 
 
 def test_user_settings_admin(
@@ -201,19 +207,19 @@ def test_user_settings_admin(
 ) -> None:
     invite_service.overview.return_value = InviteOverview([], None)
 
-    text = client.get("/settings").text
+    text = client.get("/invites").text
 
     assert "You can generate unlimited invite codes." in text
-    assert 'action="/settings/invites"' in text
+    assert 'action="/invites"' in text
 
 
 def test_generate_redirects(
     client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
-    response = client.post("/settings/invites")
+    response = client.post("/invites")
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#invites"
+    assert response.headers["location"] == "/invites"
     invite_service.generate.assert_awaited_once_with(logged_in, ORIGIN)
 
 
@@ -222,7 +228,7 @@ def test_generate_none_left(
 ) -> None:
     invite_service.generate.side_effect = NoInvitesLeft
 
-    response = client.post("/settings/invites")
+    response = client.post("/invites")
 
     assert response.status_code == 422
     assert NO_INVITES_LEFT in response.text
@@ -235,7 +241,7 @@ def test_generate_banned(
 ) -> None:
     invite_service.generate.side_effect = Banned
 
-    response = client.post("/settings/invites", headers=headers)
+    response = client.post("/invites", headers=headers)
 
     assert response.status_code == 403
     assert '<h1 class="heading-main">Account banned</h1>' in response.text
@@ -244,39 +250,37 @@ def test_generate_banned(
 def test_settings_banned_without_generate_button(
     client: TestClient, invite_service: MagicMock, banned: Viewer
 ) -> None:
-    response = client.get("/settings")
+    response = client.get("/invites")
 
     assert response.status_code == 200
     assert "You can generate 2 more invite codes." in response.text
-    assert 'action="/settings/invites"' not in response.text
+    assert 'action="/invites"' not in response.text
     # their codes can still be revoked
-    assert 'action="/settings/invites/revoke"' in response.text
+    assert 'action="/invites/revoke"' in response.text
 
 
 def test_revoke_htmx_banned_without_generate_button(
     client: TestClient, invite_service: MagicMock, banned: Viewer
 ) -> None:
-    response = client.post(
-        "/settings/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"}, headers=HTMX
-    )
+    response = client.post("/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"}, headers=HTMX)
 
     assert response.status_code == 200
-    assert 'action="/settings/invites"' not in response.text
+    assert 'action="/invites"' not in response.text
     invite_service.revoke.assert_awaited_once()
 
 
 def test_revoke_redirects(client: TestClient, invite_service: MagicMock, logged_in: Viewer) -> None:
-    response = client.post("/settings/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"})
+    response = client.post("/invites/revoke", data={"code": "ABCDE-FGHJK-MNPQR"})
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#invites"
+    assert response.headers["location"] == "/invites"
     invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
 
 
 def test_revoke_normalizes(
     client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
-    client.post("/settings/invites/revoke", data={"code": " abcde-fghjk-mnpqr "})
+    client.post("/invites/revoke", data={"code": " abcde-fghjk-mnpqr "})
 
     invite_service.revoke.assert_awaited_once_with(logged_in, "ABCDEFGHJKMNPQR", ORIGIN)
 
@@ -285,10 +289,10 @@ def test_revoke_normalizes(
 def test_revoke_malformed_skips_service(
     client: TestClient, invite_service: MagicMock, logged_in: Viewer, data: dict[str, str]
 ) -> None:
-    response = client.post("/settings/invites/revoke", data=data)
+    response = client.post("/invites/revoke", data=data)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#invites"
+    assert response.headers["location"] == "/invites"
     invite_service.revoke.assert_not_awaited()
 
 
@@ -298,13 +302,13 @@ HTMX = {"HX-Request": "true"}
 def test_generate_htmx_returns_section(
     client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
-    response = client.post("/settings/invites", headers=HTMX)
+    response = client.post("/invites", headers=HTMX)
 
     assert response.status_code == 200
     assert response.text.startswith('<section class="settings-section" id="invites"')
     assert "<html" not in response.text
     assert "ABCDE-FGHJK-MNPQR" in response.text
-    assert 'hx-post="/settings/invites" hx-target="#invites"' in response.text
+    assert 'hx-post="/invites" hx-target="#invites"' in response.text
     assert [name for name, _, _ in invite_service.mock_calls] == ["generate", "overview"]
     invite_service.generate.assert_awaited_once_with(logged_in, ORIGIN)
     recovery_service.email_status.assert_not_awaited()
@@ -315,7 +319,7 @@ def test_generate_htmx_no_invites_left(
 ) -> None:
     invite_service.generate.side_effect = NoInvitesLeft()
 
-    response = client.post("/settings/invites", headers=HTMX)
+    response = client.post("/invites", headers=HTMX)
 
     assert response.status_code == 422
     assert response.text.startswith('<section class="settings-section" id="invites"')
@@ -325,9 +329,7 @@ def test_generate_htmx_no_invites_left(
 def test_revoke_htmx_returns_section(
     client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
-    response = client.post(
-        "/settings/invites/revoke", data={"code": "abcde-fghjk-mnpqr"}, headers=HTMX
-    )
+    response = client.post("/invites/revoke", data={"code": "abcde-fghjk-mnpqr"}, headers=HTMX)
 
     assert response.status_code == 200
     assert response.text.startswith('<section class="settings-section" id="invites"')
@@ -337,14 +339,14 @@ def test_revoke_htmx_returns_section(
 def test_revoke_htmx_malformed_code(
     client: TestClient, invite_service: MagicMock, logged_in: Viewer
 ) -> None:
-    response = client.post("/settings/invites/revoke", data={"code": "nope"}, headers=HTMX)
+    response = client.post("/invites/revoke", data={"code": "nope"}, headers=HTMX)
 
     assert response.status_code == 200
     assert response.text.startswith('<section class="settings-section" id="invites"')
     invite_service.revoke.assert_not_awaited()
 
 
-@pytest.mark.parametrize("path", ["/settings/invites", "/settings/invites/revoke"])
+@pytest.mark.parametrize("path", ["/invites", "/invites/revoke"])
 def test_invites_htmx_logged_out(client: TestClient, invite_service: MagicMock, path: str) -> None:
     response = client.post(path, headers=HTMX)
 
@@ -368,7 +370,7 @@ def _assert_no_secrets(text: str) -> None:
 def test_user_settings_recovery_not_set(
     client: TestClient, recovery_service: MagicMock, logged_in: Viewer
 ) -> None:
-    text = client.get("/settings").text
+    text = client.get("/settings/account").text
 
     assert '<section class="settings-section" id="recovery">' in text
     assert "<h2>Account recovery</h2>" in text
@@ -389,7 +391,7 @@ def test_user_settings_recovery_set(
         is_set=True, note="work <gmail>", pending=True
     )
 
-    text = client.get("/settings").text
+    text = client.get("/settings/account").text
 
     assert "<p>Recovery email: set (work &lt;gmail&gt;)</p>" in text
     assert "pending confirmation" in text
@@ -414,7 +416,7 @@ def test_set_email_redirects(
     response = client.post("/settings/email", data=EMAIL_FORM)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#recovery"
+    assert response.headers["location"] == "/settings/account#recovery"
     recovery_service.request_email_change.assert_awaited_once_with(
         actor=logged_in, email=TYPED_EMAIL, note=" work ", password="mai waifu"
     )
@@ -487,7 +489,7 @@ def test_remove_email_redirects(
     response = client.post("/settings/email/remove", data={"password": "mai waifu"})
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#recovery"
+    assert response.headers["location"] == "/settings/account#recovery"
     recovery_service.remove_email.assert_awaited_once_with(
         actor=logged_in, password="mai waifu", origin=ORIGIN
     )
@@ -558,14 +560,14 @@ def test_email_confirm_form_expired(client: TestClient, recovery_service: MagicM
 
     assert response.status_code == 410
     assert "This link has expired or was already used." in response.text
-    assert 'href="/settings"' in response.text
+    assert '<a href="/settings/account">Go to account settings</a>' in response.text
 
 
 def test_confirm_email(client: TestClient, recovery_service: MagicMock) -> None:
     response = client.post("/settings/email/confirm/confirm-token")
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#recovery"
+    assert response.headers["location"] == "/settings/account#recovery"
     recovery_service.confirm_email.assert_awaited_once_with(token="confirm-token", origin=ORIGIN)
 
 
@@ -587,7 +589,7 @@ DELETE_FORM = {
 
 
 def test_settings_links_delete_account(client: TestClient, logged_in: Viewer) -> None:
-    assert 'href="/settings/delete-account"' in client.get("/settings").text
+    assert 'href="/settings/delete-account"' in client.get("/settings/account").text
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
@@ -771,13 +773,13 @@ CHECKBOX = 'id="password-end_other_sessions" name="end_other_sessions" type="che
 
 
 def test_settings_display_section(client: TestClient, logged_in: Viewer) -> None:
-    text = client.get("/settings").text
+    text = client.get("/settings/display").text
 
     section = text[text.index('<section class="settings-section" id="display">') :]
     section = section[: section.index("</section>")]
     assert "<h2>Display</h2>" in section
     assert '<form class="theme-control" method="post" action="/preferences/theme">' in section
-    assert '<input type="hidden" name="next" value="/settings#display">' in section
+    assert '<input type="hidden" name="next" value="/settings/display#display">' in section
     assert '<option value="default" selected>Default (account: System)</option>' in section
     assert '<select name="theme">' in section
     assert 'name="action" value="device">Save</button>' in section
@@ -791,8 +793,7 @@ def test_settings_display_section(client: TestClient, logged_in: Viewer) -> None
     assert section.count('name="action" value="device">Save</button>') == 2
     assert section.count('name="action" value="account">Set as account default</button>') == 2
     assert "Save applies to this device only. Default follows the account setting." in section
-    assert '<p><a href="/ignored">Ignored posts</a></p>' in section
-    assert text.index('id="display"') < text.index('id="invites"')
+    assert 'href="/ignored"' not in section
 
 
 ACCOUNT_PREFERENCES_FORM = (
@@ -803,13 +804,13 @@ ACCOUNT_PREFERENCES_FORM = (
 def test_settings_account_preferences_collapse_old_comments_checked(
     client: TestClient, logged_in: Viewer
 ) -> None:
-    text = client.get("/settings").text
+    text = client.get("/settings/display").text
 
     section = text[text.index('<section class="settings-section" id="display">') :]
     section = section[: section.index("</section>")]
     form = section[section.index(ACCOUNT_PREFERENCES_FORM) :]
     form = form[: form.index("</form>")]
-    assert '<input type="hidden" name="next" value="/settings#display">' in form
+    assert '<input type="hidden" name="next" value="/settings/display#display">' in form
     assert (
         '<input type="hidden" name="collapse_old_comments" value="off">\n'
         '      <input id="collapse_old_comments" name="collapse_old_comments" type="checkbox"'
@@ -835,7 +836,7 @@ def test_settings_account_preferences_collapse_old_comments_unchecked(
         preferences=Preferences(collapse_old_comments=False),
     )
 
-    text = client.get("/settings").text
+    text = client.get("/settings/display").text
 
     assert (
         '<input id="collapse_old_comments" name="collapse_old_comments" type="checkbox" value="on">'
@@ -843,7 +844,7 @@ def test_settings_account_preferences_collapse_old_comments_unchecked(
 
 
 def test_settings_page_has_password_section(client: TestClient, logged_in: Viewer) -> None:
-    response = client.get("/settings")
+    response = client.get("/settings/account")
 
     text = response.text
     assert '<section class="settings-section" id="password">' in text
@@ -882,7 +883,7 @@ def test_change_password_redirect_sets_cookie(
     response = client.post("/settings/password", data=PASSWORD_FORM)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#password"
+    assert response.headers["location"] == "/settings/account#password"
     assert "session=new-session" in response.headers["set-cookie"]
     auth.change_password.assert_awaited_once_with(
         actor=logged_in,
@@ -926,6 +927,20 @@ def test_change_password_checked(client: TestClient, auth: MagicMock, logged_in:
     assert CHECKBOX + "\n" in response.text
 
 
+def test_change_password_invalid_without_htmx_keeps_user_menu(
+    client: TestClient, auth: MagicMock, logged_in: Viewer
+) -> None:
+    auth.change_password.side_effect = PasswordChangeInvalid(
+        {"current_password": "Wrong password."}
+    )
+
+    response = client.post("/settings/password", data=PASSWORD_FORM)
+
+    assert response.status_code == 422
+    assert '<h1 class="heading-main">Account</h1>' in response.text
+    assert '<a href="/settings/account" aria-current="page">Account</a>' in response.text
+
+
 def test_change_password_invalid(client: TestClient, auth: MagicMock, logged_in: Viewer) -> None:
     auth.change_password.side_effect = PasswordChangeInvalid(
         {"current_password": "Wrong password.", "password_confirm": "Passwords don't match."}
@@ -963,9 +978,68 @@ def _header(html: str) -> str:
     return html[start : html.index("</header>", start)]
 
 
-def test_settings_header_context_empty(
-    client: TestClient, invite_service: MagicMock, logged_in: Viewer
+@pytest.mark.parametrize("path", ["/settings/display", "/settings/account", "/invites"])
+def test_settings_header_context_user_page(
+    client: TestClient, invite_service: MagicMock, logged_in: Viewer, path: str
 ) -> None:
-    header = _header(client.get("/settings").text)
+    header = _header(client.get(path).text)
 
-    assert '<div class="site-header-context"></div>' in header
+    assert f'<div class="site-header-context"><a href="/user/{logged_in.username}">' in header
+
+
+def test_settings_index_removed(client: TestClient, logged_in: Viewer) -> None:
+    assert client.get("/settings").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/settings/invites", "/settings/invites/revoke"])
+def test_old_invite_posts_removed(client: TestClient, logged_in: Viewer, path: str) -> None:
+    assert client.post(path).status_code in (404, 405)
+
+
+def test_display_page_sections(
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: Viewer
+) -> None:
+    response = client.get("/settings/display")
+
+    assert response.status_code == 200
+    assert "<title>Display" in response.text
+    assert '<h1 class="heading-main">Display</h1>' in response.text
+    assert 'id="display"' in response.text
+    assert 'id="password"' not in response.text
+    assert 'id="invites"' not in response.text
+    invite_service.overview.assert_not_awaited()
+    recovery_service.email_status.assert_not_awaited()
+
+
+def test_account_page_sections(
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: Viewer
+) -> None:
+    response = client.get("/settings/account")
+
+    text = response.text
+    assert response.status_code == 200
+    assert "<title>Account" in text
+    assert '<h1 class="heading-main">Account</h1>' in text
+    assert (
+        text.index('id="password"')
+        < text.index('id="recovery"')
+        < text.index('id="delete-account"')
+    )
+    assert 'id="display"' not in text
+    assert 'id="invites"' not in text
+    invite_service.overview.assert_not_awaited()
+    recovery_service.email_status.assert_awaited_once_with(logged_in)
+
+
+def test_invites_page(
+    client: TestClient, invite_service: MagicMock, recovery_service: MagicMock, logged_in: Viewer
+) -> None:
+    text = client.get("/invites").text
+
+    assert "<title>Invites" in text
+    assert 'id="invites"' in text
+    assert 'action="/invites"' in text
+    assert 'action="/invites/revoke"' in text
+    assert 'id="display"' not in text
+    assert 'id="password"' not in text
+    recovery_service.email_status.assert_not_awaited()

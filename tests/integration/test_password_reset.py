@@ -44,7 +44,7 @@ def test_reset_flow(register: Callable[[], Member], mailed_link: Callable[[str, 
     reset = client.post(path, data={"password": new_password, "password_confirm": new_password})
     assert reset.status_code == 303
     assert reset.headers["location"] == "/"
-    settings = client.get("/settings")
+    settings = client.get("/settings/account")
     assert settings.status_code == 200
     assert member.username in settings.text
 
@@ -114,9 +114,9 @@ def test_reset_ends_other_sessions(
         with httpx2.Client(base_url=BASE_URL) as third:
             _reset(third, member, email, mailed_link, end_other_sessions="1")
 
-            assert member.client.get("/settings").status_code == 303
-            assert second.get("/settings").status_code == 303
-            assert third.get("/settings").status_code == 200
+            assert member.client.get("/settings/account").status_code == 303
+            assert second.get("/settings/account").status_code == 303
+            assert third.get("/settings/account").status_code == 200
 
 
 def test_reset_keeps_other_sessions(
@@ -133,7 +133,7 @@ def test_reset_keeps_other_sessions(
         with httpx2.Client(base_url=BASE_URL) as third:
             _reset(third, member, email, mailed_link)
 
-        assert second.get("/settings").status_code == 200
+        assert second.get("/settings/account").status_code == 200
 
 
 def test_reset_cancels_pending_email(

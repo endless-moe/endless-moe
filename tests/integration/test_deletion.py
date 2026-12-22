@@ -176,15 +176,15 @@ def test_delete_account_logs_out_other_client(register: Callable[[], Member]) ->
             "/login", data={"username": member.username, "password": member.password}
         )
         assert login.status_code == 303
-        assert other.get("/settings").status_code == 200
+        assert other.get("/settings/account").status_code == 200
 
         _delete_account(member, delete_content=False)
 
-        response = other.get("/settings")
+        response = other.get("/settings/account")
         assert response.status_code == 303
         assert response.headers["location"] == "/login"
     # the deleting client's own session ended too
-    assert member.client.get("/settings").status_code == 303
+    assert member.client.get("/settings/account").status_code == 303
 
 
 def test_delete_account_all_content(register: Callable[[], Member], client: httpx2.Client) -> None:
@@ -210,7 +210,7 @@ def test_delete_account_wrong_password(register: Callable[[], Member]) -> None:
 
     assert response.status_code == 422
     assert "Wrong password." in response.text
-    assert member.client.get("/settings").status_code == 200
+    assert member.client.get("/settings/account").status_code == 200
 
 
 def test_deleted_username_not_registrable(

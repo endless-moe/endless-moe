@@ -1,6 +1,7 @@
 {% from "macros/ban.html" import ban_notice with context -%}
 {% from "macros/theme.html" import theme_control -%}
 {% from "macros/page_width.html" import page_width_control -%}
+{% from "macros/sidebar_menus.html" import user_menu_current, mod_menu_current, user_menu, mod_section with context -%}
 <!doctype html>
 <html lang="en"{% if theme != "system" %} data-theme="{{ theme }}"{% endif %}{% if page_width != "narrow" %} data-width="{{ page_width }}"{% endif %}>
 <head>
@@ -52,7 +53,7 @@
     the page's parent (its group, user, or list page), or the page itself on user and group
     pages; empty on top-level pages. After the actions, which float beside it
   #}
-  <div class="site-header-context">{% block header_context %}{% endblock %}</div>
+  <div class="site-header-context">{% block header_context %}{% if viewer and user_menu_current(request.url.path, viewer.username) %}<a href="/user/{{ viewer.username }}">{{ viewer.username }}</a>{% endif %}{% endblock %}</div>
 </header>
 
 <main>
@@ -76,35 +77,26 @@
     <button class="btn-link" type="button" popovertarget="sidebar" popovertargetaction="hide">Close sidebar</button>
   </div>
   {% if viewer %}
+  {% set user_current = user_menu_current(request.url.path, viewer.username) %}
+  {% if user_current %}
+  {{ user_menu(user_current) }}
+  {% else %}
   <div class="logged-in-user">
     <a class="logged-in-user-username" href="/user/{{ viewer.username }}">{{ viewer.username }}</a>
-    <a class="logged-in-user-settings" href="/settings">Settings</a>
     {# unread_notifications is set with viewer by current_viewer #}
     <span><a class="logged-in-user-notifications" href="/notifications">Notifications</a>{% if request.state.unread_notifications %} <span class="unread-count">{{ request.state.unread_notifications }}</span>{% endif %}</span>
     {# unread_messages is set with viewer by current_viewer; the span keeps the count beside the link #}
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
-    <a class="logged-in-user-bookmarks" href="/bookmarks">Bookmarks</a>
-    {# grants lists a banned user's rows; may() refuses them #}
-    {% if (viewer.is_admin or viewer.grants) and not viewer.banned %}
-    <a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>
-    {% endif %}
-    {% if viewer.may("modmail") %}
-    {# unread_modmail is set with viewer by current_viewer #}
-    <span><a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>{% if request.state.unread_modmail %} <span class="unread-count unread-count-mod">{{ request.state.unread_modmail }}</span>{% endif %}</span>
-    {% endif %}
-    {% if viewer.may("reports") %}
-    {# open_reports is set with viewer by current_viewer #}
-    <span><a class="logged-in-user-reports" href="/mod/reports">Reports</a>{% if request.state.open_reports %} <span class="unread-count unread-count-mod">{{ request.state.open_reports }}</span>{% endif %}</span>
-    {% endif %}
-    {# POST so a link or prefetch can't log anyone out #}
-    <form method="post" action="/logout">
-      <button class="btn-link" type="submit">Log out</button>
-    </form>
   </div>
+  {% endif %}
   {% if not viewer.banned %}
   <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
   {% endif %}
   <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>
+  {# grants lists a banned user's rows; may() refuses them #}
+  {% if (viewer.is_admin or viewer.grants) and not viewer.banned %}
+  {{ mod_section(mod_menu_current(request.url.path)) }}
+  {% endif %}
   {% endif %}
   {{ sidebar }}
 </aside>

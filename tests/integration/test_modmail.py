@@ -50,7 +50,7 @@ def _team_reply(holder: Member, slug: str, text: str, kind: str = "team") -> Non
 def _modmail_count(member: Member) -> int:
     """Return the unread count beside `member`'s Modmail link; the link must be there."""
     match = re.search(
-        r'<a class="logged-in-user-modmail" href="/mod/mail">Modmail</a>'
+        r'<a href="/mod/mail">Modmail</a>'
         r'(?: <span class="unread-count unread-count-mod">(\d+)</span>)?',
         member.client.get("/").text,
     )
@@ -258,7 +258,7 @@ def test_inboxes_do_not_mix(cast: Cast) -> None:
     ]:
         response = cast.c.client.request(method, path, data={"subject": "x", "text": "x"})
         assert response.status_code == 403, (method, path)
-    assert "logged-in-user-modmail" not in cast.c.client.get("/").text
+    assert 'href="/mod/mail"' not in cast.c.client.get("/").text
 
     ordinary = cast.a.client.post(
         f"/messages/to/{cast.c.username}", data={"subject": "Hi", "text": "Hello"}

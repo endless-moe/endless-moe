@@ -49,12 +49,12 @@ def test_admin_generates_and_revokes(
 ) -> None:
     code = new_invite_code()
 
-    assert code in admin_client.get("/settings").text
+    assert code in admin_client.get("/invites").text
 
-    revoked = admin_client.post("/settings/invites/revoke", data={"code": code})
+    revoked = admin_client.post("/invites/revoke", data={"code": code})
 
     assert revoked.status_code == 303
-    assert code not in admin_client.get("/settings").text
+    assert code not in admin_client.get("/invites").text
 
 
 def test_invite_chain(
@@ -65,18 +65,18 @@ def test_invite_chain(
 ) -> None:
     b = _register(client, new_invite_code())
     _log_in(client, b)
-    assert NO_INVITES in client.get("/settings").text
+    assert NO_INVITES in client.get("/invites").text
 
     granted = admin_client.post(f"/user/{b}/invites", data={"invites_available": "2"})
     assert granted.status_code == 303
     assert granted.headers["location"] == f"/user/{b}"
-    assert "You can generate 2 more invite codes." in client.get("/settings").text
+    assert "You can generate 2 more invite codes." in client.get("/invites").text
 
-    client.post("/settings/invites")
-    first = _codes(client.get("/settings").text)
-    client.post("/settings/invites/revoke", data={"code": first[0]})
-    client.post("/settings/invites")
-    page = client.get("/settings").text
+    client.post("/invites")
+    first = _codes(client.get("/invites").text)
+    client.post("/invites/revoke", data={"code": first[0]})
+    client.post("/invites")
+    page = client.get("/invites").text
     codes = _codes(page)
     assert len(codes) == 1
     assert codes != first
@@ -85,7 +85,7 @@ def test_invite_chain(
     with httpx2.Client(base_url=BASE_URL) as stranger:
         c = _register(stranger, codes[0])
 
-    page = client.get("/settings").text
+    page = client.get("/invites").text
     assert "You can generate 1 more invite code." in page
     assert _codes(page) == []
 
@@ -101,18 +101,18 @@ def test_granted_invite_used_up(
 ) -> None:
     b = _register(client, new_invite_code())
     _log_in(client, b)
-    assert NO_INVITES in client.get("/settings").text
+    assert NO_INVITES in client.get("/invites").text
 
     granted = admin_client.post(f"/user/{b}/invites", data={"invites_available": "1"})
     assert granted.status_code == 303
-    assert "You can generate 1 more invite code." in client.get("/settings").text
+    assert "You can generate 1 more invite code." in client.get("/invites").text
 
-    client.post("/settings/invites")
-    (code,) = _codes(client.get("/settings").text)
+    client.post("/invites")
+    (code,) = _codes(client.get("/invites").text)
     with httpx2.Client(base_url=BASE_URL) as stranger:
         _register(stranger, code)
 
-    page = client.get("/settings").text
+    page = client.get("/invites").text
     assert NO_INVITES in page
     assert _codes(page) == []
 
@@ -128,7 +128,7 @@ def test_set_invites_invalid_changes_nothing(
     assert response.status_code == 422
     assert "Enter a whole number from 0 to 1000." in response.text
     assert 'value="1001"' in response.text
-    assert NO_INVITES in client.get("/settings").text
+    assert NO_INVITES in client.get("/invites").text
 
 
 def test_generate_without_invites_refused(
@@ -137,34 +137,34 @@ def test_generate_without_invites_refused(
     b = _register(client, new_invite_code())
     _log_in(client, b)
 
-    response = client.post("/settings/invites")
+    response = client.post("/invites")
 
     # the page renders from fresh queries after the refusal rolls back
     assert response.status_code == 422
     assert "You have no invites remaining." in response.text
-    assert f">{b}</a>" in response.text
-    assert _codes(client.get("/settings").text) == []
+    assert f'<a href="/user/{b}">Your posts</a>' in response.text
+    assert _codes(client.get("/invites").text) == []
 
 
 HTMX = {"HX-Request": "true"}
 
 
 def test_htmx_generate_and_revoke(admin_client: httpx2.Client) -> None:
-    before = set(_codes(admin_client.get("/settings").text))
+    before = set(_codes(admin_client.get("/invites").text))
 
-    generated = admin_client.post("/settings/invites", headers=HTMX)
+    generated = admin_client.post("/invites", headers=HTMX)
 
     assert generated.status_code == 200
     assert generated.text.startswith('<section class="settings-section" id="invites">')
     (code,) = set(_codes(generated.text)) - before
-    assert code in _codes(admin_client.get("/settings").text)
+    assert code in _codes(admin_client.get("/invites").text)
 
-    revoked = admin_client.post("/settings/invites/revoke", data={"code": code}, headers=HTMX)
+    revoked = admin_client.post("/invites/revoke", data={"code": code}, headers=HTMX)
 
     assert revoked.status_code == 200
     assert revoked.text.startswith('<section class="settings-section" id="invites">')
     assert code not in _codes(revoked.text)
-    assert code not in _codes(admin_client.get("/settings").text)
+    assert code not in _codes(admin_client.get("/invites").text)
 
 
 def test_htmx_set_invites_saved(
@@ -181,7 +181,7 @@ def test_htmx_set_invites_saved(
     assert response.text.startswith('<section class="admin-tools" id="admin-tools">')
     assert "Saved." in response.text
     assert 'value="3"' in response.text
-    assert "You can generate 3 more invite codes." in client.get("/settings").text
+    assert "You can generate 3 more invite codes." in client.get("/invites").text
 
 
 def test_invite_tree_shown_to_admin(
@@ -194,8 +194,8 @@ def test_invite_tree_shown_to_admin(
     b = _register(client, new_invite_code())
     _log_in(client, b)
     admin_client.post(f"/user/{b}/invites", data={"invites_available": "1"})
-    client.post("/settings/invites")
-    (code,) = _codes(client.get("/settings").text)
+    client.post("/invites")
+    (code,) = _codes(client.get("/invites").text)
     with httpx2.Client(base_url=BASE_URL) as stranger:
         c = _register(stranger, code)
 

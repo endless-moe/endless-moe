@@ -40,9 +40,9 @@ def test_change_password_keeps_other_sessions(register: Callable[[], Member]) ->
         response, new_password = _change(member)
 
         assert response.status_code == 303
-        assert response.headers["location"] == "/settings#password"
-        assert member.client.get("/settings").status_code == 200
-        assert second.get("/settings").status_code == 200
+        assert response.headers["location"] == "/settings/account#password"
+        assert member.client.get("/settings/account").status_code == 200
+        assert second.get("/settings/account").status_code == 200
     assert _log_in(member.username, member.password) == 422
     assert _log_in(member.username, new_password) == 303
 
@@ -57,8 +57,8 @@ def test_change_password_ends_other_sessions(register: Callable[[], Member]) -> 
         response, _ = _change(member, end_other_sessions="1")
 
         assert response.status_code == 303
-        assert second.get("/settings").status_code == 303
-        assert member.client.get("/settings").status_code == 200
+        assert second.get("/settings/account").status_code == 303
+        assert member.client.get("/settings/account").status_code == 200
 
 
 def test_change_password_wrong_current(register: Callable[[], Member]) -> None:
@@ -91,7 +91,7 @@ def test_password_change_cancels_pending_email(
     assert response.status_code == 303
     assert member.client.get(pending).status_code == 410
     assert member.client.post(pending).status_code == 410
-    assert "Recovery email: not set" in member.client.get("/settings").text
+    assert "Recovery email: not set" in member.client.get("/settings/account").text
 
 
 def test_reauth_limit_shared(register: Callable[[], Member]) -> None:
@@ -115,4 +115,4 @@ def test_reauth_limit_shared(register: Callable[[], Member]) -> None:
 
     assert response.status_code == 429
     assert deletion.status_code == 429
-    assert member.client.get("/settings").status_code == 200
+    assert member.client.get("/settings/account").status_code == 200

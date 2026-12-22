@@ -581,12 +581,6 @@ def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: View
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
 
 
-def test_sidebar_settings_link(client: TestClient, logged_in: Viewer) -> None:
-    assert (
-        '<a class="logged-in-user-settings" href="/settings">Settings</a>' in client.get("/").text
-    )
-
-
 def test_no_sidebar_logged_out(client: TestClient) -> None:
     assert "<aside" not in client.get("/").text
 
@@ -2644,7 +2638,7 @@ def test_mod_log_link(
 
     text = client.get("/").text
 
-    assert ('<a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>' in text) is shown
+    assert ('<a href="/mod/log">Moderation log</a>' in text) is shown
 
 
 def test_mod_log_link_hidden_for_banned_holder(client: TestClient, auth: MagicMock) -> None:
@@ -2658,7 +2652,7 @@ def test_mod_log_link_hidden_for_banned_holder(client: TestClient, auth: MagicMo
     client.cookies.set("session", "token")
     auth.current_user.return_value = user
 
-    assert "logged-in-user-mod-log" not in client.get("/").text
+    assert 'href="/mod/log"' not in client.get("/").text
 
 
 def test_ban_notice_for_banned_user(client: TestClient, banned: Viewer) -> None:
@@ -3227,7 +3221,8 @@ def test_mod_menu_after_report(
     positions = [tools.index(item) for item in order]
     assert positions == sorted(positions)
     assert "post-mod-tools" not in text
-    assert "<h2>Moderation</h2>" not in text
+    # the sidebar's Moderation section is the only one
+    assert text.count("<h2>Moderation</h2>") == 1
 
 
 def test_mod_menu_admin_on_others_post(

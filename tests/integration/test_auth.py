@@ -133,7 +133,7 @@ def test_revoked_code_refused(
     client: httpx2.Client, admin_client: httpx2.Client, new_invite_code: Callable[[], str]
 ) -> None:
     code = new_invite_code()
-    admin_client.post("/settings/invites/revoke", data={"code": code})
+    admin_client.post("/invites/revoke", data={"code": code})
 
     response = _register(client, _new_username(), code)
 

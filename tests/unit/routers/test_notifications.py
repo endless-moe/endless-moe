@@ -361,11 +361,7 @@ def test_notifications_after_passed_to_service(
 def test_header_link_without_count(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/notifications").text
 
-    assert '<a class="logged-in-user-notifications" href="/notifications">Notifications</a>' in text
-    assert (
-        '<a class="logged-in-user-notifications" href="/notifications">Notifications</a> <span'
-        not in text
-    )
+    assert '<a href="/notifications" aria-current="page">Notifications</a></li>' in text
 
 
 def test_header_count(
@@ -376,7 +372,7 @@ def test_header_count(
     text = client.get("/notifications").text
 
     assert (
-        '<a class="logged-in-user-notifications" href="/notifications">Notifications</a>'
+        '<a href="/notifications" aria-current="page">Notifications</a>'
         ' <span class="unread-count">3</span>'
     ) in text
 

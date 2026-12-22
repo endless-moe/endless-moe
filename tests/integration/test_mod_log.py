@@ -12,7 +12,7 @@ from tests.integration.conftest import BASE_URL, Member
 EDIT_GRACE_SECONDS = float(os.environ.get("EDIT_GRACE_SECONDS", "3"))
 # the stack's purge retention; defaults to compose.yaml's
 PURGE_RETENTION_SECONDS = float(os.environ.get("PURGE_RETENTION_SECONDS", "3"))
-MOD_LOG_LINK = '<a class="logged-in-user-mod-log" href="/mod/log">Moderation log</a>'
+MOD_LOG_LINK = '<a href="/mod/log">Moderation log</a>'
 
 
 def _new_post(client: httpx2.Client, title: str, tags: str = "") -> str:
@@ -147,7 +147,7 @@ def test_holder_pages_after_user_reload(
     _grant(admin_client, holder.username, "post.edit_tags")
 
     # no invites left: the full settings page renders after the generate locked the user
-    refused = holder.client.post("/settings/invites")
+    refused = holder.client.post("/invites")
     assert refused.status_code == 422
     assert MOD_LOG_LINK in refused.text
 
@@ -155,9 +155,9 @@ def test_holder_pages_after_user_reload(
         f"/user/{holder.username}/invites", data={"invites_available": "2"}
     )
     assert response.status_code == 303
-    swapped = holder.client.post("/settings/invites", headers={"HX-Request": "true"})
+    swapped = holder.client.post("/invites", headers={"HX-Request": "true"})
     assert swapped.status_code == 200
-    generated = holder.client.post("/settings/invites")
+    generated = holder.client.post("/invites")
     assert generated.status_code == 303
     assert MOD_LOG_LINK in holder.client.get(generated.headers["location"]).text
 

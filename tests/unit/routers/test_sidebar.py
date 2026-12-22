@@ -1,0 +1,219 @@
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.templating import templates
+
+
+def _menus() -> object:
+    return templates.env.get_template("macros/sidebar_menus.html").module
+
+
+def _nav(text: str, label: str) -> str:
+    start = text.index(f'<nav class="sidebar-menu" aria-label="{label}">')
+    return text[start : text.index("</nav>", start)]
+
+
+def _log_in(client: TestClient, auth: MagicMock, **fields: object) -> Viewer:
+    viewer = Viewer(
+        id=7,
+        username="MyUser",
+        is_admin=bool(fields.get("is_admin", False)),
+        grants=frozenset(fields.get("grants", ())),  # type: ignore[call-overload]
+        ban=fields.get("ban"),  # type: ignore[arg-type]
+    )
+    client.cookies.set("session", "token")
+    auth.current_user.return_value = viewer
+    return viewer
+
+
+@pytest.mark.parametrize(
+    ("path", "current"),
+    [
+        ("/user/MyUser", "/user/MyUser"),
+        ("/bookmarks", "/bookmarks"),
+        ("/ignored", "/ignored"),
+        ("/notifications", "/notifications"),
+        ("/messages", "/messages"),
+        ("/messages/mods", "/messages"),
+        ("/messages/to/Other", "/messages"),
+        ("/settings/display", "/settings/display"),
+        ("/settings/account", "/settings/account"),
+        ("/settings/password", "/settings/account"),
+        ("/settings/email", "/settings/account"),
+        ("/settings/email/remove", "/settings/account"),
+        ("/settings/delete-account", "/settings/account"),
+        ("/settings/email/confirm/token", "/settings/account"),
+        ("/invites", "/invites"),
+    ],
+)
+def test_user_menu_current(path: str, current: str) -> None:
+    assert str(_menus().user_menu_current(path, "MyUser")) == current  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/~anime",
+        "/user/Other",
+        "/user/MyUser/invite-tree",
+        "/user/MyUserX",
+        "/messagesx",
+        "/settings",
+        "/mod/log",
+        "/mod/bans/Other",
+    ],
+)
+def test_user_menu_current_none(path: str) -> None:
+    assert str(_menus().user_menu_current(path, "MyUser")) == ""  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("path", "current"),
+    [
+        ("/mod/log", "/mod/log"),
+        ("/mod/mail", "/mod/mail"),
+        ("/mod/mail/abc", "/mod/mail"),
+        ("/mod/mail/to/Other", "/mod/mail"),
+        ("/mod/reports", "/mod/reports"),
+        ("/mod/reports/reply/abc", "/mod/reports"),
+    ],
+)
+def test_mod_menu_current(path: str, current: str) -> None:
+    assert str(_menus().mod_menu_current(path)) == current  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("path", ["/", "/mod/bans/Other", "/mod/notes/Other", "/messages/mods"])
+def test_mod_menu_current_none(path: str) -> None:
+    assert str(_menus().mod_menu_current(path)) == ""  # type: ignore[attr-defined]
+
+
+def test_regular_sidebar_trimmed(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/").text
+
+    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
+    assert '<a class="logged-in-user-notifications" href="/notifications">' in text
+    assert '<a class="logged-in-user-messages" href="/messages">' in text
+    assert '<a class="sidebar-submit" href="/submit">Submit a post</a>' in text
+    for gone in (
+        'href="/settings/display"',
+        'href="/bookmarks"',
+        'href="/ignored"',
+        'action="/logout"',
+        'aria-label="User menu"',
+        'aria-label="Moderation"',
+    ):
+        assert gone not in text
+
+
+def test_regular_sidebar_counts(
+    client: TestClient,
+    auth: MagicMock,
+    notification_service: MagicMock,
+    conversation_service: MagicMock,
+    modmail_service: MagicMock,
+    report_service: MagicMock,
+) -> None:
+    _log_in(client, auth, is_admin=True)
+    notification_service.unread_count.return_value = 1
+    conversation_service.unread_count.return_value = 2
+    modmail_service.unread_count.return_value = 3
+    report_service.open_count.return_value = 4
+
+    text = client.get("/").text
+
+    assert (
+        '<a class="logged-in-user-notifications" href="/notifications">Notifications</a>'
+        ' <span class="unread-count">1</span>'
+    ) in text
+    assert (
+        '<a class="logged-in-user-messages" href="/messages">Messages</a>'
+        ' <span class="unread-count">2</span>'
+    ) in text
+    moderation = _nav(text, "Moderation")
+    assert (
+        '<a href="/mod/mail">Modmail</a> <span class="unread-count unread-count-mod">3</span>'
+    ) in moderation
+    assert (
+        '<a href="/mod/reports">Reports</a> <span class="unread-count unread-count-mod">4</span>'
+    ) in moderation
+    assert '<a href="/mod/log">Moderation log</a>' in moderation
+    assert 'aria-current="page"' not in moderation
+
+
+def test_user_menu_on_personal_page(
+    client: TestClient, logged_in: Viewer, notification_service: MagicMock
+) -> None:
+    notification_service.unread_count.return_value = 5
+
+    text = client.get("/notifications").text
+
+    menu = _nav(text, "User menu")
+    assert "<h2>Profile</h2>" in menu
+    assert "<h2>Inbox</h2>" in menu
+    assert "<h2>Settings</h2>" in menu
+    assert "<h2>Account</h2>" not in menu
+    assert '<a href="/user/MyUser">Your posts</a>' in menu
+    assert '<a href="/bookmarks">Bookmarks</a>' in menu
+    assert '<a href="/ignored">Ignored posts</a>' in menu
+    assert (
+        '<a href="/notifications" aria-current="page">Notifications</a>'
+        ' <span class="unread-count">5</span>'
+    ) in menu
+    assert '<a href="/messages">Messages</a>' in menu
+    assert '<a href="/settings/display">Display</a>' in menu
+    assert '<a href="/settings/account">Account</a>' in menu
+    settings_group, last_group = menu.split("<h2>Settings</h2>")[1].split("</ul>")[:2]
+    assert '<a href="/settings/account">Account</a>' in settings_group
+    assert 'href="/invites"' not in settings_group
+    assert '<ul class="sidebar-menu-unheaded">' in last_group
+    assert '<a href="/invites">Invites</a>' in last_group
+    assert 'action="/logout"' in last_group
+    assert menu.count('aria-current="page"') == 1
+    assert 'class="logged-in-user"' not in text
+    assert '<a class="sidebar-submit" href="/submit">Submit a post</a>' in text
+    assert '<div class="site-header-context"><a href="/user/MyUser">MyUser</a></div>' in text
+
+
+def test_header_context_empty_off_user_menu(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/").text
+
+    assert '<div class="site-header-context"></div>' in text
+
+
+def test_mod_menu_on_mod_page(client: TestClient, auth: MagicMock) -> None:
+    _log_in(client, auth, is_admin=True)
+
+    text = client.get("/mod/log").text
+
+    moderation = _nav(text, "Moderation")
+    assert '<a href="/mod/log" aria-current="page">Moderation log</a>' in moderation
+    assert '<a href="/mod/mail">Modmail</a>' in moderation
+    assert '<a href="/mod/reports">Reports</a>' in moderation
+    assert 'class="logged-in-user"' in text
+    assert 'aria-label="User menu"' not in text
+
+
+def test_mod_section_grant_holder_sees_mod_log_only(client: TestClient, auth: MagicMock) -> None:
+    _log_in(client, auth, grants={Grant.POST_REMOVE})
+
+    moderation = _nav(client.get("/").text, "Moderation")
+
+    assert "<h2>Moderation</h2>" in moderation
+    assert '<a href="/mod/log">Moderation log</a>' in moderation
+    assert 'href="/mod/mail"' not in moderation
+    assert 'href="/mod/reports"' not in moderation
+
+
+def test_mod_section_hidden_when_banned(client: TestClient, auth: MagicMock) -> None:
+    _log_in(client, auth, grants={Grant.POST_REMOVE}, ban=ViewerBan(id=1, expires_at=None))
+
+    assert 'aria-label="Moderation"' not in client.get("/").text
+
+
+def test_mod_section_absent_for_member(client: TestClient, logged_in: Viewer) -> None:
+    assert 'aria-label="Moderation"' not in client.get("/").text
