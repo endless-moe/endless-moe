@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import Depends, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
@@ -49,47 +51,58 @@ def _to_login() -> RedirectResponse:
     return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
 
 
-def _to_user_settings(section: str) -> RedirectResponse:
-    return RedirectResponse(f"/settings#{section}", status_code=status.HTTP_303_SEE_OTHER)
+def _to_section(path: str) -> RedirectResponse:
+    return RedirectResponse(path, status_code=status.HTTP_303_SEE_OTHER)
 
 
-async def _user_settings_page(
+type SettingsPage = Literal["display", "account", "invites"]
+
+_PAGE_SECTIONS: dict[SettingsPage, tuple[str, ...]] = {
+    "display": ("display",),
+    "account": ("password", "recovery"),
+    "invites": ("invites",),
+}
+
+
+async def _settings_page(
     request: Request,
     invite_service: InviteService,
     recovery_service: RecoveryService,
     viewer: Viewer,
     *,
-    section: str = "invites",
+    page: SettingsPage,
+    section: str,
     context: dict[str, object] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """
-    Render the whole page, loading every section's data; each section has its own messages,
-    passed in `context`.
+    Render `page` whole, loading the data of each of its sections; each section has its own
+    messages, passed in `context`.
 
-    htmx requests get `section` alone, to swap in place, loading only its data.
+    htmx requests get `section` alone, to swap in place, loading only its data. Other requests
+    ignore `section`: the GET routes pass the page's first section, and every section renders.
     """
-    htmx = is_htmx(request)
+    sections = (section,) if is_htmx(request) else _PAGE_SECTIONS[page]
     data: dict[str, object] = {}
-    if not htmx or section == "invites":
+    if "invites" in sections:
         data["overview"] = await invite_service.overview(viewer)
         data["invite_expiry"] = invite_service.expiry
-    if not htmx or section == "password":
+    if "password" in sections:
         data["password_min_length"] = PASSWORD_MIN_LENGTH
-    if not htmx or section == "recovery":
+    if "recovery" in sections:
         data["email_status"] = await recovery_service.email_status(viewer)
         data["email_max_length"] = EMAIL_MAX_LENGTH
         data["email_note_max_length"] = EMAIL_NOTE_MAX_LENGTH
     return templates.TemplateResponse(
         request,
-        f"settings/_{section}_section.html" if htmx else "settings/user_settings.html",
+        f"settings/_{section}_section.html" if is_htmx(request) else f"settings/{page}.html",
         data | (context or {}),
         status_code=status_code,
     )
 
 
-@router.get("/settings")
-async def user_settings_page(
+@router.get("/settings/display")
+async def display_settings_page(
     request: Request,
     viewer: CurrentViewer,
     invite_service: InviteServiceDep,
@@ -97,10 +110,40 @@ async def user_settings_page(
 ) -> Response:
     if viewer is None:
         return _to_login()
-    return await _user_settings_page(request, invite_service, recovery_service, viewer)
+    return await _settings_page(
+        request, invite_service, recovery_service, viewer, page="display", section="display"
+    )
 
 
-@router.post("/settings/invites")
+@router.get("/settings/account")
+async def account_settings_page(
+    request: Request,
+    viewer: CurrentViewer,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
+) -> Response:
+    if viewer is None:
+        return _to_login()
+    return await _settings_page(
+        request, invite_service, recovery_service, viewer, page="account", section="password"
+    )
+
+
+@router.get("/invites")
+async def invites_page(
+    request: Request,
+    viewer: CurrentViewer,
+    invite_service: InviteServiceDep,
+    recovery_service: RecoveryServiceDep,
+) -> Response:
+    if viewer is None:
+        return _to_login()
+    return await _settings_page(
+        request, invite_service, recovery_service, viewer, page="invites", section="invites"
+    )
+
+
+@router.post("/invites")
 async def generate_invite(
     request: Request,
     viewer: CurrentViewer,
@@ -112,20 +155,24 @@ async def generate_invite(
     try:
         await invite_service.generate(viewer, request_origin(request))
     except NoInvitesLeft:
-        return await _user_settings_page(
+        return await _settings_page(
             request,
             invite_service,
             recovery_service,
             viewer,
+            page="invites",
+            section="invites",
             context={"invite_error": NO_INVITES_LEFT},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     if is_htmx(request):
-        return await _user_settings_page(request, invite_service, recovery_service, viewer)
-    return _to_user_settings("invites")
+        return await _settings_page(
+            request, invite_service, recovery_service, viewer, page="invites", section="invites"
+        )
+    return _to_section("/invites")
 
 
-@router.post("/settings/invites/revoke")
+@router.post("/invites/revoke")
 async def revoke_invite(
     request: Request,
     viewer: CurrentViewer,
@@ -140,8 +187,10 @@ async def revoke_invite(
     if normalized is not None:
         await invite_service.revoke(viewer, normalized, request_origin(request))
     if is_htmx(request):
-        return await _user_settings_page(request, invite_service, recovery_service, viewer)
-    return _to_user_settings("invites")
+        return await _settings_page(
+            request, invite_service, recovery_service, viewer, page="invites", section="invites"
+        )
+    return _to_section("/invites")
 
 
 @router.post("/settings/email")
@@ -168,11 +217,12 @@ async def set_email(
         status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     except RateLimited as error:
         context["email_form_error"] = too_many_attempts(error)
-        page = await _user_settings_page(
+        page = await _settings_page(
             request,
             invite_service,
             recovery_service,
             viewer,
+            page="account",
             section="recovery",
             context=context,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -183,13 +233,14 @@ async def set_email(
         status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     else:
         if not is_htmx(request):
-            return _to_user_settings("recovery")
+            return _to_section("/settings/account#recovery")
         context = {"recovery_message": EMAIL_CONFIRM_SENT}
-    return await _user_settings_page(
+    return await _settings_page(
         request,
         invite_service,
         recovery_service,
         viewer,
+        page="account",
         section="recovery",
         context=context,
         status_code=status_code,
@@ -217,11 +268,12 @@ async def remove_email(
         status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     except RateLimited as error:
         context["remove_form_error"] = too_many_attempts(error)
-        page = await _user_settings_page(
+        page = await _settings_page(
             request,
             invite_service,
             recovery_service,
             viewer,
+            page="account",
             section="recovery",
             context=context,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -229,13 +281,14 @@ async def remove_email(
         return rate_limited(page, error)
     else:
         if not is_htmx(request):
-            return _to_user_settings("recovery")
+            return _to_section("/settings/account#recovery")
         context["recovery_message"] = EMAIL_REMOVED
-    return await _user_settings_page(
+    return await _settings_page(
         request,
         invite_service,
         recovery_service,
         viewer,
+        page="account",
         section="recovery",
         context=context,
         status_code=status_code,
@@ -272,22 +325,24 @@ async def change_password(
         )
     except PasswordChangeInvalid as error:
         context["password_errors"] = error.errors
-        return await _user_settings_page(
+        return await _settings_page(
             request,
             invite_service,
             recovery_service,
             viewer,
+            page="account",
             section="password",
             context=context,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     except RateLimited as error:
         context["password_form_error"] = too_many_attempts(error)
-        page = await _user_settings_page(
+        page = await _settings_page(
             request,
             invite_service,
             recovery_service,
             viewer,
+            page="account",
             section="password",
             context=context,
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -296,16 +351,17 @@ async def change_password(
     response: Response
     if is_htmx(request):
         message = PASSWORD_CHANGED_OTHERS_ENDED if ending_others else PASSWORD_CHANGED
-        response = await _user_settings_page(
+        response = await _settings_page(
             request,
             invite_service,
             recovery_service,
             viewer,
+            page="account",
             section="password",
             context={"password_message": message},
         )
     else:
-        response = _to_user_settings("password")
+        response = _to_section("/settings/account#password")
     set_login_cookie(response, token, settings)
     return response
 
@@ -333,7 +389,7 @@ async def confirm_email(
 ) -> Response:
     if not await recovery_service.confirm_email(token=token, origin=request_origin(request)):
         return _link_expired_page(request)
-    return _to_user_settings("recovery")
+    return _to_section("/settings/account#recovery")
 
 
 def _delete_account_page(

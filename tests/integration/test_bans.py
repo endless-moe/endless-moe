@@ -76,7 +76,7 @@ def _banned(client: httpx2.Client, username: str, **data: str) -> None:
 
 
 def _codes(client: httpx2.Client) -> list[str]:
-    return _INVITE_CODE.findall(client.get("/settings").text)
+    return _INVITE_CODE.findall(client.get("/invites").text)
 
 
 def test_banned_cannot(admin_client: httpx2.Client, cast: Cast) -> None:
@@ -117,7 +117,7 @@ def test_banned_cannot(admin_client: httpx2.Client, cast: Cast) -> None:
                 data={"reasons": ["spam"], "text": marker},
                 headers=headers,
             ),
-            a.client.post("/settings/invites", headers=headers),
+            a.client.post("/invites", headers=headers),
             a.client.get(f"/messages/to/{c.username}", headers=headers),
             a.client.post(
                 f"/messages/to/{c.username}",
@@ -160,7 +160,8 @@ def test_banned_can(cast: Cast) -> None:
     _banned(cast.b.client, a.username, reason="internal words")
 
     # pages, each with the notice
-    for path in ("/", post_path, "/messages", conversation, "/settings", f"/user/{a.username}"):
+    paths = ("/", post_path, "/messages", conversation, "/settings/account", f"/user/{a.username}")
+    for path in paths:
         page = a.client.get(path)
         assert page.status_code == 200, path
         assert NOTICE in page.text
@@ -230,7 +231,7 @@ def test_ban_revokes_invites(admin_client: httpx2.Client, cast: Cast) -> None:
     a = cast.a
     invites = admin_client.post(f"/user/{a.username}/invites", data={"invites_available": "1"})
     assert invites.status_code == 303
-    assert a.client.post("/settings/invites").status_code == 303
+    assert a.client.post("/invites").status_code == 303
     (code,) = _codes(a.client)
 
     _banned(cast.b.client, a.username)

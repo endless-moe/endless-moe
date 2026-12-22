@@ -2,12 +2,12 @@
 {% from "macros/page_width.html" import page_width_control -%}
 <section class="settings-section" id="display">
   <h2>Display</h2>
-  {{ theme_control(request.state.viewer, device_theme, theme_labels, "/settings#display") }}
-  {{ page_width_control(request.state.viewer, device_page_width, page_width_labels, "/settings#display") }}
+  {{ theme_control(request.state.viewer, device_theme, theme_labels, "/settings/display#display") }}
+  {{ page_width_control(request.state.viewer, device_page_width, page_width_labels, "/settings/display#display") }}
   <p class="form-hint">Save applies to this device only. Default follows the account setting.</p>
   {# a checked box's "on" follows the hidden "off", and the route keeps the last value -#}
   <form class="account-preferences" method="post" action="/preferences/account">
-    <input type="hidden" name="next" value="/settings#display">
+    <input type="hidden" name="next" value="/settings/display#display">
     <div class="form-group form-check">
       <input type="hidden" name="collapse_old_comments" value="off">
       <input id="collapse_old_comments" name="collapse_old_comments" type="checkbox" value="on"{% if request.state.viewer.preferences.collapse_old_comments %} checked{% endif %}>
@@ -15,5 +15,4 @@
     </div>
     <button class="btn" type="submit">Save</button>
   </form>
-  <p><a href="/ignored">Ignored posts</a></p>
 </section>

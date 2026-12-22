@@ -677,8 +677,7 @@ def test_logged_in_sidebar(client: TestClient, account: Viewer) -> None:
     response = client.get("/")
 
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in response.text
-    assert '<a class="logged-in-user-bookmarks" href="/bookmarks">Bookmarks</a>' in response.text
-    assert 'action="/logout"' in response.text
+    assert '<a class="logged-in-user-notifications" href="/notifications">' in response.text
     assert 'href="/register"' not in response.text
     assert 'href="/login"' not in response.text
 

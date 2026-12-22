@@ -568,7 +568,7 @@ def test_header_messages_link(
 
     text = client.get("/messages").text
 
-    assert '<a class="logged-in-user-messages" href="/messages">Messages</a>' in text
+    assert '<a href="/messages" aria-current="page">Messages</a></li>' in text
     assert "unread-count" not in text
 
 

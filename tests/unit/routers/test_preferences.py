@@ -87,11 +87,12 @@ def test_theme_account_saves_and_clears_cookie(
     client: TestClient, logged_in: Viewer, preference_service: MagicMock
 ) -> None:
     response = client.post(
-        "/preferences/theme", data={"theme": "light", "action": "account", "next": "/settings"}
+        "/preferences/theme",
+        data={"theme": "light", "action": "account", "next": "/settings/display"},
     )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings"
+    assert response.headers["location"] == "/settings/display"
     preference_service.set_theme.assert_awaited_once_with(logged_in, Theme.LIGHT)
     assert "Max-Age=0" in response.headers["set-cookie"]
 
@@ -268,11 +269,11 @@ def test_page_width_account_saves_and_clears_cookie(
 ) -> None:
     response = client.post(
         "/preferences/page-width",
-        data={"page_width": "full", "action": "account", "next": "/settings"},
+        data={"page_width": "full", "action": "account", "next": "/settings/display"},
     )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings"
+    assert response.headers["location"] == "/settings/display"
     preference_service.set_page_width.assert_awaited_once_with(logged_in, PageWidth.FULL)
     assert "Max-Age=0" in response.headers["set-cookie"]
 
@@ -397,12 +398,12 @@ def test_account_preferences_collapse_old_comments(
 ) -> None:
     response = client.post(
         "/preferences/account",
-        content=f"{body}&next=%2Fsettings%23display",
+        content=f"{body}&next=%2Fsettings%2Fdisplay%23display",
         headers={"content-type": "application/x-www-form-urlencoded"},
     )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#display"
+    assert response.headers["location"] == "/settings/display#display"
     preference_service.set_account_preferences.assert_awaited_once_with(
         logged_in, collapse_old_comments=expected
     )
@@ -413,11 +414,11 @@ def test_account_preferences_collapse_old_comments_logged_out_noop(
 ) -> None:
     response = client.post(
         "/preferences/account",
-        data={"collapse_old_comments": "on", "next": "/settings#display"},
+        data={"collapse_old_comments": "on", "next": "/settings/display#display"},
     )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/settings#display"
+    assert response.headers["location"] == "/settings/display#display"
     preference_service.set_account_preferences.assert_not_called()
 
 

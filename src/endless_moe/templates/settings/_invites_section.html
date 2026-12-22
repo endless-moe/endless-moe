@@ -16,7 +16,7 @@
   </p>
 
   {% if (remaining is none or remaining > 0) and not request.state.viewer.banned %}
-  <form method="post" action="/settings/invites" {{ form_attrs("/settings/invites", target="#invites") }}>
+  <form method="post" action="/invites" {{ form_attrs("/invites", target="#invites") }}>
     <button class="btn btn-primary" type="submit">Generate invite code</button>
   </form>
   {% endif %}
@@ -28,7 +28,7 @@
     <li>
       <code class="invite-code">{{ code.code | invite_code }}</code>
       <span class="invite-expiry">expires <time datetime="{{ expires.isoformat() }}">{{ expires.strftime('%Y-%m-%d %H:%M %Z') }}</time></span>
-      <form method="post" action="/settings/invites/revoke" {{ form_attrs("/settings/invites/revoke", target="#invites") }}>
+      <form method="post" action="/invites/revoke" {{ form_attrs("/invites/revoke", target="#invites") }}>
         <input type="hidden" name="code" value="{{ code.code }}">
         <button class="btn-link" type="submit">Revoke</button>
       </form>
