@@ -485,7 +485,7 @@ def test_notification_post_author_covered_comment_not_gated(
     post = _post(tags=["spoiler.frieren"])
     _page(notification_service, read=[_comment_view(post=post, tags=["spoiler.frieren"])])
 
-    assert "<details" not in client.get("/notifications").text
+    assert '<details class="concealed' not in client.get("/notifications").text
 
 
 def test_notification_post_author_uncovered_comment_gated(
@@ -506,7 +506,7 @@ def test_notification_untagged_not_gated(
     post = _post(user_id=8, user=User(id=8, username="Poster"))
     _page(notification_service, read=[_post_mention_view(post), _comment_view()])
 
-    assert "<details" not in client.get("/notifications").text
+    assert '<details class="concealed' not in client.get("/notifications").text
 
 
 def test_notification_comment_bookmarked(

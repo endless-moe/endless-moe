@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "groups/_subscription_macros.html" import subscription_toggle %}
+
+{% block title %}Groups{% endblock %}
+
+{% block main_heading %}Groups{% endblock %}
+
+{% block content %}
+{% if groups %}
+<ol class="group-list">
+  {% for node in groups | nest_group_paths recursive %}
+  <li>
+    {% if request.state.viewer %}
+    {{ subscription_toggle(node.path, node.path in request.state.subscribed_groups) }}
+    {% endif %}
+    <a href="/~{{ node.path }}">~{{ node.path }}</a>
+    {% if groups[node.path].short_description %}
+    <p class="group-description">{{ groups[node.path].short_description }}</p>
+    {% endif %}
+    {% if node.children %}
+    <ol class="group-list">
+      {{ loop(node.children) }}
+    </ol>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>No groups yet.</p>
+{% endif %}
+{% endblock %}

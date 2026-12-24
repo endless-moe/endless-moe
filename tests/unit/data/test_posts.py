@@ -1,4 +1,5 @@
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -138,7 +139,7 @@ async def _list(
     session: MagicMock,
     *,
     limit: int = 50,
-    group: Group | None = None,
+    group_ids: Collection[int] | None = None,
     after: str | None = None,
     before: str | None = None,
     include_removed: bool = False,
@@ -149,7 +150,7 @@ async def _list(
     return await list_posts(
         cast(AsyncSession, session),
         limit=limit,
-        group=group,
+        group_ids=group_ids,
         after=after,
         before=before,
         include_removed=include_removed,
@@ -265,7 +266,7 @@ async def test_list_posts_excludes_deleted(session: MagicMock) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
     session.scalars.return_value = []
 
-    await _list(session, group=Group(id=4, path="anime"), after="p2")
+    await _list(session, group_ids=[4], after="p2")
 
     assert "WHERE posts.deleted_at IS NULL AND" in _sql(_listed(session))
     # the cursor post is found even when deleted
@@ -282,20 +283,28 @@ async def test_list_posts_extra_row_means_next_page(session: MagicMock) -> None:
     assert page.next_after == "p2"
 
 
-async def test_list_posts_in_group_includes_subgroups(session: MagicMock) -> None:
+async def test_list_posts_group_ids(session: MagicMock) -> None:
     session.scalars.return_value = []
 
-    await _list(session, group=Group(id=4, path="light_novels"))
+    await _list(session, group_ids=[1, 2])
 
-    sql = _sql(_listed(session))
-    assert "posts.group_id IN (SELECT groups.id" in sql
-    assert "groups.path = " in sql
-    assert "groups.path LIKE " in sql
-    values = _params(_listed(session)).values()
-    assert "light_novels" in values
-    # "_" is a LIKE wildcard; escaped, it only matches a literal underscore. The trailing
-    # "." keeps "anime" from matching "animation".
-    assert "light/_novels." in values
+    assert "posts.group_id IN (" in _sql(_listed(session))
+    assert [1, 2] in _params(_listed(session)).values()
+
+
+async def test_list_posts_every_group(session: MagicMock) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, group_ids=None)
+
+    assert "posts.group_id IN" not in _sql(_listed(session))
+
+
+async def test_list_posts_empty_group_ids(session: MagicMock) -> None:
+    assert await _list(session, group_ids=set(), after="p2") == PostPage([], None)
+
+    session.scalars.assert_not_awaited()
+    session.execute.assert_not_awaited()
 
 
 async def test_list_posts_ignored_by(session: MagicMock) -> None:
@@ -532,9 +541,7 @@ async def test_list_posts_before_reaches_start(session: MagicMock) -> None:
     first_page = [Post(slug="p1"), Post(slug="p2"), Post(slug="p3")]
     session.scalars.side_effect = [[Post(slug="p1")], first_page]
 
-    page = await _list(
-        session, limit=2, group=Group(id=4, path="anime"), before="p2", since=CREATED
-    )
+    page = await _list(session, limit=2, group_ids=[4, 6], before="p2", since=CREATED)
 
     assert page == PostPage(first_page[:2], "p2")
     rerun = session.scalars.await_args_list[1].args[0]
@@ -542,7 +549,8 @@ async def test_list_posts_before_reaches_start(session: MagicMock) -> None:
     assert "(posts.created_at, posts.id)" not in sql
     assert "ORDER BY posts.created_at DESC, posts.id DESC" in sql
     # the rerun keeps the listing's filters
-    assert "posts.group_id IN (SELECT groups.id" in sql
+    assert "posts.group_id IN (" in sql
+    assert [4, 6] in _params(rerun).values()
     assert "posts.created_at >= " in sql
     session.execute.assert_awaited_once()
 

@@ -15,6 +15,7 @@ from endless_moe.data.bookmarks import delete_user_bookmarks
 from endless_moe.data.comments import delete_user_comments
 from endless_moe.data.conversations import delete_user_messages, delete_user_subjects
 from endless_moe.data.email_confirmations import cancel_email_confirmation
+from endless_moe.data.group_subscriptions import delete_user_group_subscriptions
 from endless_moe.data.ignores import delete_user_ignores
 from endless_moe.data.invites import delete_unused_invite_codes
 from endless_moe.data.notifications import delete_user_notifications
@@ -82,10 +83,10 @@ class UserService:
 
         The username's hash moves to `reserved_usernames`; the username, password, recovery
         email and its note, admin role, invites, unused invite codes, notifications,
-        preferences, bookmarks and ignored posts go, and so do any pending email confirmation
-        and password reset. Deleting content closes its open reports as `deleted`, with no
-        closer. Records an `account_deleted` audit event only when the account is deleted. The
-        caller ends the login session.
+        preferences, bookmarks, ignored posts and group subscriptions go, and so do any pending
+        email confirmation and password reset. Deleting content closes its open reports as
+        `deleted`, with no closer. Records an `account_deleted` audit event only when the account
+        is deleted. The caller ends the login session.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
@@ -130,6 +131,7 @@ class UserService:
         await delete_user_post_visits(self.session, user_id=locked.id)
         await delete_user_bookmarks(self.session, user_id=locked.id)
         await delete_user_ignores(self.session, user_id=locked.id)
+        await delete_user_group_subscriptions(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         await delete_user_notifications(self.session, recipient_id=locked.id)
         if delete_content:

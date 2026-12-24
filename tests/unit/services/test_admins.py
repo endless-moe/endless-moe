@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 from typing import cast
-from unittest.mock import MagicMock, call, create_autospec
+from unittest.mock import ANY, MagicMock, call, create_autospec
 
 import pytest
 from sqlalchemy.dialects import postgresql
@@ -25,6 +25,7 @@ PASSWORD = "mai waifu"
 _PATCHED = (
     "hash_secret",
     "create_user",
+    "subscribe_to_all_groups",
     "get_user_by_username",
     "lock_user_by_username",
     "record_audit_event",
@@ -37,6 +38,7 @@ class Calls:
 
     hash_secret: MagicMock
     create_user: MagicMock
+    subscribe_to_all_groups: MagicMock
     get_user_by_username: MagicMock
     lock_user_by_username: MagicMock
     record_audit_event: MagicMock
@@ -50,6 +52,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls = Calls(**mocks)
     calls.hash_secret.return_value = "hashed"
     calls.create_user.return_value = User(id=7, username="MyUser", is_admin=False)
+    calls.subscribe_to_all_groups.return_value = None
     calls.get_user_by_username.return_value = None
     calls.lock_user_by_username.return_value = User(id=7, username="MyUser", is_admin=False)
     calls.record_audit_event.return_value = None
@@ -64,6 +67,18 @@ async def test_create_admin(session: MagicMock, calls: Calls) -> None:
     calls.hash_secret.assert_awaited_once_with(PASSWORD)
     calls.create_user.assert_awaited_once_with(session, username="MyUser", password_hash="hashed")
     session.commit.assert_awaited_once()
+
+
+async def test_create_admin_subscribes_to_all_groups(session: MagicMock, calls: Calls) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.subscribe_to_all_groups, "subscribe")
+    order.attach_mock(session.commit, "commit")
+
+    await create_admin(cast(AsyncSession, session), username="MyUser", password=PASSWORD)
+
+    assert order.mock_calls == [call.subscribe(session, user_id=7, at=ANY), call.commit()]
+    assert calls.subscribe_to_all_groups.await_args is not None
+    assert calls.subscribe_to_all_groups.await_args.kwargs["at"].tzinfo is not None
 
 
 async def test_create_admin_records_event(session: MagicMock, calls: Calls) -> None:

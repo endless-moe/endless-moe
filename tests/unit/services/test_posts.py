@@ -33,6 +33,7 @@ from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
+    GroupListing,
     ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
@@ -69,8 +70,11 @@ LIMIT_KEY = rate_limit_key("post", "7")
 _PATCHED = (
     "add_post_edit",
     "get_group",
+    "group_has_subgroups",
     "list_groups",
     "list_group_paths",
+    "list_subscribed_group_ids",
+    "list_subtree_group_ids",
     "create_post",
     "get_post",
     "list_posts",
@@ -101,8 +105,11 @@ class Calls:
 
     add_post_edit: MagicMock
     get_group: MagicMock
+    group_has_subgroups: MagicMock
     list_groups: MagicMock
     list_group_paths: MagicMock
+    list_subscribed_group_ids: MagicMock
+    list_subtree_group_ids: MagicMock
     create_post: MagicMock
     get_post: MagicMock
     list_posts: MagicMock
@@ -140,6 +147,9 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.get_group.return_value = group
     calls.list_groups.return_value = [group]
     calls.list_group_paths.return_value = {"anime"}
+    calls.group_has_subgroups.return_value = False
+    calls.list_subscribed_group_ids.return_value = {1, 4}
+    calls.list_subtree_group_ids.return_value = [1, 2]
     calls.create_post.return_value = Post(id=3, slug="abc123", title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
@@ -382,6 +392,7 @@ async def test_front_page_passes_sort_and_since(
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
+        group_ids=None,
         after="p2",
         before=None,
         sort=PostSort.COMMENTS,
@@ -389,6 +400,7 @@ async def test_front_page_passes_sort_and_since(
         ignored_by=None,
     )
     calls.count_new_comments.assert_not_awaited()
+    calls.list_subscribed_group_ids.assert_not_awaited()
 
 
 async def test_front_page_all_time_no_since(
@@ -399,25 +411,29 @@ async def test_front_page_all_time_no_since(
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
+        group_ids=None,
         after=None,
         before="p9",
         sort=PostSort.NEW,
         since=None,
         ignored_by=None,
     )
+    calls.list_subscribed_group_ids.assert_not_awaited()
 
 
 async def test_group_page_passes_sort_and_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group, frozen_now: datetime
 ) -> None:
-    result = await service.group_page("Anime", None, "p9", PostSort.OLD, ListingPeriod.WEEK, None)
+    result = await service.group_page(
+        "Anime", None, "p9", PostSort.OLD, ListingPeriod.WEEK, None, all_subgroups=False
+    )
 
-    assert result == (group, calls.list_posts.return_value)
+    assert result == GroupListing(group, calls.list_posts.return_value, has_subgroups=False)
     calls.get_group.assert_awaited_once_with(session, "Anime")
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
-        group=group,
+        group_ids=[1, 2],
         after=None,
         before="p9",
         sort=PostSort.OLD,
@@ -440,6 +456,7 @@ async def test_front_page_new_comments(
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
+        group_ids={1, 4},
         after=None,
         before=None,
         sort=PostSort.NEW,
@@ -447,17 +464,20 @@ async def test_front_page_new_comments(
         ignored_by=7,
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 5])
+    calls.list_subscribed_group_ids.assert_awaited_once_with(session, user_id=7)
 
 
 async def test_group_page_all_time_no_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
-    await service.group_page("Anime", "p2", None, PostSort.ACTIVITY, ListingPeriod.ALL, None)
+    await service.group_page(
+        "Anime", "p2", None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
+    )
 
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
-        group=group,
+        group_ids=[1, 2],
         after="p2",
         before=None,
         sort=PostSort.ACTIVITY,
@@ -473,13 +493,15 @@ async def test_group_page_new_comments(
     calls.list_posts.return_value = PostPage(posts, None)
     calls.count_new_comments.return_value = {3: 4}
 
-    result = await service.group_page("Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
+    result = await service.group_page(
+        "Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER, all_subgroups=False
+    )
 
-    assert result == (group, PostPage(posts, None, {3: 4}))
+    assert result == GroupListing(group, PostPage(posts, None, {3: 4}), has_subgroups=False)
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
-        group=group,
+        group_ids=[1, 2],
         after=None,
         before=None,
         sort=PostSort.NEW,
@@ -493,9 +515,48 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
-        await service.group_page("nope", None, None, PostSort.NEW, ListingPeriod.ALL, None)
+        await service.group_page(
+            "nope", None, None, PostSort.NEW, ListingPeriod.ALL, None, all_subgroups=False
+        )
 
     calls.list_posts.assert_not_awaited()
+
+
+async def test_group_page_logged_out(
+    service: PostService, session: MagicMock, calls: Calls
+) -> None:
+    calls.group_has_subgroups.return_value = True
+
+    listing = await service.group_page(
+        "Anime", None, None, PostSort.NEW, ListingPeriod.ALL, None, all_subgroups=False
+    )
+
+    assert listing.has_subgroups is False
+    calls.group_has_subgroups.assert_not_awaited()
+    calls.list_subtree_group_ids.assert_awaited_once_with(session, path="anime", subscribed_by=None)
+
+
+@pytest.mark.parametrize(("all_subgroups", "subscribed_by"), [(False, 7), (True, None)])
+@pytest.mark.parametrize("has_subgroups", [True, False])
+async def test_group_page_logged_in_subgroups(
+    service: PostService,
+    session: MagicMock,
+    calls: Calls,
+    all_subgroups: bool,
+    subscribed_by: int | None,
+    has_subgroups: bool,
+) -> None:
+    calls.group_has_subgroups.return_value = has_subgroups
+
+    listing = await service.group_page(
+        "Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER, all_subgroups=all_subgroups
+    )
+
+    assert listing.has_subgroups is has_subgroups
+    calls.group_has_subgroups.assert_awaited_once_with(session, path="anime")
+    calls.list_subtree_group_ids.assert_awaited_once_with(
+        session, path="anime", subscribed_by=subscribed_by
+    )
 
 
 CURSOR = TimeCursor(datetime(2026, 12, 20, 12, 0, tzinfo=UTC))

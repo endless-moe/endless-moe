@@ -19,6 +19,7 @@ from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer, MailFailed
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.email_confirmations import cancel_email_confirmation
+from endless_moe.data.group_subscriptions import subscribe_to_all_groups
 from endless_moe.data.invites import (
     invite_code_is_live,
     lock_live_invite_code,
@@ -132,7 +133,7 @@ class AuthService:
         origin: Origin,
     ) -> Registration:
         """
-        Create a user, redeem `invite_code`, and commit both.
+        Create a user subscribed to every group, redeem `invite_code`, and commit both.
 
         Raises `RegistrationInvalid` with only the invite code error if the code isn't live,
         without checking the other fields; otherwise with every field error. Redeeming takes
@@ -188,6 +189,7 @@ class AuthService:
             raise RegistrationInvalid(
                 username, invite_code, {"username": str(error)}, email_note
             ) from error
+        await subscribe_to_all_groups(self.session, user_id=user.id, at=datetime.now(UTC))
         mark_invite_code_used(invite, user=user)
         creator = await lock_user(self.session, invite.user_id)
         if not creator.is_admin:

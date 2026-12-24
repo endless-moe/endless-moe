@@ -16,6 +16,7 @@ from endless_moe.deps import (
     get_ban_service,
     get_bookmark_service,
     get_conversation_service,
+    get_group_service,
     get_ignore_service,
     get_mod_note_service,
     get_modmail_service,
@@ -130,8 +131,10 @@ def client(
     report_service: MagicMock,
     bookmark_service: MagicMock,
     ignore_service: MagicMock,
+    group_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_group_service] = lambda: group_service
     app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_ban_service] = lambda: ban_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
@@ -739,7 +742,7 @@ def test_sidebar_button_mod_badge_only(
 
 
 def test_sidebar_button_absent_without_sidebar(client: TestClient) -> None:
-    assert "site-header-sidebar-button" not in client.get("/").text
+    assert "site-header-sidebar-button" not in client.get("/login").text
 
 
 def test_sidebar_button_logged_out_page_with_sidebar(client: TestClient) -> None:
@@ -761,7 +764,6 @@ def test_logged_out_header(client: TestClient) -> None:
 
     assert "logged-in-user" not in response.text
     assert 'href="/login"' in response.text
-    assert "<aside" not in response.text
 
 
 def test_logged_in_redirected_from_forms(client: TestClient, account: Viewer) -> None:

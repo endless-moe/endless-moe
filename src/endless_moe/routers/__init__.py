@@ -91,6 +91,8 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     # post slugs
     "after": is_slug,
     "before": is_slug,
+    # read by group pages only
+    "all_subgroups": lambda value: value == "1",
 }
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
 # the user and bookmarks pages read their tab and the page cursors, time cursors
@@ -113,6 +115,7 @@ class OriginKind(StrEnum):
     BOOKMARKS = "bookmarks"
     USER = "user"
     IGNORED = "ignored"
+    GROUPS = "groups"
 
 
 # pages whose post entries are listing items, swapped as one by an htmx action on them
@@ -160,6 +163,7 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
         OriginKind.IGNORED,
         {key: _TIME_LISTING_QUERY[key] for key in ("after", "before")},
     ),
+    (re.compile("/groups"), OriginKind.GROUPS, {}),
 ]
 
 
