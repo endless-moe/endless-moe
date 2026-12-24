@@ -158,6 +158,7 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/~anime.manga?after=abc123", PageOrigin("/~anime.manga?after=abc123", _LISTING)),
     ("/?sort=old&before=abc123", PageOrigin("/?sort=old&before=abc123", _LISTING)),
     ("/~anime?before=abc123", PageOrigin("/~anime?before=abc123", _LISTING)),
+    ("/~anime?all_subgroups=1", PageOrigin("/~anime?all_subgroups=1", _LISTING)),
     ("/user/SomeOne", PageOrigin("/user/SomeOne", _USER)),
     (
         "/user/SomeOne?type=comment&after=1734567890123456",
@@ -223,7 +224,9 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
         "/ignored?before=1734567890123456",
         PageOrigin("/ignored?before=1734567890123456", OriginKind.IGNORED),
     ),
+    ("/groups", PageOrigin("/groups", OriginKind.GROUPS)),
     # keys the page doesn't read and the fragment are dropped
+    ("/groups?sort=new", PageOrigin("/groups", OriginKind.GROUPS)),
     ("/ignored?type=post", PageOrigin("/ignored", OriginKind.IGNORED)),
     ("/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
     ("/~anime?utm", PageOrigin("/~anime", _LISTING)),
@@ -235,6 +238,7 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     # a value the page wouldn't accept, or a key it reads given twice
     ("/~anime?sort=junk", None),
     ("/~anime?period=1y", None),
+    ("/~anime?all_subgroups=0", None),
     ("/~anime?sort=", None),
     ("/~anime?sort", None),
     ("/~anime?sort=new&sort=old", None),
@@ -264,6 +268,7 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/mod/mail/cv2abc34/x", None),
     ("/mod/notes/someone", None),
     ("/mod/reportsx", None),
+    ("/groups/", None),
     ("/~anime/ABC123", None),
     ("/~anime/abc123/", None),
     ("/~anime/abc123/comments/xyz", None),

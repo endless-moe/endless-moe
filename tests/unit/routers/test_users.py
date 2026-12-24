@@ -13,6 +13,7 @@ from endless_moe.deps import (
     get_comment_service,
     get_conversation_service,
     get_grant_service,
+    get_group_service,
     get_ignore_service,
     get_invite_service,
     get_mod_note_service,
@@ -136,8 +137,10 @@ def client(
     bookmark_service: MagicMock,
     ignore_service: MagicMock,
     comment_service: MagicMock,
+    group_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_group_service] = lambda: group_service
     app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     app.dependency_overrides[get_report_service] = lambda: report_service

@@ -24,6 +24,7 @@
   <script src="{{ url_for('static', path='js/comment-tree.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/spoilers.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/auto-submit.js') }}" defer></script>
+  <script src="{{ url_for('static', path='js/sidebar.js') }}" defer></script>
 </head>
 <body>
 {# set by the current_viewer dependency; undefined (falsy) on routes without it #}
@@ -89,14 +90,24 @@
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
   </div>
   {% endif %}
-  {% if not viewer.banned %}
-  <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
-  {% endif %}
-  <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>
-  <a class="sidebar-moderators" href="/moderators">Moderators</a>
   {% if shows_mod_section(viewer) %}
   {{ mod_section() }}
   {% endif %}
+  {% if not viewer.banned %}
+  <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
+  {% endif %}
+  {# subscribed_groups is set with viewer by current_viewer; sidebar.js closes the list on narrow screens #}
+  <details class="sidebar-subscriptions" open>
+    <summary>Subscriptions</summary>
+    <ul>
+      {% for node in request.state.subscribed_groups | nest_group_paths recursive %}
+      <li><a href="/~{{ node.path }}">~{{ node.path }}</a>{% if node.children %}<ul>{{ loop(node.children) }}</ul>{% endif %}</li>
+      {% endfor %}
+      <li><a href="/groups">Browse groups</a></li>
+    </ul>
+  </details>
+  <a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>
+  <a class="sidebar-moderators" href="/moderators">Moderators</a>
   {% endif %}
   {{ sidebar }}
 </aside>

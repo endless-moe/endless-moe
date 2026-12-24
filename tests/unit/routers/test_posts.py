@@ -27,6 +27,7 @@ from endless_moe.services.comments import Thread
 from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import (
+    GroupListing,
     ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
@@ -89,7 +90,7 @@ def test_group_page_sort_and_period(client: TestClient, post_service: MagicMock)
     client.get("/~anime?sort=old")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.OLD, ListingPeriod.ALL, None
+        "anime", None, None, PostSort.OLD, ListingPeriod.ALL, None, all_subgroups=False
     )
 
 
@@ -134,9 +135,10 @@ def test_listing_prev_link_keeps_params(
 def test_listing_prev_without_next(
     client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    post_service.group_page.return_value = (
+    post_service.group_page.return_value = GroupListing(
         Group(id=1, path="anime"),
         PostPage([make_post()], None, prev_before="p2"),
+        has_subgroups=False,
     )
 
     text = client.get("/~anime?sort=new&after=p1").text
@@ -174,7 +176,7 @@ def test_group_page_before(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?before=xyz789")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None
+        "anime", None, "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
     )
 
 
@@ -275,7 +277,7 @@ def test_group_page_passes_viewer(
     client.get("/~anime")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
+        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in, all_subgroups=False
     )
 
 
@@ -285,6 +287,33 @@ def test_group_page_passes_viewer(
 )
 def test_listing_empty_copy(client: TestClient, query: str, copy: str) -> None:
     assert copy in client.get(f"/?{query}").text
+
+
+def test_front_page_without_subscriptions(client: TestClient, logged_in: Viewer) -> None:
+    for path in ("/", "/?period=3d"):
+        text = client.get(path).text
+
+        assert "You aren't subscribed to any groups." in text
+        assert '<a href="/groups">Browse groups</a>' in text
+        assert "No posts" not in text
+
+
+def test_front_page_empty_with_subscriptions(
+    client: TestClient, group_service: MagicMock, logged_in: Viewer
+) -> None:
+    group_service.subscribed_paths.return_value = frozenset({"anime"})
+
+    text = client.get("/").text
+
+    assert "No posts yet." in text
+    assert "subscribed to any groups" not in text
+
+
+def test_group_page_empty_without_subscriptions(client: TestClient, logged_in: Viewer) -> None:
+    text = client.get("/~anime").text
+
+    assert "No posts yet." in text
+    assert "subscribed to any groups" not in text
 
 
 def test_front_page_after(client: TestClient, post_service: MagicMock) -> None:
@@ -339,16 +368,158 @@ def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None
+        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
     )
+
+
+def _group_info(html: str) -> str:
+    """Return the sidebar's group section."""
+    section = html[html.index('<section class="group-info">') :]
+    return section[: section.index("</section>")]
+
+
+def test_group_page_sidebar_logged_out(client: TestClient) -> None:
+    text = client.get("/~anime").text
+
+    assert '<aside id="sidebar" popover>' in text
+    info = _group_info(text)
+    assert "<h2>~anime</h2>" in info
+    assert '<p class="group-description">Japanese animation</p>' in info
+    assert '<a href="/groups">Browse groups</a>' in info
+    assert "subscription-control" not in text
+    assert "Japanese animation" not in text[: text.index("</main>")]
+
+
+@pytest.mark.parametrize(
+    ("subscribed", "css_class", "action", "word"),
+    [
+        (frozenset({"anime"}), "subscribed", "/~anime/unsubscribe", "Unsubscribe"),
+        # subscriptions cover exact groups
+        (frozenset({"anime.episodes"}), "not-subscribed", "/~anime/subscribe", "Subscribe"),
+    ],
+)
+def test_group_page_sidebar_logged_in(
+    client: TestClient,
+    group_service: MagicMock,
+    logged_in: Viewer,
+    subscribed: frozenset[str],
+    css_class: str,
+    action: str,
+    word: str,
+) -> None:
+    group_service.subscribed_paths.return_value = subscribed
+
+    text = client.get("/~anime").text
+
+    info = _group_info(text)
+    assert f'<form class="subscription-control {css_class}" method="post" action="{action}"' in info
+    assert f'type="submit">{word}</button>' in info
+    assert "Browse groups" not in info
+    assert text.count("Japanese animation") == 1
+
+
+def test_group_page_sidebar_without_description(
+    client: TestClient, post_service: MagicMock
+) -> None:
+    post_service.group_page.return_value = GroupListing(
+        Group(id=1, path="anime"), PostPage([], None), has_subgroups=False
+    )
+
+    text = client.get("/~anime").text
+
+    assert "<h2>~anime</h2>" in _group_info(text)
+    assert "group-description" not in text
+
+
+def test_front_page_without_group_info(client: TestClient, logged_in: Viewer) -> None:
+    assert "group-info" not in client.get("/").text
 
 
 def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?after=xyz789")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", "xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None
+        "anime", "xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
     )
+
+
+def test_group_page_all_subgroups(client: TestClient, post_service: MagicMock) -> None:
+    client.get("/~anime?all_subgroups=1")
+
+    post_service.group_page.assert_awaited_once_with(
+        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=True
+    )
+
+
+@pytest.mark.parametrize("value", ["yes", "0", ""])
+def test_group_page_unknown_all_subgroups_404(
+    client: TestClient, post_service: MagicMock, value: str
+) -> None:
+    assert client.get(f"/~anime?all_subgroups={value}").status_code == 404
+    post_service.group_page.assert_not_awaited()
+
+
+def test_front_page_ignores_all_subgroups(client: TestClient) -> None:
+    response = client.get("/?all_subgroups=1")
+
+    assert response.status_code == 200
+    assert not re.search(r'href="[^"]*all_subgroups', response.text)
+
+
+@pytest.mark.parametrize(
+    ("query", "link"),
+    [
+        ("", '<a href="?all_subgroups=1">Include all subgroups</a>'),
+        ("?all_subgroups=1", '<a href="?">Only subscribed subgroups</a>'),
+        # the page cursor belongs to the listing being left
+        (
+            "?sort=new&period=3d&after=p1",
+            '<a href="?sort=new&amp;period=3d&amp;all_subgroups=1">Include all subgroups</a>',
+        ),
+        (
+            "?sort=new&all_subgroups=1",
+            '<a href="?sort=new">Only subscribed subgroups</a>',
+        ),
+    ],
+)
+def test_group_page_subgroups_link(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, query: str, link: str
+) -> None:
+    post_service.group_page.return_value = GroupListing(
+        Group(id=1, path="anime"), PostPage([], None), has_subgroups=True
+    )
+
+    text = client.get(f"/~anime{query}").text
+
+    assert link in text
+    assert text.count(" subgroups</a>") == 1
+
+
+@pytest.mark.parametrize("query", ["", "?all_subgroups=1"])
+def test_group_page_without_subgroups_link(
+    client: TestClient, logged_in: Viewer, query: str
+) -> None:
+    assert " subgroups</a>" not in client.get(f"/~anime{query}").text
+
+
+def test_group_page_links_keep_all_subgroups(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post_service.group_page.return_value = GroupListing(
+        Group(id=1, path="anime"),
+        PostPage([make_post()], "p3", prev_before="p2"),
+        has_subgroups=True,
+    )
+
+    text = client.get("/~anime?sort=new&after=p1&all_subgroups=1").text
+
+    controls = text[text.index('<nav class="listing-controls"') :]
+    hrefs = re.findall(r'href="([^"]*)"', controls[: controls.index("</nav>")])
+    pages = text[text.index('<nav class="pagination"') :]
+    hrefs += re.findall(r'href="([^"]*)"', pages[: pages.index("</nav>")])
+    # four sorts, four periods, Prev and Next
+    assert len(hrefs) == 10
+    assert all("all_subgroups=1" in href for href in hrefs)
 
 
 def test_group_page_redirects_to_canonical_case(client: TestClient) -> None:
@@ -581,8 +752,28 @@ def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: View
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
 
 
+def test_front_page_sidebar_logged_out(client: TestClient) -> None:
+    text = client.get("/").text
+
+    sidebar = text[text.index('<aside id="sidebar" popover>') : text.index("</aside>")]
+    assert '<a href="/groups">Browse groups</a>' in sidebar
+    assert "sidebar-subscriptions" not in text
+
+
+def test_front_page_browse_groups_logged_in(
+    client: TestClient, group_service: MagicMock, logged_in: Viewer
+) -> None:
+    group_service.subscribed_paths.return_value = frozenset({"anime"})
+
+    text = client.get("/").text
+
+    assert text.count("Browse groups") == 1
+    section = text[text.index('<details class="sidebar-subscriptions" open>') :]
+    assert "Browse groups" in section[: section.index("</details>")]
+
+
 def test_no_sidebar_logged_out(client: TestClient) -> None:
-    assert "<aside" not in client.get("/").text
+    assert "<aside" not in client.get("/login").text
 
 
 FIELDS = {
@@ -3373,7 +3564,9 @@ def test_group_page_mod_note_summaries(
 ) -> None:
     holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
     group = Group(id=1, path="anime", short_description="Japanese animation")
-    post_service.group_page.return_value = (group, PostPage([_authored(make_post(), 8, "B")], None))
+    post_service.group_page.return_value = GroupListing(
+        group, PostPage([_authored(make_post(), 8, "B")], None), has_subgroups=False
+    )
 
     client.get("/~anime")
 
@@ -4179,7 +4372,9 @@ def test_nested_group_header_context(
 
 
 def test_nested_group_page_header_context(client: TestClient, post_service: MagicMock) -> None:
-    post_service.group_page.return_value = (Group(id=2, path="anime.episodes"), PostPage([], None))
+    post_service.group_page.return_value = GroupListing(
+        Group(id=2, path="anime.episodes"), PostPage([], None), has_subgroups=False
+    )
 
     header = _header(client.get("/~anime.episodes").text)
 
@@ -4282,7 +4477,9 @@ def _form(html: str, form_id: str) -> str:
 
 def _listing_row(client: TestClient, post_service: MagicMock, post: Post) -> str:
     """Return the item's actions row on the ~anime listing at LISTING_BACK, or "" if none."""
-    post_service.group_page.return_value = (post.group, PostPage([post], None))
+    post_service.group_page.return_value = GroupListing(
+        post.group, PostPage([post], None), has_subgroups=False
+    )
     text = client.get(LISTING_BACK).text
     item = text[text.index('class="post-listing-item">') :]
     item = item[: item.index("</article>")]
@@ -4574,7 +4771,9 @@ def test_moderate_post_htmx_user_page_item(
 def test_listing_item_has_id(
     client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
 ) -> None:
-    post_service.group_page.return_value = (make_post().group, PostPage([make_post()], None))
+    post_service.group_page.return_value = GroupListing(
+        make_post().group, PostPage([make_post()], None), has_subgroups=False
+    )
 
     assert ITEM_START in client.get(LISTING_BACK).text
 
@@ -5266,7 +5465,9 @@ def test_listing_bookmark_state(
 ) -> None:
     post = make_post()
     post_service.front_page.return_value = PostPage([post], None)
-    post_service.group_page.return_value = (post.group, PostPage([post], None))
+    post_service.group_page.return_value = GroupListing(
+        post.group, PostPage([post], None), has_subgroups=False
+    )
     bookmark_service.state.return_value = BOOKMARKED
 
     text = client.get(path).text
@@ -5535,7 +5736,9 @@ def test_listing_ignore_state(
 ) -> None:
     post = make_post()
     post_service.front_page.return_value = PostPage([post], None)
-    post_service.group_page.return_value = (post.group, PostPage([post], None))
+    post_service.group_page.return_value = GroupListing(
+        post.group, PostPage([post], None), has_subgroups=False
+    )
     ignore_service.ignored.return_value = IGNORED
 
     text = client.get(path).text

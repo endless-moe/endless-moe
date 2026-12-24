@@ -1,14 +1,16 @@
 {% extends "base.html" %}
 {% from "posts/_post_listing_macros.html" import post_listing_item with context %}
+{% from "groups/_subscription_macros.html" import subscription_toggle %}
 {% from "macros/groups.html" import group_path_link %}
 {% from "macros/pagination.html" import pagination %}
 
 {# the query string for a listing link; values at their default are left out #}
-{% macro listing_query(sort_value, period_value, after=none, before=none) -%}
+{% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false) -%}
 ?{{ (([("sort", sort_value)] if sort_value != "activity" else [])
   + ([("period", period_value)] if period_value != "all" else [])
   + ([("after", after)] if after else [])
-  + ([("before", before)] if before else [])) | urlencode }}
+  + ([("before", before)] if before else [])
+  + ([("all_subgroups", "1")] if all_subgroups else [])) | urlencode }}
 {%- endmacro %}
 
 {% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
@@ -20,35 +22,55 @@
 {% block heading_in_header %}{% if group %}true{% endif %}{% endblock %}
 
 {% block content %}
-{% if group and group.short_description %}
-<p class="group-description">{{ group.short_description }}</p>
-{% endif %}
-
 {% if sort is defined %}
 <nav class="listing-controls" aria-label="Sort and period">
   <ul class="listing-sorts">
     {% for value, label in [("activity", "Activity"), ("new", "New"), ("old", "Old"), ("comments", "Comments")] %}
-    <li><a href="{{ listing_query(value, period.value) }}"{% if sort.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
+    <li><a href="{{ listing_query(value, period.value, all_subgroups=all_subgroups) }}"{% if sort.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
     {% endfor %}
   </ul>
   <ul class="listing-periods">
     {% for value, label in [("24h", "24 hours"), ("3d", "3 days"), ("7d", "7 days"), ("all", "All time")] %}
-    <li><a href="{{ listing_query(sort.value, value) }}"{% if period.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
+    <li><a href="{{ listing_query(sort.value, value, all_subgroups=all_subgroups) }}"{% if period.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
     {% endfor %}
   </ul>
 </nav>
+{% endif %}
+
+{% if has_subgroups %}
+<p class="listing-subgroups"><a href="{{ listing_query(sort.value, period.value, all_subgroups=not all_subgroups) }}">{% if all_subgroups %}Only subscribed subgroups{% else %}Include all subgroups{% endif %}</a></p>
 {% endif %}
 
 {% if posts %}
 <ol class="post-listing">
   {% for post in posts %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
 </ol>
+{% elif not group and request.state.viewer and not request.state.subscribed_groups %}
+<p>You aren't subscribed to any groups. <a href="/groups">Browse groups</a></p>
 {% else %}
 <p>{% if period is defined and period.value != "all" %}No posts in this period.{% else %}No posts yet.{% endif %}</p>
 {% endif %}
 
 {{ pagination(
-  listing_query(sort.value, period.value, before=prev_before) if prev_before else none,
-  listing_query(sort.value, period.value, next_after) if next_after else none,
+  listing_query(sort.value, period.value, before=prev_before, all_subgroups=all_subgroups) if prev_before else none,
+  listing_query(sort.value, period.value, next_after, all_subgroups=all_subgroups) if next_after else none,
 ) }}
+{% endblock %}
+
+{% block sidebar %}
+{% if group %}
+<section class="group-info">
+  <h2>~{{ group.path }}</h2>
+  {% if group.short_description %}
+  <p class="group-description">{{ group.short_description }}</p>
+  {% endif %}
+  {% if request.state.viewer %}
+  {{ subscription_toggle(group.path, group.path in request.state.subscribed_groups) }}
+  {% else %}
+  <a href="/groups">Browse groups</a>
+  {% endif %}
+</section>
+{% elif not request.state.viewer %}
+<a href="/groups">Browse groups</a>
+{% endif %}
 {% endblock %}

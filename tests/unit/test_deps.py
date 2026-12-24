@@ -17,6 +17,7 @@ from endless_moe.deps import (
     get_comment_service,
     get_conversation_service,
     get_grant_service,
+    get_group_service,
     get_ignore_service,
     get_invite_service,
     get_mailer,
@@ -41,6 +42,7 @@ from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.groups import GroupService
 from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationService
@@ -201,6 +203,15 @@ def test_get_ignore_service_wraps_session() -> None:
     assert service.session is session
 
 
+def test_get_group_service_wraps_session() -> None:
+    session = cast(AsyncSession, object())
+
+    service = get_group_service(session)
+
+    assert isinstance(service, GroupService)
+    assert service.session is session
+
+
 def test_get_mod_note_service_wraps_session() -> None:
     session = cast(AsyncSession, object())
 
@@ -285,12 +296,14 @@ async def test_current_viewer_sets_unread_count() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     notifications = create_autospec(NotificationService, instance=True)
+    groups = create_autospec(GroupService, instance=True)
     notifications.unread_count.return_value = 4
+    groups.subscribed_paths.return_value = frozenset({"anime"})
     request = _current_viewer_request(settings)
 
     assert (
         await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications
+            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
         )
         is user
     )
@@ -301,6 +314,8 @@ async def test_current_viewer_sets_unread_count() -> None:
     assert request.state.unread_messages == 3
     notifications.unread_count.assert_awaited_once_with(user)
     assert request.state.unread_notifications == 4
+    groups.subscribed_paths.assert_awaited_once_with(user)
+    assert request.state.subscribed_groups == frozenset({"anime"})
     # a member without the modmail grant
     modmail.unread_count.assert_not_called()
     assert request.state.unread_modmail == 0
@@ -323,13 +338,14 @@ async def test_current_viewer_sets_modmail_count_for_holder() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     notifications = create_autospec(NotificationService, instance=True)
+    groups = create_autospec(GroupService, instance=True)
     notifications.unread_count.return_value = 0
     modmail.unread_count.return_value = 2
     request = _current_viewer_request(settings)
 
     assert (
         await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications
+            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
         )
         is user
     )
@@ -347,12 +363,13 @@ async def test_current_viewer_logged_out_count_zero() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     notifications = create_autospec(NotificationService, instance=True)
+    groups = create_autospec(GroupService, instance=True)
     notifications.unread_count.return_value = 0
     request = _current_viewer_request(settings)
 
     assert (
         await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications
+            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
         )
         is None
     )
@@ -360,6 +377,8 @@ async def test_current_viewer_logged_out_count_zero() -> None:
     conversations.unread_count.assert_not_called()
     notifications.unread_count.assert_not_called()
     assert request.state.unread_notifications == 0
+    groups.subscribed_paths.assert_not_called()
+    assert request.state.subscribed_groups == frozenset()
     modmail.unread_count.assert_not_called()
     assert request.state.viewer is None
     assert request.state.unread_messages == 0
@@ -382,13 +401,14 @@ async def test_nav_count_excludes_unseen() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     notifications = create_autospec(NotificationService, instance=True)
+    groups = create_autospec(GroupService, instance=True)
     notifications.unread_count.return_value = 0
     reports.open_count.return_value = 5
     request = _current_viewer_request(settings)
 
     assert (
         await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications
+            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
         )
         is user
     )
@@ -408,13 +428,14 @@ async def test_current_viewer_sets_ban_conversation_slug() -> None:
     reports = create_autospec(ReportService, instance=True)
     bans = create_autospec(BanService, instance=True)
     notifications = create_autospec(NotificationService, instance=True)
+    groups = create_autospec(GroupService, instance=True)
     notifications.unread_count.return_value = 0
     bans.conversation_slug.return_value = "convaaaa"
     request = _current_viewer_request(settings)
 
     assert (
         await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications
+            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
         )
         is user
     )

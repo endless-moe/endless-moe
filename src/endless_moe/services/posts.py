@@ -19,7 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import list_user_comments
-from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, list_groups
+from endless_moe.data.group_subscriptions import list_subscribed_group_ids
+from endless_moe.data.groups import (
+    GroupNotFound,
+    get_group,
+    group_has_subgroups,
+    list_group_paths,
+    list_groups,
+    list_subtree_group_ids,
+)
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.post_visits import (
@@ -94,6 +102,18 @@ _PERIOD_WINDOWS = {
 }
 
 NO_GROUP = "Choose a group to post in."
+
+
+@dataclass(frozen=True)
+class GroupListing:
+    """
+    A group and a page of its posts. `has_subgroups` tells whether any group is under it; always
+    `False` for a logged-out viewer, whose page includes every subgroup.
+    """
+
+    group: Group
+    page: PostPage
+    has_subgroups: bool
 
 
 @dataclass(frozen=True)
@@ -608,9 +628,10 @@ class PostService:
         viewer: Viewer | None,
     ) -> PostPage:
         """
-        Return a page of every group's posts ordered by `sort`, created within `period`, with
-        `viewer`'s new comment counts. Posts `viewer` ignored are left out. `after` and `before`
-        page as in `list_posts`.
+        Return a page of posts in the groups `viewer` subscribes to, or in every group when
+        logged out, ordered by `sort`, created within `period`, with `viewer`'s new comment
+        counts. Posts `viewer` ignored are left out. `after` and `before` page as in
+        `list_posts`.
 
         Raises `PostNotFound` for an unknown `after` or `before`.
         """
@@ -619,6 +640,9 @@ class PostService:
         page = await list_posts(
             self.session,
             limit=POSTS_PER_PAGE,
+            group_ids=None
+            if viewer is None
+            else await list_subscribed_group_ids(self.session, user_id=viewer.id),
             after=after,
             before=before,
             sort=sort,
@@ -635,11 +659,14 @@ class PostService:
         sort: PostSort,
         period: ListingPeriod,
         viewer: Viewer | None,
-    ) -> tuple[Group, PostPage]:
+        *,
+        all_subgroups: bool,
+    ) -> GroupListing:
         """
-        Return the group at `path` and a page of its posts, subgroups included, ordered by
-        `sort`, created within `period`, with `viewer`'s new comment counts. Posts `viewer`
-        ignored are left out. `after` and `before` page as in `list_posts`.
+        Return the group at `path` and a page of its posts, ordered by `sort`, created within
+        `period`, with `viewer`'s new comment counts. Posts in the subgroups `viewer`
+        subscribes to are included; with `all_subgroups`, or logged out, in every subgroup.
+        Posts `viewer` ignored are left out. `after` and `before` page as in `list_posts`.
 
         Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after` or
         `before`.
@@ -652,14 +679,23 @@ class PostService:
         page = await list_posts(
             self.session,
             limit=POSTS_PER_PAGE,
-            group=group,
+            group_ids=await list_subtree_group_ids(
+                self.session,
+                path=group.path,
+                subscribed_by=None if viewer is None or all_subgroups else viewer.id,
+            ),
             after=after,
             before=before,
             sort=sort,
             since=since,
             ignored_by=None if viewer is None else viewer.id,
         )
-        return group, await self._with_new_comments(page, viewer)
+        return GroupListing(
+            group,
+            await self._with_new_comments(page, viewer),
+            has_subgroups=viewer is not None
+            and await group_has_subgroups(self.session, path=group.path),
+        )
 
     async def user_page(
         self,

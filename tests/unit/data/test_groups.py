@@ -5,7 +5,14 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.data.groups import GroupNotFound, get_group, list_group_paths, list_groups
+from endless_moe.data.groups import (
+    GroupNotFound,
+    get_group,
+    group_has_subgroups,
+    list_group_paths,
+    list_groups,
+    list_subtree_group_ids,
+)
 from endless_moe.models import Group
 
 
@@ -50,6 +57,51 @@ async def test_get_group_missing(session: MagicMock) -> None:
 async def test_get_group_not_a_path(session: MagicMock, path: str) -> None:
     assert await get_group(cast(AsyncSession, session), path) is None
     session.scalar.assert_not_awaited()
+
+
+async def test_list_subtree_group_ids(session: MagicMock) -> None:
+    session.scalars.return_value = [4, 6]
+
+    ids = await list_subtree_group_ids(
+        cast(AsyncSession, session), path="light_novels", subscribed_by=None
+    )
+
+    assert ids == [4, 6]
+    assert session.scalars.await_args is not None
+    # "_" is a LIKE wildcard; escaped, it only matches a literal underscore. The trailing
+    # "." keeps "anime" from matching "animation".
+    assert _sql(session.scalars.await_args.args[0]) == (
+        "SELECT groups.id \nFROM groups \n"
+        "WHERE groups.path = 'light_novels' "
+        "OR (groups.path LIKE 'light/_novels.' || '%%' ESCAPE '/')"
+    )
+
+
+async def test_list_subtree_group_ids_subscribed_by(session: MagicMock) -> None:
+    session.scalars.return_value = [4]
+
+    ids = await list_subtree_group_ids(cast(AsyncSession, session), path="a", subscribed_by=7)
+
+    assert ids == [4]
+    assert session.scalars.await_args is not None
+    # each descendant is matched against its own subscription, so ~a.b.c counts without ~a.b
+    assert _sql(session.scalars.await_args.args[0]) == (
+        "SELECT groups.id \nFROM groups \n"
+        "WHERE groups.path = 'a' "
+        "OR (groups.path LIKE 'a.' || '%%' ESCAPE '/') AND (EXISTS (SELECT * \n"
+        "FROM group_subscriptions \n"
+        "WHERE group_subscriptions.user_id = 7 AND group_subscriptions.group_id = groups.id))"
+    )
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_group_has_subgroups(session: MagicMock, found: bool) -> None:
+    session.scalar.return_value = found
+
+    assert await group_has_subgroups(cast(AsyncSession, session), path="a_b") is found
+    assert session.scalar.await_args is not None
+    sql = _sql(session.scalar.await_args.args[0])
+    assert "EXISTS (SELECT * \nFROM groups \nWHERE (groups.path LIKE 'a/_b.' || '%%'" in sql
 
 
 def test_group_not_found_keeps_path() -> None:

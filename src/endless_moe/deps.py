@@ -16,6 +16,7 @@ from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.comments import CommentService
 from endless_moe.services.conversations import ConversationService
 from endless_moe.services.grants import GrantService
+from endless_moe.services.groups import GroupService
 from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.invites import InviteService
 from endless_moe.services.mod_log import ModLogService
@@ -197,6 +198,13 @@ def get_ignore_service(session: DbSession) -> IgnoreService:
 IgnoreServiceDep = Annotated[IgnoreService, Depends(get_ignore_service)]
 
 
+def get_group_service(session: DbSession) -> GroupService:
+    return GroupService(session)
+
+
+GroupServiceDep = Annotated[GroupService, Depends(get_group_service)]
+
+
 async def current_viewer(
     request: Request,
     auth: Auth,
@@ -206,6 +214,7 @@ async def current_viewer(
     reports: ReportServiceDep,
     bans: BanServiceDep,
     notifications: NotificationServiceDep,
+    groups: GroupServiceDep,
 ) -> Viewer | None:
     """
     Return a Viewer for the logged-in user, or `None`.
@@ -220,6 +229,7 @@ async def current_viewer(
     - `open_reports`: their report queue's entry count; 0 without the reports grant
     - `ban_conversation_slug`: the slug of the conversation their active ban started; `None`
       when not banned or the ban has none
+    - `subscribed_groups`: paths of the groups they subscribe to; empty when logged out
     """
     viewer = await auth.current_user(read_login_token(request, settings))
     request.state.viewer = viewer
@@ -233,6 +243,9 @@ async def current_viewer(
     )
     request.state.ban_conversation_slug = (
         await bans.conversation_slug(viewer) if viewer and viewer.banned else None
+    )
+    request.state.subscribed_groups = (
+        await groups.subscribed_paths(viewer) if viewer else frozenset()
     )
     return viewer
 

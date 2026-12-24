@@ -98,6 +98,9 @@ async def _listing_page(
     sort: PostSort,
     period: ListingPeriod,
     group: Group | None = None,
+    *,
+    all_subgroups: bool = False,
+    has_subgroups: bool = False,
 ) -> HTMLResponse:
     viewer = request.state.viewer
     summaries = await mod_note_service.summaries(viewer, {post.user_id for post in page.posts})
@@ -112,6 +115,8 @@ async def _listing_page(
             "group": group,
             "sort": sort,
             "period": period,
+            "all_subgroups": all_subgroups,
+            "has_subgroups": has_subgroups,
             "submit_url": _submit_url(group),
             "mod_note_summaries": summaries,
             # None: no Report control, for a logged-out or banned viewer
@@ -207,11 +212,21 @@ async def group_page(
     before: str | None = None,
     sort: str = "activity",
     period: str = "all",
+    all_subgroups: str | None = None,
 ) -> Response:
     post_sort, listing_period = _parse_listing(sort, period, after, before)
-    group, page = await post_service.group_page(
-        group_path, after, before, post_sort, listing_period, request.state.viewer
+    if all_subgroups not in (None, "1"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    listing = await post_service.group_page(
+        group_path,
+        after,
+        before,
+        post_sort,
+        listing_period,
+        request.state.viewer,
+        all_subgroups=all_subgroups is not None,
     )
+    group = listing.group
     if group.path != group_path:
         query = request.url.query
         return _moved(f"/~{group.path}?{query}" if query else f"/~{group.path}")
@@ -221,10 +236,12 @@ async def group_page(
         report_service,
         bookmark_service,
         ignore_service,
-        page,
+        listing.page,
         post_sort,
         listing_period,
         group,
+        all_subgroups=all_subgroups is not None,
+        has_subgroups=listing.has_subgroups,
     )
 
 

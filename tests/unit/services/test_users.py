@@ -36,6 +36,7 @@ _PATCHED = (
     "delete_user_post_visits",
     "delete_user_bookmarks",
     "delete_user_ignores",
+    "delete_user_group_subscriptions",
     "delete_user_notifications",
     "close_reports_on_user_content",
     "delete_user_posts",
@@ -64,6 +65,7 @@ class Calls:
     delete_user_post_visits: MagicMock
     delete_user_bookmarks: MagicMock
     delete_user_ignores: MagicMock
+    delete_user_group_subscriptions: MagicMock
     delete_user_notifications: MagicMock
     close_reports_on_user_content: MagicMock
     delete_user_posts: MagicMock
@@ -242,7 +244,7 @@ async def test_delete_keeps_content(
     session.commit.assert_awaited_once()
 
 
-async def test_delete_removes_grants_preferences_post_visits_bookmarks_and_ignores(
+async def test_delete_removes_personal_rows(
     service: UserService, session: MagicMock, calls: Calls, actor: Viewer
 ) -> None:
     order = MagicMock()
@@ -251,6 +253,7 @@ async def test_delete_removes_grants_preferences_post_visits_bookmarks_and_ignor
     order.attach_mock(calls.delete_user_post_visits, "delete_user_post_visits")
     order.attach_mock(calls.delete_user_bookmarks, "delete_user_bookmarks")
     order.attach_mock(calls.delete_user_ignores, "delete_user_ignores")
+    order.attach_mock(calls.delete_user_group_subscriptions, "delete_user_group_subscriptions")
     order.attach_mock(session.commit, "commit")
 
     await _delete(service, actor)
@@ -261,6 +264,7 @@ async def test_delete_removes_grants_preferences_post_visits_bookmarks_and_ignor
         call.delete_user_post_visits(session, user_id=7),
         call.delete_user_bookmarks(session, user_id=7),
         call.delete_user_ignores(session, user_id=7),
+        call.delete_user_group_subscriptions(session, user_id=7),
         call.commit(),
     ]
 
@@ -391,6 +395,7 @@ async def test_delete_concurrently_deleted(
     calls.delete_user_post_visits.assert_not_awaited()
     calls.delete_user_bookmarks.assert_not_awaited()
     calls.delete_user_ignores.assert_not_awaited()
+    calls.delete_user_group_subscriptions.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
     calls.cancel_email_confirmation.assert_not_awaited()

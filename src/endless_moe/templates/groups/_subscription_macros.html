@@ -1,0 +1,13 @@
+{% from "macros/htmx.html" import form_attrs -%}
+
+{#
+  The Subscribe or Unsubscribe button for the group at path. The route answers htmx with the
+  opposite button (groups/_subscription_toggle.html), swapped in place. The form's class also
+  styles the group's link on the groups page.
+#}
+{% macro subscription_toggle(path, subscribed) -%}
+{% set action = "/~" ~ path ~ ("/unsubscribe" if subscribed else "/subscribe") %}
+<form class="subscription-control {% if subscribed %}subscribed{% else %}not-subscribed{% endif %}" method="post" action="{{ action }}" {{ form_attrs(action) }}>
+  <button class="btn{% if not subscribed %} btn-primary{% endif %}" type="submit">{% if subscribed %}Unsubscribe{% else %}Subscribe{% endif %}</button>
+</form>
+{%- endmacro %}
