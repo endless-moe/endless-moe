@@ -93,8 +93,13 @@
   {% if shows_mod_section(viewer) %}
   {{ mod_section() }}
   {% endif %}
-  {% if not viewer.banned %}
-  <a class="sidebar-submit" href="{{ submit_url | default('/submit') }}">Submit a post</a>
+  {# submit_group is the group a post would go to; only group and post pages set it #}
+  {% if submit_group and not viewer.banned %}
+  {% if submit_group.may_post(viewer) %}
+  <a class="sidebar-submit" href="/~{{ submit_group.path }}/submit">Submit a post</a>
+  {% else %}
+  <p class="sidebar-submit-restricted">Only approved users can post in this group.</p>
+  {% endif %}
   {% endif %}
   {# subscribed_groups is set with viewer by current_viewer; sidebar.js closes the list on narrow screens #}
   <details class="sidebar-subscriptions" open>

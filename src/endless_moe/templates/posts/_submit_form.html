@@ -6,19 +6,9 @@
 {%- endmacro -%}
 
 {% macro invalid(name) %}{% if errors[name] %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}{%- endmacro -%}
-<form id="submit-form" method="post" action="/submit" {{ form_attrs("/submit") }} novalidate>
+{% set submit_path = "/~" ~ group_path ~ "/submit" -%}
+<form id="submit-form" method="post" action="{{ submit_path }}" {{ form_attrs(submit_path) }} novalidate>
   {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
-
-  <div class="form-group">
-    <label class="form-label" for="group">Group</label>
-    <select class="form-input form-input-narrow" id="group" name="group" required {{ invalid("group") }}>
-      <option value="">Choose a group</option>
-      {% for group in groups %}
-      <option value="{{ group.path }}"{% if group.path == values.group %} selected{% endif %}>~{{ group.path }}</option>
-      {% endfor %}
-    </select>
-    {{ field_error("group") }}
-  </div>
 
   <div class="form-group">
     <label class="form-label" for="title">Title</label>

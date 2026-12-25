@@ -10,13 +10,12 @@ from tests.integration.conftest import Member
 def _new_post(client: httpx2.Client, tags: str) -> str:
     """Submit a text post to ~anime with `tags` and return its path."""
     data = {
-        "group": "anime",
         "title": f"Spoilers post {secrets.token_hex(4)}",
         "link": "",
         "text": "Secret text",
         "tags": tags,
     }
-    response = client.post("/submit", data=data)
+    response = client.post("/~anime/submit", data=data)
     assert response.status_code == 303
     return response.headers["location"]
 
@@ -92,13 +91,12 @@ def test_off_series_comment_gated_in_revealed_thread(
 def test_reply_to_spoiler_post_gated_in_notifications(register: Callable[[], Member]) -> None:
     member, poster = register(), register()
     data = {
-        "group": "anime",
         "title": f"Spoilers post {secrets.token_hex(4)}",
         "link": "",
         "text": f"Mention for @{member.username}",
         "tags": "spoiler.frieren",
     }
-    response = poster.client.post("/submit", data=data)
+    response = poster.client.post("/~anime/submit", data=data)
     assert response.status_code == 303
     _, group, slug, _ = response.headers["location"].split("/")
     comment = member.client.post(

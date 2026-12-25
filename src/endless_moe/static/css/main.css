@@ -1899,6 +1899,10 @@ body:has(#sidebar > .sidebar-controls:first-child + .post-log:last-child:empty) 
   display: block;
 }
 
+.sidebar-submit-restricted {
+  margin: 0;
+}
+
 .sidebar-subscriptions > summary {
   cursor: pointer;
 }
@@ -1909,10 +1913,6 @@ body:has(#sidebar > .sidebar-controls:first-child + .post-log:last-child:empty) 
 
 #sidebar .sidebar-subscriptions > ul {
   margin-bottom: 0.4rem;
-}
-
-.form-input-narrow {
-  max-width: 25rem;
 }
 
 textarea.form-input {

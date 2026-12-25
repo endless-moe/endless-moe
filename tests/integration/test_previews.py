@@ -10,7 +10,7 @@ HTMX = {"HX-Request": "true"}
 
 def _new_post(client: httpx2.Client, title: str, text: str) -> str:
     """Submit a text post to ~anime and return its path."""
-    response = client.post("/submit", data={"group": "anime", "title": title, "text": text})
+    response = client.post("/~anime/submit", data={"title": title, "text": text})
     assert response.status_code == 303
     return response.headers["location"]
 

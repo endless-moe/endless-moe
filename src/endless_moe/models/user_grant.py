@@ -22,6 +22,7 @@ class Grant(StrEnum):
     REPORT_REASONS = "report.reasons"
     USER_BAN = "user.ban"
     DISTINGUISH = "distinguish"
+    POST_RESTRICTED = "post.restricted"
 
 
 # in the admin form's checkbox order
@@ -39,6 +40,7 @@ GRANT_LABELS: dict[Grant, str] = {
     Grant.REPORT_REASONS: "Edit report reasons",
     Grant.USER_BAN: "Ban users",
     Grant.DISTINGUISH: "Distinguish",
+    Grant.POST_RESTRICTED: "Post in restricted groups",
 }
 
 

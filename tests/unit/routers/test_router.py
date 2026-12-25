@@ -271,6 +271,8 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/groups/", None),
     ("/~anime/ABC123", None),
     ("/~anime/abc123/", None),
+    # a slug never spells "submit"
+    ("/~anime/submit", None),
     ("/~anime/abc123/comments/xyz", None),
     ("/user/SomeOne/invite-tree", None),
     ("/user/-someone", None),

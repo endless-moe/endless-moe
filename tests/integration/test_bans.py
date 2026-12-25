@@ -49,7 +49,7 @@ def _without_times(html: str) -> str:
 def _new_post(client: httpx2.Client) -> str:
     """Submit a text post to ~anime and return its titled path."""
     title = f"Bans post {secrets.token_hex(4)}"
-    response = client.post("/submit", data={"group": "anime", "title": title, "text": "Words"})
+    response = client.post("/~anime/submit", data={"title": title, "text": "Words"})
     assert response.status_code == 303
     return response.headers["location"]
 
@@ -95,12 +95,12 @@ def test_banned_cannot(admin_client: httpx2.Client, cast: Cast) -> None:
     marker = f"refused {secrets.token_hex(4)}"
     post_url = _slugless(post_path)
 
-    assert BANNED_PAGE in a.client.get("/submit").text
+    assert BANNED_PAGE in a.client.get("/~anime/submit").text
     for headers in ({}, HTMX):
         refused = [
             a.client.post(
-                "/submit",
-                data={"group": "anime", "title": marker, "text": marker},
+                "/~anime/submit",
+                data={"title": marker, "text": marker},
                 headers=headers,
             ),
             a.client.post(f"{post_url}/comments", data={"text": marker}, headers=headers),

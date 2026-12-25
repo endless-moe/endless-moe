@@ -34,7 +34,7 @@ def _grant(admin_client: httpx2.Client, username: str, *grants: str) -> None:
 def _new_post(client: httpx2.Client, title: str, tags: str = "") -> str:
     """Submit a text post to ~anime and return its titled path."""
     response = client.post(
-        "/submit", data={"group": "anime", "title": title, "text": "Body words", "tags": tags}
+        "/~anime/submit", data={"title": title, "text": "Body words", "tags": tags}
     )
     assert response.status_code == 303
     return response.headers["location"]

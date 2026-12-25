@@ -31,6 +31,7 @@ from endless_moe.services.posts import (
     ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
+    PostingRestricted,
     SubmissionInvalid,
 )
 from endless_moe.services.reports import ItemReports, ReportInvalid, ReportView
@@ -716,17 +717,6 @@ def test_post_page_not_found(client: TestClient) -> None:
     assert client.get("/~anime/nope").status_code == 404
 
 
-def test_sidebar_submit_link(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
-) -> None:
-    post = make_post()
-    post_service.post.return_value = post
-
-    assert 'href="/submit"' in client.get("/").text
-    assert 'href="/submit?group=anime"' in client.get("/~anime").text
-    assert 'href="/submit?group=anime"' in client.get(post.url_path).text
-
-
 def test_author_linked_logged_in(
     client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
 ) -> None:
@@ -777,7 +767,6 @@ def test_no_sidebar_logged_out(client: TestClient) -> None:
 
 
 FIELDS = {
-    "group": "anime",
     "title": "NGNL season 2 announced",
     "link": "example.com",
     "text": "Body",
@@ -786,37 +775,74 @@ FIELDS = {
 
 
 def test_submit_form_requires_login(client: TestClient, post_service: MagicMock) -> None:
-    response = client.get("/submit")
+    response = client.get("/~anime/submit")
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
-    post_service.groups.assert_not_awaited()
+    post_service.submit_group.assert_not_awaited()
 
 
 def test_submit_form_renders(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.groups.return_value = [
-        Group(id=1, path="anime", short_description="Japanese animation"),
-        Group(id=2, path="games"),
-    ]
-
-    response = client.get("/submit?group=Anime")
+    response = client.get("/~anime/submit")
 
     assert response.status_code == 200
-    for name in ("group", "title", "link", "text", "tags"):
+    for name in ("title", "link", "text", "tags"):
         assert f'name="{name}"' in response.text
-    assert '<option value="anime" selected>~anime</option>' in response.text
-    assert '<option value="games">~games</option>' in response.text
+    assert 'name="group"' not in response.text
+    assert 'action="/~anime/submit"' in response.text
+    post_service.submit_group.assert_awaited_once_with(logged_in, "anime")
+    # the route wins over the post page's /~{group_path}/{slug}
+    post_service.post.assert_not_awaited()
     assert f'maxlength="{TITLE_MAX_LENGTH}"' in response.text
 
 
+def test_submit_form_canonical_redirect(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    response = client.get("/~Anime/submit")
+
+    assert response.status_code == 301
+    assert response.headers["location"] == "/~anime/submit"
+    post_service.submit_group.assert_awaited_once_with(logged_in, "Anime")
+
+
+@pytest.mark.parametrize(
+    ("error", "status"), [(PostingRestricted("anime"), 403), (GroupNotFound("anime"), 404)]
+)
+def test_submit_form_group_refused(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, error: Exception, status: int
+) -> None:
+    post_service.submit_group.side_effect = error
+
+    response = client.get("/~anime/submit")
+
+    assert response.status_code == status
+    assert 'id="submit-form"' not in response.text
+
+
+@pytest.mark.parametrize(
+    ("error", "status"), [(PostingRestricted("anime"), 403), (GroupNotFound("anime"), 404)]
+)
+def test_submit_group_refused(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer, error: Exception, status: int
+) -> None:
+    post_service.submit.side_effect = error
+
+    response = client.post("/~anime/submit", data=FIELDS)
+
+    assert response.status_code == status
+    assert 'id="submit-form"' not in response.text
+
+
 def test_submit_form_banned(client: TestClient, post_service: MagicMock, banned: Viewer) -> None:
-    response = client.get("/submit")
+    post_service.submit_group.side_effect = Banned
+
+    response = client.get("/~anime/submit")
 
     assert response.status_code == 403
     assert '<h1 class="heading-main">Account banned</h1>' in response.text
-    post_service.groups.assert_not_awaited()
 
 
 @pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
@@ -825,7 +851,7 @@ def test_submit_banned(
 ) -> None:
     post_service.submit.side_effect = Banned
 
-    response = client.post("/submit", data=FIELDS, headers=headers)
+    response = client.post("/~anime/submit", data=FIELDS, headers=headers)
 
     assert response.status_code == 403
     assert '<h1 class="heading-main">Account banned</h1>' in response.text
@@ -837,7 +863,7 @@ def test_submit_redirects_to_post(
     post = make_post()
     post_service.submit.return_value = post
 
-    response = client.post("/submit", data=FIELDS)
+    response = client.post("/~anime/submit", data=FIELDS)
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
@@ -860,7 +886,7 @@ def test_submit_non_ascii_title_redirect(
 ) -> None:
     post_service.submit.return_value = make_post(title="呪術廻戦")
 
-    response = client.post("/submit", data=FIELDS)
+    response = client.post("/~anime/submit", data=FIELDS)
 
     assert response.headers["location"] == "/~anime/abc123/" + quote("呪術廻戦")
 
@@ -869,21 +895,21 @@ def test_submit_missing_fields_reach_service(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.submit.side_effect = SubmissionInvalid(
-        {"group": "", "title": "Only a title", "link": "", "text": "", "tags": ""},
-        {"group": "Choose a group to post in."},
+        {"title": "", "link": "", "text": "Only text", "tags": ""},
+        {"title": "Titles can't be blank."},
     )
 
-    response = client.post("/submit", data={"title": "Only a title"})
+    response = client.post("/~anime/submit", data={"text": "Only text"})
 
     assert response.status_code == 422
     post_service.submit.assert_awaited_once_with(
-        actor=logged_in, group_path="", title="Only a title", link="", text="", tags=""
+        actor=logged_in, group_path="anime", title="", link="", text="Only text", tags=""
     )
 
 
 def test_submit_logged_out_redirects_to_login(client: TestClient, post_service: MagicMock) -> None:
     # login session ended between loading the form and posting it
-    response = client.post("/submit", data=FIELDS)
+    response = client.post("/~anime/submit", data=FIELDS)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
@@ -893,12 +919,8 @@ def test_submit_logged_out_redirects_to_login(client: TestClient, post_service: 
 def test_submit_refused_rerenders(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.groups.return_value = [
-        Group(id=1, path="anime", short_description="Japanese animation")
-    ]
     post_service.submit.side_effect = SubmissionInvalid(
         {
-            "group": "anime",
             "title": "",
             "link": "https://javascript:alert(1)",
             "text": "<b>body</b>",
@@ -907,7 +929,7 @@ def test_submit_refused_rerenders(
         {"title": "Titles can't be blank.", "link": "Links must be valid URLs."},
     )
 
-    response = client.post("/submit", data=FIELDS)
+    response = client.post("/~Anime/submit", data=FIELDS)
 
     assert response.status_code == 422
     assert "Titles can&#39;t be blank." in response.text
@@ -916,7 +938,21 @@ def test_submit_refused_rerenders(
     assert 'value="https://javascript:alert(1)"' in response.text
     assert "&lt;b&gt;body&lt;/b&gt;</textarea>" in response.text
     assert "spoilers\nfrieren</textarea>" in response.text
-    assert '<option value="anime" selected>~anime</option>' in response.text
+    assert 'action="/~anime/submit"' in response.text
+
+
+def test_submit_invalid_keeps_title(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.submit.side_effect = SubmissionInvalid(
+        {"title": "Typed title", "link": "", "text": "", "tags": "a..b"}, {"tags": "Bad tags."}
+    )
+
+    response = client.post("/~Anime/submit", data=FIELDS)
+
+    assert response.status_code == 422
+    assert 'action="/~anime/submit"' in response.text
+    assert 'value="Typed title"' in response.text
 
 
 def test_submit_rate_limited(
@@ -924,9 +960,10 @@ def test_submit_rate_limited(
 ) -> None:
     post_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
-    response = client.post("/submit", data=FIELDS)
+    response = client.post("/~Anime/submit", data=FIELDS)
 
     assert response.status_code == 429
+    assert 'action="/~anime/submit"' in response.text
     assert response.headers["retry-after"] == "1200"
     assert "Too many attempts. Try again in 20 minutes." in response.text
     assert 'value="NGNL season 2 announced"' in response.text
@@ -938,24 +975,19 @@ HTMX = {"HX-Request": "true"}
 def test_submit_htmx_invalid_returns_form(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post_service.groups.return_value = [
-        Group(id=1, path="anime", short_description="Japanese animation"),
-        Group(id=2, path="manga", short_description="Japanese comics"),
-    ]
     post_service.submit.side_effect = SubmissionInvalid(
-        {"group": "manga", "title": "", "link": "", "text": "Body", "tags": ""},
+        {"title": "", "link": "", "text": "Body", "tags": ""},
         {"title": "Titles can't be blank."},
     )
 
-    response = client.post("/submit", data=FIELDS, headers=HTMX)
+    response = client.post("/~anime/submit", data=FIELDS, headers=HTMX)
 
     assert response.status_code == 422
     assert response.text.startswith('<form id="submit-form"')
     assert "<html" not in response.text
     assert "Titles can&#39;t be blank." in response.text
     assert ">Body</textarea>" in response.text
-    assert '<option value="anime">~anime</option>' in response.text
-    assert '<option value="manga" selected>~manga</option>' in response.text
+    assert 'hx-post="/~anime/submit"' in response.text
 
 
 def test_submit_htmx_rate_limited(
@@ -963,7 +995,7 @@ def test_submit_htmx_rate_limited(
 ) -> None:
     post_service.submit.side_effect = RateLimited(timedelta(minutes=20))
 
-    response = client.post("/submit", data=FIELDS, headers=HTMX)
+    response = client.post("/~anime/submit", data=FIELDS, headers=HTMX)
 
     assert response.status_code == 429
     assert response.headers["retry-after"] == "1200"
@@ -977,7 +1009,7 @@ def test_submit_htmx_success(
     post = make_post()
     post_service.submit.return_value = post
 
-    response = client.post("/submit", data=FIELDS, headers=HTMX)
+    response = client.post("/~anime/submit", data=FIELDS, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == post.url_path
@@ -985,7 +1017,7 @@ def test_submit_htmx_success(
 
 
 def test_submit_htmx_logged_out(client: TestClient, post_service: MagicMock) -> None:
-    response = client.post("/submit", data=FIELDS, headers=HTMX)
+    response = client.post("/~anime/submit", data=FIELDS, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/login"
@@ -996,9 +1028,9 @@ def test_submit_htmx_logged_out(client: TestClient, post_service: MagicMock) -> 
 def test_submit_page_has_htmx_form(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    text = client.get("/submit").text
+    text = client.get("/~anime/submit").text
 
-    assert 'hx-post="/submit"' in text
+    assert 'hx-post="/~anime/submit"' in text
     assert 'id="submit-form"' in text
 
 
@@ -2126,7 +2158,7 @@ def _preview_body(html: str, field_id: str) -> str:
 def test_submit_form_has_preview(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    text = client.get("/submit").text
+    text = client.get("/~anime/submit").text
 
     assert _preview_body(text, "text") == ""
     assert 'hx-post="/preview/markdown"' in text
@@ -2141,12 +2173,12 @@ def test_submit_invalid_preview(
     headers: dict[str, str],
 ) -> None:
     post_service.submit.side_effect = SubmissionInvalid(
-        {"group": "anime", "title": "T", "link": "", "text": "**typed**", "tags": ""},
+        {"title": "T", "link": "", "text": "**typed**", "tags": ""},
         {"tags": "Bad tags."},
     )
     preview_service.form_preview.return_value = "<p><strong>typed</strong></p>"
 
-    response = client.post("/submit", data=FIELDS, headers=headers)
+    response = client.post("/~anime/submit", data=FIELDS, headers=headers)
 
     assert response.status_code == 422
     assert _preview_body(response.text, "text") == "<p><strong>typed</strong></p>"
@@ -2871,10 +2903,7 @@ def test_ban_notice_links_conversation(
 
 
 def test_no_ban_notice_for_others(client: TestClient, logged_in: Viewer) -> None:
-    text = client.get("/").text
-
-    assert "ban-notice" not in text
-    assert "sidebar-submit" in text
+    assert "ban-notice" not in client.get("/").text
 
 
 def test_no_ban_notice_logged_out(client: TestClient) -> None:
@@ -4435,25 +4464,8 @@ def test_hidden_post_byline(
     assert '<a href="/~anime">~anime</a>' in _header(text)
 
 
-@pytest.mark.parametrize("group", ["", "nope", "<script>"])
-def test_submit_header_context_unknown_group(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer, group: str
-) -> None:
-    post_service.groups.return_value = [Group(id=1, path="anime")]
-
-    header = _header(client.get("/submit", params={"group": group}).text)
-
-    assert '<div class="site-header-context"></div>' in header
-    assert "script" not in header
-    assert "nope" not in header
-
-
-def test_submit_header_context_group(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer
-) -> None:
-    post_service.groups.return_value = [Group(id=1, path="anime"), Group(id=2, path="games")]
-
-    header = _header(client.get("/submit", params={"group": "Anime"}).text)
+def test_submit_header_context_group(client: TestClient, logged_in: Viewer) -> None:
+    header = _header(client.get("/~anime/submit").text)
 
     assert '<div class="site-header-context"><a href="/~anime">~anime</a></div>' in header
 

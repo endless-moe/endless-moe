@@ -101,8 +101,6 @@ _PERIOD_WINDOWS = {
     ListingPeriod.ALL: None,
 }
 
-NO_GROUP = "Choose a group to post in."
-
 
 @dataclass(frozen=True)
 class GroupListing:
@@ -165,6 +163,14 @@ class PostEditInvalid(Exception):
         self.post = post
         self.values = values
         self.errors = errors
+
+
+class PostingRestricted(NotAllowed):
+    """The actor may not post in the restricted group at `path`."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"posting in {path} is restricted")
+        self.path = path
 
 
 class NotPostAuthor(NotAllowed):
@@ -249,17 +255,33 @@ class PostService:
         self.redis = redis
         self.settings = settings
 
+    async def submit_group(self, actor: Viewer, path: str) -> Group:
+        """
+        Return the group at `path`, case-insensitively, for `actor` to post in.
+
+        Raises `Banned` for a banned user, `GroupNotFound` for an unknown `path`, and
+        `PostingRestricted` when `actor` may not post there.
+        """
+        if actor.banned:
+            raise Banned
+        group = await get_group(self.session, path)
+        if group is None:
+            raise GroupNotFound(path)
+        if not group.may_post(actor):
+            raise PostingRestricted(group.path)
+        return group
+
     async def submit(
         self, *, actor: Viewer, group_path: str, title: str, link: str, text: str, tags: str
     ) -> Post:
         """
         Create and commit a post, raising `SubmissionInvalid` with every field error.
 
-        Raises `Banned` for a banned user; then `RateLimited` without checking the fields once
-        the user has created `post_user_limit` posts in the window.
+        Raises as `submit_group` does for a group `actor` can't post in; then `RateLimited`
+        without checking the fields once the user has created `post_user_limit` posts in the
+        window.
         """
-        if actor.banned:
-            raise Banned
+        group = await self.submit_group(actor, group_path)
         limit_key = rate_limit_key("post", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.post_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
@@ -268,12 +290,8 @@ class PostService:
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
         normalized_link, errors = _validate(title, normalize_link(link), normalized_text, tag_list)
-        group = await get_group(self.session, group_path)
-        if group is None:
-            errors["group"] = NO_GROUP
-        if group is None or errors:
+        if errors:
             values = {
-                "group": group_path,
                 "title": title,
                 "link": normalized_link or "",
                 "text": normalized_text or "",

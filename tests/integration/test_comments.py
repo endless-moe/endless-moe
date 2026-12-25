@@ -32,8 +32,8 @@ class _Articles(HTMLParser):
 
 def _new_post(client: httpx2.Client) -> str:
     """Submit a text post to ~anime and return its path."""
-    data = {"group": "anime", "title": f"Comments post {secrets.token_hex(4)}", "text": "Hi"}
-    response = client.post("/submit", data=data)
+    data = {"title": f"Comments post {secrets.token_hex(4)}", "text": "Hi"}
+    response = client.post("/~anime/submit", data=data)
     assert response.status_code == 303
     return response.headers["location"]
 
