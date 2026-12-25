@@ -37,6 +37,7 @@ from endless_moe.services.posts import (
     ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
+    PostingRestricted,
     PostService,
     SubmissionInvalid,
     UserPage,
@@ -188,9 +189,42 @@ def service(session: MagicMock, redis: MagicMock, settings: Settings) -> PostSer
     return PostService(cast(AsyncSession, session), cast(Redis, redis), settings)
 
 
+async def test_submit_group(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    assert await service.submit_group(VIEWER, "Anime") is group
+    calls.get_group.assert_awaited_once_with(session, "Anime")
+
+
+async def test_submit_group_banned(service: PostService, calls: Calls) -> None:
+    with pytest.raises(Banned):
+        await service.submit_group(_banned(), "anime")
+
+    calls.get_group.assert_not_called()
+
+
+async def test_submit_group_unknown(service: PostService, calls: Calls) -> None:
+    calls.get_group.return_value = None
+
+    with pytest.raises(GroupNotFound) as raised:
+        await service.submit_group(VIEWER, "nope")
+
+    assert raised.value.path == "nope"
+
+
+async def test_submit_group_restricted(service: PostService, calls: Calls, group: Group) -> None:
+    group.restricted = True
+
+    with pytest.raises(PostingRestricted) as raised:
+        await service.submit_group(VIEWER, "Anime")
+
+    assert raised.value.path == "anime"
+
+
 async def _submit(
     service: PostService,
     *,
+    actor: Viewer = VIEWER,
     group_path: str = "anime",
     title: str = "Title",
     link: str = "",
@@ -198,7 +232,7 @@ async def _submit(
     tags: str = "",
 ) -> Post:
     return await service.submit(
-        actor=VIEWER, group_path=group_path, title=title, link=link, text=text, tags=tags
+        actor=actor, group_path=group_path, title=title, link=link, text=text, tags=tags
     )
 
 
@@ -330,27 +364,58 @@ async def test_submit_at_limit_refused_before_checking(
     assert raised.value.retry_after == timedelta(minutes=20)
     calls.attempt_count.assert_awaited_once_with(redis, LIMIT_KEY)
     calls.retry_after.assert_awaited_once_with(redis, LIMIT_KEY)
-    calls.get_group.assert_not_awaited()
     calls.create_post.assert_not_awaited()
     session.commit.assert_not_awaited()
+
+
+async def test_submit_restricted_refused_before_limit(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    group.restricted = True
+
+    with pytest.raises(PostingRestricted):
+        await _submit(service, title="")
+
+    calls.attempt_count.assert_not_called()
+    calls.create_post.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_submit_restricted_with_grant(
+    service: PostService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    group.restricted = True
+
+    post = await _submit(service, actor=_holder(Grant.POST_RESTRICTED))
+
+    assert post is calls.create_post.return_value
+    assert calls.create_post.await_args.kwargs["group"] is group
+    session.commit.assert_awaited_once()
+
+
+async def test_submit_unknown_group(service: PostService, calls: Calls) -> None:
+    calls.get_group.return_value = None
+
+    with pytest.raises(GroupNotFound):
+        await _submit(service, group_path="nope", title="")
+
+    calls.attempt_count.assert_not_called()
+    calls.create_post.assert_not_called()
 
 
 async def test_submit_collects_every_error(
     service: PostService, session: MagicMock, calls: Calls
 ) -> None:
-    calls.get_group.return_value = None
-
     with pytest.raises(SubmissionInvalid) as raised:
         await _submit(
             service,
-            group_path="nope",
             title="   ",
             link="javascript:alert(1)",
             text="nul\x00",
             tags="\n".join(f"tag {n}" for n in range(11)),
         )
 
-    assert set(raised.value.errors) == {"group", "title", "link", "text", "tags"}
+    assert set(raised.value.errors) == {"title", "link", "text", "tags"}
     calls.create_post.assert_not_awaited()
     calls.count_attempt.assert_not_awaited()
     session.commit.assert_not_awaited()
@@ -364,7 +429,6 @@ async def test_submit_refused_values_normalized(service: PostService, calls: Cal
 
     assert raised.value.errors.keys() == {"title"}
     assert raised.value.values == {
-        "group": "anime",
         "title": "bad\x00title",
         "link": "https://example.com/",
         "text": "a\nb",

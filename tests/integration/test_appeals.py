@@ -36,7 +36,7 @@ def _flat(html: str) -> str:
 def _new_post(client: httpx2.Client) -> str:
     """Submit a text post to ~anime and return its slugless path."""
     title = f"Appeals post {secrets.token_hex(4)}"
-    response = client.post("/submit", data={"group": "anime", "title": title, "text": "Words"})
+    response = client.post("/~anime/submit", data={"title": title, "text": "Words"})
     assert response.status_code == 303
     return response.headers["location"].rpartition("/")[0]
 
@@ -129,9 +129,7 @@ def test_appeal_comment(cast: Cast) -> None:
 def test_appeal_comment_on_removed_post(cast: Cast) -> None:
     a, b, c = cast
     title = f"Hidden post {secrets.token_hex(4)}"
-    submitted = c.client.post(
-        "/submit", data={"group": "anime", "title": title, "text": "Hidden body words"}
-    )
+    submitted = c.client.post("/~anime/submit", data={"title": title, "text": "Hidden body words"})
     assert submitted.status_code == 303
     page = submitted.headers["location"].rpartition("/")[0]
     comment = _new_comment(a.client, page)
@@ -170,9 +168,7 @@ def test_appeal_while_banned(cast: Cast) -> None:
 def test_admin_deletion_appeal(cast: Cast, admin_client: httpx2.Client) -> None:
     a, b, c = cast
     title = f"Admin deleted {secrets.token_hex(4)}"
-    submitted = a.client.post(
-        "/submit", data={"group": "anime", "title": title, "text": "Unique body words"}
-    )
+    submitted = a.client.post("/~anime/submit", data={"title": title, "text": "Unique body words"})
     assert submitted.status_code == 303
     page = submitted.headers["location"].rpartition("/")[0]
     assert admin_client.post(f"{page}/mod/delete", data={"reason": "illegal"}).status_code == 303

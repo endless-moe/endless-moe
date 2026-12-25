@@ -89,6 +89,7 @@ def post_service() -> MagicMock:
         has_subgroups=False,
     )
     mock.post.return_value = None
+    mock.submit_group.return_value = Group(id=1, path="anime")
     mock.groups.return_value = []
     return mock
 

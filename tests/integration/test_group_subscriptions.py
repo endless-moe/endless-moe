@@ -8,10 +8,10 @@ from tests.integration.conftest import BASE_URL, Member
 
 def test_new_user_subscribed_to_every_group(register: Callable[[], Member]) -> None:
     author, reader = register(), register()
-    title = f"Episode {secrets.token_hex(4)}"
+    title = f"Rewatch {secrets.token_hex(4)}"
 
     response = author.client.post(
-        "/submit", data={"group": "anime.episodes", "title": title, "text": "Body", "tags": ""}
+        "/~anime.rewatches/submit", data={"title": title, "text": "Body", "tags": ""}
     )
 
     assert response.status_code == 303
@@ -36,7 +36,7 @@ def test_all_subgroups_link(client: httpx2.Client, register: Callable[[], Member
 def test_groups_page(client: httpx2.Client, register: Callable[[], Member]) -> None:
     logged_out = client.get("/groups")
     assert logged_out.status_code == 200
-    assert '<a href="/~anime.episodes">~anime.episodes</a>' in logged_out.text
+    assert '<a href="/~anime.rewatches">~anime.rewatches</a>' in logged_out.text
     assert "subscription-control" not in logged_out.text
 
     # a new user is subscribed to every group
@@ -47,31 +47,31 @@ def test_groups_page(client: httpx2.Client, register: Callable[[], Member]) -> N
 
 def test_unsubscribe_and_subscribe(register: Callable[[], Member]) -> None:
     author, reader = register(), register()
-    title = f"Episode {secrets.token_hex(4)}"
+    title = f"Rewatch {secrets.token_hex(4)}"
     submitted = author.client.post(
-        "/submit", data={"group": "anime.episodes", "title": title, "text": "Body", "tags": ""}
+        "/~anime.rewatches/submit", data={"title": title, "text": "Body", "tags": ""}
     )
     assert submitted.status_code == 303
     from_groups = {"Referer": f"{BASE_URL}/groups"}
 
-    unsubscribed = reader.client.post("/~anime.episodes/unsubscribe", headers=from_groups)
+    unsubscribed = reader.client.post("/~anime.rewatches/unsubscribe", headers=from_groups)
 
     assert unsubscribed.status_code == 303
     assert unsubscribed.headers["location"] == "/groups"
-    assert 'action="/~anime.episodes/subscribe"' in reader.client.get("/groups").text
+    assert 'action="/~anime.rewatches/subscribe"' in reader.client.get("/groups").text
     assert title not in reader.client.get("/").text
     assert title not in reader.client.get("/~anime").text
     assert title in reader.client.get("/~anime?all_subgroups=1").text
     # the group's own page lists its posts without a subscription
-    group_page = reader.client.get("/~anime.episodes").text
+    group_page = reader.client.get("/~anime.rewatches").text
     assert title in group_page
-    assert 'action="/~anime.episodes/subscribe"' in group_page
+    assert 'action="/~anime.rewatches/subscribe"' in group_page
 
     # a non-canonical path acts on the canonical group
-    subscribed = reader.client.post("/~Anime.Episodes/subscribe")
+    subscribed = reader.client.post("/~Anime.Rewatches/subscribe")
 
     assert subscribed.status_code == 303
-    assert subscribed.headers["location"] == "/~anime.episodes"
+    assert subscribed.headers["location"] == "/~anime.rewatches"
     assert title in reader.client.get("/").text
     assert title in reader.client.get("/~anime").text
 

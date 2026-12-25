@@ -34,7 +34,7 @@ class Page(NamedTuple):
 
 def _new_post(client: httpx2.Client, title: str) -> Page:
     """Submit a text post to ~anime and return its paths."""
-    response = client.post("/submit", data={"group": "anime", "title": title, "text": "Body"})
+    response = client.post("/~anime/submit", data={"title": title, "text": "Body"})
     assert response.status_code == 303
     location = response.headers["location"]
     return Page(location, location.rpartition("/")[0])

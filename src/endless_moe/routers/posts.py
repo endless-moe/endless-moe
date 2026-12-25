@@ -22,7 +22,6 @@ from endless_moe.deps import (
     ReportServiceDep,
     current_viewer,
 )
-from endless_moe.errors import Banned
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.post import (
@@ -72,10 +71,6 @@ def _moved(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=status.HTTP_301_MOVED_PERMANENTLY)
 
 
-def _submit_url(group: Group | None) -> str:
-    return f"/submit?group={group.path}" if group is not None else "/submit"
-
-
 def _parse_listing(
     sort: str, period: str, after: str | None, before: str | None
 ) -> tuple[PostSort, ListingPeriod]:
@@ -117,7 +112,7 @@ async def _listing_page(
             "period": period,
             "all_subgroups": all_subgroups,
             "has_subgroups": has_subgroups,
-            "submit_url": _submit_url(group),
+            "submit_group": group,
             "mod_note_summaries": summaries,
             # None: no Report control, for a logged-out or banned viewer
             "report_reasons": await report_service.form_reasons()
@@ -140,9 +135,9 @@ def _to_login() -> RedirectResponse:
     return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
 
 
-async def _submit_page(
+def _submit_page(
     request: Request,
-    post_service: PostService,
+    group_path: str,
     *,
     values: dict[str, str],
     errors: dict[str, str] | None = None,
@@ -155,7 +150,7 @@ async def _submit_page(
         request,
         "posts/_submit_form.html" if is_htmx(request) else "posts/submit.html",
         {
-            "groups": await post_service.groups(),
+            "group_path": group_path,
             "values": values,
             "errors": errors or {},
             "form_error": form_error,
@@ -420,7 +415,7 @@ async def _render_post(
         "text_html": thread.text_html,
         "post_edits": thread.post_edits,
         "thread": thread,
-        "submit_url": _submit_url(post.group),
+        "submit_group": post.group,
         **comments_context(post, settings, viewer),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
@@ -449,6 +444,61 @@ async def _render_post(
         "ignored": await ignore_service.ignored(viewer, [post]),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
+
+
+# the submit routes come before /~{group_path}/{slug}, which also matches /~{group_path}/submit
+@router.get("/~{group_path}/submit")
+async def submit_form(
+    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, group_path: str
+) -> Response:
+    if viewer is None:
+        return _to_login()
+    group = await post_service.submit_group(viewer, group_path)
+    if group.path != group_path:
+        return _moved(f"/~{group.path}/submit")
+    return _submit_page(request, group.path, values={})
+
+
+@router.post("/~{group_path}/submit")
+async def submit(
+    request: Request,
+    viewer: CurrentViewer,
+    post_service: PostServiceDep,
+    preview_service: PreviewServiceDep,
+    group_path: str,
+    title: FormStr = "",
+    link: FormStr = "",
+    text: FormStr = "",
+    tags: FormStr = "",
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    try:
+        post = await post_service.submit(
+            actor=viewer, group_path=group_path, title=title, link=link, text=text, tags=tags
+        )
+    except SubmissionInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
+        return _submit_page(
+            request,
+            # the group was found, and stored paths are lowercase
+            group_path.lower(),
+            values=error.values,
+            errors=error.errors,
+            preview_html=preview_html,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        page = _submit_page(
+            request,
+            # as above: the limit is checked after the group is found
+            group_path.lower(),
+            values={"title": title, "link": link, "text": text, "tags": tags},
+            form_error=too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    return see_other(request, post.url_path)
 
 
 @router.get("/~{group_path}/{slug}")
@@ -1728,54 +1778,3 @@ async def moderate_comment(
         )
         return HTMLResponse(fragment + post_log, headers=headers)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
-
-
-@router.get("/submit")
-async def submit_form(
-    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, group: str = ""
-) -> Response:
-    if viewer is None:
-        return _to_login()
-    if viewer.banned:
-        raise Banned
-    return await _submit_page(request, post_service, values={"group": group.lower()})
-
-
-@router.post("/submit")
-async def submit(
-    request: Request,
-    viewer: CurrentViewer,
-    post_service: PostServiceDep,
-    preview_service: PreviewServiceDep,
-    group: FormStr = "",
-    title: FormStr = "",
-    link: FormStr = "",
-    text: FormStr = "",
-    tags: FormStr = "",
-) -> Response:
-    if viewer is None:
-        return see_other(request, "/login")
-    try:
-        post = await post_service.submit(
-            actor=viewer, group_path=group, title=title, link=link, text=text, tags=tags
-        )
-    except SubmissionInvalid as error:
-        preview_html = await preview_service.form_preview(error.values["text"])
-        return await _submit_page(
-            request,
-            post_service,
-            values=error.values,
-            errors=error.errors,
-            preview_html=preview_html,
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        )
-    except RateLimited as error:
-        page = await _submit_page(
-            request,
-            post_service,
-            values={"group": group, "title": title, "link": link, "text": text, "tags": tags},
-            form_error=too_many_attempts(error),
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-        return rate_limited(page, error)
-    return see_other(request, post.url_path)

@@ -33,9 +33,7 @@ def cast(admin_client: httpx2.Client, register: Callable[[], Member]) -> Cast:
 
 def _new_post(client: httpx2.Client, title: str, text: str = "Body words") -> str:
     """Submit a text post to ~anime and return its titled path."""
-    response = client.post(
-        "/submit", data={"group": "anime", "title": title, "text": text, "tags": ""}
-    )
+    response = client.post("/~anime/submit", data={"title": title, "text": text, "tags": ""})
     assert response.status_code == 303
     return response.headers["location"]
 

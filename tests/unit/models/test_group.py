@@ -5,11 +5,18 @@ from sqlalchemy.schema import CreateTable
 
 from endless_moe.lib.group_paths import GROUP_PATH_MAX_LENGTH, GROUP_PATH_PATTERN
 from endless_moe.models import Base
-from endless_moe.models.group import GROUP_DESCRIPTION_MAX_LENGTH, validate_group_path
+from endless_moe.models.group import GROUP_DESCRIPTION_MAX_LENGTH, Group, validate_group_path
+from endless_moe.models.viewer import Viewer, ViewerBan
 
 
 def _groups() -> Table:
     return Base.metadata.tables["groups"]
+
+
+def _viewer(
+    *, is_admin: bool = False, grants: frozenset[str] = frozenset(), ban: ViewerBan | None = None
+) -> Viewer:
+    return Viewer(id=7, username="alice", is_admin=is_admin, grants=grants, ban=ban)
 
 
 @pytest.mark.parametrize(
@@ -64,3 +71,30 @@ def test_column_caps() -> None:
     assert path_type.length == GROUP_PATH_MAX_LENGTH
     assert description_type.length == GROUP_DESCRIPTION_MAX_LENGTH
     assert _groups().c.short_description.nullable
+
+
+def test_restricted_defaults_false() -> None:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    ddl = str(CreateTable(_groups()).compile(dialect=dialect))
+    assert "restricted BOOLEAN DEFAULT false NOT NULL" in ddl
+
+
+@pytest.mark.parametrize(
+    ("restricted", "viewer", "allowed"),
+    [
+        (False, _viewer(), True),
+        (True, _viewer(), False),
+        (True, _viewer(grants=frozenset({"post.edit_tags"})), False),
+        (True, _viewer(grants=frozenset({"post.restricted"})), True),
+        (True, _viewer(grants=frozenset({"all"})), True),
+        (True, _viewer(is_admin=True), True),
+        (False, _viewer(ban=ViewerBan(id=1, expires_at=None)), False),
+        (
+            True,
+            _viewer(grants=frozenset({"post.restricted"}), ban=ViewerBan(id=1, expires_at=None)),
+            False,
+        ),
+    ],
+)
+def test_may_post(restricted: bool, viewer: Viewer, allowed: bool) -> None:
+    assert Group(path="anime", restricted=restricted).may_post(viewer) is allowed

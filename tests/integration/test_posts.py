@@ -18,6 +18,7 @@ SEED_GROUP_PATHS = (
     "manga",
     "light_novels",
     "meta",
+    "meta.announcements",
     "sports",
     "games",
     "technology",
@@ -31,9 +32,9 @@ def _title() -> str:
     return f"Integration post {secrets.token_hex(4)}"
 
 
-def _submit(client: httpx2.Client, **fields: str) -> httpx2.Response:
-    data = {"group": "anime", "title": _title(), "link": "", "text": "", "tags": ""} | fields
-    return client.post("/submit", data=data)
+def _submit(client: httpx2.Client, group: str = "anime", **fields: str) -> httpx2.Response:
+    data = {"title": _title(), "link": "", "text": "", "tags": ""} | fields
+    return client.post(f"/~{group}/submit", data=data)
 
 
 def _slug(location: str) -> str:
@@ -68,9 +69,9 @@ def test_submitted_post_listed_first(member: httpx2.Client) -> None:
 def test_group_page_includes_subgroups(member: httpx2.Client) -> None:
     title = _title()
 
-    _submit(member, group="anime.episodes", title=title)
+    _submit(member, group="anime.rewatches", title=title)
 
-    assert title in _first_item(member.get("/~anime.episodes").text)
+    assert title in _first_item(member.get("/~anime.rewatches").text)
     assert title in _first_item(member.get("/~anime").text)
     assert title not in member.get("/~animation").text
 
@@ -169,10 +170,10 @@ def test_control_characters_refused(member: httpx2.Client) -> None:
     assert response.status_code == 422
 
 
-def test_nul_in_group_refused(member: httpx2.Client) -> None:
-    response = _submit(member, group="an\x00ime")
+def test_submit_unknown_group(member: httpx2.Client) -> None:
+    response = _submit(member, group="nosuchgroup")
 
-    assert response.status_code == 422
+    assert response.status_code == 404
 
 
 def test_submit_requires_login(client: httpx2.Client) -> None:
