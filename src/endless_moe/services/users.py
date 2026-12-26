@@ -15,6 +15,7 @@ from endless_moe.data.bookmarks import delete_user_bookmarks
 from endless_moe.data.comments import delete_user_comments
 from endless_moe.data.conversations import delete_user_messages, delete_user_subjects
 from endless_moe.data.email_confirmations import cancel_email_confirmation
+from endless_moe.data.group_listing_defaults import delete_user_group_listing_defaults
 from endless_moe.data.group_subscriptions import delete_user_group_subscriptions
 from endless_moe.data.ignores import delete_user_ignores
 from endless_moe.data.invites import delete_unused_invite_codes
@@ -132,6 +133,7 @@ class UserService:
         await delete_user_bookmarks(self.session, user_id=locked.id)
         await delete_user_ignores(self.session, user_id=locked.id)
         await delete_user_group_subscriptions(self.session, user_id=locked.id)
+        await delete_user_group_listing_defaults(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         await delete_user_notifications(self.session, recipient_id=locked.id)
         if delete_content:

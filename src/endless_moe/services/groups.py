@@ -1,9 +1,13 @@
-"""Subscribing to groups, and the viewer's subscribed groups."""
+"""Subscribing to groups, the viewer's subscribed groups, and their listing defaults."""
 
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from endless_moe.data.group_listing_defaults import (
+    delete_group_listing_default,
+    set_group_listing_default,
+)
 from endless_moe.data.group_subscriptions import (
     add_group_subscription,
     delete_group_subscription,
@@ -11,6 +15,7 @@ from endless_moe.data.group_subscriptions import (
 )
 from endless_moe.data.groups import GroupNotFound, get_group
 from endless_moe.models.group import Group
+from endless_moe.models.listing import ListingView
 from endless_moe.models.viewer import Viewer
 
 
@@ -45,6 +50,36 @@ class GroupService:
         if group is None:
             raise GroupNotFound(path)
         await delete_group_subscription(self.session, user_id=actor.id, group_id=group.id)
+        await self.session.commit()
+        return group
+
+    async def set_listing_default(self, actor: Viewer, path: str, view: ListingView) -> Group:
+        """
+        Save `view` as what the group at `path` opens with for `actor`, leaving its subgroups out,
+        and return the group.
+
+        Raises `GroupNotFound` for an unknown group.
+        """
+        group = await get_group(self.session, path)
+        if group is None:
+            raise GroupNotFound(path)
+        await set_group_listing_default(
+            self.session, user_id=actor.id, group_id=group.id, view=view
+        )
+        await self.session.commit()
+        return group
+
+    async def clear_listing_default(self, actor: Viewer, path: str) -> Group:
+        """
+        Remove `actor`'s default for the group at `path`, if any, and return the group, which
+        then follows their home default.
+
+        Raises `GroupNotFound` for an unknown group.
+        """
+        group = await get_group(self.session, path)
+        if group is None:
+            raise GroupNotFound(path)
+        await delete_group_listing_default(self.session, user_id=actor.id, group_id=group.id)
         await self.session.commit()
         return group
 

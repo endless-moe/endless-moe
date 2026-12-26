@@ -12,15 +12,16 @@ from httpx2 import Response
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.groups import GroupNotFound
-from endless_moe.data.posts import PostNotFound, PostPage, PostSort
+from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
 from endless_moe.models import Comment, Group, Post, PostEdit, User
 from endless_moe.models.audit_event import Origin
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.post import TITLE_MAX_LENGTH, DistinguishedAs
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.comment_tree import build_tree, flatten_tree
 from endless_moe.services.comments import Thread
@@ -28,7 +29,6 @@ from endless_moe.services.mod_log import LogEntry
 from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import (
     GroupListing,
-    ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
     PostingRestricted,
@@ -91,8 +91,201 @@ def test_group_page_sort_and_period(client: TestClient, post_service: MagicMock)
     client.get("/~anime?sort=old")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.OLD, ListingPeriod.ALL, None, all_subgroups=False
+        "anime", None, None, ListingView(PostSort.OLD, ListingPeriod.ALL), None, all_subgroups=False
     )
+
+
+def test_group_page_period_alone(client: TestClient, post_service: MagicMock) -> None:
+    client.get("/~anime?period=3d")
+
+    post_service.group_page.assert_awaited_once_with(
+        "anime",
+        None,
+        None,
+        ListingView(PostSort.ACTIVITY, ListingPeriod.THREE_DAYS),
+        None,
+        all_subgroups=False,
+    )
+
+
+NEW_WEEK = ListingView(PostSort.NEW, ListingPeriod.WEEK)
+
+
+@pytest.fixture
+def home_new_week(logged_in: Viewer, auth: MagicMock) -> Viewer:
+    """Log in MyUser with new, 7 days as their home default."""
+    user = replace(
+        logged_in,
+        preferences=Preferences(home_sort=NEW_WEEK.sort, home_period=NEW_WEEK.period),
+    )
+    auth.current_user.return_value = user
+    return user
+
+
+@pytest.mark.parametrize(
+    ("query", "sort", "period"),
+    [
+        ("", PostSort.NEW, ListingPeriod.WEEK),
+        # one of the two in the URL sets aside the whole default
+        ("?sort=comments", PostSort.COMMENTS, ListingPeriod.ALL),
+        ("?period=3d", PostSort.ACTIVITY, ListingPeriod.THREE_DAYS),
+    ],
+)
+def test_front_page_home_default(
+    client: TestClient,
+    post_service: MagicMock,
+    home_new_week: Viewer,
+    query: str,
+    sort: PostSort,
+    period: ListingPeriod,
+) -> None:
+    client.get(f"/{query}")
+
+    post_service.front_page.assert_awaited_once_with(None, None, sort, period, home_new_week)
+
+
+def _group_listing(
+    view: ListingView,
+    default_view: ListingView,
+    *,
+    has_own_default: bool = False,
+    page: PostPage | None = None,
+    has_subgroups: bool = False,
+) -> GroupListing:
+    return GroupListing(
+        Group(id=1, path="anime"),
+        page or PostPage([], None),
+        has_subgroups=has_subgroups,
+        view=view,
+        default_view=default_view,
+        has_own_default=has_own_default,
+    )
+
+
+def test_listing_links_activity_over_default(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post_service.group_page.return_value = _group_listing(
+        ListingView(), NEW_WEEK, page=PostPage([make_post()], "p2"), has_subgroups=True
+    )
+
+    text = client.get("/~anime?sort=activity").text
+
+    assert '<a href="?sort=activity" aria-current="page">Activity</a>' in text
+    assert '<a href="?sort=activity" aria-current="page">All time</a>' in text
+    assert '<a href="?sort=new">New</a>' in text
+    assert '<a href="?period=7d">7 days</a>' in text
+    assert '<a href="?sort=activity&amp;after=p2" rel="next">' in text
+    assert '<a href="?sort=activity" aria-current="page">Subscribed</a>' in text
+    assert '<a href="?sort=activity&amp;all_subgroups=1">All</a>' in text
+
+
+def test_listing_links_on_bare_url_with_default(
+    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+) -> None:
+    post_service.group_page.return_value = _group_listing(
+        NEW_WEEK, NEW_WEEK, page=PostPage([make_post()], "p2")
+    )
+
+    text = client.get("/~anime").text
+
+    assert '<a href="?period=7d">Activity</a>' in text
+    assert '<a href="?sort=new">All time</a>' in text
+    assert '<a href="?sort=new&amp;period=7d" aria-current="page">New</a>' in text
+    assert '<a href="?sort=new&amp;period=7d" aria-current="page">7 days</a>' in text
+    assert '<a href="?sort=new&amp;period=7d&amp;after=p2" rel="next">' in text
+
+
+def test_front_page_links_activity_over_default(client: TestClient, home_new_week: Viewer) -> None:
+    text = client.get("/?sort=activity").text
+
+    assert '<a href="?sort=activity" aria-current="page">Activity</a>' in text
+
+
+def _default_forms(html: str) -> list[tuple[str, dict[str, str], str]]:
+    """Return the action, hidden fields and button text of each listing default form."""
+    main = html[html.index("<main>") : html.index("</main>")]
+    return [
+        (
+            action,
+            dict(re.findall(r'<input type="hidden" name="([^"]*)" value="([^"]*)">', body)),
+            label,
+        )
+        for action, body, label in re.findall(
+            r'<form method="post" action="([^"]*)">(.*?)'
+            r'<button class="btn-link" type="submit">([^<]*)</button>',
+            main,
+            re.DOTALL,
+        )
+    ]
+
+
+SET_ANIME = (
+    "/~anime/listing-default",
+    {"sort": "old", "period": "3d"},
+    "Set as default",
+)
+CLEAR_ANIME: tuple[str, dict[str, str], str] = (
+    "/~anime/listing-default/clear",
+    {},
+    "Clear default",
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "view", "has_own_default", "forms"),
+    [
+        (
+            "?sort=old&period=3d",
+            ListingView(PostSort.OLD, ListingPeriod.THREE_DAYS),
+            False,
+            [SET_ANIME],
+        ),
+        (
+            "?sort=old&period=3d",
+            ListingView(PostSort.OLD, ListingPeriod.THREE_DAYS),
+            True,
+            [SET_ANIME, CLEAR_ANIME],
+        ),
+        ("", NEW_WEEK, True, [CLEAR_ANIME]),
+        ("", NEW_WEEK, False, []),
+    ],
+)
+def test_group_page_default_buttons(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: Viewer,
+    query: str,
+    view: ListingView,
+    has_own_default: bool,
+    forms: list[tuple[str, dict[str, str], str]],
+) -> None:
+    post_service.group_page.return_value = _group_listing(
+        view, NEW_WEEK, has_own_default=has_own_default
+    )
+
+    text = client.get(f"/~anime{query}").text
+
+    assert _default_forms(text) == forms
+
+
+def test_front_page_default_button(client: TestClient, home_new_week: Viewer) -> None:
+    assert _default_forms(client.get("/?sort=old&period=3d").text) == [
+        (
+            "/preferences/account",
+            {"home_sort": "old", "home_period": "3d", "next": "/?sort=old&amp;period=3d"},
+            "Set as default",
+        )
+    ]
+    assert _default_forms(client.get("/").text) == []
+
+
+@pytest.mark.parametrize("path", ["/", "/~anime"])
+def test_default_button_logged_out(client: TestClient, path: str) -> None:
+    text = client.get(f"{path}?sort=old").text
+
+    assert "listing-default" not in text
+    assert "Set as default" not in text
 
 
 @pytest.mark.parametrize("path", ["/", "/~anime"])
@@ -140,6 +333,7 @@ def test_listing_prev_without_next(
         Group(id=1, path="anime"),
         PostPage([make_post()], None, prev_before="p2"),
         has_subgroups=False,
+        view=ListingView(PostSort.NEW, ListingPeriod.ALL),
     )
 
     text = client.get("/~anime?sort=new&after=p1").text
@@ -177,7 +371,7 @@ def test_group_page_before(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?before=xyz789")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, "xyz789", PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
+        "anime", None, "xyz789", None, None, all_subgroups=False
     )
 
 
@@ -278,7 +472,7 @@ def test_group_page_passes_viewer(
     client.get("/~anime")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in, all_subgroups=False
+        "anime", None, None, None, logged_in, all_subgroups=False
     )
 
 
@@ -369,7 +563,7 @@ def test_group_page(client: TestClient, post_service: MagicMock) -> None:
     assert "<title>~anime - endless.moe</title>" in response.text
     assert "Japanese animation" in response.text
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
+        "anime", None, None, None, None, all_subgroups=False
     )
 
 
@@ -440,7 +634,7 @@ def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
     client.get("/~anime?after=xyz789")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", "xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
+        "anime", "xyz789", None, None, None, all_subgroups=False
     )
 
 
@@ -448,7 +642,7 @@ def test_group_page_all_subgroups(client: TestClient, post_service: MagicMock) -
     client.get("/~anime?all_subgroups=1")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=True
+        "anime", None, None, None, None, all_subgroups=True
     )
 
 
@@ -468,39 +662,59 @@ def test_front_page_ignores_all_subgroups(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "link"),
+    ("query", "view", "subscribed", "every"),
     [
-        ("", '<a href="?all_subgroups=1">Include all subgroups</a>'),
-        ("?all_subgroups=1", '<a href="?">Only subscribed subgroups</a>'),
+        (
+            "",
+            ListingView(),
+            '<a href="?" aria-current="page">Subscribed</a>',
+            '<a href="?all_subgroups=1">All</a>',
+        ),
+        (
+            "?all_subgroups=1",
+            ListingView(),
+            '<a href="?">Subscribed</a>',
+            '<a href="?all_subgroups=1" aria-current="page">All</a>',
+        ),
         # the page cursor belongs to the listing being left
         (
             "?sort=new&period=3d&after=p1",
-            '<a href="?sort=new&amp;period=3d&amp;all_subgroups=1">Include all subgroups</a>',
+            ListingView(PostSort.NEW, ListingPeriod.THREE_DAYS),
+            '<a href="?sort=new&amp;period=3d" aria-current="page">Subscribed</a>',
+            '<a href="?sort=new&amp;period=3d&amp;all_subgroups=1">All</a>',
         ),
         (
             "?sort=new&all_subgroups=1",
-            '<a href="?sort=new">Only subscribed subgroups</a>',
+            ListingView(PostSort.NEW, ListingPeriod.ALL),
+            '<a href="?sort=new">Subscribed</a>',
+            '<a href="?sort=new&amp;all_subgroups=1" aria-current="page">All</a>',
         ),
     ],
 )
-def test_group_page_subgroups_link(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer, query: str, link: str
+def test_group_page_subgroups_links(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: Viewer,
+    query: str,
+    view: ListingView,
+    subscribed: str,
+    every: str,
 ) -> None:
     post_service.group_page.return_value = GroupListing(
-        Group(id=1, path="anime"), PostPage([], None), has_subgroups=True
+        Group(id=1, path="anime"), PostPage([], None), has_subgroups=True, view=view
     )
 
     text = client.get(f"/~anime{query}").text
 
-    assert link in text
-    assert text.count(" subgroups</a>") == 1
+    assert subscribed in text
+    assert every in text
 
 
 @pytest.mark.parametrize("query", ["", "?all_subgroups=1"])
-def test_group_page_without_subgroups_link(
+def test_group_page_without_subgroups_links(
     client: TestClient, logged_in: Viewer, query: str
 ) -> None:
-    assert " subgroups</a>" not in client.get(f"/~anime{query}").text
+    assert "listing-subgroups" not in client.get(f"/~anime{query}").text
 
 
 def test_group_page_links_keep_all_subgroups(
@@ -510,6 +724,7 @@ def test_group_page_links_keep_all_subgroups(
         Group(id=1, path="anime"),
         PostPage([make_post()], "p3", prev_before="p2"),
         has_subgroups=True,
+        view=ListingView(PostSort.NEW, ListingPeriod.ALL),
     )
 
     text = client.get("/~anime?sort=new&after=p1&all_subgroups=1").text
@@ -518,8 +733,10 @@ def test_group_page_links_keep_all_subgroups(
     hrefs = re.findall(r'href="([^"]*)"', controls[: controls.index("</nav>")])
     pages = text[text.index('<nav class="pagination"') :]
     hrefs += re.findall(r'href="([^"]*)"', pages[: pages.index("</nav>")])
-    # four sorts, four periods, Prev and Next
-    assert len(hrefs) == 10
+    # the Subscribed link
+    hrefs.remove("?sort=new")
+    # four sorts, four periods, All, Prev and Next
+    assert len(hrefs) == 11
     assert all("all_subgroups=1" in href for href in hrefs)
 
 

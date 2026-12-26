@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.models import Group
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.viewer import Viewer
 
 HTMX = {"HX-Request": "true"}
@@ -104,6 +105,106 @@ def test_subscribe_banned(client: TestClient, group_service: MagicMock, banned: 
     group_service.subscribe.return_value = ANIME
 
     assert client.post("/~anime/subscribe", headers=HTMX).status_code == 200
+
+
+NEW_WEEK_FORM = {"sort": "new", "period": "7d"}
+
+
+@pytest.mark.parametrize(
+    ("headers", "location"),
+    [
+        (
+            {"Referer": "http://testserver/~anime?sort=new&period=7d"},
+            "/~anime?sort=new&period=7d",
+        ),
+        # the returned group's path, not the one in the URL
+        ({}, "/~anime"),
+    ],
+)
+def test_set_listing_default(
+    client: TestClient,
+    group_service: MagicMock,
+    logged_in: Viewer,
+    headers: dict[str, str],
+    location: str,
+) -> None:
+    group_service.set_listing_default.return_value = ANIME
+
+    response = client.post("/~Anime/listing-default", data=NEW_WEEK_FORM, headers=headers)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == location
+    group_service.set_listing_default.assert_awaited_once_with(
+        logged_in, "Anime", ListingView(PostSort.NEW, ListingPeriod.WEEK)
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"sort": "votes", "period": "7d"},
+        {"sort": "new", "period": "1y"},
+        {"sort": "new"},
+        {"period": "7d"},
+    ],
+)
+def test_set_listing_default_invalid(
+    client: TestClient, group_service: MagicMock, logged_in: Viewer, data: dict[str, str]
+) -> None:
+    assert client.post("/~anime/listing-default", data=data).status_code == 404
+    group_service.set_listing_default.assert_not_awaited()
+
+
+# the redirect drops the page cursor of the page the form was on
+@pytest.mark.parametrize("headers", [{"Referer": "http://testserver/~anime?after=abc12"}, {}])
+def test_clear_listing_default(
+    client: TestClient, group_service: MagicMock, logged_in: Viewer, headers: dict[str, str]
+) -> None:
+    group_service.clear_listing_default.return_value = ANIME
+
+    response = client.post("/~Anime/listing-default/clear", headers=headers)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/~anime"
+    group_service.clear_listing_default.assert_awaited_once_with(logged_in, "Anime")
+
+
+LISTING_DEFAULT_ROUTES = [
+    ("/listing-default", "set_listing_default"),
+    ("/listing-default/clear", "clear_listing_default"),
+]
+
+
+@pytest.mark.parametrize(("route", "method"), LISTING_DEFAULT_ROUTES)
+def test_listing_default_logged_out(
+    client: TestClient, group_service: MagicMock, route: str, method: str
+) -> None:
+    response = client.post(f"/~anime{route}", data=NEW_WEEK_FORM)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    getattr(group_service, method).assert_not_awaited()
+
+
+@pytest.mark.parametrize(("route", "method"), LISTING_DEFAULT_ROUTES)
+def test_listing_default_unknown_group(
+    client: TestClient, group_service: MagicMock, logged_in: Viewer, route: str, method: str
+) -> None:
+    getattr(group_service, method).side_effect = GroupNotFound("nope")
+
+    assert client.post(f"/~nope{route}", data=NEW_WEEK_FORM).status_code == 404
+
+
+@pytest.mark.parametrize(("route", "method"), LISTING_DEFAULT_ROUTES)
+def test_listing_default_banned(
+    client: TestClient, group_service: MagicMock, banned: Viewer, route: str, method: str
+) -> None:
+    getattr(group_service, method).return_value = ANIME
+
+    response = client.post(f"/~anime{route}", data=NEW_WEEK_FORM)
+
+    assert response.headers["location"] == "/~anime"
+    getattr(group_service, method).assert_awaited_once()
 
 
 def test_groups_page_logged_out(client: TestClient, post_service: MagicMock) -> None:

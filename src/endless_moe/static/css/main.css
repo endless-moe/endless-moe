@@ -747,9 +747,14 @@ main > .group-list:has(.subscription-control) {
   text-decoration: none;
 }
 
-.listing-subgroups {
-  margin: 0 0 0.8rem;
-  font-size: 0.8rem;
+.listing-default {
+  display: flex;
+  gap: 0.6rem;
+}
+
+/* colored like a post's actions, unlike the links beside them */
+.listing-default .btn-link {
+  color: var(--foreground-secondary);
 }
 
 /* switches between a page's sections (bookmarks' Posts and Comments), unlike sort controls,

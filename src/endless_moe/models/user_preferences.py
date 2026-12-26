@@ -4,6 +4,7 @@ from sqlalchemy import ForeignKey, String, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from endless_moe.models.base import Base
+from endless_moe.models.listing import ListingPeriod, PostSort
 
 
 class Theme(StrEnum):
@@ -59,3 +60,7 @@ class UserPreferences(Base):
     # a `PageWidth` value; no check constraint, so adding a width only needs an enum update
     page_width: Mapped[str] = mapped_column(String, server_default=PageWidth.NARROW.value)
     collapse_old_comments: Mapped[bool] = mapped_column(server_default=true())
+    # a `PostSort` and a `ListingPeriod` value, what home opens with, and groups without their
+    # own default; no check constraints, so adding a value only needs an enum update
+    home_sort: Mapped[str] = mapped_column(String, server_default=PostSort.ACTIVITY.value)
+    home_period: Mapped[str] = mapped_column(String, server_default=ListingPeriod.ALL.value)

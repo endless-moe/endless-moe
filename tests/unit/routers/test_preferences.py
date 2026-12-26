@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from endless_moe.deps import get_preference_service
 from endless_moe.main import app
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.user_preferences import PageWidth, Theme
 from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.services.preferences import PreferenceService
@@ -405,7 +406,34 @@ def test_account_preferences_collapse_old_comments(
     assert response.status_code == 303
     assert response.headers["location"] == "/settings/display#display"
     preference_service.set_account_preferences.assert_awaited_once_with(
-        logged_in, collapse_old_comments=expected
+        logged_in, collapse_old_comments=expected, home_view=None
+    )
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"home_sort": "new", "home_period": "7d"}, ListingView(PostSort.NEW, ListingPeriod.WEEK)),
+        # saved only as a pair of offered values
+        ({"home_sort": "new"}, None),
+        ({"home_period": "7d"}, None),
+        ({"home_sort": "votes", "home_period": "7d"}, None),
+        ({"home_sort": "new", "home_period": "1y"}, None),
+    ],
+)
+def test_account_preferences_home_view(
+    client: TestClient,
+    logged_in: Viewer,
+    preference_service: MagicMock,
+    data: dict[str, str],
+    expected: ListingView | None,
+) -> None:
+    response = client.post("/preferences/account", data={**data, "next": "/?sort=new&period=7d"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?sort=new&period=7d"
+    preference_service.set_account_preferences.assert_awaited_once_with(
+        logged_in, collapse_old_comments=None, home_view=expected
     )
 
 

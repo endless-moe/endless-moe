@@ -39,6 +39,7 @@ from endless_moe.data.users import (
 from endless_moe.lib.hashing import MAX_SECRET_BYTES, needs_rehash
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models import Base, Preferences, User, Viewer, ViewerBan
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX
 from endless_moe.models.user_preferences import PageWidth, Theme
 
@@ -56,6 +57,8 @@ class _ViewerUserRow(NamedTuple):
     theme: str | None = None
     page_width: str | None = None
     collapse_old_comments: bool | None = None
+    home_sort: str | None = None
+    home_period: str | None = None
 
 
 class _ViewerBanRow(NamedTuple):
@@ -723,6 +726,37 @@ async def test_load_viewer_collapse_old_comments(session: MagicMock, calls: Call
     assert viewer.preferences.collapse_old_comments is False
 
 
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (
+            _ViewerUserRow(home_sort="new", home_period="7d"),
+            ListingView(PostSort.NEW, ListingPeriod.WEEK),
+        ),
+        # no preferences row
+        (_ViewerUserRow(), ListingView()),
+        # a value no longer offered falls back alone
+        (
+            _ViewerUserRow(home_sort="votes", home_period="7d"),
+            ListingView(PostSort.ACTIVITY, ListingPeriod.WEEK),
+        ),
+        (
+            _ViewerUserRow(home_sort="new", home_period="1y"),
+            ListingView(PostSort.NEW, ListingPeriod.ALL),
+        ),
+    ],
+)
+async def test_load_viewer_home_view(
+    session: MagicMock, calls: Calls, row: _ViewerUserRow, expected: ListingView
+) -> None:
+    _viewer_results(session, row)
+
+    viewer = await load_viewer(cast(AsyncSession, session), 7, NOW)
+
+    assert viewer is not None
+    assert viewer.preferences.home_view == expected
+
+
 async def test_load_viewer_outer_joins_preferences(session: MagicMock, calls: Calls) -> None:
     _viewer_results(session, _ViewerUserRow())
 
@@ -750,6 +784,8 @@ async def test_load_viewer_selects_columns_not_entities(session: MagicMock, call
             "theme",
             "page_width",
             "collapse_old_comments",
+            "home_sort",
+            "home_period",
         ],
         ["id", "expires_at"],
     ]

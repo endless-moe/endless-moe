@@ -15,7 +15,6 @@ from endless_moe.data import posts
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
-    PostSort,
     UserPostPage,
     add_post_edit,
     create_post,
@@ -32,6 +31,7 @@ from endless_moe.data.posts import (
 )
 from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models import Group, Post, PostEdit, User
+from endless_moe.models.listing import PostSort
 
 CREATED = datetime(2008, 1, 25, 5, 10, tzinfo=UTC)
 
