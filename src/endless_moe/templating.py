@@ -7,6 +7,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
 
 from endless_moe.config import get_settings
+from endless_moe.lib.group_paths import nest_group_paths
 from endless_moe.lib.invite_codes import format_invite_code
 from endless_moe.lib.time import describe_age
 from endless_moe.models.conversation import TEAM_NAME, TEAM_STATE_LABELS
@@ -104,6 +105,8 @@ def _age(then: datetime) -> str:
 
 templates.env.filters["age"] = _age
 templates.env.filters["invite_code"] = format_invite_code
+# the sidebar's Subscriptions section and the groups page
+templates.env.filters["nest_group_paths"] = nest_group_paths
 # the mod note form appears on pages of several routers
 templates.env.globals["mod_note_labels"] = MOD_NOTE_LABELS
 templates.env.globals["mod_note_text_max_length"] = MOD_NOTE_TEXT_MAX_LENGTH

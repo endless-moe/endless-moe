@@ -35,6 +35,7 @@ _PATCHED = (
     "username_is_taken",
     "hash_secret",
     "create_user",
+    "subscribe_to_all_groups",
     "invite_code_is_live",
     "lock_live_invite_code",
     "mark_invite_code_used",
@@ -65,6 +66,7 @@ class Calls:
     username_is_taken: MagicMock
     hash_secret: MagicMock
     create_user: MagicMock
+    subscribe_to_all_groups: MagicMock
     invite_code_is_live: MagicMock
     lock_live_invite_code: MagicMock
     mark_invite_code_used: MagicMock
@@ -97,6 +99,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.username_is_taken.return_value = False
     calls.hash_secret.return_value = "hashed"
     calls.create_user.return_value = User(id=7, username="MyUser", password_hash="hashed")
+    calls.subscribe_to_all_groups.return_value = None
     calls.invite_code_is_live.return_value = True
     calls.lock_live_invite_code.return_value = InviteCode(id=1, code="ABCDEFGHJKMNPQR", user_id=3)
     calls.mark_invite_code_used.return_value = None
@@ -183,6 +186,20 @@ async def test_register_creates_and_commits(
     calls.hash_secret.assert_awaited_once_with(PASSWORD)
     calls.create_user.assert_awaited_once_with(session, username="MyUser", password_hash="hashed")
     session.commit.assert_awaited_once()
+
+
+async def test_register_subscribes_to_all_groups(
+    auth: AuthService, session: MagicMock, calls: Calls
+) -> None:
+    order = MagicMock()
+    order.attach_mock(calls.subscribe_to_all_groups, "subscribe")
+    order.attach_mock(session.commit, "commit")
+
+    await _register(auth)
+
+    assert order.mock_calls == [call.subscribe(session, user_id=7, at=ANY), call.commit()]
+    assert calls.subscribe_to_all_groups.await_args is not None
+    assert calls.subscribe_to_all_groups.await_args.kwargs["at"].tzinfo is not None
 
 
 async def test_register_strips_username_not_password(auth: AuthService, calls: Calls) -> None:

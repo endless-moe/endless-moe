@@ -6,10 +6,13 @@ that the caller is an admin. The admin CLI runs them, so their audit events are 
 from the CLI.
 """
 
+from datetime import UTC, datetime
+
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.audit_events import record_audit_event
+from endless_moe.data.group_subscriptions import subscribe_to_all_groups
 from endless_moe.data.users import (
     UsernameTaken,
     UserNotFound,
@@ -34,7 +37,10 @@ class ReservationInvalid(Exception):
 
 
 async def create_admin(session: AsyncSession, *, username: str, password: str) -> User:
-    """Create and commit an admin, validated as registration validates, without an invite code."""
+    """
+    Create and commit an admin subscribed to every group, validated as registration validates,
+    without an invite code.
+    """
     username, password, errors = prepare_credentials(username, password)
     if errors:
         raise AdminInvalid(" ".join(errors.values()))
@@ -46,6 +52,7 @@ async def create_admin(session: AsyncSession, *, username: str, password: str) -
     except UsernameTaken as error:
         raise AdminInvalid(str(error)) from error
     user.is_admin = True
+    await subscribe_to_all_groups(session, user_id=user.id, at=datetime.now(UTC))
     record_audit_event(
         session, action=AuditAction.ADMIN_CREATED, origin=None, target_user_id=user.id
     )

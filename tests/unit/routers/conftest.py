@@ -12,6 +12,7 @@ from endless_moe.deps import (
     get_bookmark_service,
     get_comment_service,
     get_conversation_service,
+    get_group_service,
     get_ignore_service,
     get_mod_log_service,
     get_mod_note_service,
@@ -30,13 +31,14 @@ from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService, BookmarkState
 from endless_moe.services.comments import CommentService, Thread
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.groups import GroupService
 from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_log import ModLogPage, ModLogService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.moderation import ModerationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationPage, NotificationService
-from endless_moe.services.posts import PostService
+from endless_moe.services.posts import GroupListing, PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.reports import QueuePage, ReportService
 
@@ -81,11 +83,13 @@ def auth() -> MagicMock:
 def post_service() -> MagicMock:
     mock: MagicMock = create_autospec(PostService, instance=True)
     mock.front_page.return_value = PostPage([], None)
-    mock.group_page.return_value = (
+    mock.group_page.return_value = GroupListing(
         Group(id=1, path="anime", short_description="Japanese animation"),
         PostPage([], None),
+        has_subgroups=False,
     )
     mock.post.return_value = None
+    mock.submit_group.return_value = Group(id=1, path="anime")
     mock.groups.return_value = []
     return mock
 
@@ -189,6 +193,13 @@ def ignore_service() -> MagicMock:
 
 
 @pytest.fixture
+def group_service() -> MagicMock:
+    mock: MagicMock = create_autospec(GroupService, instance=True)
+    mock.subscribed_paths.return_value = frozenset()
+    return mock
+
+
+@pytest.fixture
 def client(
     auth: MagicMock,
     post_service: MagicMock,
@@ -204,8 +215,10 @@ def client(
     notification_service: MagicMock,
     bookmark_service: MagicMock,
     ignore_service: MagicMock,
+    group_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
+    app.dependency_overrides[get_group_service] = lambda: group_service
     app.dependency_overrides[get_modmail_service] = lambda: modmail_service
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
     app.dependency_overrides[get_mod_log_service] = lambda: mod_log_service

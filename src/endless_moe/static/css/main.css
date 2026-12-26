@@ -537,6 +537,10 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   cursor: pointer;
 }
 
+.btn:not(.btn-primary, .btn-danger):hover {
+  background: var(--background-secondary);
+}
+
 .btn-primary {
   background: var(--primary);
   border-color: var(--primary);
@@ -669,6 +673,58 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   color: var(--foreground-secondary);
 }
 
+/* the group's block in the sidebar, below the site links when logged in */
+.sidebar-moderators + .group-info {
+  margin-top: 0.8rem;
+}
+
+.group-list {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+
+.group-list .group-list {
+  padding-left: 1.2rem;
+}
+
+.group-list li {
+  margin-top: 0.6rem;
+}
+
+.group-list .group-description {
+  margin: 0.1rem 0 0;
+  font-size: 0.8rem;
+}
+
+/* muted while the viewer isn't subscribed; follows the form when htmx swaps it */
+.group-list li:has(> .subscription-control.not-subscribed) > a {
+  color: var(--foreground-secondary);
+}
+
+/*
+  the toggles share one column left of the tree: positioned from the outermost list, since the
+  nested lists are indented; without a top offset each stays level with its group
+*/
+main > .group-list:has(.subscription-control) {
+  position: relative;
+  padding-left: 7rem;
+}
+
+.group-list .subscription-control {
+  position: absolute;
+  left: 0;
+}
+
+.group-list .subscription-control > .btn {
+  width: 6.4rem;
+}
+
+.subscription-control > .btn {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.8rem;
+}
+
 .listing-controls {
   display: flex;
   flex-wrap: wrap;
@@ -689,6 +745,16 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   color: var(--foreground);
   font-weight: bold;
   text-decoration: none;
+}
+
+.listing-default {
+  display: flex;
+  gap: 0.6rem;
+}
+
+/* colored like a post's actions, unlike the links beside them */
+.listing-default .btn-link {
+  color: var(--foreground-secondary);
 }
 
 /* switches between a page's sections (bookmarks' Posts and Comments), unlike sort controls,
@@ -1838,8 +1904,20 @@ body:has(#sidebar > .sidebar-controls:first-child + .post-log:last-child:empty) 
   display: block;
 }
 
-.form-input-narrow {
-  max-width: 25rem;
+.sidebar-submit-restricted {
+  margin: 0;
+}
+
+.sidebar-subscriptions > summary {
+  cursor: pointer;
+}
+
+#sidebar .sidebar-subscriptions ul {
+  list-style: none;
+}
+
+#sidebar .sidebar-subscriptions > ul {
+  margin-bottom: 0.4rem;
 }
 
 textarea.form-input {

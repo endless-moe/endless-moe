@@ -83,9 +83,7 @@ def test_grants_cleared(admin_client: httpx2.Client, register: Callable[[], Memb
 
 def _new_post(client: httpx2.Client, title: str, tags: str) -> str:
     """Submit a text post to ~anime and return its path."""
-    response = client.post(
-        "/submit", data={"group": "anime", "title": title, "text": "Hi", "tags": tags}
-    )
+    response = client.post("/~anime/submit", data={"title": title, "text": "Hi", "tags": tags})
     assert response.status_code == 303
     return response.headers["location"]
 

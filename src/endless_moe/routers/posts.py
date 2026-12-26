@@ -6,7 +6,7 @@ from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.config import Settings
-from endless_moe.data.posts import PostPage, PostSort
+from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     AppSettings,
@@ -22,9 +22,9 @@ from endless_moe.deps import (
     ReportServiceDep,
     current_viewer,
 )
-from endless_moe.errors import Banned
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
     TEXT_MAX_LENGTH,
@@ -56,7 +56,6 @@ from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.posts import (
-    ListingPeriod,
     PostEditInvalid,
     PostService,
     SubmissionInvalid,
@@ -72,18 +71,23 @@ def _moved(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=status.HTTP_301_MOVED_PERMANENTLY)
 
 
-def _submit_url(group: Group | None) -> str:
-    return f"/submit?group={group.path}" if group is not None else "/submit"
-
-
 def _parse_listing(
-    sort: str, period: str, after: str | None, before: str | None
-) -> tuple[PostSort, ListingPeriod]:
+    sort: str | None, period: str | None, after: str | None, before: str | None
+) -> ListingView | None:
+    """
+    Return the requested view, `None` when the URL has neither `sort` nor `period`. With one
+    given, a missing one is activity or all time, whatever default the viewer saved.
+    """
     # the site never writes both cursors in one link
     if after is not None and before is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if sort is None and period is None:
+        return None
     try:
-        return PostSort(sort), ListingPeriod(period)
+        return ListingView(
+            PostSort.ACTIVITY if sort is None else PostSort(sort),
+            ListingPeriod.ALL if period is None else ListingPeriod(period),
+        )
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND) from None
 
@@ -95,9 +99,13 @@ async def _listing_page(
     bookmark_service: BookmarkService,
     ignore_service: IgnoreService,
     page: PostPage,
-    sort: PostSort,
-    period: ListingPeriod,
+    view: ListingView,
+    default_view: ListingView,
     group: Group | None = None,
+    *,
+    has_own_default: bool = False,
+    all_subgroups: bool = False,
+    has_subgroups: bool = False,
 ) -> HTMLResponse:
     viewer = request.state.viewer
     summaries = await mod_note_service.summaries(viewer, {post.user_id for post in page.posts})
@@ -110,9 +118,13 @@ async def _listing_page(
             "prev_before": page.prev_before,
             "new_comments": page.new_comments,
             "group": group,
-            "sort": sort,
-            "period": period,
-            "submit_url": _submit_url(group),
+            "sort": view.sort,
+            "period": view.period,
+            "default_view": default_view,
+            "has_own_default": has_own_default,
+            "all_subgroups": all_subgroups,
+            "has_subgroups": has_subgroups,
+            "submit_group": group,
             "mod_note_summaries": summaries,
             # None: no Report control, for a logged-out or banned viewer
             "report_reasons": await report_service.form_reasons()
@@ -135,9 +147,9 @@ def _to_login() -> RedirectResponse:
     return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
 
 
-async def _submit_page(
+def _submit_page(
     request: Request,
-    post_service: PostService,
+    group_path: str,
     *,
     values: dict[str, str],
     errors: dict[str, str] | None = None,
@@ -150,7 +162,7 @@ async def _submit_page(
         request,
         "posts/_submit_form.html" if is_htmx(request) else "posts/submit.html",
         {
-            "groups": await post_service.groups(),
+            "group_path": group_path,
             "values": values,
             "errors": errors or {},
             "form_error": form_error,
@@ -175,13 +187,13 @@ async def front_page(
     ignore_service: IgnoreServiceDep,
     after: str | None = None,
     before: str | None = None,
-    sort: str = "activity",
-    period: str = "all",
+    sort: str | None = None,
+    period: str | None = None,
 ) -> Response:
-    post_sort, listing_period = _parse_listing(sort, period, after, before)
-    page = await post_service.front_page(
-        after, before, post_sort, listing_period, request.state.viewer
-    )
+    viewer = request.state.viewer
+    default_view = ListingView() if viewer is None else viewer.preferences.home_view
+    view = _parse_listing(sort, period, after, before) or default_view
+    page = await post_service.front_page(after, before, view.sort, view.period, viewer)
     return await _listing_page(
         request,
         mod_note_service,
@@ -189,8 +201,8 @@ async def front_page(
         bookmark_service,
         ignore_service,
         page,
-        post_sort,
-        listing_period,
+        view,
+        default_view,
     )
 
 
@@ -205,13 +217,22 @@ async def group_page(
     group_path: str,
     after: str | None = None,
     before: str | None = None,
-    sort: str = "activity",
-    period: str = "all",
+    sort: str | None = None,
+    period: str | None = None,
+    all_subgroups: str | None = None,
 ) -> Response:
-    post_sort, listing_period = _parse_listing(sort, period, after, before)
-    group, page = await post_service.group_page(
-        group_path, after, before, post_sort, listing_period, request.state.viewer
+    view = _parse_listing(sort, period, after, before)
+    if all_subgroups not in (None, "1"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    listing = await post_service.group_page(
+        group_path,
+        after,
+        before,
+        view,
+        request.state.viewer,
+        all_subgroups=all_subgroups is not None,
     )
+    group = listing.group
     if group.path != group_path:
         query = request.url.query
         return _moved(f"/~{group.path}?{query}" if query else f"/~{group.path}")
@@ -221,10 +242,13 @@ async def group_page(
         report_service,
         bookmark_service,
         ignore_service,
-        page,
-        post_sort,
-        listing_period,
+        listing.page,
+        listing.view,
+        listing.default_view,
         group,
+        has_own_default=listing.has_own_default,
+        all_subgroups=all_subgroups is not None,
+        has_subgroups=listing.has_subgroups,
     )
 
 
@@ -403,7 +427,7 @@ async def _render_post(
         "text_html": thread.text_html,
         "post_edits": thread.post_edits,
         "thread": thread,
-        "submit_url": _submit_url(post.group),
+        "submit_group": post.group,
         **comments_context(post, settings, viewer),
         # the refused comment form's parent, values and errors; None on a normal view
         "submitted_comment": submitted_comment,
@@ -432,6 +456,61 @@ async def _render_post(
         "ignored": await ignore_service.ignored(viewer, [post]),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
+
+
+# the submit routes come before /~{group_path}/{slug}, which also matches /~{group_path}/submit
+@router.get("/~{group_path}/submit")
+async def submit_form(
+    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, group_path: str
+) -> Response:
+    if viewer is None:
+        return _to_login()
+    group = await post_service.submit_group(viewer, group_path)
+    if group.path != group_path:
+        return _moved(f"/~{group.path}/submit")
+    return _submit_page(request, group.path, values={})
+
+
+@router.post("/~{group_path}/submit")
+async def submit(
+    request: Request,
+    viewer: CurrentViewer,
+    post_service: PostServiceDep,
+    preview_service: PreviewServiceDep,
+    group_path: str,
+    title: FormStr = "",
+    link: FormStr = "",
+    text: FormStr = "",
+    tags: FormStr = "",
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    try:
+        post = await post_service.submit(
+            actor=viewer, group_path=group_path, title=title, link=link, text=text, tags=tags
+        )
+    except SubmissionInvalid as error:
+        preview_html = await preview_service.form_preview(error.values["text"])
+        return _submit_page(
+            request,
+            # the group was found, and stored paths are lowercase
+            group_path.lower(),
+            values=error.values,
+            errors=error.errors,
+            preview_html=preview_html,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    except RateLimited as error:
+        page = _submit_page(
+            request,
+            # as above: the limit is checked after the group is found
+            group_path.lower(),
+            values={"title": title, "link": link, "text": text, "tags": tags},
+            form_error=too_many_attempts(error),
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+        return rate_limited(page, error)
+    return see_other(request, post.url_path)
 
 
 @router.get("/~{group_path}/{slug}")
@@ -1711,54 +1790,3 @@ async def moderate_comment(
         )
         return HTMLResponse(fragment + post_log, headers=headers)
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
-
-
-@router.get("/submit")
-async def submit_form(
-    request: Request, viewer: CurrentViewer, post_service: PostServiceDep, group: str = ""
-) -> Response:
-    if viewer is None:
-        return _to_login()
-    if viewer.banned:
-        raise Banned
-    return await _submit_page(request, post_service, values={"group": group.lower()})
-
-
-@router.post("/submit")
-async def submit(
-    request: Request,
-    viewer: CurrentViewer,
-    post_service: PostServiceDep,
-    preview_service: PreviewServiceDep,
-    group: FormStr = "",
-    title: FormStr = "",
-    link: FormStr = "",
-    text: FormStr = "",
-    tags: FormStr = "",
-) -> Response:
-    if viewer is None:
-        return see_other(request, "/login")
-    try:
-        post = await post_service.submit(
-            actor=viewer, group_path=group, title=title, link=link, text=text, tags=tags
-        )
-    except SubmissionInvalid as error:
-        preview_html = await preview_service.form_preview(error.values["text"])
-        return await _submit_page(
-            request,
-            post_service,
-            values=error.values,
-            errors=error.errors,
-            preview_html=preview_html,
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        )
-    except RateLimited as error:
-        page = await _submit_page(
-            request,
-            post_service,
-            values={"group": group, "title": title, "link": link, "text": text, "tags": tags},
-            form_error=too_many_attempts(error),
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-        return rate_limited(page, error)
-    return see_other(request, post.url_path)

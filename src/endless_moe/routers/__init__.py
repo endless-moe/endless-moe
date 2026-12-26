@@ -17,14 +17,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from endless_moe.data.posts import PostSort
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.lib.group_paths import GROUP_PATH_PATTERN
 from endless_moe.lib.slug import is_slug
 from endless_moe.lib.usernames import USERNAME_PATTERN
 from endless_moe.models.audit_event import Origin
-from endless_moe.services.posts import ListingPeriod
+from endless_moe.models.listing import ListingPeriod, PostSort
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
 FormStr = Annotated[str, Form()]
@@ -91,6 +90,8 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     # post slugs
     "after": is_slug,
     "before": is_slug,
+    # read by group pages only
+    "all_subgroups": lambda value: value == "1",
 }
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
 # the user and bookmarks pages read their tab and the page cursors, time cursors
@@ -113,6 +114,7 @@ class OriginKind(StrEnum):
     BOOKMARKS = "bookmarks"
     USER = "user"
     IGNORED = "ignored"
+    GROUPS = "groups"
 
 
 # pages whose post entries are listing items, swapped as one by an htmx action on them
@@ -160,6 +162,7 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
         OriginKind.IGNORED,
         {key: _TIME_LISTING_QUERY[key] for key in ("after", "before")},
     ),
+    (re.compile("/groups"), OriginKind.GROUPS, {}),
 ]
 
 

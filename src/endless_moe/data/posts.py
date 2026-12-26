@@ -8,7 +8,6 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, exists, func, or_, select, tuple_, update
@@ -23,6 +22,7 @@ from endless_moe.lib.slug import is_slug
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.ignore import PostIgnore
+from endless_moe.models.listing import PostSort
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
@@ -37,14 +37,6 @@ _RELATIONS = (
 
 # comments at this depth or deeper don't count as post activity
 ACTIVITY_MAX_DEPTH = 5
-
-
-class PostSort(StrEnum):
-    ACTIVITY = "activity"
-    NEW = "new"
-    OLD = "old"
-    COMMENTS = "comments"
-
 
 _SORT_COLUMNS = {
     PostSort.ACTIVITY: Post.last_activity_at,
@@ -223,7 +215,7 @@ async def list_posts(
     session: AsyncSession,
     *,
     limit: int,
-    group: Group | None = None,
+    group_ids: Collection[int] | None = None,
     after: str | None = None,
     before: str | None = None,
     include_removed: bool = False,
@@ -238,8 +230,8 @@ async def list_posts(
     `include_admin_deleted` and an admin deleted them (purged or not). Posts their author
     deleted are left out for every viewer.
 
-    With `group`, only posts in that group or a group under it (`anime` covers
-    `anime.episodes`). `after` is a post slug, case-insensitive: the page starts with the post
+    With `group_ids`, only posts in those groups; an empty collection gives an empty page, whatever
+    the cursor. `after` is a post slug, case-insensitive: the page starts with the post
     ordered right after it, deleted or removed or not. `before`, given in place of `after`, is
     one too: the page ends with the post ordered right before it. When fewer than `limit + 1`
     posts come before it, the first page is returned instead.
@@ -251,6 +243,8 @@ async def list_posts(
     With `ignored_by`, posts that user ignored are left out.
     Raises `PostNotFound` for an unknown `after` or `before`.
     """
+    if group_ids is not None and not group_ids:
+        return PostPage([], None)
     column = _SORT_COLUMNS[sort]
     # a `before` page reads backwards from its cursor, then is put back in display order
     ascending = (sort is PostSort.OLD) != (before is not None)
@@ -272,15 +266,8 @@ async def list_posts(
         query = query.where(Post.created_at >= since)
     if not include_removed:
         query = query.where(Post.removed_at.is_(None))
-    if group is not None:
-        # autoescape: "_" in a path is a LIKE wildcard otherwise
-        subtree = select(Group.id).where(
-            or_(
-                Group.path == group.path,
-                Group.path.startswith(f"{group.path}.", autoescape=True),
-            )
-        )
-        query = query.where(Post.group_id.in_(subtree))
+    if group_ids is not None:
+        query = query.where(Post.group_id.in_(group_ids))
     if ignored_by is not None:
         query = query.where(
             ~exists().where(PostIgnore.user_id == ignored_by, PostIgnore.post_id == Post.id)
@@ -310,7 +297,7 @@ async def list_posts(
             return await list_posts(
                 session,
                 limit=limit,
-                group=group,
+                group_ids=group_ids,
                 include_removed=include_removed,
                 include_admin_deleted=include_admin_deleted,
                 sort=sort,

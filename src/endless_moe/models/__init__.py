@@ -20,6 +20,8 @@ from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
 from endless_moe.models.conversation import Conversation, ConversationParticipant, Message
 from endless_moe.models.group import Group
+from endless_moe.models.group_listing_default import GroupListingDefault
+from endless_moe.models.group_subscription import GroupSubscription
 from endless_moe.models.ignore import PostIgnore
 from endless_moe.models.invite_code import InviteCode
 from endless_moe.models.mod_action import ModActionEntry
@@ -47,6 +49,8 @@ __all__ = [
     "ConversationParticipant",
     "EditableMixin",
     "Group",
+    "GroupListingDefault",
+    "GroupSubscription",
     "IdMixin",
     "InviteCode",
     "Message",

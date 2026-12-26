@@ -8,6 +8,7 @@ from endless_moe.deps import (
     get_auth,
     get_ban_service,
     get_conversation_service,
+    get_group_service,
     get_modmail_service,
     get_notification_service,
     get_report_service,
@@ -16,6 +17,7 @@ from endless_moe.main import app
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.groups import GroupService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationService
 from endless_moe.services.reports import ReportService
@@ -30,6 +32,9 @@ def client() -> Iterator[TestClient]:
     conversation_service.unread_count.return_value = 0
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_conversation_service] = lambda: conversation_service
+    app.dependency_overrides[get_group_service] = lambda: create_autospec(
+        GroupService, instance=True
+    )
     app.dependency_overrides[get_modmail_service] = lambda: create_autospec(
         ModmailService, instance=True
     )

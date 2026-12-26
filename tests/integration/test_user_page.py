@@ -9,7 +9,7 @@ from tests.integration.conftest import Member
 def _new_post(client: httpx2.Client, title: str) -> str:
     """Submit a text post to ~anime and return its path without the title segment."""
     response = client.post(
-        "/submit", data={"group": "anime", "title": title, "text": "Body words", "tags": ""}
+        "/~anime/submit", data={"title": title, "text": "Body words", "tags": ""}
     )
     assert response.status_code == 303
     return response.headers["location"].rpartition("/")[0]
