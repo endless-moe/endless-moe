@@ -19,6 +19,7 @@ from endless_moe.lib.hashing import (
 )
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models.ban import Ban
+from endless_moe.models.listing import ListingPeriod, PostSort
 from endless_moe.models.reserved_username import ReservedUsername
 from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_username
 from endless_moe.models.user_preferences import PageWidth, Theme, UserPreferences
@@ -185,6 +186,12 @@ def _preferences(row: Row[Any]) -> Preferences:
             default.collapse_old_comments
             if row.collapse_old_comments is None
             else row.collapse_old_comments
+        ),
+        home_sort=PostSort(row.home_sort) if row.home_sort in PostSort else default.home_sort,
+        home_period=(
+            ListingPeriod(row.home_period)
+            if row.home_period in ListingPeriod
+            else default.home_period
         ),
     )
 

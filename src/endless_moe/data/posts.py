@@ -8,7 +8,6 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import StrEnum
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, exists, func, or_, select, tuple_, update
@@ -23,6 +22,7 @@ from endless_moe.lib.slug import is_slug
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.ignore import PostIgnore
+from endless_moe.models.listing import PostSort
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
@@ -37,14 +37,6 @@ _RELATIONS = (
 
 # comments at this depth or deeper don't count as post activity
 ACTIVITY_MAX_DEPTH = 5
-
-
-class PostSort(StrEnum):
-    ACTIVITY = "activity"
-    NEW = "new"
-    OLD = "old"
-    COMMENTS = "comments"
-
 
 _SORT_COLUMNS = {
     PostSort.ACTIVITY: Post.last_activity_at,

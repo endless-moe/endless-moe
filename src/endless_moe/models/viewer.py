@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.user_preferences import PageWidth, Theme
 
@@ -20,6 +21,13 @@ class Preferences:
     theme: Theme = Theme.SYSTEM
     page_width: PageWidth = PageWidth.NARROW
     collapse_old_comments: bool = True
+    home_sort: PostSort = PostSort.ACTIVITY
+    home_period: ListingPeriod = ListingPeriod.ALL
+
+    @property
+    def home_view(self) -> ListingView:
+        """What home opens with, and groups without their own default."""
+        return ListingView(self.home_sort, self.home_period)
 
 
 @dataclass(frozen=True, slots=True)

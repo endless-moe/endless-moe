@@ -6,7 +6,7 @@ from fastapi import Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.config import Settings
-from endless_moe.data.posts import PostPage, PostSort
+from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.deps import (
     AppSettings,
@@ -24,6 +24,7 @@ from endless_moe.deps import (
 )
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.post import (
     LINK_MAX_LENGTH,
     TEXT_MAX_LENGTH,
@@ -55,7 +56,6 @@ from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.posts import (
-    ListingPeriod,
     PostEditInvalid,
     PostService,
     SubmissionInvalid,
@@ -72,13 +72,22 @@ def _moved(path: str) -> RedirectResponse:
 
 
 def _parse_listing(
-    sort: str, period: str, after: str | None, before: str | None
-) -> tuple[PostSort, ListingPeriod]:
+    sort: str | None, period: str | None, after: str | None, before: str | None
+) -> ListingView | None:
+    """
+    Return the requested view, `None` when the URL has neither `sort` nor `period`. With one
+    given, a missing one is activity or all time, whatever default the viewer saved.
+    """
     # the site never writes both cursors in one link
     if after is not None and before is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if sort is None and period is None:
+        return None
     try:
-        return PostSort(sort), ListingPeriod(period)
+        return ListingView(
+            PostSort.ACTIVITY if sort is None else PostSort(sort),
+            ListingPeriod.ALL if period is None else ListingPeriod(period),
+        )
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND) from None
 
@@ -90,10 +99,11 @@ async def _listing_page(
     bookmark_service: BookmarkService,
     ignore_service: IgnoreService,
     page: PostPage,
-    sort: PostSort,
-    period: ListingPeriod,
+    view: ListingView,
+    default_view: ListingView,
     group: Group | None = None,
     *,
+    has_own_default: bool = False,
     all_subgroups: bool = False,
     has_subgroups: bool = False,
 ) -> HTMLResponse:
@@ -108,8 +118,10 @@ async def _listing_page(
             "prev_before": page.prev_before,
             "new_comments": page.new_comments,
             "group": group,
-            "sort": sort,
-            "period": period,
+            "sort": view.sort,
+            "period": view.period,
+            "default_view": default_view,
+            "has_own_default": has_own_default,
             "all_subgroups": all_subgroups,
             "has_subgroups": has_subgroups,
             "submit_group": group,
@@ -175,13 +187,13 @@ async def front_page(
     ignore_service: IgnoreServiceDep,
     after: str | None = None,
     before: str | None = None,
-    sort: str = "activity",
-    period: str = "all",
+    sort: str | None = None,
+    period: str | None = None,
 ) -> Response:
-    post_sort, listing_period = _parse_listing(sort, period, after, before)
-    page = await post_service.front_page(
-        after, before, post_sort, listing_period, request.state.viewer
-    )
+    viewer = request.state.viewer
+    default_view = ListingView() if viewer is None else viewer.preferences.home_view
+    view = _parse_listing(sort, period, after, before) or default_view
+    page = await post_service.front_page(after, before, view.sort, view.period, viewer)
     return await _listing_page(
         request,
         mod_note_service,
@@ -189,8 +201,8 @@ async def front_page(
         bookmark_service,
         ignore_service,
         page,
-        post_sort,
-        listing_period,
+        view,
+        default_view,
     )
 
 
@@ -205,19 +217,18 @@ async def group_page(
     group_path: str,
     after: str | None = None,
     before: str | None = None,
-    sort: str = "activity",
-    period: str = "all",
+    sort: str | None = None,
+    period: str | None = None,
     all_subgroups: str | None = None,
 ) -> Response:
-    post_sort, listing_period = _parse_listing(sort, period, after, before)
+    view = _parse_listing(sort, period, after, before)
     if all_subgroups not in (None, "1"):
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     listing = await post_service.group_page(
         group_path,
         after,
         before,
-        post_sort,
-        listing_period,
+        view,
         request.state.viewer,
         all_subgroups=all_subgroups is not None,
     )
@@ -232,9 +243,10 @@ async def group_page(
         bookmark_service,
         ignore_service,
         listing.page,
-        post_sort,
-        listing_period,
+        listing.view,
+        listing.default_view,
         group,
+        has_own_default=listing.has_own_default,
         all_subgroups=all_subgroups is not None,
         has_subgroups=listing.has_subgroups,
     )

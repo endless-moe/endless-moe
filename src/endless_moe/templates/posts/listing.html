@@ -4,9 +4,13 @@
 {% from "macros/groups.html" import group_path_link %}
 {% from "macros/pagination.html" import pagination %}
 
-{# the query string for a listing link; values at their default are left out #}
+{# the query string for a listing link; activity and all time are left out, except that a link to
+   both writes sort=activity when the bare URL opens with another view #}
 {% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false) -%}
-?{{ (([("sort", sort_value)] if sort_value != "activity" else [])
+?{{ (([("sort", sort_value)] if sort_value != "activity" or (
+    period_value == "all"
+    and (default_view.sort.value, default_view.period.value) != ("activity", "all")
+  ) else [])
   + ([("period", period_value)] if period_value != "all" else [])
   + ([("after", after)] if after else [])
   + ([("before", before)] if before else [])
@@ -23,7 +27,7 @@
 
 {% block content %}
 {% if sort is defined %}
-<nav class="listing-controls" aria-label="Sort and period">
+<nav class="listing-controls" aria-label="Listing options">
   <ul class="listing-sorts">
     {% for value, label in [("activity", "Activity"), ("new", "New"), ("old", "Old"), ("comments", "Comments")] %}
     <li><a href="{{ listing_query(value, period.value, all_subgroups=all_subgroups) }}"{% if sort.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
@@ -34,11 +38,38 @@
     <li><a href="{{ listing_query(sort.value, value, all_subgroups=all_subgroups) }}"{% if period.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
     {% endfor %}
   </ul>
+  {% if has_subgroups %}
+  <ul class="listing-subgroups" aria-label="Subgroups">
+    {% for value, label in [(false, "Subscribed"), (true, "All")] %}
+    <li><a href="{{ listing_query(sort.value, period.value, all_subgroups=value) }}"{% if all_subgroups == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% set can_set_default = request.state.viewer and (sort, period) != (default_view.sort, default_view.period) %}
+  {% if can_set_default or has_own_default %}
+  <div class="listing-default">
+    {% if can_set_default and group %}
+    <form method="post" action="/~{{ group.path }}/listing-default">
+      <input type="hidden" name="sort" value="{{ sort.value }}">
+      <input type="hidden" name="period" value="{{ period.value }}">
+      <button class="btn-link" type="submit">Set as default</button>
+    </form>
+    {% elif can_set_default %}
+    <form method="post" action="/preferences/account">
+      <input type="hidden" name="home_sort" value="{{ sort.value }}">
+      <input type="hidden" name="home_period" value="{{ period.value }}">
+      <input type="hidden" name="next" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+      <button class="btn-link" type="submit">Set as default</button>
+    </form>
+    {% endif %}
+    {% if has_own_default %}
+    <form method="post" action="/~{{ group.path }}/listing-default/clear">
+      <button class="btn-link" type="submit">Clear default</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
 </nav>
-{% endif %}
-
-{% if has_subgroups %}
-<p class="listing-subgroups"><a href="{{ listing_query(sort.value, period.value, all_subgroups=not all_subgroups) }}">{% if all_subgroups %}Only subscribed subgroups{% else %}Include all subgroups{% endif %}</a></p>
 {% endif %}
 
 {% if posts %}

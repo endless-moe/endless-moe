@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import MagicMock, call, create_autospec
@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.data.comments import UserCommentPage
 from endless_moe.data.groups import GroupNotFound
-from endless_moe.data.posts import PostNotFound, PostPage, PostSort, UserPostPage
+from endless_moe.data.posts import PostNotFound, PostPage, UserPostPage
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
 from endless_moe.data.user_activity import UserItemPage
 from endless_moe.data.users import UserNotFound
@@ -25,16 +25,16 @@ from endless_moe.models import (
     User,
 )
 from endless_moe.models.audit_event import AuditAction, Origin
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
     GroupListing,
-    ListingPeriod,
     NotPostAuthor,
     PostEditInvalid,
     PostingRestricted,
@@ -71,6 +71,7 @@ LIMIT_KEY = rate_limit_key("post", "7")
 _PATCHED = (
     "add_post_edit",
     "get_group",
+    "get_group_listing_default",
     "group_has_subgroups",
     "list_groups",
     "list_group_paths",
@@ -106,6 +107,7 @@ class Calls:
 
     add_post_edit: MagicMock
     get_group: MagicMock
+    get_group_listing_default: MagicMock
     group_has_subgroups: MagicMock
     list_groups: MagicMock
     list_group_paths: MagicMock
@@ -146,6 +148,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
         monkeypatch.setattr(post_service_module, name, mock)
     calls = Calls(**mocks)
     calls.get_group.return_value = group
+    calls.get_group_listing_default.return_value = None
     calls.list_groups.return_value = [group]
     calls.list_group_paths.return_value = {"anime"}
     calls.group_has_subgroups.return_value = False
@@ -489,10 +492,20 @@ async def test_group_page_passes_sort_and_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group, frozen_now: datetime
 ) -> None:
     result = await service.group_page(
-        "Anime", None, "p9", PostSort.OLD, ListingPeriod.WEEK, None, all_subgroups=False
+        "Anime",
+        None,
+        "p9",
+        ListingView(PostSort.OLD, ListingPeriod.WEEK),
+        None,
+        all_subgroups=False,
     )
 
-    assert result == GroupListing(group, calls.list_posts.return_value, has_subgroups=False)
+    assert result == GroupListing(
+        group,
+        calls.list_posts.return_value,
+        has_subgroups=False,
+        view=ListingView(PostSort.OLD, ListingPeriod.WEEK),
+    )
     calls.get_group.assert_awaited_once_with(session, "Anime")
     calls.list_posts.assert_awaited_once_with(
         session,
@@ -535,7 +548,12 @@ async def test_group_page_all_time_no_since(
     service: PostService, session: MagicMock, calls: Calls, group: Group
 ) -> None:
     await service.group_page(
-        "Anime", "p2", None, PostSort.ACTIVITY, ListingPeriod.ALL, None, all_subgroups=False
+        "Anime",
+        "p2",
+        None,
+        ListingView(PostSort.ACTIVITY, ListingPeriod.ALL),
+        None,
+        all_subgroups=False,
     )
 
     calls.list_posts.assert_awaited_once_with(
@@ -558,10 +576,20 @@ async def test_group_page_new_comments(
     calls.count_new_comments.return_value = {3: 4}
 
     result = await service.group_page(
-        "Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER, all_subgroups=False
+        "Anime",
+        None,
+        None,
+        ListingView(PostSort.NEW, ListingPeriod.ALL),
+        VIEWER,
+        all_subgroups=False,
     )
 
-    assert result == GroupListing(group, PostPage(posts, None, {3: 4}), has_subgroups=False)
+    assert result == GroupListing(
+        group,
+        PostPage(posts, None, {3: 4}),
+        has_subgroups=False,
+        view=ListingView(PostSort.NEW, ListingPeriod.ALL),
+    )
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
@@ -580,7 +608,12 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
 
     with pytest.raises(GroupNotFound):
         await service.group_page(
-            "nope", None, None, PostSort.NEW, ListingPeriod.ALL, None, all_subgroups=False
+            "nope",
+            None,
+            None,
+            ListingView(PostSort.NEW, ListingPeriod.ALL),
+            None,
+            all_subgroups=False,
         )
 
     calls.list_posts.assert_not_awaited()
@@ -592,7 +625,7 @@ async def test_group_page_logged_out(
     calls.group_has_subgroups.return_value = True
 
     listing = await service.group_page(
-        "Anime", None, None, PostSort.NEW, ListingPeriod.ALL, None, all_subgroups=False
+        "Anime", None, None, ListingView(PostSort.NEW, ListingPeriod.ALL), None, all_subgroups=False
     )
 
     assert listing.has_subgroups is False
@@ -613,7 +646,12 @@ async def test_group_page_logged_in_subgroups(
     calls.group_has_subgroups.return_value = has_subgroups
 
     listing = await service.group_page(
-        "Anime", None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER, all_subgroups=all_subgroups
+        "Anime",
+        None,
+        None,
+        ListingView(PostSort.NEW, ListingPeriod.ALL),
+        VIEWER,
+        all_subgroups=all_subgroups,
     )
 
     assert listing.has_subgroups is has_subgroups
@@ -621,6 +659,58 @@ async def test_group_page_logged_in_subgroups(
     calls.list_subtree_group_ids.assert_awaited_once_with(
         session, path="anime", subscribed_by=subscribed_by
     )
+
+
+ACTIVITY_ALL = ListingView()
+NEW_WEEK = ListingView(PostSort.NEW, ListingPeriod.WEEK)
+COMMENTS_THREE_DAYS = ListingView(PostSort.COMMENTS, ListingPeriod.THREE_DAYS)
+OLD_ALL = ListingView(PostSort.OLD, ListingPeriod.ALL)
+
+
+@pytest.mark.parametrize(
+    ("saved", "home", "requested", "used", "default_view"),
+    [
+        (None, ACTIVITY_ALL, None, ACTIVITY_ALL, ACTIVITY_ALL),
+        (None, NEW_WEEK, None, NEW_WEEK, NEW_WEEK),
+        (ACTIVITY_ALL, NEW_WEEK, None, ACTIVITY_ALL, ACTIVITY_ALL),
+        (COMMENTS_THREE_DAYS, NEW_WEEK, None, COMMENTS_THREE_DAYS, COMMENTS_THREE_DAYS),
+        (NEW_WEEK, ACTIVITY_ALL, OLD_ALL, OLD_ALL, NEW_WEEK),
+    ],
+)
+async def test_group_page_default_view(
+    service: PostService,
+    session: MagicMock,
+    calls: Calls,
+    frozen_now: datetime,
+    saved: ListingView | None,
+    home: ListingView,
+    requested: ListingView | None,
+    used: ListingView,
+    default_view: ListingView,
+) -> None:
+    calls.get_group_listing_default.return_value = saved
+    viewer = replace(VIEWER, preferences=Preferences(home_sort=home.sort, home_period=home.period))
+
+    listing = await service.group_page("Anime", None, None, requested, viewer, all_subgroups=False)
+
+    assert listing.view == used
+    assert listing.default_view == default_view
+    assert listing.has_own_default is (saved is not None)
+    calls.get_group_listing_default.assert_awaited_once_with(session, user_id=7, group_id=1)
+    window = used.period.window
+    assert calls.list_posts.await_args.kwargs["sort"] is used.sort
+    assert calls.list_posts.await_args.kwargs["since"] == (window and frozen_now - window)
+
+
+async def test_group_page_default_view_logged_out(service: PostService, calls: Calls) -> None:
+    listing = await service.group_page("Anime", None, None, None, None, all_subgroups=False)
+
+    assert listing.view == ACTIVITY_ALL
+    assert listing.default_view == ACTIVITY_ALL
+    assert listing.has_own_default is False
+    calls.get_group_listing_default.assert_not_awaited()
+    assert calls.list_posts.await_args.kwargs["sort"] is PostSort.ACTIVITY
+    assert calls.list_posts.await_args.kwargs["since"] is None
 
 
 CURSOR = TimeCursor(datetime(2026, 12, 20, 12, 0, tzinfo=UTC))

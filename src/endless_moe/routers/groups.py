@@ -1,9 +1,10 @@
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.responses import Response
 
 from endless_moe.deps import CurrentViewer, GroupServiceDep, PostServiceDep, current_viewer
 from endless_moe.models.group import Group
-from endless_moe.routers import Router, is_htmx, page_origin, see_other
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
+from endless_moe.routers import FormStr, Router, is_htmx, page_origin, see_other
 from endless_moe.templating import templates
 
 router = Router(tags=["groups"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -51,3 +52,35 @@ async def unsubscribe(
         return see_other(request, "/login")
     group = await group_service.unsubscribe(viewer, group_path)
     return _subscription_toggled(request, group, subscribed=False)
+
+
+@router.post("/~{group_path}/listing-default")
+async def set_listing_default(
+    request: Request,
+    viewer: CurrentViewer,
+    group_service: GroupServiceDep,
+    group_path: str,
+    sort: FormStr = "",
+    period: FormStr = "",
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    try:
+        view = ListingView(PostSort(sort), ListingPeriod(period))
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND) from None
+    group = await group_service.set_listing_default(viewer, group_path, view)
+    page = page_origin(request)
+    return see_other(request, page.url if page is not None else f"/~{group.path}")
+
+
+@router.post("/~{group_path}/listing-default/clear")
+async def clear_listing_default(
+    request: Request, viewer: CurrentViewer, group_service: GroupServiceDep, group_path: str
+) -> Response:
+    if viewer is None:
+        return see_other(request, "/login")
+    group = await group_service.clear_listing_default(viewer, group_path)
+    # not back to the page the form was on: a URL with only a page cursor would open the home
+    # default's view from the middle
+    return see_other(request, f"/~{group.path}")

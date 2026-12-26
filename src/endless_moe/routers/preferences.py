@@ -11,6 +11,7 @@ from fastapi import Depends, status
 from fastapi.responses import RedirectResponse, Response
 
 from endless_moe.deps import AppSettings, CurrentViewer, PreferenceServiceDep, current_viewer
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.user_preferences import PageWidth, Theme
 from endless_moe.preferences.page_width import clear_page_width_cookie, set_page_width_cookie
 from endless_moe.preferences.theme import clear_theme_cookie, set_theme_cookie
@@ -102,15 +103,23 @@ async def set_account_preferences(
     viewer: CurrentViewer,
     preference_service: PreferenceServiceDep,
     collapse_old_comments: FormStr = "",
+    home_sort: FormStr = "",
+    home_period: FormStr = "",
     next: FormStr = "/",
 ) -> Response:
     """
     Save the preferences that exist only on the account. A field missing from the submission,
     or with a value not offered, keeps its saved value, so a page rendered before a preference
-    existed doesn't reset it. A logged-out request saves nothing and redirects to `next`.
+    existed doesn't reset it. The home sort and period are saved only as a pair. A logged-out
+    request saves nothing and redirects to `next`.
     """
     if viewer is not None:
+        home_view = None
+        if home_sort in PostSort and home_period in ListingPeriod:
+            home_view = ListingView(PostSort(home_sort), ListingPeriod(home_period))
         await preference_service.set_account_preferences(
-            viewer, collapse_old_comments=_CHECKBOX_VALUES.get(collapse_old_comments)
+            viewer,
+            collapse_old_comments=_CHECKBOX_VALUES.get(collapse_old_comments),
+            home_view=home_view,
         )
     return RedirectResponse(_local_path(next), status_code=status.HTTP_303_SEE_OTHER)

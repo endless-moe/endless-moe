@@ -20,17 +20,20 @@ def test_new_user_subscribed_to_every_group(register: Callable[[], Member]) -> N
     assert title in reader.client.get("/~anime").text
 
 
-def test_all_subgroups_link(client: httpx2.Client, register: Callable[[], Member]) -> None:
+def test_all_subgroups_links(client: httpx2.Client, register: Callable[[], Member]) -> None:
     reader = register().client
 
-    assert 'href="?all_subgroups=1">Include all subgroups</a>' in reader.get("/~anime").text
+    subscribed = reader.get("/~anime").text
+    assert '<a href="?" aria-current="page">Subscribed</a>' in subscribed
+    assert '<a href="?all_subgroups=1">All</a>' in subscribed
     all_subgroups = reader.get("/~anime?all_subgroups=1")
     assert all_subgroups.status_code == 200
-    assert "Only subscribed subgroups</a>" in all_subgroups.text
+    assert '<a href="?">Subscribed</a>' in all_subgroups.text
+    assert '<a href="?all_subgroups=1" aria-current="page">All</a>' in all_subgroups.text
     assert reader.get("/~anime?all_subgroups=yes").status_code == 404
     # hidden for a group without subgroups, and logged out
-    assert " subgroups</a>" not in reader.get("/~manga").text
-    assert " subgroups</a>" not in client.get("/~anime").text
+    assert "listing-subgroups" not in reader.get("/~manga").text
+    assert "listing-subgroups" not in client.get("/~anime").text
 
 
 def test_groups_page(client: httpx2.Client, register: Callable[[], Member]) -> None:

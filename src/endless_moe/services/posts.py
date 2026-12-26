@@ -9,9 +9,8 @@ take a session.
 Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import list_user_comments
+from endless_moe.data.group_listing_defaults import get_group_listing_default
 from endless_moe.data.group_subscriptions import list_subscribed_group_ids
 from endless_moe.data.groups import (
     GroupNotFound,
@@ -38,7 +38,6 @@ from endless_moe.data.post_visits import (
 from endless_moe.data.posts import (
     PostNotFound,
     PostPage,
-    PostSort,
     add_post_edit,
     create_post,
     get_post,
@@ -63,6 +62,7 @@ from endless_moe.lib.markdown import plain_excerpt, render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
+from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.mod_action import ModAction, validate_reason
 from endless_moe.models.post import (
     Post,
@@ -82,36 +82,22 @@ from endless_moe.services.tags import normalize_tags
 POSTS_PER_PAGE = 25
 
 
-class ListingPeriod(StrEnum):
-    DAY = "24h"
-    THREE_DAYS = "3d"
-    WEEK = "7d"
-    ALL = "all"
-
-    @property
-    def window(self) -> timedelta | None:
-        """How far back posts are listed; `None` for no limit."""
-        return _PERIOD_WINDOWS[self]
-
-
-_PERIOD_WINDOWS = {
-    ListingPeriod.DAY: timedelta(days=1),
-    ListingPeriod.THREE_DAYS: timedelta(days=3),
-    ListingPeriod.WEEK: timedelta(days=7),
-    ListingPeriod.ALL: None,
-}
-
-
 @dataclass(frozen=True)
 class GroupListing:
     """
     A group and a page of its posts. `has_subgroups` tells whether any group is under it; always
-    `False` for a logged-out viewer, whose page includes every subgroup.
+    `False` for a logged-out viewer, whose page includes every subgroup. `view` is the sort and
+    period the page used, `default_view` what the group's bare URL opens with.
+    `has_own_default` tells whether the viewer saved a default for this group, rather than
+    following their home default.
     """
 
     group: Group
     page: PostPage
     has_subgroups: bool
+    view: ListingView = field(default_factory=ListingView)
+    default_view: ListingView = field(default_factory=ListingView)
+    has_own_default: bool = False
 
 
 @dataclass(frozen=True)
@@ -674,17 +660,18 @@ class PostService:
         path: str,
         after: str | None,
         before: str | None,
-        sort: PostSort,
-        period: ListingPeriod,
+        view: ListingView | None,
         viewer: Viewer | None,
         *,
         all_subgroups: bool,
     ) -> GroupListing:
         """
-        Return the group at `path` and a page of its posts, ordered by `sort`, created within
-        `period`, with `viewer`'s new comment counts. Posts in the subgroups `viewer`
-        subscribes to are included; with `all_subgroups`, or logged out, in every subgroup.
-        Posts `viewer` ignored are left out. `after` and `before` page as in `list_posts`.
+        Return the group at `path` and a page of its posts, sorted and limited by `view`, with
+        `viewer`'s new comment counts. A `view` of `None` means `viewer`'s default for the
+        group, else their home default; logged out, activity and all time. Posts in the
+        subgroups `viewer` subscribes to are included; with `all_subgroups`, or logged out, in
+        every subgroup. Posts `viewer` ignored are left out. `after` and `before` page as in
+        `list_posts`.
 
         Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after` or
         `before`.
@@ -692,7 +679,15 @@ class PostService:
         group = await get_group(self.session, path)
         if group is None:
             raise GroupNotFound(path)
-        window = period.window
+        own_default = None
+        default_view = ListingView()
+        if viewer is not None:
+            own_default = await get_group_listing_default(
+                self.session, user_id=viewer.id, group_id=group.id
+            )
+            default_view = own_default or viewer.preferences.home_view
+        used_view = view or default_view
+        window = used_view.period.window
         since = None if window is None else datetime.now(UTC) - window
         page = await list_posts(
             self.session,
@@ -704,7 +699,7 @@ class PostService:
             ),
             after=after,
             before=before,
-            sort=sort,
+            sort=used_view.sort,
             since=since,
             ignored_by=None if viewer is None else viewer.id,
         )
@@ -713,6 +708,9 @@ class PostService:
             await self._with_new_comments(page, viewer),
             has_subgroups=viewer is not None
             and await group_has_subgroups(self.session, path=group.path),
+            view=used_view,
+            default_view=default_view,
+            has_own_default=own_default is not None,
         )
 
     async def user_page(
