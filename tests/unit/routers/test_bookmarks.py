@@ -1,3 +1,5 @@
+import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
@@ -5,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.lib.cursors import TimeCursor
-from endless_moe.models import Comment, Group, Post, User
+from endless_moe.models import Comment, Post
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bookmarks import (
     BookmarkCommentPage,
@@ -13,24 +15,15 @@ from endless_moe.services.bookmarks import (
     BookmarkPostPage,
     BookmarkState,
 )
+from tests.unit.builders import PostFields, make_comment, make_post, make_user, make_viewer
+from tests.unit.routers.pages import page_part
 
-CREATED = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+HIDDEN_AT = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 CURSOR = TimeCursor.parse("1734567890123456")
+PREV = TimeCursor.parse("1734571490123456")
 
-
-def _post(**values: object) -> Post:
-    fields: dict[str, object] = {
-        "id": 1,
-        "slug": "abc123",
-        "title": "NGNL season 2 announced",
-        "user_id": 9,
-        "tags": [],
-        "comment_count": 0,
-        "created_at": CREATED,
-        "group": Group(id=1, path="anime"),
-        "user": User(id=9, username="Poster"),
-    }
-    return Post(**(fields | values))
+MEMBER = make_viewer()
+ADMIN = make_viewer(is_admin=True)
 
 
 def _page(
@@ -49,6 +42,53 @@ def _page(
     )
 
 
+def _comment_page(
+    bookmark_service: MagicMock,
+    comments: list[Comment],
+    next_after: TimeCursor | None = None,
+    prev_before: TimeCursor | None = None,
+) -> None:
+    bookmark_service.comments_page.return_value = BookmarkCommentPage(
+        comments,
+        next_after,
+        BookmarkState(comment_ids=frozenset(c.id for c in comments)),
+        prev_before,
+    )
+
+
+def _item_page(
+    bookmark_service: MagicMock,
+    items: list[Post | Comment],
+    next_after: TimeCursor | None = None,
+    new_comments: dict[int, int] | None = None,
+    prev_before: TimeCursor | None = None,
+) -> None:
+    bookmark_service.items_page.return_value = BookmarkItemPage(
+        items,
+        next_after,
+        new_comments or {},
+        BookmarkState(
+            post_ids=frozenset(item.id for item in items if isinstance(item, Post)),
+            comment_ids=frozenset(item.id for item in items if isinstance(item, Comment)),
+        ),
+        prev_before,
+    )
+
+
+@pytest.fixture
+def bookmark_service(bookmark_service: MagicMock) -> MagicMock:
+    """Return a mock `BookmarkService` with an empty page for each tab."""
+    _page(bookmark_service, [])
+    _comment_page(bookmark_service, [])
+    _item_page(bookmark_service, [])
+    return bookmark_service
+
+
+def _entry(html: str) -> str:
+    """Return the first comment entry in `html`."""
+    return page_part(html, '<section class="comment-entry">', "</section>")
+
+
 def test_bookmarks_logged_out(client: TestClient, bookmark_service: MagicMock) -> None:
     response = client.get("/bookmarks")
 
@@ -62,11 +102,13 @@ def test_bookmarks_posts_tab(
     client: TestClient,
     logged_in: Viewer,
     bookmark_service: MagicMock,
+    ignore_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    post = _post()
-    _page(bookmark_service, [post], new_comments={1: 2})
+    post = make_post(slug="abc123", title="NGNL season 2 announced", user=make_user(id=9))
+    _page(bookmark_service, [post], new_comments={post.id: 2})
+    ignore_service.ignored.return_value = frozenset({post.id})
 
     response = client.get("/bookmarks?type=post")
 
@@ -80,31 +122,20 @@ def test_bookmarks_posts_tab(
     assert '<a href="/~anime">~anime</a>' in text
     assert '<span class="post-new-comments">(2 new)</span>' in text
     assert 'action="/~anime/abc123/unbookmark"' in text
+    assert 'action="/~anime/abc123/unignore"' in text
     assert '<details class="report-control"' in text
     assert 'rel="next"' not in text
     bookmark_service.posts_page.assert_awaited_once_with(logged_in, None, None)
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {9})
     report_service.listing_reports.assert_awaited_once_with(logged_in, [post])
     report_service.form_reasons.assert_awaited_once()
 
 
-def test_bookmarks_posts_tab_ignore_state(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, ignore_service: MagicMock
-) -> None:
-    post = _post()
-    _page(bookmark_service, [post])
-    ignore_service.ignored.return_value = frozenset({post.id})
-
-    text = client.get("/bookmarks?type=post").text
-
-    assert 'action="/~anime/abc123/unignore"' in text
-    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
-
-
 def test_bookmarks_banned_viewer(
     client: TestClient, banned: Viewer, bookmark_service: MagicMock, report_service: MagicMock
 ) -> None:
-    _page(bookmark_service, [_post()])
+    _page(bookmark_service, [make_post(slug="abc123")])
 
     response = client.get("/bookmarks?type=post")
 
@@ -112,17 +143,6 @@ def test_bookmarks_banned_viewer(
     assert 'action="/~anime/abc123/unbookmark"' in response.text
     assert "report-control" not in response.text
     report_service.form_reasons.assert_not_awaited()
-
-
-def test_bookmarks_type_post(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _page(bookmark_service, [])
-
-    response = client.get(f"/bookmarks?type=post&after={CURSOR}")
-
-    assert response.status_code == 200
-    bookmark_service.posts_page.assert_awaited_once_with(logged_in, CURSOR, None)
 
 
 @pytest.mark.parametrize(
@@ -151,42 +171,45 @@ def test_bookmarks_bad_query(
     bookmark_service.items_page.assert_not_awaited()
 
 
-def test_bookmarks_next_link(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _page(bookmark_service, [_post()], next_after=CURSOR)
+@pytest.mark.parametrize(
+    ("query", "copy"),
+    [
+        ("", "No bookmarks"),
+        ("?type=post", "No bookmarked posts"),
+        ("?type=comment", "No bookmarked comments"),
+    ],
+)
+def test_bookmarks_empty(client: TestClient, logged_in: Viewer, query: str, copy: str) -> None:
+    text = client.get(f"/bookmarks{query}").text
 
-    text = client.get("/bookmarks?type=post").text
-
-    assert '<a href="/bookmarks?type=post&amp;after=1734567890123456" rel="next">Next</a>' in text
-
-
-def test_bookmarks_empty(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _page(bookmark_service, [])
-
-    assert "<p>No bookmarked posts</p>" in client.get("/bookmarks?type=post").text
+    assert f"<p>{copy}</p>" in text
+    assert text.count("No bookmark") == 1
+    assert "post-listing" not in text
 
 
 @pytest.mark.parametrize(
-    ("values", "placeholder"),
-    [({"removed_at": CREATED}, "[removed]"), ({"deleted_at": CREATED}, "[deleted]")],
+    ("fields", "placeholder"),
+    [({"removed_at": HIDDEN_AT}, "[removed]"), ({"deleted_at": HIDDEN_AT}, "[deleted]")],
 )
 def test_bookmarks_hidden_post(
     client: TestClient,
     logged_in: Viewer,
     bookmark_service: MagicMock,
-    values: dict[str, object],
+    fields: PostFields,
     placeholder: str,
 ) -> None:
-    post = _post(text="Body", excerpt="Secret excerpt", **values)
-    _page(bookmark_service, [post])
+    values: PostFields = {
+        "slug": "abc123",
+        "title": "NGNL season 2 announced",
+        "excerpt": "Secret excerpt",
+        "user": make_user(id=9, username="Poster"),
+        **fields,
+    }
+    _page(bookmark_service, [make_post(**values)])
 
     text = client.get("/bookmarks?type=post").text
 
-    item = text[text.index('<article id="post-item-abc123"') :]
-    item = item[: item.index("</article>")]
+    item = page_part(text, '<article id="post-item-abc123"', "</article>")
     assert f'<a href="/~anime/abc123">{placeholder}</a>' in item
     assert "NGNL" not in item
     assert "Secret excerpt" not in item
@@ -199,7 +222,12 @@ def test_bookmarks_hidden_post(
 def test_bookmarks_removed_post_author_sees_it(
     client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
 ) -> None:
-    _page(bookmark_service, [_post(user_id=7, removed_at=CREATED)])
+    own_post = make_post(
+        title="NGNL season 2 announced",
+        user=make_user(id=7, username="MyUser"),
+        removed_at=HIDDEN_AT,
+    )
+    _page(bookmark_service, [own_post])
 
     text = client.get("/bookmarks?type=post").text
 
@@ -208,77 +236,30 @@ def test_bookmarks_removed_post_author_sees_it(
 
 
 @pytest.mark.parametrize(
-    ("viewer", "post_user_id", "label"),
+    ("viewer", "author_id", "label"),
     [
         # named only to the author and holders of post.remove, as on the post page
-        (
-            Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None),
-            9,
-            "Deleted",
-        ),
-        (
-            Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None),
-            7,
-            "Deleted by an admin",
-        ),
-        (
-            Viewer(id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None),
-            9,
-            "Deleted by an admin",
-        ),
+        (MEMBER, 9, "Deleted"),
+        (MEMBER, 7, "Deleted by an admin"),
+        (ADMIN, 9, "Deleted by an admin"),
     ],
+    ids=["member", "author", "admin"],
 )
 def test_bookmarks_admin_deleted_post_label(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     bookmark_service: MagicMock,
     viewer: Viewer,
-    post_user_id: int,
+    author_id: int,
     label: str,
 ) -> None:
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = viewer
-    _page(bookmark_service, [_post(user_id=post_user_id, deleted_at=CREATED, admin_deleted=True)])
+    log_in(viewer)
+    post = make_post(user=make_user(id=author_id), deleted_at=HIDDEN_AT, admin_deleted=True)
+    _page(bookmark_service, [post])
 
     text = client.get("/bookmarks?type=post").text
 
     assert f'<span class="deleted-label">{label}</span>' in text
-
-
-def _comment(post: Post | None = None, **values: object) -> Comment:
-    fields: dict[str, object] = {
-        "id": 12,
-        "slug": "cmt123",
-        "post_id": 1,
-        "user_id": 9,
-        "depth": 0,
-        "text": "Great news",
-        "tags": [],
-        "created_at": CREATED,
-        "post": post or _post(),
-        "user": User(id=9, username="Commenter"),
-        "removed_by": None,
-    }
-    return Comment(**(fields | values))
-
-
-def _comment_page(
-    bookmark_service: MagicMock,
-    comments: list[Comment],
-    next_after: TimeCursor | None = None,
-    prev_before: TimeCursor | None = None,
-) -> None:
-    bookmark_service.comments_page.return_value = BookmarkCommentPage(
-        comments,
-        next_after,
-        BookmarkState(comment_ids=frozenset(c.id for c in comments)),
-        prev_before,
-    )
-
-
-def _entry(text: str) -> str:
-    entry = text[text.index('<section class="comment-entry">') :]
-    return entry[: entry.index("</section>")]
 
 
 def test_bookmarks_comments_tab(
@@ -289,7 +270,11 @@ def test_bookmarks_comments_tab(
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    comment = _comment()
+    comment = make_comment(
+        slug="cmt123",
+        post=make_post(slug="abc123", title="NGNL season 2 announced"),
+        user=make_user(id=9),
+    )
     _comment_page(bookmark_service, [comment])
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
@@ -321,18 +306,18 @@ def test_bookmarks_comments_tab(
 
 
 @pytest.mark.parametrize(
-    ("values", "placeholder"),
-    [({"removed_at": CREATED}, "[removed]"), ({"deleted_at": CREATED}, "[deleted]")],
+    ("fields", "placeholder"),
+    [({"removed_at": HIDDEN_AT}, "[removed]"), ({"deleted_at": HIDDEN_AT}, "[deleted]")],
 )
 def test_bookmarks_comment_on_hidden_post(
     client: TestClient,
     logged_in: Viewer,
     bookmark_service: MagicMock,
     comment_service: MagicMock,
-    values: dict[str, object],
+    fields: PostFields,
     placeholder: str,
 ) -> None:
-    _comment_page(bookmark_service, [_comment(_post(**values))])
+    _comment_page(bookmark_service, [make_comment(post=make_post(**fields))])
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
@@ -346,7 +331,14 @@ def test_bookmarks_comment_on_hidden_post(
 def test_bookmarks_hidden_comment(
     client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, comment_service: MagicMock
 ) -> None:
-    _comment_page(bookmark_service, [_comment(removed_at=CREATED)])
+    comment = make_comment(
+        slug="cmt123",
+        text="Great news",
+        post=make_post(slug="abc123"),
+        user=make_user(id=9, username="Commenter"),
+        removed_at=HIDDEN_AT,
+    )
+    _comment_page(bookmark_service, [comment])
     comment_service.comment_html.return_value = None
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
@@ -364,10 +356,10 @@ def test_bookmarks_comments_banned_viewer(
     client: TestClient,
     banned: Viewer,
     bookmark_service: MagicMock,
-    comment_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    _comment_page(bookmark_service, [_comment()])
+    comment = make_comment(slug="cmt123", post=make_post(slug="abc123"))
+    _comment_page(bookmark_service, [comment])
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
 
@@ -377,7 +369,7 @@ def test_bookmarks_comments_banned_viewer(
 
 
 @pytest.mark.parametrize(
-    ("post_user_id", "gated"),
+    ("post_author_id", "gated"),
     # the post's gate applies unless the viewer wrote the post
     [(9, True), (7, False)],
 )
@@ -386,11 +378,11 @@ def test_bookmarks_comment_gate(
     logged_in: Viewer,
     bookmark_service: MagicMock,
     comment_service: MagicMock,
-    post_user_id: int,
+    post_author_id: int,
     gated: bool,
 ) -> None:
-    post = _post(tags=["spoiler.frieren"], user_id=post_user_id)
-    _comment_page(bookmark_service, [_comment(post)])
+    post = make_post(tags=["spoiler.frieren"], user=make_user(id=post_author_id))
+    _comment_page(bookmark_service, [make_comment(post=post)])
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
@@ -402,8 +394,8 @@ def test_bookmarks_comment_gate(
 def test_bookmarks_comment_gate_hidden_post(
     client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, comment_service: MagicMock
 ) -> None:
-    post = _post(tags=["spoiler.frieren", "nsfw"], removed_at=CREATED)
-    _comment_page(bookmark_service, [_comment(post, tags=["spoiler.frieren"])])
+    post = make_post(tags=["spoiler.frieren", "nsfw"], removed_at=HIDDEN_AT)
+    _comment_page(bookmark_service, [make_comment(post=post, tags=["spoiler.frieren"])])
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
@@ -415,8 +407,8 @@ def test_bookmarks_comment_gate_hidden_post(
 def test_bookmarks_comment_gate_adds_comment_tags(
     client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, comment_service: MagicMock
 ) -> None:
-    post = _post(tags=["spoiler.frieren"])
-    _comment_page(bookmark_service, [_comment(post, tags=["nsfw"])])
+    post = make_post(tags=["spoiler.frieren"])
+    _comment_page(bookmark_service, [make_comment(post=post, tags=["nsfw"])])
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
@@ -425,36 +417,10 @@ def test_bookmarks_comment_gate_adds_comment_tags(
     assert '<span class="concealed-label">Spoiler: frieren · NSFW</span>' in entry
 
 
-def test_bookmarks_comments_next_link(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _comment_page(bookmark_service, [_comment()], next_after=CURSOR)
-
-    text = client.get("/bookmarks?type=comment").text
-
-    assert (
-        '<a href="/bookmarks?type=comment&amp;after=1734567890123456" rel="next">Next</a>' in text
-    )
-
-
-def test_bookmarks_comments_empty(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _comment_page(bookmark_service, [])
-
-    text = client.get("/bookmarks?type=comment").text
-
-    assert "<p>No bookmarked comments</p>" in text
-    assert "No bookmarked posts" not in text
-
-
 def test_bookmarks_deleted_comment_admin_outline(
-    client: TestClient, auth: MagicMock, bookmark_service: MagicMock, comment_service: MagicMock
+    client: TestClient, admin: Viewer, bookmark_service: MagicMock, comment_service: MagicMock
 ) -> None:
-    admin = Viewer(id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None)
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = admin
-    _comment_page(bookmark_service, [_comment(deleted_at=CREATED)])
+    _comment_page(bookmark_service, [make_comment(slug="cmt123", deleted_at=HIDDEN_AT)])
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
@@ -463,37 +429,20 @@ def test_bookmarks_deleted_comment_admin_outline(
     assert "<p>Great news</p>" in entry
 
 
-def _item_page(
-    bookmark_service: MagicMock,
-    items: list[Post | Comment],
-    next_after: TimeCursor | None = None,
-    new_comments: dict[int, int] | None = None,
-    prev_before: TimeCursor | None = None,
-) -> None:
-    bookmark_service.items_page.return_value = BookmarkItemPage(
-        items,
-        next_after,
-        new_comments or {},
-        BookmarkState(
-            post_ids=frozenset(item.id for item in items if isinstance(item, Post)),
-            comment_ids=frozenset(item.id for item in items if isinstance(item, Comment)),
-        ),
-        prev_before,
-    )
-
-
 def test_bookmarks_all_tab(
     client: TestClient,
     logged_in: Viewer,
     bookmark_service: MagicMock,
     comment_service: MagicMock,
+    ignore_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    newer = _post(id=2, slug="new123", title="Frieren finale", user_id=8)
-    comment = _comment()
-    older = _post()
-    _item_page(bookmark_service, [newer, comment, older], new_comments={2: 3})
+    newer = make_post(id=2, slug="new123", user=make_user(id=8, username="Poster"))
+    older = make_post(slug="abc123", title="NGNL season 2 announced", user=make_user(id=9))
+    comment = make_comment(slug="cmt123", post=older, user=make_user(id=9))
+    _item_page(bookmark_service, [newer, comment, older], new_comments={newer.id: 3})
+    ignore_service.ignored.return_value = frozenset({older.id})
     comment_service.comment_html.return_value = "<p>Great news</p>"
 
     response = client.get(f"/bookmarks?after={CURSOR}")
@@ -509,6 +458,8 @@ def test_bookmarks_all_tab(
     assert newer_at < comment_at < older_at
     assert '<span class="post-new-comments">(3 new)</span>' in text
     assert 'action="/~anime/new123/unbookmark"' in text
+    assert 'action="/~anime/new123/ignore"' in text
+    assert 'action="/~anime/abc123/unignore"' in text
     assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in text
     assert (
         '<p class="comment-entry-on">Comment on '
@@ -522,107 +473,95 @@ def test_bookmarks_all_tab(
     bookmark_service.comments_page.assert_not_awaited()
     comment_service.comment_html.assert_awaited_once_with(comment, logged_in)
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {8, 9})
+    ignore_service.ignored.assert_awaited_once_with(logged_in, [newer, older])
     report_service.listing_reports.assert_awaited_once_with(logged_in, [newer, older])
     report_service.item_reports.assert_awaited_once_with(logged_in, comment.post, [comment])
     report_service.form_reasons.assert_awaited_once()
 
 
-def test_bookmarks_all_tab_ignore_state(
+@pytest.mark.parametrize(
+    ("query", "method", "after", "before"),
+    [
+        (f"before={CURSOR}", "items_page", None, CURSOR),
+        (f"type=post&before={CURSOR}", "posts_page", None, CURSOR),
+        (f"type=comment&before={CURSOR}", "comments_page", None, CURSOR),
+        (f"type=post&after={CURSOR}", "posts_page", CURSOR, None),
+    ],
+)
+def test_bookmarks_cursor(
     client: TestClient,
     logged_in: Viewer,
     bookmark_service: MagicMock,
-    comment_service: MagicMock,
-    ignore_service: MagicMock,
+    query: str,
+    method: str,
+    after: TimeCursor | None,
+    before: TimeCursor | None,
 ) -> None:
-    post = _post()
-    comment = _comment()
-    _item_page(bookmark_service, [post, comment])
-    comment_service.comment_html.return_value = "<p>Great news</p>"
-    ignore_service.ignored.return_value = frozenset({post.id})
-
-    text = client.get("/bookmarks").text
-
-    assert 'action="/~anime/abc123/unignore"' in text
-    ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
-
-
-def test_bookmarks_all_empty(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _item_page(bookmark_service, [])
-
-    text = client.get("/bookmarks").text
-
-    assert "<p>No bookmarks</p>" in text
-    assert "post-listing" not in text
-
-
-def test_bookmarks_all_next_link(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _item_page(bookmark_service, [_post()], next_after=CURSOR)
-
-    text = client.get("/bookmarks").text
-
-    assert '<a href="/bookmarks?after=1734567890123456" rel="next">Next</a>' in text
-
-
-@pytest.mark.parametrize(
-    ("query", "method"),
-    [
-        (f"before={CURSOR}", "items_page"),
-        (f"type=post&before={CURSOR}", "posts_page"),
-        (f"type=comment&before={CURSOR}", "comments_page"),
-    ],
-)
-def test_bookmarks_before(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, query: str, method: str
-) -> None:
-    _page(bookmark_service, [])
-    _comment_page(bookmark_service, [])
-    _item_page(bookmark_service, [])
-
     response = client.get(f"/bookmarks?{query}")
 
     assert response.status_code == 200
-    getattr(bookmark_service, method).assert_awaited_once_with(logged_in, None, CURSOR)
+    getattr(bookmark_service, method).assert_awaited_once_with(logged_in, after, before)
 
 
-PREV = TimeCursor.parse("1734571490123456")
-
-
-@pytest.mark.parametrize(("tab", "tab_query"), [("", ""), ("type=post", "type=post&amp;")])
-def test_bookmarks_prev_link(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, tab: str, tab_query: str
+@pytest.mark.parametrize(
+    ("query", "prev", "next", "navs"),
+    [
+        ("", None, CURSOR, ['<a href="/bookmarks?after=1734567890123456" rel="next">Next</a>']),
+        (
+            "?type=post",
+            None,
+            CURSOR,
+            ['<a href="/bookmarks?type=post&amp;after=1734567890123456" rel="next">Next</a>'],
+        ),
+        (
+            "?type=comment",
+            None,
+            CURSOR,
+            ['<a href="/bookmarks?type=comment&amp;after=1734567890123456" rel="next">Next</a>'],
+        ),
+        (
+            f"?after={CURSOR}",
+            PREV,
+            CURSOR,
+            [
+                '<a href="/bookmarks?before=1734571490123456" rel="prev">Prev</a>'
+                '<a href="/bookmarks?after=1734567890123456" rel="next">Next</a>'
+            ],
+        ),
+        (
+            f"?type=post&after={CURSOR}",
+            PREV,
+            CURSOR,
+            [
+                '<a href="/bookmarks?type=post&amp;before=1734571490123456" rel="prev">Prev</a>'
+                '<a href="/bookmarks?type=post&amp;after=1734567890123456" rel="next">Next</a>'
+            ],
+        ),
+        (
+            f"?type=comment&after={CURSOR}",
+            PREV,
+            None,
+            ['<a href="/bookmarks?type=comment&amp;before=1734571490123456" rel="prev">Prev</a>'],
+        ),
+        ("", None, None, []),
+    ],
+    ids=["all-next", "post-next", "comment-next", "all-both", "post-both", "comment-prev", "none"],
+)
+def test_bookmarks_pagination(
+    client: TestClient,
+    logged_in: Viewer,
+    bookmark_service: MagicMock,
+    query: str,
+    prev: TimeCursor | None,
+    next: TimeCursor | None,
+    navs: list[str],
 ) -> None:
-    _page(bookmark_service, [_post()], next_after=CURSOR, prev_before=PREV)
-    _item_page(bookmark_service, [_post()], next_after=CURSOR, prev_before=PREV)
+    # every tab has a page with these cursors; `query` picks the tab
+    _item_page(bookmark_service, [make_post()], next_after=next, prev_before=prev)
+    _page(bookmark_service, [make_post()], next_after=next, prev_before=prev)
+    _comment_page(bookmark_service, [make_comment()], next_after=next, prev_before=prev)
 
-    text = client.get(f"/bookmarks?{tab}&after={CURSOR}").text
+    response = client.get(f"/bookmarks{query}")
 
-    assert (
-        f'<nav class="pagination"><a href="/bookmarks?{tab_query}before={PREV}" rel="prev">'
-        f'Prev</a><a href="/bookmarks?{tab_query}after={CURSOR}" rel="next">Next</a></nav>'
-    ) in text
-
-
-def test_bookmarks_comments_prev_without_next(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _comment_page(bookmark_service, [_comment()], prev_before=PREV)
-
-    text = client.get(f"/bookmarks?type=comment&after={CURSOR}").text
-
-    assert (
-        f'<nav class="pagination"><a href="/bookmarks?type=comment&amp;before={PREV}"'
-        ' rel="prev">Prev</a></nav>'
-    ) in text
-    assert 'rel="next"' not in text
-
-
-def test_bookmarks_first_page_without_pagination(
-    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock
-) -> None:
-    _item_page(bookmark_service, [_post()])
-
-    assert 'class="pagination"' not in client.get("/bookmarks").text
+    assert response.status_code == 200
+    assert re.findall(r'<nav class="pagination">(.*?)</nav>', response.text, re.DOTALL) == navs
