@@ -18,6 +18,9 @@ class UserFields(TypedDict, total=False):
     id: int
     slug: str
     username: str | None
+    password_hash: str | None
+    email_hash: str | None
+    email_note: str | None
     created_at: datetime
     deleted_at: datetime | None
     is_admin: bool
