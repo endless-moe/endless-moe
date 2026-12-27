@@ -18,7 +18,9 @@ from endless_moe.models.post import (
     validate_title,
 )
 from endless_moe.models.tags import TAGS_MAX_COUNT
+from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
+from tests.unit.builders import make_post, make_user, make_viewer
 
 AT = datetime(2026, 11, 18, tzinfo=UTC)
 
@@ -107,33 +109,28 @@ def test_validate_text_rejects(text: str) -> None:
         validate_text(text)
 
 
-def test_url_path_includes_title_slug() -> None:
-    post = Post(slug="abc123", title="Hello, World!", group=Group(path="anime.episodes"))
-
-    assert post.url_path == "/~anime.episodes/abc123/hello_world"
-
-
-def test_url_path_deleted() -> None:
-    post = Post(
+@pytest.mark.parametrize(
+    ("title", "removed_at", "deleted_at", "path"),
+    [
+        ("Hello, World!", None, None, "/~anime.episodes/abc12/hello_world"),
+        ("?!", None, None, "/~anime.episodes/abc12"),
+        ("NGNL season 2", None, AT, "/~anime.episodes/abc12"),
+        ("NGNL season 2", AT, None, "/~anime.episodes/abc12"),
+    ],
+    ids=["title slug", "title without a slug", "deleted", "removed"],
+)
+def test_url_path(
+    title: str, removed_at: datetime | None, deleted_at: datetime | None, path: str
+) -> None:
+    post = make_post(
         slug="abc12",
-        title="NGNL season 2",
-        deleted_at=datetime(2026, 10, 1, tzinfo=UTC),
-        group=Group(path="anime"),
+        title=title,
+        removed_at=removed_at,
+        deleted_at=deleted_at,
+        group=Group(path="anime.episodes"),
     )
 
-    assert post.url_path == "/~anime/abc12"
-
-
-def test_url_path_removed_has_no_title_slug() -> None:
-    post = Post(slug="abc12", title="NGNL season 2", removed_at=AT, group=Group(path="anime"))
-
-    assert post.url_path == "/~anime/abc12"
-
-
-def test_url_path_without_title_slug() -> None:
-    post = Post(slug="abc123", title="?!", group=Group(path="anime"))
-
-    assert post.url_path == "/~anime/abc123"
+    assert post.url_path == path
 
 
 @pytest.mark.parametrize(
@@ -148,18 +145,18 @@ def test_url_path_without_title_slug() -> None:
     ],
 )
 def test_link_domain(link: str | None, domain: str | None) -> None:
-    assert Post(link=link).link_domain == domain
+    assert make_post(link=link).link_domain == domain
 
 
 @pytest.mark.parametrize(
     ("excerpt", "cut"), [(None, False), ("whole text", False), ("cut short…", True)]
 )
 def test_excerpt_cut(excerpt: str | None, cut: bool) -> None:
-    assert Post(excerpt=excerpt).excerpt_cut is cut
+    assert make_post(excerpt=excerpt).excerpt_cut is cut
 
 
 def test_markdown_id_prefix() -> None:
-    assert Post(slug="abc12").markdown_id_prefix == "post-abc12"
+    assert make_post(slug="abc12").markdown_id_prefix == "post-abc12"
 
 
 def test_slug_length() -> None:
@@ -291,73 +288,42 @@ def test_distinguished_as_column() -> None:
 
 
 AUTHOR_ID = 7
-VIEWERS = [
-    "logged_out",
-    "member",
-    "author",
-    "matching_remove_grant",
-    "other_remove_grant",
-    "lock_grants",
-    "all_grant",
-    "admin",
-]
-_VIEWER_GRANTS = {
-    "matching_remove_grant": ["post.remove"],
-    "other_remove_grant": ["comment.remove"],
-    "lock_grants": ["post.lock", "comment.lock"],
-    "all_grant": ["all"],
+VIEWERS = {
+    "logged_out": None,
+    "member": make_viewer(id=8),
+    "author": make_viewer(id=AUTHOR_ID),
+    "matching_remove_grant": make_viewer(Grant.POST_REMOVE, id=8),
+    "other_remove_grant": make_viewer(Grant.COMMENT_REMOVE, id=8),
+    "lock_grants": make_viewer(Grant.POST_LOCK, Grant.COMMENT_LOCK, id=8),
+    "all_grant": make_viewer(Grant.ALL, id=8),
+    "admin": make_viewer(id=8, is_admin=True),
 }
 
 
-def _viewer(name: str) -> Viewer | None:
-    if name == "logged_out":
-        return None
-    return Viewer(
-        id=AUTHOR_ID if name == "author" else 8,
-        username="Viewer",
-        is_admin=name == "admin",
-        grants=frozenset(_VIEWER_GRANTS.get(name, [])),
-        ban=None,
+@pytest.mark.parametrize("viewer", VIEWERS)
+@pytest.mark.parametrize(
+    ("title", "removed_at", "deleted_at", "seen_by"),
+    [
+        ("x", None, None, set(VIEWERS)),
+        ("x", AT, None, {"author", "matching_remove_grant", "all_grant", "admin"}),
+        ("x", None, AT, {"admin"}),
+        ("x", AT, AT, {"admin"}),
+        (None, None, AT, set()),
+    ],
+    ids=["live", "removed", "deleted", "removed and deleted", "purged"],
+)
+def test_visible_to(
+    title: str | None,
+    removed_at: datetime | None,
+    deleted_at: datetime | None,
+    seen_by: set[str],
+    viewer: str,
+) -> None:
+    post = make_post(
+        user=make_user(id=AUTHOR_ID), title=title, removed_at=removed_at, deleted_at=deleted_at
     )
 
-
-def _post(*, removed: bool = False, deleted: bool = False, purged: bool = False) -> Post:
-    return Post(
-        user_id=AUTHOR_ID,
-        title=None if purged else "x",
-        deleted_at=AT if deleted or purged else None,
-        removed_at=AT if removed else None,
-        removed_by_id=9 if removed else None,
-    )
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_live(viewer: str) -> None:
-    assert _post().visible_to(_viewer(viewer))
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_removed(viewer: str) -> None:
-    expected = viewer in {"author", "matching_remove_grant", "all_grant", "admin"}
-
-    assert _post(removed=True).visible_to(_viewer(viewer)) is expected
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_deleted(viewer: str) -> None:
-    assert _post(deleted=True).visible_to(_viewer(viewer)) is (viewer == "admin")
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_removed_and_deleted(viewer: str) -> None:
-    post = _post(removed=True, deleted=True)
-
-    assert post.visible_to(_viewer(viewer)) is (viewer == "admin")
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_purged(viewer: str) -> None:
-    assert _post(purged=True).visible_to(_viewer(viewer)) is False
+    assert post.visible_to(VIEWERS[viewer]) is (viewer in seen_by)
 
 
 def test_sort_columns() -> None:
@@ -366,32 +332,21 @@ def test_sort_columns() -> None:
     assert "comment_count INTEGER DEFAULT '0' NOT NULL" in ddl
 
 
-TAGS = ["spoiler.frieren", "nsfw", "anime"]
+@pytest.mark.parametrize(
+    ("viewer", "removed_at", "gate_tags"),
+    [
+        (make_viewer(id=8), None, ["spoiler.frieren", "nsfw", "anime"]),
+        (make_viewer(id=AUTHOR_ID), AT, []),
+        # the post page hides a hidden post's sub-tags
+        (make_viewer(id=8), AT, ["nsfw", "spoiler"]),
+    ],
+    ids=["visible", "author", "hidden"],
+)
+def test_entry_gate_tags(viewer: Viewer, removed_at: datetime | None, gate_tags: list[str]) -> None:
+    post = make_post(
+        user=make_user(id=AUTHOR_ID),
+        tags=["spoiler.frieren", "nsfw", "anime"],
+        removed_at=removed_at,
+    )
 
-
-def _member(name: str) -> Viewer:
-    viewer = _viewer(name)
-    assert viewer is not None
-    return viewer
-
-
-def test_entry_gate_tags_visible() -> None:
-    post = _post()
-    post.tags = TAGS
-
-    assert post.entry_gate_tags(_member("member")) == TAGS
-
-
-def test_entry_gate_tags_author() -> None:
-    post = _post(removed=True)
-    post.tags = TAGS
-
-    assert post.entry_gate_tags(_member("author")) == []
-
-
-def test_entry_gate_tags_hidden() -> None:
-    post = _post(removed=True)
-    post.tags = TAGS
-
-    # the post page hides a hidden post's sub-tags
-    assert post.entry_gate_tags(_member("member")) == ["nsfw", "spoiler"]
+    assert post.entry_gate_tags(viewer) == gate_tags

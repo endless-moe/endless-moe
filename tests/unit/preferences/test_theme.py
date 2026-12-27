@@ -15,20 +15,14 @@ from endless_moe.preferences.theme import (
     resolve_theme,
     set_theme_cookie,
 )
+from tests.unit.builders import make_viewer
 
 
-def _request(cookie: str | None = None, viewer_theme: Theme | None = None) -> Request:
+def _request(cookie: str | None = None, viewer: Viewer | None = None) -> Request:
     headers = [(b"cookie", cookie.encode())] if cookie is not None else []
     request = Request({"type": "http", "headers": headers})
-    if viewer_theme is not None:
-        request.state.viewer = Viewer(
-            id=7,
-            username="MyUser",
-            is_admin=False,
-            grants=frozenset(),
-            ban=None,
-            preferences=Preferences(theme=viewer_theme),
-        )
+    if viewer is not None:
+        request.state.viewer = viewer
     return request
 
 
@@ -71,16 +65,17 @@ def test_css_block_per_named_theme(theme: Theme) -> None:
     assert f"--background-secondary: {THEME_COLORS[theme]};" in block
 
 
-def test_resolve_cookie_beats_account() -> None:
-    assert resolve_theme(_request("theme=system", viewer_theme=Theme.DARK)) == Theme.SYSTEM
-
-
-def test_resolve_account_without_cookie() -> None:
-    assert resolve_theme(_request(viewer_theme=Theme.LIGHT)) == Theme.LIGHT
-
-
-def test_resolve_no_viewer_attr() -> None:
-    assert resolve_theme(_request()) == Theme.SYSTEM
+@pytest.mark.parametrize(
+    ("cookie", "viewer", "theme"),
+    [
+        ("theme=system", make_viewer(preferences=Preferences(theme=Theme.DARK)), Theme.SYSTEM),
+        (None, make_viewer(preferences=Preferences(theme=Theme.LIGHT)), Theme.LIGHT),
+        (None, None, Theme.SYSTEM),
+    ],
+    ids=["cookie beats account", "account without cookie", "viewer not set"],
+)
+def test_resolve_theme(cookie: str | None, viewer: Viewer | None, theme: Theme) -> None:
+    assert resolve_theme(_request(cookie, viewer)) == theme
 
 
 @pytest.mark.parametrize("environment", ["production", "local"])
