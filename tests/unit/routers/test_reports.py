@@ -1,4 +1,4 @@
-"""The report routes in routers/posts.py and the Report control on the post page."""
+"""The report routes in routers/item_actions.py and the Report control on the post page."""
 
 from collections import Counter
 from collections.abc import Callable

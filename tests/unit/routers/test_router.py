@@ -1,12 +1,15 @@
 import importlib
 import pkgutil
 import warnings
+from collections.abc import Iterator
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from endless_moe import routers
+from endless_moe.deps import current_viewer
+from endless_moe.main import app as main_app
 from endless_moe.routers import (
     OriginKind,
     PageOrigin,
@@ -80,11 +83,55 @@ def test_url_for_resolves_to_get_route(app: FastAPI) -> None:
     assert app.url_path_for("get_route") == "/prefix/get"
 
 
-@pytest.mark.parametrize("name", [module.name for module in pkgutil.iter_modules(routers.__path__)])
+@pytest.mark.parametrize(
+    "name",
+    [
+        module.name
+        for module in pkgutil.iter_modules(routers.__path__)
+        # shared code without routes
+        if not module.name.startswith("_")
+    ],
+)
 def test_routers_use_router(name: str) -> None:
     module = importlib.import_module(f"{routers.__name__}.{name}")
 
     assert type(module.router) is Router
+
+
+@pytest.fixture
+def reached() -> Iterator[list[str]]:
+    """
+    Return a list that gets the name of each endpoint a request to the real app reaches.
+
+    The dependency every page's router runs first records it and ends the request with a 404.
+    """
+    names: list[str] = []
+
+    async def record(request: Request) -> None:
+        request.state.viewer = None
+        names.append(request.scope["endpoint"].__name__)
+        raise HTTPException(404)
+
+    main_app.dependency_overrides[current_viewer] = record
+    yield names
+    main_app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "endpoint"),
+    [
+        ("GET", "/~anime/submit", "submit_form"),
+        ("POST", "/~anime/submit", "submit"),
+        ("GET", "/~anime/abc123", "post_page"),
+        ("GET", "/~anime/abc123/_source", "post_source"),
+        ("GET", "/~anime/abc123/_body", "post_body"),
+        ("GET", "/~anime/abc123/some_title", "post_page_titled"),
+    ],
+)
+def test_overlapping_paths(reached: list[str], method: str, path: str, endpoint: str) -> None:
+    TestClient(main_app).request(method, path)
+
+    assert reached == [endpoint]
 
 
 def _request(headers: dict[str, str], method: str = "POST") -> Request:

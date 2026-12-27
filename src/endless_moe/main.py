@@ -16,8 +16,12 @@ from endless_moe.middleware import CrossOriginProtection, NulRejection, Security
 from endless_moe.routers import (
     auth,
     bookmarks,
+    comments,
     groups,
     ignores,
+    item_actions,
+    item_moderation,
+    listings,
     messages,
     mod_bans,
     mod_log,
@@ -79,7 +83,11 @@ def create_app(settings: Settings) -> FastAPI:
         ],
     )
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.include_router(listings.router)
     app.include_router(posts.router)
+    app.include_router(comments.router)
+    app.include_router(item_actions.router)
+    app.include_router(item_moderation.router)
     app.include_router(groups.router)
     app.include_router(previews.router)
     app.include_router(users.router)

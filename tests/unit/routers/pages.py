@@ -1,0 +1,91 @@
+"""Helpers returning the part of a page a test is about, and markup several pages share."""
+
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+from httpx2 import Response
+
+from endless_moe.data.posts import PostPage
+from endless_moe.models import Post
+from endless_moe.services.posts import GroupListing
+
+LISTING_BACK = "/~anime?sort=new&period=7d"
+ITEM_START = '<article id="post-item-abc123" class="post-listing-item">'
+
+
+def page_part(html: str, start: str, end: str) -> str:
+    """
+    Return `html` from the first `start` up to, not including, the next `end`.
+
+    Raises `ValueError` if either is missing.
+    """
+    begin = html.index(start)
+    return html[begin : html.index(end, begin + len(start))]
+
+
+def page_header(html: str) -> str:
+    """Return the site header."""
+    return page_part(html, '<header id="site-header">', "</header>")
+
+
+def post_article(html: str) -> str:
+    start = html.index('<article id="post"')
+    return html[start : html.index("</article>", start)]
+
+
+def post_actions(html: str) -> str:
+    article = post_article(html)
+    start = article.find('<div class="actions">')
+    return "" if start == -1 else article[start:]
+
+
+def mod_tools(html: str) -> str:
+    """Return the post's Mod menu, the last control in its actions row."""
+    start = html.index('<details class="post-mod-menu" name="actions-post">')
+    return html[start : html.index("</article>", start)]
+
+
+def form_part(html: str, form_id: str) -> str:
+    """Return the form with id `form_id` in `html`, through its closing tag."""
+    form = html[html.index(f'<form id="{form_id}"') :]
+    return form[: form.index("</form>")]
+
+
+def hx_form(action: str) -> str:
+    """Return the form_attrs macro's attributes for a form posting to `action`."""
+    return (
+        f'hx-post="{action}" hx-target="this" hx-swap="outerHTML" hx-status:4xx="swap:none"'
+        ' hx-status:5xx="swap:none" hx-status:422="swap:outerHTML"'
+        ' hx-status:429="swap:outerHTML" hx-disable="find [type=submit]"'
+    )
+
+
+def listing_row(client: TestClient, post_service: MagicMock, post: Post) -> str:
+    """Return the item's actions row on the ~anime listing at LISTING_BACK, or "" if none."""
+    post_service.group_page.return_value = GroupListing(
+        post.group, PostPage([post], None), has_subgroups=False
+    )
+    text = client.get(LISTING_BACK).text
+    item = text[text.index('class="post-listing-item">') :]
+    item = item[: item.index("</article>")]
+    return item[item.index('<div class="actions">') :] if '<div class="actions">' in item else ""
+
+
+def listing_item(response: Response) -> str:
+    """Return an htmx listing-item response's text, checking it replaces the item."""
+    assert response.status_code == 200
+    assert response.headers["hx-retarget"] == "#post-item-abc123"
+    assert response.headers["hx-reswap"] == "outerHTML"
+    assert response.text.lstrip().startswith(ITEM_START)
+    assert "<html" not in response.text
+    return response.text
+
+
+def comments_section(html: str) -> str:
+    start = html.index('<section class="comments"')
+    return html[start : html.index("</section>", start)]
+
+
+def comment_actions(html: str, slug: str) -> str:
+    start = html.index(f'<article id="comment-{slug}"')
+    return html[start : html.index("</article>", start)]

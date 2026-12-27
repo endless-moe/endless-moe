@@ -1,14 +1,11 @@
-from collections.abc import Iterator
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from endless_moe.deps import get_grant_service
-from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.models.viewer import Viewer, ViewerBan
-from endless_moe.services.grants import GrantService, RosterEntry
+from endless_moe.services.grants import RosterEntry
 
 COPY = 'For moderation questions, <a href="/messages/mods">message the moderators</a>.'
 ROOT = RosterEntry(User(id=1, username="root", is_admin=True), "Admin", [], False)
@@ -16,11 +13,9 @@ BOB = RosterEntry(User(id=2, username="bob", is_admin=False), "Moderator", ["Eve
 
 
 @pytest.fixture
-def grant_service(client: TestClient) -> Iterator[MagicMock]:
-    mock: MagicMock = create_autospec(GrantService, instance=True)
-    mock.roster.return_value = [ROOT, BOB]
-    app.dependency_overrides[get_grant_service] = lambda: mock
-    yield mock
+def grant_service(grant_service: MagicMock) -> MagicMock:
+    grant_service.roster.return_value = [ROOT, BOB]
+    return grant_service
 
 
 def _admin(client: TestClient, auth: MagicMock) -> Viewer:
