@@ -5,29 +5,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.lib.cursors import TimeCursor
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Post
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.ignores import IgnorePage
+from tests.unit.builders import make_post, make_user
+from tests.unit.routers.pages import page_part
 
-CREATED = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+HIDDEN_AT = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 CURSOR = TimeCursor.parse("1734567890123456")
 PREV = TimeCursor.parse("1734571490123456")
-
-
-def _post(**values: object) -> Post:
-    fields: dict[str, object] = {
-        "id": 1,
-        "slug": "abc123",
-        "title": "NGNL season 2 announced",
-        "user_id": 9,
-        "tags": [],
-        "comment_count": 0,
-        "created_at": CREATED,
-        "group": Group(id=1, path="anime"),
-        "user": User(id=9, username="Poster"),
-    }
-    return Post(**(fields | values))
 
 
 def _page(
@@ -43,8 +30,7 @@ def _page(
 
 
 def _item(text: str, slug: str) -> str:
-    item = text[text.index(f'<article id="post-item-{slug}"') :]
-    return item[: item.index("</article>")]
+    return page_part(text, f'<article id="post-item-{slug}"', "</article>")
 
 
 def test_ignored_logged_out(client: TestClient, ignore_service: MagicMock) -> None:
@@ -63,9 +49,10 @@ def test_ignored_page(
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    first = _post()
-    second = _post(id=2, slug="def456", title="Frieren finale", user_id=8)
+    first = make_post(id=1, slug="abc123", title="NGNL season 2 announced", user=make_user(id=9))
+    second = make_post(id=2, slug="def456", title="Frieren finale", user=make_user(id=8))
     _page(ignore_service, [first, second], new_comments={1: 2})
+    bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({2}))
 
     response = client.get("/ignored")
 
@@ -83,6 +70,7 @@ def test_ignored_page(
     second_item = _item(text, "def456")
     assert ">Frieren finale</a>" in second_item
     assert 'action="/~anime/def456/unignore"' in second_item
+    assert 'action="/~anime/def456/unbookmark"' in second_item
     assert text.index('id="post-item-abc123"') < text.index('id="post-item-def456"')
     assert 'class="pagination"' not in text
     ignore_service.page.assert_awaited_once_with(logged_in, None, None)
@@ -93,19 +81,14 @@ def test_ignored_page(
     ignore_service.ignored.assert_not_awaited()
 
 
-def test_ignored_bookmarked_entry(
-    client: TestClient, logged_in: Viewer, ignore_service: MagicMock, bookmark_service: MagicMock
-) -> None:
-    _page(ignore_service, [_post()])
-    bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({1}))
-
-    assert 'action="/~anime/abc123/unbookmark"' in client.get("/ignored").text
-
-
 def test_ignored_banned_viewer(
-    client: TestClient, banned: Viewer, ignore_service: MagicMock, report_service: MagicMock
+    client: TestClient,
+    banned: Viewer,
+    ignore_service: MagicMock,
+    report_service: MagicMock,
+    post: Post,
 ) -> None:
-    _page(ignore_service, [_post()])
+    _page(ignore_service, [post])
 
     response = client.get("/ignored")
 
@@ -116,17 +99,26 @@ def test_ignored_banned_viewer(
 
 
 @pytest.mark.parametrize(
-    ("values", "placeholder"),
-    [({"removed_at": CREATED}, "[removed]"), ({"deleted_at": CREATED}, "[deleted]")],
+    ("removed_at", "deleted_at", "placeholder"),
+    [(HIDDEN_AT, None, "[removed]"), (None, HIDDEN_AT, "[deleted]")],
 )
 def test_ignored_hidden_post(
     client: TestClient,
     logged_in: Viewer,
     ignore_service: MagicMock,
-    values: dict[str, object],
+    removed_at: datetime | None,
+    deleted_at: datetime | None,
     placeholder: str,
 ) -> None:
-    _page(ignore_service, [_post(text="Body", excerpt="Secret excerpt", **values)])
+    post = make_post(
+        title="NGNL season 2 announced",
+        text="Body",
+        excerpt="Secret excerpt",
+        user=make_user(username="Poster"),
+        removed_at=removed_at,
+        deleted_at=deleted_at,
+    )
+    _page(ignore_service, [post])
 
     item = _item(client.get("/ignored").text, "abc123")
 
@@ -179,9 +171,9 @@ def test_ignored_bad_query(
 
 
 def test_ignored_pagination(
-    client: TestClient, logged_in: Viewer, ignore_service: MagicMock
+    client: TestClient, logged_in: Viewer, ignore_service: MagicMock, post: Post
 ) -> None:
-    _page(ignore_service, [_post()], next_after=CURSOR, prev_before=PREV)
+    _page(ignore_service, [post], next_after=CURSOR, prev_before=PREV)
 
     text = client.get(f"/ignored?after={CURSOR}").text
 

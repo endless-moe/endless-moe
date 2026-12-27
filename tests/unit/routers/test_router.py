@@ -18,6 +18,7 @@ from endless_moe.routers import (
     page_origin,
     see_other,
 )
+from tests.unit.routers.pages import HTMX, referer
 
 
 @pytest.fixture
@@ -135,26 +136,33 @@ def test_overlapping_paths(reached: list[str], method: str, path: str, endpoint:
 
 
 def _request(headers: dict[str, str], method: str = "POST") -> Request:
+    """Return a request to http://testserver/x."""
+    sent = {"Host": "testserver", **headers}
     return Request(
         {
             "type": "http",
             "method": method,
-            "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "path": "/x",
+            "query_string": b"",
+            "headers": [(name.lower().encode(), value.encode()) for name, value in sent.items()],
         }
     )
 
 
 @pytest.mark.parametrize(
-    ("headers", "expected"),
-    [({"HX-Request": "true"}, True), ({}, False), ({"HX-Request": "false"}, False)],
+    ("method", "headers", "expected"),
+    [
+        ("POST", {"HX-Request": "true"}, True),
+        ("POST", {}, False),
+        ("POST", {"HX-Request": "false"}, False),
+        # only POST responses change shape, so GET responses don't need Vary: HX-Request
+        ("GET", {"HX-Request": "true"}, False),
+    ],
 )
-def test_is_htmx(headers: dict[str, str], expected: bool) -> None:
-    assert is_htmx(_request(headers)) is expected
-
-
-def test_is_htmx_get() -> None:
-    # only POST responses change shape, so GET responses need no Vary: HX-Request
-    assert is_htmx(_request({"HX-Request": "true"}, method="GET")) is False
+def test_is_htmx(method: str, headers: dict[str, str], expected: bool) -> None:
+    assert is_htmx(_request(headers, method)) is expected
 
 
 def test_see_other_plain() -> None:
@@ -165,33 +173,12 @@ def test_see_other_plain() -> None:
 
 
 def test_see_other_htmx() -> None:
-    response = see_other(_request({"HX-Request": "true"}), "/x")
+    response = see_other(_request(HTMX), "/x")
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/x"
     assert "location" not in response.headers
     assert response.body == b""
-
-
-def _origin_request(
-    referer: str | None = None, *, current_url: str | None = None, method: str = "POST"
-) -> Request:
-    headers = [(b"host", b"testserver")]
-    if referer is not None:
-        headers.append((b"referer", referer.encode()))
-    if current_url is not None:
-        headers += [(b"hx-request", b"true"), (b"hx-current-url", current_url.encode())]
-    return Request(
-        {
-            "type": "http",
-            "method": method,
-            "scheme": "http",
-            "server": ("testserver", 80),
-            "path": "/x",
-            "query_string": b"",
-            "headers": headers,
-        }
-    )
 
 
 _LISTING = OriginKind.POST_LISTING
@@ -330,91 +317,64 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("referer", "expected"),
-    [
-        *((f"http://testserver{path}", expected) for path, expected in _PATHS),
-        ("https://testserver/", None),
-        ("http://evil.example/", None),
-        ("http://testserver.evil.example/~anime", None),
-        ("http://user@testserver/", None),
-        ("http://testserver:8080/", None),
-        ("/~anime", None),
-        ("not a url", None),
-        ("http://[::1", None),
-    ],
-)
-def test_page_origin_referer(referer: str, expected: PageOrigin | None) -> None:
-    assert page_origin(_origin_request(referer)) == expected
-
-
-def test_page_origin_no_referer() -> None:
-    assert page_origin(_origin_request()) is None
+def _current_url(url: str) -> dict[str, str]:
+    """Return the headers htmx sends from the page at `url`."""
+    return {**HTMX, "HX-Current-URL": url}
 
 
 @pytest.mark.parametrize(
-    ("back", "expected"),
+    ("headers", "back", "expected"),
     [
-        *_PATHS,
-        ("//evil.example", None),
-        ("https://evil.example/", None),
-        ("http://testserver/~anime", None),
-        ("~anime", None),
-        ("reports", None),
-        ("item", None),
-        ("modlog", None),
-        ("mail-cv2abc34", None),
-        ("http://[::1", None),
+        ({}, "", None),
+        *(pytest.param(referer(path), "", page, id=f"referer {path}") for path, page in _PATHS),
+        ({"Referer": "https://testserver/"}, "", None),
+        ({"Referer": "http://evil.example/"}, "", None),
+        ({"Referer": "http://testserver.evil.example/~anime"}, "", None),
+        ({"Referer": "http://user@testserver/"}, "", None),
+        ({"Referer": "http://testserver:8080/"}, "", None),
+        ({"Referer": "/~anime"}, "", None),
+        ({"Referer": "not a url"}, "", None),
+        ({"Referer": "http://[::1"}, "", None),
+        *(pytest.param({}, path, page, id=f"back {path}") for path, page in _PATHS),
+        ({}, "//evil.example", None),
+        ({}, "https://evil.example/", None),
+        ({}, "http://testserver/~anime", None),
+        ({}, "~anime", None),
+        ({}, "reports", None),
+        ({}, "item", None),
+        ({}, "modlog", None),
+        ({}, "mail-cv2abc34", None),
+        ({}, "http://[::1", None),
+        # `back` is used over the Referer, even when it's off the allowlist
+        (referer("/~anime"), "/mod/log", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
+        (referer("/~anime"), "/settings", None),
+        # htmx sends the page's URL itself, used without a Referer
+        (
+            _current_url("http://testserver/~anime?sort=new&utm=x"),
+            "",
+            PageOrigin("/~anime?sort=new", _LISTING),
+        ),
+        (_current_url("http://testserver/~anime/abc123/a_title"), "", _POST),
+        (_current_url("http://evil.example/~anime"), "", None),
+        (_current_url("https://testserver/~anime"), "", None),
+        (_current_url("/~anime"), "", None),
+        (
+            {**_current_url("http://testserver/~anime"), **referer("/mod/log")},
+            "",
+            PageOrigin("/mod/log", OriginKind.MOD_LOG),
+        ),
+        (
+            {**_current_url("http://testserver/~anime"), "Referer": "http://evil.example/"},
+            "",
+            None,
+        ),
     ],
 )
-def test_page_origin_back(back: str, expected: PageOrigin | None) -> None:
-    assert page_origin(_origin_request(), back) == expected
-
-
-def test_page_origin_back_over_referer() -> None:
-    request = _origin_request("http://testserver/~anime")
-
-    assert page_origin(request, "/mod/log") == PageOrigin("/mod/log", OriginKind.MOD_LOG)
-
-
-def test_page_origin_invalid_back_ignores_referer() -> None:
-    assert page_origin(_origin_request("http://testserver/~anime"), "/settings") is None
-
-
-def test_page_origin_empty_back_uses_referer() -> None:
-    request = _origin_request("http://testserver/~anime")
-
-    assert page_origin(request, "") == PageOrigin("/~anime", _LISTING)
-
-
-@pytest.mark.parametrize(
-    ("current_url", "expected"),
-    [
-        ("http://testserver/~anime?sort=new&utm=x", PageOrigin("/~anime?sort=new", _LISTING)),
-        ("http://testserver/~anime/abc123/a_title", _POST),
-        ("http://evil.example/~anime", None),
-        ("https://testserver/~anime", None),
-        ("/~anime", None),
-    ],
-)
-def test_page_origin_htmx_current_url(current_url: str, expected: PageOrigin | None) -> None:
-    # a Referer-less htmx request: htmx sends the page's URL itself
-    assert page_origin(_origin_request(current_url=current_url)) == expected
-
-
-def test_page_origin_referer_over_current_url() -> None:
-    request = _origin_request("http://testserver/mod/log", current_url="http://testserver/~anime")
-
-    assert page_origin(request) == PageOrigin("/mod/log", OriginKind.MOD_LOG)
-
-
-def test_page_origin_invalid_referer_ignores_current_url() -> None:
-    request = _origin_request("http://evil.example/", current_url="http://testserver/~anime")
-
-    assert page_origin(request) is None
+def test_page_origin(headers: dict[str, str], back: str, expected: PageOrigin | None) -> None:
+    assert page_origin(_request(headers), back) == expected
 
 
 def test_page_origin_current_url_needs_htmx_post() -> None:
-    request = _origin_request(current_url="http://testserver/~anime", method="GET")
+    request = _request(_current_url("http://testserver/~anime"), "GET")
 
     assert page_origin(request) is None
