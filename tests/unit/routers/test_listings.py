@@ -1,44 +1,80 @@
 import re
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import MagicMock, call
 
 import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Group, Post
 from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.services.mod_notes import ModNoteSummary
-from endless_moe.services.posts import (
-    GroupListing,
-)
+from endless_moe.services.posts import GroupListing
 from endless_moe.services.reports import ItemReports
+from tests.unit.builders import make_post, make_user, make_viewer
 from tests.unit.routers.pages import (
     ITEM_START,
     LISTING_BACK,
     listing_row,
     page_header,
+    page_part,
 )
 
+NEW_WEEK = ListingView(PostSort.NEW, ListingPeriod.WEEK)
+DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
+NOTE_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
-def test_front_page_empty(client: TestClient, post_service: MagicMock) -> None:
+
+def test_front_page_logged_out(client: TestClient, post_service: MagicMock) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "No posts yet." in response.text
+    text = response.text
+    assert "No posts yet." in text
+    assert 'class="pagination"' not in text
+    assert "ban-notice" not in text
+    sidebar = page_part(text, '<aside id="sidebar" popover>', "</aside>")
+    assert '<a href="/groups">Browse groups</a>' in sidebar
+    assert "sidebar-subscriptions" not in text
     post_service.front_page.assert_awaited_once_with(
         None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
 
 
-def test_front_page_link_post(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+def test_front_page_logged_in(
+    client: TestClient, group_service: MagicMock, logged_in: Viewer
 ) -> None:
+    group_service.subscribed_paths.return_value = frozenset({"anime"})
+
+    text = client.get("/").text
+
+    assert "No posts yet." in text
+    assert "subscribed to any groups" not in text
+    assert text.count("Browse groups") == 1
+    subscriptions = page_part(text, '<details class="sidebar-subscriptions" open>', "</details>")
+    assert "Browse groups" in subscriptions
+    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
+    assert "group-info" not in text
+    assert "ban-notice" not in text
+
+
+@pytest.mark.parametrize("query", ["", "?period=3d"])
+def test_front_page_without_subscriptions(
+    client: TestClient, logged_in: Viewer, query: str
+) -> None:
+    text = client.get(f"/{query}").text
+
+    assert "You aren't subscribed to any groups." in text
+    assert '<a href="/groups">Browse groups</a>' in text
+    assert "No posts" not in text
+
+
+def test_front_page_link_post(client: TestClient, post_service: MagicMock) -> None:
     post = make_post(link="https://www.example.com/news", tags=["spoilers.cross game", "season 2"])
     post_service.front_page.return_value = PostPage([post], None)
 
@@ -50,63 +86,90 @@ def test_front_page_link_post(
     assert '<a href="/~anime">~anime</a>' in text
     assert "<li>spoilers.cross game</li>" in text
     assert "<li>season 2</li>" in text
-    assert "MyUser" in text
+    assert "SomeOne" in text
     assert 'datetime="2026-10-18T12:00:00+00:00"' in text
+    assert "post-preview" not in text
 
 
-def test_front_page_text_post_links_to_post(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post = make_post()
+def test_front_page_text_post_logged_out(client: TestClient, post_service: MagicMock) -> None:
+    post = make_post(title="NGNL season 2 announced", user=make_user(username="SomeOne"))
     post_service.front_page.return_value = PostPage([post], None)
 
     text = client.get("/").text
 
     assert f'<a href="{post.url_path}">NGNL season 2 announced</a>' in text
     assert "nofollow" not in text
+    assert '<span class="post-author">SomeOne</span>' in text
+    assert "/user/" not in text
+    assert '<div class="site-header-context"></div>' in page_header(text)
+    # listings keep the group in post meta
+    assert '<a href="/~anime">~anime</a>' in text.split("</header>", 1)[1]
 
 
-def test_front_page_sort_and_period(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/?sort=comments&period=3d")
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "/?sort=comments&period=3d",
+            call.front_page(None, None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None),
+        ),
+        (
+            "/?sort=old&period=3d&before=xyz789",
+            call.front_page(None, "xyz789", PostSort.OLD, ListingPeriod.THREE_DAYS, None),
+        ),
+        (
+            "/?after=xyz789",
+            call.front_page("xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None),
+        ),
+        (
+            "/~anime?sort=old",
+            call.group_page(
+                "anime",
+                None,
+                None,
+                ListingView(PostSort.OLD, ListingPeriod.ALL),
+                None,
+                all_subgroups=False,
+            ),
+        ),
+        (
+            "/~anime?period=3d",
+            call.group_page(
+                "anime",
+                None,
+                None,
+                ListingView(PostSort.ACTIVITY, ListingPeriod.THREE_DAYS),
+                None,
+                all_subgroups=False,
+            ),
+        ),
+        (
+            "/~anime?before=xyz789",
+            call.group_page("anime", None, "xyz789", None, None, all_subgroups=False),
+        ),
+        (
+            "/~anime?after=xyz789",
+            call.group_page("anime", "xyz789", None, None, None, all_subgroups=False),
+        ),
+        (
+            "/~anime?all_subgroups=1",
+            call.group_page("anime", None, None, None, None, all_subgroups=True),
+        ),
+    ],
+)
+def test_listing_query(
+    client: TestClient, post_service: MagicMock, url: str, expected: Any
+) -> None:
+    client.get(url)
 
-    post_service.front_page.assert_awaited_once_with(
-        None, None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None
-    )
-
-
-def test_group_page_sort_and_period(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/~anime?sort=old")
-
-    post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, ListingView(PostSort.OLD, ListingPeriod.ALL), None, all_subgroups=False
-    )
-
-
-def test_group_page_period_alone(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/~anime?period=3d")
-
-    post_service.group_page.assert_awaited_once_with(
-        "anime",
-        None,
-        None,
-        ListingView(PostSort.ACTIVITY, ListingPeriod.THREE_DAYS),
-        None,
-        all_subgroups=False,
-    )
-
-
-NEW_WEEK = ListingView(PostSort.NEW, ListingPeriod.WEEK)
+    assert post_service.mock_calls == [expected]
 
 
 @pytest.fixture
-def home_new_week(logged_in: Viewer, auth: MagicMock) -> Viewer:
+def home_new_week(log_in: Callable[[Viewer], Viewer]) -> Viewer:
     """Log in MyUser with new, 7 days as their home default."""
-    user = replace(
-        logged_in,
-        preferences=Preferences(home_sort=NEW_WEEK.sort, home_period=NEW_WEEK.period),
-    )
-    auth.current_user.return_value = user
-    return user
+    preferences = Preferences(home_sort=NEW_WEEK.sort, home_period=NEW_WEEK.period)
+    return log_in(make_viewer(preferences=preferences))
 
 
 @pytest.mark.parametrize(
@@ -150,7 +213,7 @@ def _group_listing(
 
 
 def test_listing_links_activity_over_default(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.group_page.return_value = _group_listing(
         ListingView(), NEW_WEEK, page=PostPage([make_post()], "p2"), has_subgroups=True
@@ -168,7 +231,7 @@ def test_listing_links_activity_over_default(
 
 
 def test_listing_links_on_bare_url_with_default(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.group_page.return_value = _group_listing(
         NEW_WEEK, NEW_WEEK, page=PostPage([make_post()], "p2")
@@ -258,15 +321,21 @@ def test_group_page_default_buttons(
     assert _default_forms(text) == forms
 
 
-def test_front_page_default_button(client: TestClient, home_new_week: Viewer) -> None:
-    assert _default_forms(client.get("/?sort=old&period=3d").text) == [
-        (
-            "/preferences/account",
-            {"home_sort": "old", "home_period": "3d", "next": "/?sort=old&amp;period=3d"},
-            "Set as default",
-        )
-    ]
-    assert _default_forms(client.get("/").text) == []
+SET_HOME = (
+    "/preferences/account",
+    {"home_sort": "old", "home_period": "3d", "next": "/?sort=old&amp;period=3d"},
+    "Set as default",
+)
+
+
+@pytest.mark.parametrize(("query", "forms"), [("?sort=old&period=3d", [SET_HOME]), ("", [])])
+def test_front_page_default_button(
+    client: TestClient,
+    home_new_week: Viewer,
+    query: str,
+    forms: list[tuple[str, dict[str, str], str]],
+) -> None:
+    assert _default_forms(client.get(f"/{query}").text) == forms
 
 
 @pytest.mark.parametrize("path", ["/", "/~anime"])
@@ -289,40 +358,50 @@ def test_listing_unknown_sort_or_period_404(
     post_service.group_page.assert_not_awaited()
 
 
-def test_listing_next_link_keeps_params(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+@pytest.mark.parametrize(
+    ("query", "next_after", "prev_before", "links"),
+    [
+        ("", None, None, []),
+        ("", "p2", None, ['<a href="?after=p2" rel="next">Next</a>']),
+        (
+            "?sort=comments&period=7d",
+            "p2",
+            None,
+            ['<a href="?sort=comments&amp;period=7d&amp;after=p2" rel="next">Next</a>'],
+        ),
+        (
+            "?sort=comments&period=7d&after=p1",
+            "p3",
+            "p2",
+            [
+                '<a href="?sort=comments&amp;period=7d&amp;before=p2" rel="prev">Prev</a>'
+                '<a href="?sort=comments&amp;period=7d&amp;after=p3" rel="next">Next</a>'
+            ],
+        ),
+    ],
+)
+def test_front_page_pagination(
+    client: TestClient,
+    post_service: MagicMock,
+    query: str,
+    next_after: str | None,
+    prev_before: str | None,
+    links: list[str],
 ) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], "p2")
+    post_service.front_page.return_value = PostPage(
+        [make_post()], next_after, prev_before=prev_before
+    )
 
-    text = client.get("/?sort=comments&period=7d").text
+    text = client.get(f"/{query}").text
 
-    match = re.search(r'<a href="([^"]*)" rel="next">', text)
-    assert match is not None
-    assert match.group(1) == "?sort=comments&amp;period=7d&amp;after=p2"
-    assert re.search(r'href="\?after=p2" rel="next"', client.get("/").text)
-
-
-def test_listing_prev_link_keeps_params(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], "p3", prev_before="p2")
-
-    text = client.get("/?sort=comments&period=7d&after=p1").text
-
-    assert (
-        '<nav class="pagination"><a href="?sort=comments&amp;period=7d&amp;before=p2" rel="prev">'
-        'Prev</a><a href="?sort=comments&amp;period=7d&amp;after=p3" rel="next">Next</a></nav>'
-    ) in text
+    assert re.findall(r'<nav class="pagination">(.*?)</nav>', text) == links
 
 
-def test_listing_prev_without_next(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.group_page.return_value = GroupListing(
-        Group(id=1, path="anime"),
-        PostPage([make_post()], None, prev_before="p2"),
-        has_subgroups=False,
-        view=ListingView(PostSort.NEW, ListingPeriod.ALL),
+def test_group_page_prev_without_next(client: TestClient, post_service: MagicMock) -> None:
+    post_service.group_page.return_value = _group_listing(
+        ListingView(PostSort.NEW, ListingPeriod.ALL),
+        ListingView(),
+        page=PostPage([make_post()], None, prev_before="p2"),
     )
 
     text = client.get("/~anime?sort=new&after=p1").text
@@ -331,37 +410,6 @@ def test_listing_prev_without_next(
         '<nav class="pagination"><a href="?sort=new&amp;before=p2" rel="prev">Prev</a></nav>'
     ) in text
     assert 'rel="next"' not in text
-
-
-def test_listing_first_page_without_prev(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], "p2")
-
-    text = client.get("/").text
-
-    assert 'rel="prev"' not in text
-    assert '<nav class="pagination"><a href="?after=p2" rel="next">Next</a></nav>' in text
-
-
-def test_listing_without_pages_has_no_pagination(client: TestClient) -> None:
-    assert 'class="pagination"' not in client.get("/").text
-
-
-def test_front_page_before(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/?sort=old&period=3d&before=xyz789")
-
-    post_service.front_page.assert_awaited_once_with(
-        None, "xyz789", PostSort.OLD, ListingPeriod.THREE_DAYS, None
-    )
-
-
-def test_group_page_before(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/~anime?before=xyz789")
-
-    post_service.group_page.assert_awaited_once_with(
-        "anime", None, "xyz789", None, None, all_subgroups=False
-    )
 
 
 @pytest.mark.parametrize("path", ["/", "/~anime"])
@@ -373,44 +421,60 @@ def test_listing_both_cursors_404(client: TestClient, post_service: MagicMock, p
     post_service.group_page.assert_not_awaited()
 
 
-def test_unknown_before_not_found(client: TestClient, post_service: MagicMock) -> None:
+@pytest.mark.parametrize("query", ["after=gone", "before=gone"])
+def test_listing_unknown_cursor(client: TestClient, post_service: MagicMock, query: str) -> None:
     post_service.front_page.side_effect = PostNotFound("gone")
 
-    assert client.get("/?before=gone").status_code == 404
+    response = client.get(f"/?{query}")
+
+    assert response.status_code == 404
+    assert "404 Not Found" in response.text
 
 
-def test_listing_sort_links(client: TestClient) -> None:
-    text = client.get("/?period=3d").text
+@pytest.mark.parametrize(
+    ("query", "links"),
+    [
+        (
+            "period=3d",
+            [
+                '<a href="?period=3d" aria-current="page">Activity</a>',
+                '<a href="?sort=new&amp;period=3d">New</a>',
+                '<a href="?sort=old&amp;period=3d">Old</a>',
+                '<a href="?sort=comments&amp;period=3d">Comments</a>',
+            ],
+        ),
+        (
+            "sort=new",
+            [
+                '<a href="?sort=new" aria-current="page">New</a>',
+                '<a href="?sort=new" aria-current="page">All time</a>',
+                '<a href="?sort=new&amp;period=24h">24 hours</a>',
+                '<a href="?sort=new&amp;period=3d">3 days</a>',
+                '<a href="?sort=new&amp;period=7d">7 days</a>',
+            ],
+        ),
+        (
+            "sort=new&period=3d",
+            [
+                '<a href="?sort=new">All time</a>',
+                '<a href="?sort=new&amp;period=3d" aria-current="page">3 days</a>',
+            ],
+        ),
+    ],
+)
+def test_listing_view_links(client: TestClient, query: str, links: list[str]) -> None:
+    text = client.get(f"/?{query}").text
 
-    assert '<a href="?period=3d" aria-current="page">Activity</a>' in text
-    assert '<a href="?sort=new&amp;period=3d">New</a>' in text
-    assert '<a href="?sort=old&amp;period=3d">Old</a>' in text
-    assert '<a href="?sort=comments&amp;period=3d">Comments</a>' in text
-
-
-def test_listing_period_links(client: TestClient) -> None:
-    text = client.get("/?sort=new").text
-
-    assert '<a href="?sort=new">All time</a>' not in text
-    assert '<a href="?sort=new" aria-current="page">All time</a>' in text
-    assert '<a href="?sort=new&amp;period=24h">24 hours</a>' in text
-    assert '<a href="?sort=new&amp;period=3d">3 days</a>' in text
-    assert '<a href="?sort=new&amp;period=7d">7 days</a>' in text
-    assert '<a href="?sort=new" aria-current="page">New</a>' in text
-
-
-def test_listing_period_link_to_all(client: TestClient) -> None:
-    text = client.get("/?sort=new&period=3d").text
-
-    assert '<a href="?sort=new">All time</a>' in text
-    assert '<a href="?sort=new&amp;period=3d" aria-current="page">3 days</a>' in text
+    # each choice is listed once, either marked as current or not
+    assert text.count(">All time</a>") == 1
+    for link in links:
+        assert link in text
 
 
 @pytest.mark.parametrize(("count", "label"), [(1, "1 comment"), (3, "3 comments")])
 def test_listing_comment_count(
     client: TestClient,
     post_service: MagicMock,
-    make_post: Callable[..., Post],
     count: int,
     label: str,
 ) -> None:
@@ -425,7 +489,6 @@ def test_listing_comment_count(
 def test_listing_new_comment_count(
     client: TestClient,
     post_service: MagicMock,
-    make_post: Callable[..., Post],
     logged_in: Viewer,
 ) -> None:
     post = make_post(comment_count=12)
@@ -443,7 +506,6 @@ def test_listing_new_comment_count(
 def test_listing_no_new_comment_entry(
     client: TestClient,
     post_service: MagicMock,
-    make_post: Callable[..., Post],
     logged_in: Viewer,
 ) -> None:
     post = make_post(comment_count=12)
@@ -473,26 +535,6 @@ def test_listing_empty_copy(client: TestClient, query: str, copy: str) -> None:
     assert copy in client.get(f"/?{query}").text
 
 
-def test_front_page_without_subscriptions(client: TestClient, logged_in: Viewer) -> None:
-    for path in ("/", "/?period=3d"):
-        text = client.get(path).text
-
-        assert "You aren't subscribed to any groups." in text
-        assert '<a href="/groups">Browse groups</a>' in text
-        assert "No posts" not in text
-
-
-def test_front_page_empty_with_subscriptions(
-    client: TestClient, group_service: MagicMock, logged_in: Viewer
-) -> None:
-    group_service.subscribed_paths.return_value = frozenset({"anime"})
-
-    text = client.get("/").text
-
-    assert "No posts yet." in text
-    assert "subscribed to any groups" not in text
-
-
 def test_group_page_empty_without_subscriptions(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/~anime").text
 
@@ -500,42 +542,7 @@ def test_group_page_empty_without_subscriptions(client: TestClient, logged_in: V
     assert "subscribed to any groups" not in text
 
 
-def test_front_page_after(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/?after=xyz789")
-
-    post_service.front_page.assert_awaited_once_with(
-        "xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None
-    )
-
-
-def test_next_page_link(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], "abc123")
-
-    assert 'href="?after=abc123"' in client.get("/").text
-
-
-def test_no_next_link_on_last_page(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], None)
-
-    assert "?after=" not in client.get("/").text
-
-
-def test_unknown_after_not_found(client: TestClient, post_service: MagicMock) -> None:
-    post_service.front_page.side_effect = PostNotFound("gone")
-
-    response = client.get("/?after=gone")
-
-    assert response.status_code == 404
-    assert "404 Not Found" in response.text
-
-
-def test_title_escaped(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
+def test_title_escaped(client: TestClient, post_service: MagicMock) -> None:
     post_service.front_page.return_value = PostPage([make_post(title="<script>x</script>")], None)
 
     text = client.get("/").text
@@ -544,27 +551,20 @@ def test_title_escaped(
     assert "&lt;script&gt;x&lt;/script&gt;" in text
 
 
-def test_group_page(client: TestClient, post_service: MagicMock) -> None:
+def _group_info(html: str) -> str:
+    """Return the sidebar's group section."""
+    return page_part(html, '<section class="group-info">', "</section>")
+
+
+def test_group_page_logged_out(client: TestClient, post_service: MagicMock) -> None:
     response = client.get("/~anime")
 
     assert response.status_code == 200
-    assert '<h1 class="heading-main heading-main-in-header">~anime</h1>' in response.text
-    assert "<title>~anime - endless.moe</title>" in response.text
-    assert "Japanese animation" in response.text
-    post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, None, None, all_subgroups=False
-    )
-
-
-def _group_info(html: str) -> str:
-    """Return the sidebar's group section."""
-    section = html[html.index('<section class="group-info">') :]
-    return section[: section.index("</section>")]
-
-
-def test_group_page_sidebar_logged_out(client: TestClient) -> None:
-    text = client.get("/~anime").text
-
+    text = response.text
+    assert '<h1 class="heading-main heading-main-in-header">~anime</h1>' in text
+    assert "<title>~anime - endless.moe</title>" in text
+    header_link = '<div class="site-header-context"><a href="/~anime">~anime</a></div>'
+    assert header_link in page_header(text)
     assert '<aside id="sidebar" popover>' in text
     info = _group_info(text)
     assert "<h2>~anime</h2>" in info
@@ -572,6 +572,22 @@ def test_group_page_sidebar_logged_out(client: TestClient) -> None:
     assert '<a href="/groups">Browse groups</a>' in info
     assert "subscription-control" not in text
     assert "Japanese animation" not in text[: text.index("</main>")]
+    post_service.group_page.assert_awaited_once_with(
+        "anime", None, None, None, None, all_subgroups=False
+    )
+
+
+def test_nested_group_page_header_context(client: TestClient, post_service: MagicMock) -> None:
+    post_service.group_page.return_value = GroupListing(
+        Group(id=2, path="anime.episodes"), PostPage([], None), has_subgroups=False
+    )
+
+    header = page_header(client.get("/~anime.episodes").text)
+
+    assert (
+        '<div class="site-header-context"><a href="/~anime">~anime</a>.'
+        '<a href="/~anime.episodes">episodes</a></div>'
+    ) in header
 
 
 @pytest.mark.parametrize(
@@ -613,26 +629,6 @@ def test_group_page_sidebar_without_description(
 
     assert "<h2>~anime</h2>" in _group_info(text)
     assert "group-description" not in text
-
-
-def test_front_page_without_group_info(client: TestClient, logged_in: Viewer) -> None:
-    assert "group-info" not in client.get("/").text
-
-
-def test_group_page_after(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/~anime?after=xyz789")
-
-    post_service.group_page.assert_awaited_once_with(
-        "anime", "xyz789", None, None, None, all_subgroups=False
-    )
-
-
-def test_group_page_all_subgroups(client: TestClient, post_service: MagicMock) -> None:
-    client.get("/~anime?all_subgroups=1")
-
-    post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, None, None, all_subgroups=True
-    )
 
 
 @pytest.mark.parametrize("value", ["yes", "0", ""])
@@ -707,7 +703,7 @@ def test_group_page_without_subgroups_links(
 
 
 def test_group_page_links_keep_all_subgroups(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.group_page.return_value = GroupListing(
         Group(id=1, path="anime"),
@@ -729,18 +725,12 @@ def test_group_page_links_keep_all_subgroups(
     assert all("all_subgroups=1" in href for href in hrefs)
 
 
-def test_group_page_redirects_to_canonical_case(client: TestClient) -> None:
-    response = client.get("/~Anime")
+@pytest.mark.parametrize("query", ["", "?sort=new&period=3d&after=p2"])
+def test_group_page_redirects_to_canonical_case(client: TestClient, query: str) -> None:
+    response = client.get(f"/~Anime{query}")
 
     assert response.status_code == 301
-    assert response.headers["location"] == "/~anime"
-
-
-def test_group_page_redirect_keeps_query(client: TestClient) -> None:
-    response = client.get("/~Anime?sort=new&period=3d&after=p2")
-
-    assert response.status_code == 301
-    assert response.headers["location"] == "/~anime?sort=new&period=3d&after=p2"
+    assert response.headers["location"] == f"/~anime{query}"
 
 
 @pytest.mark.parametrize("error", [GroupNotFound("nope"), PostNotFound("gone")])
@@ -753,83 +743,34 @@ def test_group_page_not_found(
 
 
 def test_author_linked_logged_in(
-    client: TestClient, post_service: MagicMock, logged_in: Viewer, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.front_page.return_value = PostPage([make_post()], None)
 
-    assert '<a class="post-author" href="/user/MyUser">MyUser</a>' in client.get("/").text
+    assert '<a class="post-author" href="/user/SomeOne">SomeOne</a>' in client.get("/").text
 
 
-def test_author_not_linked_logged_out(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], None)
-
-    text = client.get("/").text
-
-    assert '<span class="post-author">MyUser</span>' in text
-    assert "/user/" not in text
-
-
-def test_sidebar_username_links_to_user_page(client: TestClient, logged_in: Viewer) -> None:
-    text = client.get("/").text
-
-    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
-
-
-def test_front_page_sidebar_logged_out(client: TestClient) -> None:
-    text = client.get("/").text
-
-    sidebar = text[text.index('<aside id="sidebar" popover>') : text.index("</aside>")]
-    assert '<a href="/groups">Browse groups</a>' in sidebar
-    assert "sidebar-subscriptions" not in text
-
-
-def test_front_page_browse_groups_logged_in(
-    client: TestClient, group_service: MagicMock, logged_in: Viewer
-) -> None:
-    group_service.subscribed_paths.return_value = frozenset({"anime"})
-
-    text = client.get("/").text
-
-    assert text.count("Browse groups") == 1
-    section = text[text.index('<details class="sidebar-subscriptions" open>') :]
-    assert "Browse groups" in section[: section.index("</details>")]
-
-
-DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
-
-
-def _admin_deleted_post(make_post: Callable[..., Post], *, admin: bool = True) -> Post:
-    post = make_post(title="Secret title", text="x", tags=["secret-tag"])
-    post.user_id = 7
-    post.deleted_at = DELETED_AT
-    post.admin_deleted = admin
-    return post
-
-
-def test_post_by_deleted_user(
-    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post = make_post()
-    post.user = User(id=7, username=None, deleted_at=DELETED_AT)
+def test_post_by_deleted_user_logged_out(client: TestClient, post_service: MagicMock) -> None:
+    post = make_post(user=make_user(username=None, deleted_at=DELETED_AT))
     post_service.front_page.return_value = PostPage([post], None)
 
     assert '<span class="post-author">[deleted]</span>' in client.get("/").text
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = Viewer(
-        id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None
-    )
+
+
+def test_post_by_deleted_user_admin(
+    client: TestClient, post_service: MagicMock, admin: Viewer
+) -> None:
+    post = make_post(user=make_user(username=None, deleted_at=DELETED_AT))
+    post_service.front_page.return_value = PostPage([post], None)
+
     text = client.get("/").text
+
     assert '<span class="post-author">[deleted user]</span>' in text
     assert 'class="post-author" href=' not in text
 
 
-def test_post_edited_marker_in_listing(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post = make_post()
-    post.edited_at = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+def test_post_edited_marker_in_listing(client: TestClient, post_service: MagicMock) -> None:
+    post = make_post(edited_at=datetime(2026, 10, 18, 13, 0, tzinfo=UTC))
     post_service.front_page.return_value = PostPage([post], None)
 
     assert "(edited <time" in client.get("/").text
@@ -844,11 +785,8 @@ def _listed(
     return client.get("/").text
 
 
-def test_listing_preview_uncut(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post = make_post(text="short")
-    post.excerpt = "short"
+def test_listing_preview_uncut(client: TestClient, post_service: MagicMock) -> None:
+    post = make_post(text="short", excerpt="short")
 
     text = _listed(client, post_service, post)
 
@@ -856,11 +794,8 @@ def test_listing_preview_uncut(
     assert '<details class="post-preview' not in text
 
 
-def test_listing_preview_cut(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post = make_post(text="long text")
-    post.excerpt = "The start of a long text…"
+def test_listing_preview_cut(client: TestClient, post_service: MagicMock) -> None:
+    post = make_post(text="long text", excerpt="The start of a long text…")
 
     text = _listed(client, post_service, post)
 
@@ -873,11 +808,9 @@ def test_listing_preview_cut(
 
 @pytest.mark.parametrize("excerpt", ["short", "The start of a long text…"])
 def test_listing_preview_spoiler_gate(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], excerpt: str
+    client: TestClient, post_service: MagicMock, excerpt: str
 ) -> None:
-    post = make_post(text="x", tags=["spoiler.frieren"])
-    post.user_id = 7
-    post.excerpt = excerpt
+    post = make_post(text="x", tags=["spoiler.frieren"], excerpt=excerpt)
 
     text = _listed(client, post_service, post)
 
@@ -888,17 +821,9 @@ def test_listing_preview_spoiler_gate(
 
 
 def test_listing_preview_nsfw_gate(
-    client: TestClient,
-    post_service: MagicMock,
-    make_post: Callable[..., Post],
-    auth: MagicMock,
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    other = Viewer(id=8, username="Other", is_admin=False, grants=frozenset(), ban=None)
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = other
-    post = make_post(text="x", tags=["nsfw"])
-    post.user_id = 7
-    post.excerpt = "short"
+    post = make_post(text="x", tags=["nsfw"], excerpt="short")
 
     text = _listed(client, post_service, post)
 
@@ -909,12 +834,9 @@ def test_listing_preview_nsfw_gate(
 def test_listing_preview_author_sees_own_spoiler_excerpt(
     client: TestClient,
     post_service: MagicMock,
-    make_post: Callable[..., Post],
     logged_in: Viewer,
 ) -> None:
-    post = make_post(text="x", tags=["spoiler.frieren"])
-    post.user_id = logged_in.id
-    post.excerpt = "short"
+    post = make_post(text="x", tags=["spoiler.frieren"], excerpt="short", user_id=logged_in.id)
 
     text = _listed(client, post_service, post)
 
@@ -923,10 +845,9 @@ def test_listing_preview_author_sees_own_spoiler_excerpt(
 
 
 def test_listing_preview_inline_spoiler_placeholder(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock
 ) -> None:
-    post = make_post(text="Hello ||secret|| world")
-    post.excerpt = "Hello [spoiler] world"
+    post = make_post(text="Hello ||secret|| world", excerpt="Hello [spoiler] world")
 
     text = _listed(client, post_service, post)
 
@@ -934,24 +855,18 @@ def test_listing_preview_inline_spoiler_placeholder(
     assert "secret" not in text
 
 
-def test_listing_preview_absent_without_text(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post = make_post(link="https://example.com/")
-
-    text = _listed(client, post_service, post)
-
-    assert "post-preview" not in text
-
-
 def test_listing_preview_absent_for_hidden_deleted_post(
     client: TestClient,
     post_service: MagicMock,
-    make_post: Callable[..., Post],
     logged_in: Viewer,
 ) -> None:
-    post = _admin_deleted_post(make_post)
-    post.excerpt = "Secret excerpt"
+    post = make_post(
+        text="x",
+        excerpt="Secret excerpt",
+        user_id=logged_in.id,
+        deleted_at=DELETED_AT,
+        admin_deleted=True,
+    )
 
     text = _listed(client, post_service, post)
 
@@ -959,41 +874,25 @@ def test_listing_preview_absent_for_hidden_deleted_post(
     assert "Secret excerpt" not in text
 
 
-def _log_in_holder(client: TestClient, auth: MagicMock, *grants: Grant, user_id: int = 9) -> Viewer:
-    user = Viewer(id=user_id, username="Helper", is_admin=False, grants=frozenset(grants), ban=None)
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
-
-
 @pytest.mark.parametrize(
-    ("is_admin", "grants", "shown"),
-    [(True, (), True), (False, (Grant.EDIT_TAGS,), True), (False, (), False)],
+    ("viewer", "shown"),
+    [
+        (make_viewer(is_admin=True), True),
+        (make_viewer(Grant.EDIT_TAGS), True),
+        (make_viewer(), False),
+        (make_viewer(Grant.ALL, is_admin=True, banned=True), False),
+    ],
+    ids=["admin", "holder", "member", "banned"],
 )
 def test_mod_tools_link(
-    client: TestClient, auth: MagicMock, is_admin: bool, grants: tuple[Grant, ...], shown: bool
+    client: TestClient, log_in: Callable[[Viewer], Viewer], viewer: Viewer, shown: bool
 ) -> None:
-    user = Viewer(id=9, username="Someone", is_admin=is_admin, grants=frozenset(grants), ban=None)
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
+    log_in(viewer)
 
     text = client.get("/").text
 
     assert ('<a href="/mod">Mod tools</a>' in text) is shown
-
-
-def test_mod_tools_link_hidden_for_banned_holder(client: TestClient, auth: MagicMock) -> None:
-    user = Viewer(
-        id=9,
-        username="Someone",
-        is_admin=True,
-        grants=frozenset({Grant.ALL}),
-        ban=ViewerBan(id=1, expires_at=None),
-    )
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-
-    assert 'href="/mod"' not in client.get("/").text
+    assert ('href="/mod"' in text) is shown
 
 
 def test_ban_notice_for_banned_user(client: TestClient, banned: Viewer) -> None:
@@ -1020,46 +919,26 @@ def test_ban_notice_links_conversation(
     ban_service.conversation_slug.assert_awaited_once_with(banned)
 
 
-def test_no_ban_notice_for_others(client: TestClient, logged_in: Viewer) -> None:
-    assert "ban-notice" not in client.get("/").text
-
-
-def test_no_ban_notice_logged_out(client: TestClient) -> None:
-    assert "ban-notice" not in client.get("/").text
-
-
-# notes about users
-
-NOTE_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
-
-
-def _authored(post: Post, user_id: int, username: str) -> Post:
-    post.user_id = user_id
-    post.user = User(id=user_id, username=username)
-    return post
-
-
 def test_front_page_note_badges(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     post_service: MagicMock,
     mod_note_service: MagicMock,
-    make_post: Callable[..., Post],
 ) -> None:
-    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
-    first = _authored(make_post(slug="aaa111"), 7, "MyUser")
-    second = _authored(make_post(slug="bbb222"), 8, "Other")
+    holder = log_in(make_viewer(Grant.USER_MOD_NOTES))
+    first = make_post(slug="aaa111", user=make_user(id=3, username="SomeOne"))
+    second = make_post(slug="bbb222", user=make_user(id=8, username="Other"))
     post_service.front_page.return_value = PostPage([first, second], None)
     mod_note_service.summaries.return_value = {
-        7: ModNoteSummary(3, "spam_warning", "Spam warning", "links to spam", NOTE_AT)
+        3: ModNoteSummary(3, "spam_warning", "Spam warning", "links to spam", NOTE_AT)
     }
 
     text = client.get("/").text
 
-    mod_note_service.summaries.assert_awaited_once_with(holder, {7, 8})
+    mod_note_service.summaries.assert_awaited_once_with(holder, {3, 8})
     badge = text[text.index('<span id="mod-note-badge-post-aaa111"') :]
     badge = badge[: badge.index("</a>")]
-    assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/MyUser"' in badge
+    assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/SomeOne"' in badge
     assert 'title="Spam warning: links to spam · ' in badge
     assert ">links to spam" in badge
     assert '<span class="mod-note-badge-more">+2</span>' in badge
@@ -1069,15 +948,14 @@ def test_front_page_note_badges(
 
 def test_group_page_mod_note_summaries(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     post_service: MagicMock,
     mod_note_service: MagicMock,
-    make_post: Callable[..., Post],
 ) -> None:
-    holder = _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
-    group = Group(id=1, path="anime", short_description="Japanese animation")
+    holder = log_in(make_viewer(Grant.USER_MOD_NOTES))
+    post = make_post(user=make_user(id=8))
     post_service.group_page.return_value = GroupListing(
-        group, PostPage([_authored(make_post(), 8, "B")], None), has_subgroups=False
+        post.group, PostPage([post], None), has_subgroups=False
     )
 
     client.get("/~anime")
@@ -1087,13 +965,13 @@ def test_group_page_mod_note_summaries(
 
 def test_note_badge_label_without_text(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     post_service: MagicMock,
     mod_note_service: MagicMock,
-    make_post: Callable[..., Post],
 ) -> None:
-    _log_in_holder(client, auth, Grant.USER_MOD_NOTES)
-    post_service.front_page.return_value = PostPage([_authored(make_post(), 8, "B")], None)
+    log_in(make_viewer(Grant.USER_MOD_NOTES))
+    post = make_post(user=make_user(id=8, username="B"))
+    post_service.front_page.return_value = PostPage([post], None)
     mod_note_service.summaries.return_value = {8: ModNoteSummary(1, "ban", "Ban", None, NOTE_AT)}
 
     text = client.get("/").text
@@ -1104,19 +982,9 @@ def test_note_badge_label_without_text(
     assert "mod-note-badge-more" not in text
 
 
-def _distinguished_post(
-    make_post: Callable[..., Post], value: str = "moderator", **overrides: object
-) -> Post:
-    post = make_post(**overrides)
-    post.user_id = 7
-    post.distinguished_as = value
-    return post
-
-
-def test_listing_label_only(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([_distinguished_post(make_post, "admin")], None)
+def test_listing_label_only(client: TestClient, post_service: MagicMock) -> None:
+    post = make_post(slug="abc123", distinguished_as="admin")
+    post_service.front_page.return_value = PostPage([post], None)
 
     text = client.get("/").text
 
@@ -1125,40 +993,7 @@ def test_listing_label_only(
     assert "official official-" not in text
 
 
-def test_group_page_header_context(client: TestClient, post_service: MagicMock) -> None:
-    header = page_header(client.get("/~anime").text)
-
-    assert '<div class="site-header-context"><a href="/~anime">~anime</a></div>' in header
-
-
-def test_nested_group_page_header_context(client: TestClient, post_service: MagicMock) -> None:
-    post_service.group_page.return_value = GroupListing(
-        Group(id=2, path="anime.episodes"), PostPage([], None), has_subgroups=False
-    )
-
-    header = page_header(client.get("/~anime.episodes").text)
-
-    assert (
-        '<div class="site-header-context"><a href="/~anime">~anime</a>.'
-        '<a href="/~anime.episodes">episodes</a></div>'
-    ) in header
-
-
-def test_front_page_header_context_empty(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
-    post_service.front_page.return_value = PostPage([make_post()], None)
-
-    text = client.get("/").text
-
-    assert '<div class="site-header-context"></div>' in page_header(text)
-    # listings keep the group in post meta
-    assert '<a href="/~anime">~anime</a>' in text.split("</header>", 1)[1]
-
-
-def test_listing_actions_logged_out(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
+def test_listing_actions_logged_out(client: TestClient, post_service: MagicMock) -> None:
     post = make_post(text="body")
 
     row = listing_row(client, post_service, post)
@@ -1171,10 +1006,9 @@ def test_listing_actions_logged_out(
 
 
 def test_listing_actions_author(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post], logged_in: Viewer
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    post = make_post(text="body")
-    post.user_id = logged_in.id
+    post = make_post(text="body", user_id=logged_in.id)
 
     row = listing_row(client, post_service, post)
 
@@ -1191,12 +1025,11 @@ def test_listing_actions_author(
 
 def test_listing_actions_holder(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     post_service: MagicMock,
     report_service: MagicMock,
-    make_post: Callable[..., Post],
 ) -> None:
-    viewer = _log_in_holder(client, auth, Grant.ALL)
+    viewer = log_in(make_viewer(Grant.ALL))
     post = make_post(text="body")
     history = ItemReports(open=[], closed=[])
     report_service.listing_reports.return_value = {post.id: history}
@@ -1214,22 +1047,20 @@ def test_listing_actions_holder(
     # of Referer
     assert row.count("<form") == 8
     assert 'name="back"' not in row
-    assert '<a class="ban-link" href="/mod/bans/MyUser?post=abc123">Ban</a>' in row
+    assert '<a class="ban-link" href="/mod/bans/SomeOne?post=abc123">Ban</a>' in row
 
 
 def test_listing_actions_hidden_deleted_for_holder(
-    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+    client: TestClient, post_service: MagicMock, log_in: Callable[[Viewer], Viewer]
 ) -> None:
     # listed to a post.remove holder, who can't see it and has nothing left to do on it
-    _log_in_holder(client, auth, Grant.POST_REMOVE, Grant.POST_LOCK)
-    post = _admin_deleted_post(make_post)
+    log_in(make_viewer(Grant.POST_REMOVE, Grant.POST_LOCK))
+    post = make_post(deleted_at=DELETED_AT, admin_deleted=True)
 
     assert listing_row(client, post_service, post) == ""
 
 
-def test_listing_item_has_id(
-    client: TestClient, post_service: MagicMock, make_post: Callable[..., Post]
-) -> None:
+def test_listing_item_has_id(client: TestClient, post_service: MagicMock) -> None:
     post_service.group_page.return_value = GroupListing(
         make_post().group, PostPage([make_post()], None), has_subgroups=False
     )

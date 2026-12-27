@@ -90,13 +90,6 @@ def _section(html: str) -> str:
 
 
 @pytest.fixture
-def post(post_service: MagicMock, make_post: Callable[..., Post]) -> Post:
-    post = make_post()
-    post_service.post.return_value = post
-    return post
-
-
-@pytest.fixture
 def reporter(client: TestClient, auth: MagicMock) -> Viewer:
     return _log_in(client, auth)
 

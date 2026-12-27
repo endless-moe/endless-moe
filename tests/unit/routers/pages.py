@@ -1,4 +1,4 @@
-"""Helpers returning the part of a page a test is about, and markup several pages share."""
+"""Request data, helpers returning the part of a page a test is about, and shared markup."""
 
 from unittest.mock import MagicMock
 
@@ -7,10 +7,23 @@ from httpx2 import Response
 
 from endless_moe.data.posts import PostPage
 from endless_moe.models import Post
+from endless_moe.models.audit_event import Origin
 from endless_moe.services.posts import GroupListing
 
+HTMX = {"HX-Request": "true"}
+# TestClient's request.client.host and default User-Agent
+ORIGIN = Origin("testclient", "testclient")
 LISTING_BACK = "/~anime?sort=new&period=7d"
+BOOKMARKS_BACK = "/bookmarks?type=post&after=1734567890123456"
 ITEM_START = '<article id="post-item-abc123" class="post-listing-item">'
+
+
+def referer(path: str) -> dict[str, str]:
+    """Return the Referer header of a request sent from `path` on this site."""
+    return {"referer": f"http://testserver{path}"}
+
+
+LISTING_HTMX = {**HTMX, **referer(LISTING_BACK)}
 
 
 def page_part(html: str, start: str, end: str) -> str:
@@ -49,6 +62,12 @@ def form_part(html: str, form_id: str) -> str:
     """Return the form with id `form_id` in `html`, through its closing tag."""
     form = html[html.index(f'<form id="{form_id}"') :]
     return form[: form.index("</form>")]
+
+
+def preview_body(html: str, field_id: str) -> str:
+    """Return the content of the markdown preview of the field `field_id`."""
+    start = f'id="{field_id}-preview-body" hx-ignore>'
+    return page_part(html, start, "</div>").removeprefix(start)
 
 
 def hx_form(action: str) -> str:

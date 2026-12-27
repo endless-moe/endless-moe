@@ -10,7 +10,6 @@ from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.models import Comment, Post
-from endless_moe.models.audit_event import Origin
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bookmarks import BookmarkState
@@ -18,15 +17,10 @@ from endless_moe.services.invites import InviteTree
 from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import UserPage
 from tests.unit.builders import make_comment, make_post, make_user, make_viewer
-from tests.unit.routers.pages import page_header, page_part
+from tests.unit.routers.pages import HTMX, ORIGIN, page_header, page_part
 
 CURSOR = TimeCursor.parse("1734567890123456")
 PREV_CURSOR = TimeCursor.parse("1734571490123456")
-
-# TestClient's request.client.host and default User-Agent
-ORIGIN = Origin("testclient", "testclient")
-
-HTMX = {"HX-Request": "true"}
 
 DELETED_AT = datetime(2026, 11, 1, tzinfo=UTC)
 

@@ -261,9 +261,8 @@ def client(
 
 
 @pytest.fixture
-def post(post_service: MagicMock, make_post: Callable[..., Post]) -> Post:
-    """Return a post in ~anime by MyUser, which `post_service.post` returns."""
-    post = make_post()
+def post(post: Post, post_service: MagicMock) -> Post:
+    """Return `make_post`'s post with every default, which `post_service.post` returns."""
     post_service.post.return_value = post
     return post
 
