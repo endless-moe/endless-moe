@@ -7,9 +7,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.comments import CommentNotFound
+from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User
+from endless_moe.models import Comment, Group, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post import DistinguishedAs
@@ -19,6 +20,7 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services import moderation as moderation_module
 from endless_moe.services.moderation import ModerationService
+from endless_moe.services.posts import PostingRestricted
 
 ORIGIN = Origin("203.0.113.5", "UA")
 EARLIER = datetime(2026, 11, 17, tzinfo=UTC)
@@ -28,6 +30,7 @@ OTHER = User(id=4, username="Other")
 _PATCHED = (
     "get_post",
     "get_comment",
+    "get_group",
     "record_post_log_entry",
     "record_mod_action",
     "record_audit_event",
@@ -43,6 +46,7 @@ class Calls:
 
     get_post: MagicMock
     get_comment: MagicMock
+    get_group: MagicMock
     record_post_log_entry: MagicMock
     record_mod_action: MagicMock
     record_audit_event: MagicMock
@@ -59,6 +63,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls = Calls(**mocks)
     calls.get_post.return_value = None
     calls.get_comment.return_value = None
+    calls.get_group.return_value = None
     calls.record_post_log_entry.return_value = PostLogEntry(id=21)
     calls.record_mod_action.return_value = ModActionEntry(id=31)
     calls.record_audit_event.return_value = None
@@ -1616,4 +1621,215 @@ async def test_undistinguish_unmarked(
 
     assert result is item
     assert item.distinguished_as is None
+    _nothing_written(session, calls)
+
+
+# moving
+
+
+def _group(group_id: int, path: str, *, restricted: bool = False) -> Group:
+    return Group(id=group_id, path=path, restricted=restricted)
+
+
+ANIME = _group(1, "anime")
+MANGA = _group(2, "manga")
+ANNOUNCEMENTS = _group(3, "meta.announcements", restricted=True)
+
+
+def _post_in(group: Group, **values: object) -> Post:
+    return _post(group_id=group.id, group=group, last_activity_at=EARLIER, **values)
+
+
+async def _move(
+    service: ModerationService, actor: Viewer, *, reason: str = " wrong group "
+) -> Post:
+    return await service.move_post(
+        actor=actor, slug="ABC12", group_path="Manga", reason=reason, origin=ORIGIN
+    )
+
+
+@pytest.mark.parametrize("actor_id", [9, AUTHOR_ID], ids=["other", "own-post"])
+async def test_move_post(
+    service: ModerationService, session: MagicMock, calls: Calls, actor_id: int
+) -> None:
+    post = _post_in(ANIME)
+    calls.get_post.return_value = post
+    calls.get_group.return_value = MANGA
+    order = _order(session, calls)
+
+    assert await _move(service, _holder(Grant.POST_MOVE, user_id=actor_id)) is post
+
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    calls.get_group.assert_awaited_once_with(session, "Manga")
+    assert post.group is MANGA
+    assert post.last_activity_at == EARLIER
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_MOVED,
+            actor_id=actor_id,
+            post_id=3,
+            details={"old": "anime", "new": "manga"},
+        ),
+        call.record_mod_action(
+            session,
+            action=ModAction.POST_MOVED,
+            actor_id=actor_id,
+            post_id=3,
+            post_log_entry_id=21,
+            reason="wrong group",
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.POST_MOVED,
+            origin=ORIGIN,
+            actor_id=actor_id,
+            target_user_id=AUTHOR_ID,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+    calls.close_open_reports.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        _holder(Grant.POST_REMOVE, Grant.POST_RESTRICTED),
+        _banned(_holder(Grant.POST_MOVE)),
+    ],
+    ids=["other-grants", "banned"],
+)
+async def test_move_post_needs_grant(
+    service: ModerationService, session: MagicMock, calls: Calls, actor: Viewer
+) -> None:
+    with pytest.raises(NotAllowed):
+        await _move(service, actor)
+
+    calls.get_post.assert_not_awaited()
+    calls.get_group.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+async def test_move_post_long_reason(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _move(service, _holder(Grant.POST_MOVE), reason="a" * 501)
+
+    calls.get_post.assert_not_awaited()
+    calls.get_group.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize(
+    "post",
+    [None, _post_in(ANIME, deleted_at=EARLIER), _post_in(ANIME, **_removed())],
+    ids=["unknown", "deleted", "removed"],
+)
+async def test_move_post_not_found(
+    service: ModerationService, session: MagicMock, calls: Calls, post: Post | None
+) -> None:
+    calls.get_post.return_value = post
+    calls.get_group.return_value = MANGA
+
+    with pytest.raises(PostNotFound) as caught:
+        await _move(service, _holder(Grant.POST_MOVE))
+
+    assert caught.value.slug == "ABC12"
+    assert post is None or post.group is ANIME
+    _nothing_written(session, calls)
+
+
+async def test_move_deleted_post_admin(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    # admins see deleted posts, and still can't move them
+    calls.get_post.return_value = _post_in(ANIME, deleted_at=EARLIER)
+    calls.get_group.return_value = MANGA
+
+    with pytest.raises(PostNotFound):
+        await _move(service, _holder(user_id=1, is_admin=True))
+
+    _nothing_written(session, calls)
+
+
+async def test_move_removed_post_visible(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post_in(ANIME, **_removed())
+    calls.get_post.return_value = post
+    calls.get_group.return_value = MANGA
+
+    await _move(service, _holder(Grant.POST_MOVE, Grant.POST_REMOVE))
+
+    assert post.group is MANGA
+    assert post.removed_at == EARLIER
+    session.commit.assert_awaited_once()
+
+
+async def test_move_post_unknown_group(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post_in(ANIME)
+    calls.get_post.return_value = post
+
+    with pytest.raises(GroupNotFound):
+        await _move(service, _holder(Grant.POST_MOVE))
+
+    assert post.group is ANIME
+    _nothing_written(session, calls)
+
+
+async def test_move_post_restricted_group_refused(
+    service: ModerationService, session: MagicMock, calls: Calls
+) -> None:
+    post = _post_in(ANIME)
+    calls.get_post.return_value = post
+    calls.get_group.return_value = ANNOUNCEMENTS
+
+    with pytest.raises(PostingRestricted):
+        await _move(service, _holder(Grant.POST_MOVE))
+
+    assert post.group is ANIME
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize(
+    ("grants", "source", "target"),
+    [
+        ((Grant.POST_MOVE, Grant.POST_RESTRICTED), ANIME, ANNOUNCEMENTS),
+        ((Grant.POST_MOVE,), ANNOUNCEMENTS, ANIME),
+    ],
+    ids=["into", "out-of"],
+)
+async def test_move_post_restricted_group_allowed(
+    service: ModerationService,
+    session: MagicMock,
+    calls: Calls,
+    grants: tuple[Grant, ...],
+    source: Group,
+    target: Group,
+) -> None:
+    post = _post_in(source)
+    calls.get_post.return_value = post
+    calls.get_group.return_value = target
+
+    await _move(service, _holder(*grants))
+
+    assert post.group is target
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("group", [MANGA, ANNOUNCEMENTS], ids=["open", "restricted"])
+async def test_move_post_same_group(
+    service: ModerationService, session: MagicMock, calls: Calls, group: Group
+) -> None:
+    post = _post_in(group)
+    calls.get_post.return_value = post
+    calls.get_group.return_value = group
+
+    assert await _move(service, _holder(Grant.POST_MOVE)) is post
+
+    assert post.group is group
     _nothing_written(session, calls)

@@ -230,6 +230,8 @@ async def current_viewer(
     - `ban_conversation_slug`: the slug of the conversation their active ban started; `None`
       when not banned or the ban has none
     - `subscribed_groups`: paths of the groups they subscribe to; empty when logged out
+    - `move_targets`: paths of the groups they may move posts to, in path order; empty without the
+      post move grant
     """
     viewer = await auth.current_user(read_login_token(request, settings))
     request.state.viewer = viewer
@@ -246,6 +248,9 @@ async def current_viewer(
     )
     request.state.subscribed_groups = (
         await groups.subscribed_paths(viewer) if viewer else frozenset()
+    )
+    request.state.move_targets = (
+        await groups.move_targets(viewer) if viewer and viewer.may(Grant.POST_MOVE) else []
     )
     return viewer
 

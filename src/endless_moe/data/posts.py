@@ -168,21 +168,14 @@ async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> P
     # Postgres rejects in text parameters
     if not is_slug(slug):
         return None
-    query = select(Post).where(Post.slug == slug)
+    query = select(Post).where(Post.slug == slug).options(*_RELATIONS)
     if lock:
-        query = (
-            query.options(
-                joinedload(Post.group, innerjoin=True),
-                joinedload(Post.user, innerjoin=True),
-                joinedload(Post.removed_by),
-            )
-            # OF posts: the joined group and user rows stay unlocked, and Postgres can't lock
-            # the nullable side of the remover's outer join
-            .with_for_update(of=Post)
-            .execution_options(populate_existing=True)
-        )
-    else:
-        query = query.options(*_RELATIONS)
+        # Locked by its own query, before the joins. A locking query that waits for another
+        # transaction rechecks the changed post against the group and user rows it had already
+        # joined: a post moved meanwhile wouldn't match its old group's row, so it wouldn't be
+        # found, and one removed meanwhile would come back without its remover.
+        await session.execute(select(Post.id).where(Post.slug == slug).with_for_update())
+        query = query.execution_options(populate_existing=True)
     return await session.scalar(query)
 
 

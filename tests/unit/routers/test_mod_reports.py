@@ -345,7 +345,7 @@ def test_queue_forms_plain(client: TestClient, auth: MagicMock, report_service: 
         if 'action="/logout"' not in form and 'action="/preferences/' not in form
     ]
 
-    assert len(forms) == 6
+    assert len(forms) == 7
     assert not any("hx-" in form for form in forms)
 
 
@@ -367,7 +367,36 @@ def test_queue_form_ids_unique(
 
     ids = re.findall(r'\bid="([^"]+)"', response.text)
     assert len(ids) == len(set(ids))
-    assert sum(identifier.startswith("queue-") for identifier in ids) == 8
+    assert sum(identifier.startswith("queue-") for identifier in ids) == 12
+
+
+def test_queue_move(client: TestClient, auth: MagicMock, report_service: MagicMock) -> None:
+    _log_in(client, auth, Grant.REPORTS, Grant.POST_MOVE)
+    post = _post()
+    report_service.queue.return_value = QueuePage(
+        [_entry(post), _entry(post, _comment(post))], None
+    )
+
+    text = client.get("/mod/reports").text
+
+    # the post's entry alone, though the comment's is on the same post
+    assert text.count("<summary>Move</summary>") == 1
+    form = text[text.index('<form method="post" action="/~anime/abc123/mod/move">') :]
+    form = form[: form.index("</form>")]
+    assert re.findall(r"<option.*</option>", form) == [
+        '<option value=""></option>',
+        '<option value="manga">~manga</option>',
+    ]
+    assert 'id="queue-move-reason-post-abc123" name="reason"' in form
+
+
+def test_queue_move_needs_grant(
+    client: TestClient, auth: MagicMock, report_service: MagicMock
+) -> None:
+    _log_in(client, auth, Grant.REPORTS, Grant.POST_REMOVE, Grant.POST_LOCK)
+    report_service.queue.return_value = QueuePage([_entry()], None)
+
+    assert "<summary>Move</summary>" not in client.get("/mod/reports").text
 
 
 def test_queue_reply_links(client: TestClient, auth: MagicMock, report_service: MagicMock) -> None:

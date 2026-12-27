@@ -58,6 +58,7 @@ class AuditAction(StrEnum):
     POST_UNDISTINGUISHED = "post_undistinguished"
     COMMENT_DISTINGUISHED = "comment_distinguished"
     COMMENT_UNDISTINGUISHED = "comment_undistinguished"
+    POST_MOVED = "post_moved"
 
 
 # deleted by the purge once past `Settings.audit_delete_after`; other actions are kept

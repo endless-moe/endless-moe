@@ -1789,6 +1789,18 @@ def test_moderate_comment_unknown_action(
     moderation_service.set_comment_removed.assert_not_awaited()
 
 
+def test_moderate_comment_move_unknown(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock, post: Post
+) -> None:
+    # only posts move
+    _log_in_holder(client, auth, Grant.ALL)
+
+    response = client.post(f"{COMMENTS_URL}/k3x9qa/mod/move", data={"group": "manga"})
+
+    assert response.status_code == 404
+    assert moderation_service.mock_calls == []
+
+
 def test_moderate_comment_logged_out(
     client: TestClient, moderation_service: MagicMock, post: Post
 ) -> None:

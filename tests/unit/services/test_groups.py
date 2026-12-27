@@ -7,12 +7,14 @@ import pytest
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.models import Group
 from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
+from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services import groups as groups_module
 from endless_moe.services.groups import GroupService
 
 _PATCHED = (
     "get_group",
+    "list_groups",
     "add_group_subscription",
     "delete_group_subscription",
     "list_subscribed_group_paths",
@@ -26,6 +28,7 @@ class Calls:
     """The functions `GroupService` calls, each replaced by an autospecced mock."""
 
     get_group: MagicMock
+    list_groups: MagicMock
     add_group_subscription: MagicMock
     delete_group_subscription: MagicMock
     list_subscribed_group_paths: MagicMock
@@ -181,3 +184,29 @@ async def test_subscribed_paths_logged_out(service: GroupService, calls: Calls) 
     assert await service.subscribed_paths(None) == frozenset()
 
     calls.list_subscribed_group_paths.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("grants", "expected"),
+    [
+        ({Grant.POST_MOVE}, ["anime", "manga"]),
+        ({Grant.POST_MOVE, Grant.POST_RESTRICTED}, ["anime", "manga", "meta.announcements"]),
+    ],
+)
+async def test_move_targets(
+    service: GroupService,
+    session: MagicMock,
+    calls: Calls,
+    grants: set[Grant],
+    expected: list[str],
+) -> None:
+    calls.list_groups.return_value = [
+        Group(id=3, path="anime"),
+        Group(id=4, path="manga"),
+        Group(id=5, path="meta.announcements", restricted=True),
+    ]
+    holder = Viewer(id=9, username="Mod", is_admin=False, grants=frozenset(grants), ban=None)
+
+    assert await service.move_targets(holder) == expected
+
+    calls.list_groups.assert_awaited_once_with(session)

@@ -834,10 +834,40 @@ def test_post_page_referred_by_itself_keeps_previous_visit(
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        # before a move
+        "/~manga/abc123/ngnl_season_2_announced",
+        # before a title edit
+        "/~anime/abc123/other",
+        # while removed
+        "/~anime/abc123",
+    ],
+)
+def test_post_page_referred_by_former_path_keeps_previous_visit(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    path: str,
+) -> None:
+    viewer = _log_in(client, auth)
+    post = make_post()
+    post_service.post.return_value = post
+
+    client.get(post.url_path, headers={"Referer": f"http://testserver{path}"})
+
+    post_service.record_visit.assert_not_awaited()
+    post_service.previous_visit.assert_awaited_once_with(post, viewer)
+
+
+@pytest.mark.parametrize(
     "referrer",
     [
         "http://testserver/",
-        "http://testserver/~anime/abc123/other",
+        "http://testserver/~anime",
+        "http://testserver/~anime/def456/other",
+        "http://testserver/~anime/abc123/_source",
         "https://elsewhere.example{path}",
         "not a url",
     ],
@@ -906,7 +936,7 @@ def test_post_page_redirects_to_canonical(
 
     response = client.get(path)
 
-    assert response.status_code == 301
+    assert response.status_code == 302
     assert response.headers["location"] == "/~anime/abc123/ngnl_season_2_announced"
 
 
@@ -1551,7 +1581,7 @@ def test_removed_post_titled_url_redirects(
 
     response = client.get("/~anime/abc123/secret_title", follow_redirects=False)
 
-    assert response.status_code == 301
+    assert response.status_code == 302
     assert response.headers["location"] == "/~anime/abc123"
     comment_service.thread.assert_not_awaited()
 
@@ -4766,12 +4796,12 @@ def test_listing_actions_holder(
     assert '<details class="post-mod-menu" name="actions-post-abc123">' in row
     assert 'id="report-form-post-abc123"' in row
     assert 'id="grant-edit-form-post-abc123"' in row
-    assert "Remove" in row and "Lock comments" in row and "Add mod note" in row
+    assert "Remove" in row and "Lock comments" in row and "Move" in row and "Add mod note" in row
     # no edit history on the listing
     assert "edit-versions" not in row
     # Bookmark and Ignore among them; the forms' routes and the ban page read the listing out
     # of Referer
-    assert row.count("<form") == 7
+    assert row.count("<form") == 8
     assert 'name="back"' not in row
     assert '<a class="ban-link" href="/mod/bans/MyUser?post=abc123">Ban</a>' in row
 
@@ -5575,6 +5605,254 @@ def test_moderate_post_invalid_reason_no_js(
     # the error page, as before
     assert response.status_code == 422
     assert "<html" in response.text
+
+
+# moderation: moving
+
+MOVE_URL = "/~anime/abc123/mod/move"
+
+
+def _moved_post(make_post: Callable[..., Post]) -> Post:
+    post = make_post()
+    post.group = Group(id=2, path="manga")
+    return post
+
+
+# the post page's URL before the move is an origin too: the redirect goes to the new one
+@pytest.mark.parametrize("headers", [{}, _from("/~anime/abc123/ngnl_season_2_announced")])
+@pytest.mark.parametrize("htmx", [False, True])
+def test_move_post(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+    headers: dict[str, str],
+    htmx: bool,
+) -> None:
+    holder = _log_in_holder(client, auth, Grant.POST_MOVE)
+    moderation_service.move_post.return_value = _moved_post(make_post)
+
+    response = client.post(
+        MOVE_URL,
+        data={"group": "manga", "reason": "x"},
+        headers={**headers, **(HTMX if htmx else {})},
+    )
+
+    location = "/~manga/abc123/ngnl_season_2_announced"
+    if htmx:
+        assert response.status_code == 204
+        assert response.headers["hx-redirect"] == location
+    else:
+        assert response.status_code == 303
+        assert response.headers["location"] == location
+    moderation_service.move_post.assert_awaited_once_with(
+        actor=holder, slug="abc123", group_path="manga", reason="x", origin=MOD_ORIGIN
+    )
+    moderation_service.admin_delete_post.assert_not_awaited()
+
+
+def test_move_post_htmx_listing(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_MOVE)
+    moderation_service.move_post.return_value = _moved_post(make_post)
+
+    text = _item(
+        client.post(MOVE_URL, data={"group": "manga"}, headers={**HTMX, **_from("/~anime")})
+    )
+
+    assert '<a href="/~manga">~manga</a>' in text
+    # the next move is from the new group
+    form = _form(text, "move-form-post-abc123")
+    assert 'action="/~manga/abc123/mod/move"' in form
+    assert re.findall(r'<option value="([^"]+)"', form) == ["anime"]
+
+
+def test_move_post_from_queue(
+    client: TestClient,
+    auth: MagicMock,
+    moderation_service: MagicMock,
+    make_post: Callable[..., Post],
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_MOVE, Grant.REPORTS)
+    moderation_service.move_post.return_value = _moved_post(make_post)
+
+    response = client.post(MOVE_URL, data={"group": "manga"}, headers=_from("/mod/reports"))
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod/reports"
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(GroupNotFound(""), 404), (PostNotFound("abc123"), 404), (PostingRestricted("manga"), 403)],
+)
+def test_move_post_refused(
+    client: TestClient,
+    logged_in: Viewer,
+    moderation_service: MagicMock,
+    error: Exception,
+    status: int,
+) -> None:
+    moderation_service.move_post.side_effect = error
+
+    # a missing group reaches the service as ""
+    assert client.post(MOVE_URL).status_code == status
+    moderation_service.move_post.assert_awaited_once_with(
+        actor=logged_in, slug="abc123", group_path="", reason="", origin=MOD_ORIGIN
+    )
+
+
+def test_move_post_logged_out(client: TestClient, moderation_service: MagicMock) -> None:
+    response = client.post(MOVE_URL, data={"group": "manga"})
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    moderation_service.move_post.assert_not_awaited()
+
+
+def test_move_post_htmx_invalid_reason(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_MOVE)
+    moderation_service.move_post.side_effect = ValueError("Bad reason.")
+    reason = "a" * 501
+
+    response = client.post(
+        "/~Anime/ABC123/mod/move", data={"group": "manga", "reason": reason}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    text = response.text
+    path = "/~Anime/ABC123/mod/move"
+    assert text.lstrip().startswith(
+        f'<form id="move-form-post-abc123" method="post" action="{path}" {_hx_form(path)}>'
+    )
+    assert '<option value="manga" selected>~manga</option>' in text
+    assert "~anime" not in text
+    assert (
+        f'value="{reason}" aria-invalid="true" aria-describedby="move-reason-error-post-abc123">'
+    ) in text
+    assert '<p class="form-error" id="move-reason-error-post-abc123">Bad reason.</p>' in text
+    assert "<html" not in text
+
+
+def test_move_post_invalid_reason_no_js(
+    client: TestClient, auth: MagicMock, moderation_service: MagicMock
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_MOVE)
+    moderation_service.move_post.side_effect = ValueError("Bad reason.")
+
+    response = client.post(MOVE_URL, data={"group": "manga", "reason": "a\tb"})
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("listing", [False, True])
+def test_mod_menu_move(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    own: bool,
+    listing: bool,
+) -> None:
+    # the holder's only grant, so it alone brings the Mod menu
+    _log_in_holder(client, auth, Grant.POST_MOVE)
+    post = make_post()
+    post.user_id = 9 if own else 7
+    post_service.post.return_value = post
+
+    if listing:
+        row = _listing_row(client, post_service, post)
+        tools = row[row.index('<details class="post-mod-menu" name="actions-post-abc123">') :]
+    else:
+        tools = _mod_tools(client.get(post.url_path).text)
+
+    assert (
+        '<details class="mod-control" name="mod-post-abc123">\n  <summary>Move</summary>' in tools
+    )
+    form = _form(tools, "move-form-post-abc123")
+    assert form.startswith(
+        f'<form id="move-form-post-abc123" method="post" action="{MOVE_URL}" {_hx_form(MOVE_URL)}>'
+    )
+    assert 'name="group" required>' in form
+    # an empty first choice, then every target but the post's own group
+    assert re.findall(r"<option.*</option>", form) == [
+        '<option value=""></option>',
+        '<option value="manga">~manga</option>',
+    ]
+    assert 'name="reason" type="text" maxlength="500"' in form
+    assert '<button class="btn btn-primary" type="submit">Move</button>' in form
+
+
+def test_mod_menu_move_after_lock(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    _log_in_admin(client, auth)
+    post = _authored(make_post(), 8, "B")
+    post_service.post.return_value = post
+
+    tools = _mod_tools(client.get(post.url_path).text)
+
+    positions = [
+        tools.index(f"<summary>{word}</summary>")
+        for word in ("Remove", "Lock comments", "Move", "Delete")
+    ]
+    assert positions == sorted(positions)
+
+
+@pytest.mark.parametrize("grants", [None, (), (Grant.POST_LOCK,)])
+def test_mod_menu_move_needs_grant(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    make_post: Callable[..., Post],
+    grants: tuple[Grant, ...] | None,
+) -> None:
+    if grants is not None:
+        _log_in_holder(client, auth, *grants)
+    post = make_post()
+    post_service.post.return_value = post
+
+    assert "/mod/move" not in client.get(post.url_path).text
+    assert "/mod/move" not in _listing_row(client, post_service, post)
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_mod_menu_move_absent_on_hidden_post(
+    client: TestClient,
+    auth: MagicMock,
+    post_service: MagicMock,
+    comment_service: MagicMock,
+    make_post: Callable[..., Post],
+    deleted: bool,
+) -> None:
+    _log_in_holder(client, auth, Grant.POST_MOVE)
+    post = make_post() if deleted else _removed_post(make_post)
+    if deleted:
+        post.deleted_at = DELETED_AT
+    post_service.post.return_value = post
+    comment_service.thread.return_value = Thread(None, [], 0, post_hidden=True)
+
+    assert "/mod/move" not in client.get(post.url_path).text
+    assert "/mod/move" not in _listing_row(client, post_service, post)
+
+
+def test_mod_menu_move_absent_on_deleted_post_for_admin(
+    client: TestClient, auth: MagicMock, post_service: MagicMock, make_post: Callable[..., Post]
+) -> None:
+    # an admin still sees the deleted post's content
+    _log_in_admin(client, auth)
+    post = _admin_deleted_post(make_post)
+    post_service.post.return_value = post
+
+    assert "/mod/move" not in client.get(post.url_path).text
 
 
 BOOKMARKED = BookmarkState(post_ids=frozenset({1}))

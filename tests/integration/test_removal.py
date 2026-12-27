@@ -173,7 +173,7 @@ def test_restore_post(cast: Cast) -> None:
     title = f"Restored {secrets.token_hex(4)}"
     post_path = _new_post(cast.a.client, title)
     _remove_post(cast.b.client, post_path)
-    assert cast.c.client.get(post_path).status_code == 301
+    assert cast.c.client.get(post_path).status_code == 302
 
     restored = cast.b.client.post(f"{_slugless(post_path)}/mod/restore", data={"reason": ""})
 

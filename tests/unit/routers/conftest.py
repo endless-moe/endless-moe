@@ -196,6 +196,7 @@ def ignore_service() -> MagicMock:
 def group_service() -> MagicMock:
     mock: MagicMock = create_autospec(GroupService, instance=True)
     mock.subscribed_paths.return_value = frozenset()
+    mock.move_targets.return_value = ["anime", "manga"]
     return mock
 
 

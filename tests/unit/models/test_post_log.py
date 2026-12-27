@@ -5,9 +5,9 @@ from sqlalchemy.schema import CreateTable
 from endless_moe.models import Base, PostLogEntry
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import (
+    AUTHOR_NAMED_POST_LOG_ACTIONS,
     COMMENT_DISTINGUISH_LOG_ACTIONS,
     NAMED_POST_LOG_ACTIONS,
-    POST_DISTINGUISH_LOG_ACTIONS,
     REDACTABLE_POST_LOG_ACTIONS,
     PostLogAction,
 )
@@ -29,6 +29,7 @@ def test_action_values() -> None:
         "post_undistinguished",
         "comment_distinguished",
         "comment_undistinguished",
+        "post_moved",
     ]
 
 
@@ -46,11 +47,12 @@ def test_named_actions() -> None:
     } == NAMED_POST_LOG_ACTIONS
 
 
-def test_distinguish_actions() -> None:
+def test_author_named_actions() -> None:
     assert {
         PostLogAction.POST_DISTINGUISHED,
         PostLogAction.POST_UNDISTINGUISHED,
-    } == POST_DISTINGUISH_LOG_ACTIONS
+        PostLogAction.POST_MOVED,
+    } == AUTHOR_NAMED_POST_LOG_ACTIONS
     assert {
         PostLogAction.COMMENT_DISTINGUISHED,
         PostLogAction.COMMENT_UNDISTINGUISHED,

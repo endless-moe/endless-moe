@@ -27,6 +27,7 @@ def test_grant_values() -> None:
         "user.ban",
         "distinguish",
         "post.restricted",
+        "post.move",
     ]
 
 
@@ -46,6 +47,7 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.USER_BAN, "Ban users"),
         (Grant.DISTINGUISH, "Distinguish"),
         (Grant.POST_RESTRICTED, "Post in restricted groups"),
+        (Grant.POST_MOVE, "Move posts"),
     ]
 
 

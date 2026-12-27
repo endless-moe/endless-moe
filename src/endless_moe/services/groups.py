@@ -1,4 +1,7 @@
-"""Subscribing to groups, the viewer's subscribed groups, and their listing defaults."""
+"""
+Subscribing to groups, the viewer's subscribed groups, their listing defaults, and the groups they
+may move posts to.
+"""
 
 from datetime import UTC, datetime
 
@@ -13,7 +16,7 @@ from endless_moe.data.group_subscriptions import (
     delete_group_subscription,
     list_subscribed_group_paths,
 )
-from endless_moe.data.groups import GroupNotFound, get_group
+from endless_moe.data.groups import GroupNotFound, get_group, list_groups
 from endless_moe.models.group import Group
 from endless_moe.models.listing import ListingView
 from endless_moe.models.viewer import Viewer
@@ -88,3 +91,10 @@ class GroupService:
         if viewer is None:
             return frozenset()
         return frozenset(await list_subscribed_group_paths(self.session, user_id=viewer.id))
+
+    async def move_targets(self, viewer: Viewer) -> list[str]:
+        """
+        Return the paths of the groups `viewer` may post in, in path order: the ones a holder of
+        `Grant.POST_MOVE` may move posts to. The grant itself isn't checked.
+        """
+        return [group.path for group in await list_groups(self.session) if group.may_post(viewer)]
