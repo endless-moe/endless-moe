@@ -1,5 +1,4 @@
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,7 +25,7 @@ from endless_moe.deps import (
     get_report_service,
 )
 from endless_moe.main import app
-from endless_moe.models import Group, Post, User
+from endless_moe.models import Group, Post
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
@@ -47,39 +46,6 @@ from endless_moe.services.previews import PreviewService
 from endless_moe.services.reports import QueuePage, ReportService
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
-
-
-@pytest.fixture
-def make_post() -> Callable[..., Post]:
-    """
-    Return a builder for a post in ~anime by MyUser, with group and user loaded.
-
-    New tests use `builders.make_post`.
-    """
-
-    def build(
-        *,
-        slug: str = "abc123",
-        title: str = "NGNL season 2 announced",
-        link: str | None = None,
-        text: str | None = None,
-        tags: list[str] | None = None,
-        comment_count: int = 0,
-    ) -> Post:
-        return Post(
-            id=1,
-            slug=slug,
-            title=title,
-            link=link,
-            text=text,
-            tags=tags or [],
-            comment_count=comment_count,
-            created_at=datetime(2026, 10, 18, 12, 0, tzinfo=UTC),
-            group=Group(id=1, path="anime", short_description="Japanese animation"),
-            user=User(id=7, username="MyUser"),
-        )
-
-    return build
 
 
 @pytest.fixture
