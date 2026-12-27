@@ -43,7 +43,9 @@ from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationPage, NotificationService
 from endless_moe.services.posts import GroupListing, PostService
 from endless_moe.services.previews import PreviewService
+from endless_moe.services.recovery import EmailStatus, RecoveryService
 from endless_moe.services.reports import QueuePage, ReportService
+from endless_moe.services.users import UserService
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
 
@@ -183,6 +185,29 @@ def invite_service() -> MagicMock:
 @pytest.fixture
 def grant_service() -> MagicMock:
     return reused_autospec(GrantService)
+
+
+@pytest.fixture
+def user_service() -> MagicMock:
+    """Return a mock `UserService`; `client` doesn't use it unless a test file overrides that."""
+    return reused_autospec(UserService)
+
+
+@pytest.fixture
+def recovery_service() -> MagicMock:
+    """
+    Return a mock `RecoveryService` with live links, for an account without a recovery email.
+
+    `client` doesn't use it unless a test file overrides that.
+    """
+    mock = reused_autospec(RecoveryService)
+    mock.request_password_reset.return_value = None
+    mock.reset_token_live.return_value = True
+    mock.reset_password.return_value = "new-session"
+    mock.email_status.return_value = EmailStatus(is_set=False, note=None, pending=False)
+    mock.email_confirmation_live.return_value = True
+    mock.confirm_email.return_value = True
+    return mock
 
 
 @pytest.fixture
