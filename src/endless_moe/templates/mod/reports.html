@@ -1,6 +1,6 @@
 {% extends "mod/_base.html" %}
 {% from "macros/pagination.html" import pagination %}
-{% from "mod/_report_macros.html" import report_list, queue_mod_control %}
+{% from "mod/_report_macros.html" import report_list, queue_mod_control, queue_move_control with context %}
 {% from "posts/_post_macros.html" import post_meta with context %}
 
 {% block title %}Reports{% endblock %}
@@ -73,6 +73,9 @@
       {% endif %}
       {% if viewer.may(lock_grant) %}
       {% if locked %}{{ queue_mod_control(mod_path, "unlock", "Unlock", entry_id) }}{% else %}{{ queue_mod_control(mod_path, "lock", "Lock", entry_id) }}{% endif %}
+      {% endif %}
+      {% if not comment and viewer.may("post.move") %}
+      {{ queue_move_control(mod_path, post.group.path, entry_id) }}
       {% endif %}
       <form method="post" action="{{ approve_path }}">
         <button class="btn btn-primary" type="submit">Approve</button>

@@ -85,6 +85,7 @@ def test_report_submitted_action() -> None:
         AuditAction.POST_UNDISTINGUISHED,
         AuditAction.COMMENT_DISTINGUISHED,
         AuditAction.COMMENT_UNDISTINGUISHED,
+        AuditAction.POST_MOVED,
     ],
 )
 def test_mod_actions(action: AuditAction) -> None:

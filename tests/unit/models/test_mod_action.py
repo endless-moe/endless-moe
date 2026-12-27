@@ -50,6 +50,7 @@ def test_action_values() -> None:
         "post_undistinguished",
         "comment_distinguished",
         "comment_undistinguished",
+        "post_moved",
     ]
 
 
@@ -83,6 +84,7 @@ def test_mod_log_grant() -> None:
         ModAction.POST_UNDISTINGUISHED: Grant.DISTINGUISH,
         ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
         ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
+        ModAction.POST_MOVED: Grant.POST_MOVE,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
 

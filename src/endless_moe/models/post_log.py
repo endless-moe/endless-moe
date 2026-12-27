@@ -22,6 +22,7 @@ class PostLogAction(StrEnum):
     POST_UNDISTINGUISHED = "post_undistinguished"
     COMMENT_DISTINGUISHED = "comment_distinguished"
     COMMENT_UNDISTINGUISHED = "comment_undistinguished"
+    POST_MOVED = "post_moved"
 
 
 # an admin may blank the details of these
@@ -38,8 +39,12 @@ NAMED_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
 
 # the actor of these is named to every viewer when the actor wrote the item; otherwise as for
 # any action outside `NAMED_POST_LOG_ACTIONS`
-POST_DISTINGUISH_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
-    {PostLogAction.POST_DISTINGUISHED, PostLogAction.POST_UNDISTINGUISHED}
+AUTHOR_NAMED_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
+    {
+        PostLogAction.POST_DISTINGUISHED,
+        PostLogAction.POST_UNDISTINGUISHED,
+        PostLogAction.POST_MOVED,
+    }
 )
 COMMENT_DISTINGUISH_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
     {PostLogAction.COMMENT_DISTINGUISHED, PostLogAction.COMMENT_UNDISTINGUISHED}
@@ -53,8 +58,8 @@ class PostLogEntry(IdMixin, SlugMixin, Base):
     own post or comment. Rows are appended; only redaction and the purge change one afterwards.
 
     Doesn't include IP or user agent or a reason: the table is shown to users. A change by
-    someone other than the author, and a distinguish action, also has a `mod_actions` row
-    linking to this one, which holds the reason.
+    someone other than the author, and any distinguish or move action, also has a `mod_actions`
+    row linking to this one, which holds the reason.
     """
 
     __tablename__ = "post_log_entries"

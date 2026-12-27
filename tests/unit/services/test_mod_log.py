@@ -398,6 +398,7 @@ async def test_mod_log_all_grant(service: ModLogService, list_mod_actions: Magic
     [
         ((Grant.EDIT_TITLE,), {ModAction.POST_TITLE_EDITED}),
         ((Grant.EDIT_TAGS,), {ModAction.POST_TAGS_EDITED}),
+        ((Grant.POST_MOVE,), {ModAction.POST_MOVED}),
         (
             (Grant.EDIT_TAGS, Grant.EDIT_TITLE),
             {ModAction.POST_TAGS_EDITED, ModAction.POST_TITLE_EDITED},
@@ -1093,3 +1094,84 @@ async def test_mod_log_describes_distinguish_from_entry(
         after=None,
         before=None,
     )
+
+
+# moving
+
+MOVE_DETAILS: dict[str, object] = {"old": "anime", "new": "manga"}
+
+
+@pytest.mark.parametrize(
+    ("details", "description"),
+    [(MOVE_DETAILS, "moved the post from ~anime to ~manga"), ({}, "moved the post")],
+    ids=["paths", "purged"],
+)
+def test_describe_move(details: dict[str, object], description: str) -> None:
+    assert describe("post_moved", details, redacted=False) == description
+
+
+@pytest.mark.parametrize(
+    ("viewer", "actor"),
+    [
+        (None, None),
+        (AUTHOR_VIEWER, None),
+        (_user(*(grant for grant in Grant if grant not in (Grant.ALL, Grant.POST_MOVE))), None),
+        (_user(Grant.POST_MOVE), HOLDER),
+        (ADMIN, HOLDER),
+    ],
+    ids=["logged-out", "author", "other-grants", "move-holder", "admin"],
+)
+async def test_post_log_move_by_moderator(
+    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None, actor: User | None
+) -> None:
+    list_post_log.return_value = [_log_row(action="post_moved", details=MOVE_DETAILS)]
+
+    (entry,) = await service.post_log(_post(), viewer)
+
+    assert entry.actor is actor
+    assert not entry.is_op
+    assert entry.description == "moved the post from ~anime to ~manga"
+    assert entry.redact_slug is None
+
+
+@pytest.mark.parametrize("viewer", [None, _user()], ids=["logged-out", "member"])
+async def test_post_log_move_by_author_named(
+    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
+) -> None:
+    list_post_log.return_value = [_log_row(action="post_moved", actor=AUTHOR, details=MOVE_DETAILS)]
+
+    (entry,) = await service.post_log(_post(), viewer)
+
+    assert entry.actor is AUTHOR
+    assert entry.is_op
+
+
+async def test_post_log_move_on_removed_post(
+    service: ModLogService, list_post_log: MagicMock
+) -> None:
+    list_post_log.return_value = [
+        _log_row(slug="ent222", action="post_moved", details=MOVE_DETAILS),
+        _log_row(slug="ent111", action="post_removed"),
+    ]
+
+    hidden = await service.post_log(_removed_post(), _user(Grant.POST_MOVE))
+    author = await service.post_log(_removed_post(), AUTHOR_VIEWER)
+
+    assert [entry.slug for entry in hidden] == ["ent111"]
+    assert [entry.slug for entry in author] == ["ent222", "ent111"]
+
+
+async def test_mod_log_move(service: ModLogService, list_mod_actions: MagicMock) -> None:
+    entry = _log_row(action="post_moved", details=MOVE_DETAILS)
+    list_mod_actions.return_value = (
+        [_mod_row(action="post_moved", reason="wrong group", post=_post(), entry=entry)],
+        None,
+        None,
+    )
+
+    page = await service.mod_log(_user(Grant.POST_MOVE), None, None)
+
+    (line,) = page.entries
+    assert line.description == "moved the post from ~anime to ~manga"
+    assert line.reason == "wrong group"
+    assert line.redact_slug is None

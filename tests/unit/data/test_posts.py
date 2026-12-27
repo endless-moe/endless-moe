@@ -643,13 +643,24 @@ async def test_purge_deleted_posts(session: MagicMock) -> None:
 
 
 async def test_get_post_lock(session: MagicMock) -> None:
-    await get_post(cast(AsyncSession, session), "abc123", lock=True)
+    found = Post(slug="abc123")
+    session.scalar.return_value = found
 
+    assert await get_post(cast(AsyncSession, session), "ABC123", lock=True) is found
+
+    # the row is locked without joins, then read with them
+    assert [call[0] for call in session.mock_calls] == ["execute", "scalar"]
+    assert session.execute.await_args is not None
+    lock = session.execute.await_args.args[0]
+    assert "JOIN" not in _sql(lock)
+    assert "WHERE posts.slug = " in _sql(lock)
+    assert "abc123" in _params(lock).values()
+    assert _sql(lock).endswith("FOR UPDATE")
     assert session.scalar.await_args is not None
     statement = session.scalar.await_args.args[0]
-    assert _sql(statement).endswith("FOR UPDATE OF posts")
     assert statement.get_execution_options()["populate_existing"] is True
     sql = _sql(statement)
+    assert "FOR UPDATE" not in sql
     assert "JOIN groups AS groups_1 ON groups_1.id = posts.group_id" in sql
     assert "JOIN users AS users_1 ON users_1.id = posts.user_id" in sql
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in sql
@@ -658,6 +669,7 @@ async def test_get_post_lock(session: MagicMock) -> None:
 async def test_get_post_no_lock(session: MagicMock) -> None:
     await get_post(cast(AsyncSession, session), "abc123")
 
+    session.execute.assert_not_awaited()
     assert session.scalar.await_args is not None
     statement = session.scalar.await_args.args[0]
     assert "FOR UPDATE" not in _sql(statement)

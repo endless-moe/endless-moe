@@ -1,7 +1,7 @@
 {#
   A post's actions row, with its Mod menu. Import with context: reads request.state.viewer,
-  bookmarks (services.bookmarks.BookmarkState), ignored (the viewer's ignored post ids among
-  the page's posts), report_reasons, submitted_report,
+  request.state.move_targets, bookmarks (services.bookmarks.BookmarkState), ignored (the
+  viewer's ignored post ids among the page's posts), report_reasons, submitted_report,
   purge_retention, submitted_tags_edit and the tag limits,
   and on the post page post_edits, submitted_edit, submitted_grant_edit, title_editable and the
   other field limits.
@@ -35,6 +35,33 @@
   {% else %}
   <button class="btn btn-primary" type="submit">{{ {"remove": "Remove", "restore": "Restore", "lock": "Lock comments", "unlock": "Unlock comments"}[action] }}</button>
   {% endif %}
+</form>
+{%- endmacro %}
+
+{#
+  The form moving a post to another group, in its Mod menu. path, slug, reason and error as in
+  post_mod_form. current_group: the path of the group the post is in, left out of the choices;
+  group: the chosen group's path, in a refused form.
+#}
+{% macro post_move_form(path, slug, current_group, group="", reason="", error=none) -%}
+{% set mod_action = path ~ "/mod/move" %}
+<form id="move-form-post-{{ slug }}" method="post" action="{{ mod_action }}" {{ form_attrs(mod_action) }}>
+  <div class="form-group">
+    <label class="form-label" for="move-group-post-{{ slug }}">Group</label>
+    <select class="form-input" id="move-group-post-{{ slug }}" name="group" required>
+      <option value=""></option>
+      {% for target in request.state.move_targets if target != current_group %}
+      <option value="{{ target }}"{% if target == group %} selected{% endif %}>~{{ target }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="form-group">
+    <label class="form-label" for="move-reason-post-{{ slug }}">Reason <span class="form-optional">(optional)</span></label>
+    <input class="form-input" id="move-reason-post-{{ slug }}" name="reason" type="text" maxlength="500" value="{{ reason }}"
+      {%- if error %} aria-invalid="true" aria-describedby="move-reason-error-post-{{ slug }}"{% endif %}>
+    {% if error %}<p class="form-error" id="move-reason-error-post-{{ slug }}">{{ error }}</p>{% endif %}
+  </div>
+  <button class="btn btn-primary" type="submit">Move</button>
 </form>
 {%- endmacro %}
 
@@ -82,13 +109,15 @@
 {% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
 {# on a hidden removed post too: a lock acts on comments, not content #}
 {% set can_lock = viewer and not post.deleted_at and viewer.may("post.lock") %}
+{# on their own post too #}
+{% set can_move = viewer and not post.deleted_at and not hidden and viewer.may("post.move") %}
 {# an admin deletes their own post with the author's control #}
 {% set can_delete = viewer and not post.deleted_at and viewer.is_admin and viewer.id != post.user_id %}
 {# also on a deleted post an admin can still see #}
 {% set can_mod_note = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.mod_notes") %}
 {% set can_ban = viewer and post.visible_to(viewer) and not post.user.deleted_at and viewer.may("user.ban") %}
-{% set can_mod = can_distinguish or can_undistinguish or edits or can_remove or can_lock or can_delete
-  or can_mod_note or can_ban %}
+{% set can_mod = can_distinguish or can_undistinguish or edits or can_remove or can_lock or can_move
+  or can_delete or can_mod_note or can_ban %}
 {% if not hidden or own or can_mod or report_history or (viewer and (bookmarked or is_ignored)) %}
 <div class="actions">
 {% if not hidden %}
@@ -177,6 +206,12 @@
 {% endif %}
 {% if can_lock %}
 {% if post.locked_at %}{{ post_mod_control(post, "unlock", "Unlock comments") }}{% else %}{{ post_mod_control(post, "lock", "Lock comments") }}{% endif %}
+{% endif %}
+{% if can_move %}
+<details class="mod-control" name="{{ mod_group }}">
+  <summary>Move</summary>
+  {{ post_move_form(path, post.slug, post.group.path) }}
+</details>
 {% endif %}
 {% if can_delete %}
 <details class="delete-control admin-delete" name="{{ mod_group }}">

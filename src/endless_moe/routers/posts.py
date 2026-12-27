@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import unquote, urlsplit
@@ -252,6 +253,11 @@ async def group_page(
     )
 
 
+# a post page's path, with or without its title segment; a segment starting with "_" is one of the
+# post's other pages, such as _source
+_POST_PAGE_PATH = re.compile(r"/~[^/]+/(?P<slug>[^/]+)(/[^/_][^/]*)?")
+
+
 async def _post_page(
     request: Request,
     post_service: PostService,
@@ -270,7 +276,9 @@ async def _post_page(
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     # lookup is by slug only, so a moved group or edited title still finds the post
     if post.url_path != requested_path:
-        return _moved(post.url_path)
+        # not a 301, which browsers cache: a post moved or retitled back to an earlier URL would
+        # then redirect in a loop
+        return RedirectResponse(post.url_path, status_code=status.HTTP_302_FOUND)
     viewer = request.state.viewer
     last_visit = None
     if viewer is not None:
@@ -278,10 +286,17 @@ async def _post_page(
         # it's the redirect back after one of the page's own forms, such as the footer theme
         # and width selects or any form posted without htmx. Recording it would make the visit
         # just loaded the previous one and clear the new marks being read, so the page renders
-        # against the previous visit again. A reload sends the original navigation's referrer,
-        # and so still records a visit; so does a request without one.
+        # against the previous visit again. The referrer is matched by slug, since the form may
+        # have changed the rest of the path: a move changes the group, and an edit, removal or
+        # approval the title segment. A reload sends the original navigation's referrer, and so
+        # still records a visit; so does a request without one.
         referrer = urlsplit(request.headers.get("referer", ""))
-        if referrer.netloc == request.url.netloc and unquote(referrer.path) == post.url_path:
+        referring_page = _POST_PAGE_PATH.fullmatch(unquote(referrer.path))
+        if (
+            referrer.netloc == request.url.netloc
+            and referring_page is not None
+            and referring_page["slug"] == post.slug
+        ):
             last_visit = await post_service.previous_visit(post, viewer)
         else:
             last_visit = await post_service.record_visit(post, viewer)
@@ -1549,8 +1564,9 @@ async def edit_comment(
     return see_other(request, f"{post.url_path}#comment-{comment.slug}")
 
 
-# the moderation actions a route accepts: each one's state ("removed", "locked", "deleted" or
-# "distinguished") and the value it sets; deletion can't be undone, so its value is always True
+# the moderation actions a route accepts: each one's state ("removed", "locked", "deleted",
+# "distinguished" or "moved") and the value it sets; deletion and moving have no opposite action,
+# so their value is always True
 _MOD_ACTIONS = {
     "remove": ("removed", True),
     "restore": ("removed", False),
@@ -1559,6 +1575,8 @@ _MOD_ACTIONS = {
     "delete": ("deleted", True),
     "distinguish": ("distinguished", True),
     "undistinguish": ("distinguished", False),
+    # posts only
+    "move": ("moved", True),
 }
 
 
@@ -1585,9 +1603,12 @@ async def moderate_post(
     bookmark_service: BookmarkServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
+    group_path: str,
     post_slug: str,
     action: str,
     reason: FormStr = "",
+    # the path of the group `move` moves the post to; ignored by other actions
+    group: FormStr = "",
     # the capacity `distinguish` marks the post in; ignored by other actions
     as_: Annotated[str, Form(alias="as")] = DistinguishedAs.MODERATOR,
     # see page_origin; else back to the post
@@ -1616,6 +1637,10 @@ async def moderate_post(
                 distinguished_as=_distinguished_as(value, as_),
                 origin=origin,
             )
+        elif state == "moved":
+            post = await moderation_service.move_post(
+                actor=viewer, slug=post_slug, group_path=group, reason=reason, origin=origin
+            )
         else:
             post = await moderation_service.admin_delete_post(
                 actor=viewer, slug=post_slug, reason=reason, origin=origin
@@ -1632,6 +1657,8 @@ async def moderate_post(
                     "path": request.url.path.removesuffix(f"/mod/{action}"),
                     "slug": post_slug.lower(),
                     "action": action,
+                    "current_group": group_path.lower(),
+                    "group": group.lower(),
                     "reason": reason,
                     "error": str(error),
                 },
@@ -1662,8 +1689,8 @@ async def moderate_post(
             settings,
             post,
         )
-    # a reload: removal and deletion change the page's URL, heading and <title>, a lock the
-    # comment form and Reply controls
+    # a reload: removal and deletion change the page's URL, heading and <title>, a move its URL,
+    # a lock the comment form and Reply controls
     return see_other(request, post.url_path)
 
 
@@ -1689,7 +1716,8 @@ async def moderate_comment(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    if action not in _MOD_ACTIONS:
+    # a comment stays with its post
+    if action not in _MOD_ACTIONS or action == "move":
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     state, value = _MOD_ACTIONS[action]
     # found by slug only; the group in the URL is ignored

@@ -58,6 +58,7 @@ class ModAction(StrEnum):
     POST_UNDISTINGUISHED = "post_undistinguished"
     COMMENT_DISTINGUISHED = "comment_distinguished"
     COMMENT_UNDISTINGUISHED = "comment_undistinguished"
+    POST_MOVED = "post_moved"
 
 
 # the grant that shows an action in the moderation log; admins see every action
@@ -90,6 +91,7 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.POST_UNDISTINGUISHED: Grant.DISTINGUISH,
     ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
     ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
+    ModAction.POST_MOVED: Grant.POST_MOVE,
 }
 
 

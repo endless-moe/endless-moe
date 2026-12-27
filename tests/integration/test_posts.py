@@ -114,7 +114,7 @@ def test_canonical_redirects(member: httpx2.Client) -> None:
 
     for path in (f"/~anime/{slug}", f"/~games/{slug}/wrong", f"/~anime/{slug.upper()}"):
         response = member.get(path)
-        assert response.status_code == 301
+        assert response.status_code == 302
         assert response.headers["location"] == location
 
 

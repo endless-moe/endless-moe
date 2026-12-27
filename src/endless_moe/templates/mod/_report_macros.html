@@ -53,3 +53,30 @@
   </form>
 </details>
 {% endmacro %}
+
+{#
+  Move in a post's queue entry: a plain form, as in queue_mod_control. current_group: the path
+  of the group the post is in, left out of the choices. Import with context: reads
+  request.state.move_targets.
+#}
+{% macro queue_move_control(path, current_group, entry_id) %}
+<details class="mod-control">
+  <summary>Move</summary>
+  <form method="post" action="{{ path }}move">
+    <div class="form-group">
+      <label class="form-label" for="queue-move-group-{{ entry_id }}">Group</label>
+      <select class="form-input" id="queue-move-group-{{ entry_id }}" name="group" required>
+        <option value=""></option>
+        {% for target in request.state.move_targets if target != current_group %}
+        <option value="{{ target }}">~{{ target }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="queue-move-reason-{{ entry_id }}">Reason <span class="form-optional">(optional)</span></label>
+      <input class="form-input" id="queue-move-reason-{{ entry_id }}" name="reason" type="text" maxlength="500">
+    </div>
+    <button class="btn btn-primary" type="submit">Move</button>
+  </form>
+</details>
+{% endmacro %}

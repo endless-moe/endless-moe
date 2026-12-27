@@ -1,6 +1,7 @@
 """
-Removing, restoring, locking and unlocking posts and comments by grant-holders, distinguishing
-them by their authors, and deleting them by admins: the operations the moderation routes perform.
+Removing, restoring, locking and unlocking posts and comments and moving posts by grant-holders,
+distinguishing them by their authors, and deleting them by admins: the operations the moderation
+routes perform.
 """
 
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.audit_events import record_audit_event
 from endless_moe.data.comments import CommentNotFound, get_comment
+from endless_moe.data.groups import GroupNotFound, get_group
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.posts import PostNotFound, get_post, refresh_post_activity
@@ -24,6 +26,7 @@ from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
+from endless_moe.services.posts import PostingRestricted
 
 
 class ModerationService:
@@ -251,6 +254,65 @@ class ModerationService:
         )
         await self.session.commit()
         return comment
+
+    async def move_post(
+        self, *, actor: Viewer, slug: str, group_path: str, reason: str, origin: Origin
+    ) -> Post:
+        """
+        Move the post with `slug` to the group at `group_path`, case-insensitively; return it
+        with its new group, author and remover.
+
+        Raises `NotAllowed` unless `actor` may move posts and `ValueError` for an invalid
+        `reason`, both before anything is read; `PostNotFound` for an unknown or deleted post,
+        or a removed one `actor` can't see; `GroupNotFound` for an unknown group; and
+        `PostingRestricted` when `actor` may not post in it. A post already in the group is
+        returned as it is, with nothing written, whether or not `actor` may post there.
+        Otherwise writes a post log entry holding the old and new group paths, a `mod_actions`
+        row linked to it holding `reason`, and an audit event naming that row. The post's
+        activity time and open reports are left as they are.
+        """
+        if not actor.may(Grant.POST_MOVE):
+            raise NotAllowed(f"move refused on post {slug}")
+        normalized_reason = validate_reason(reason)
+        post = await get_post(self.session, slug, lock=True)
+        if post is None or post.deleted_at is not None or not post.visible_to(actor):
+            raise PostNotFound(slug)
+        group = await get_group(self.session, group_path)
+        if group is None:
+            raise GroupNotFound(group_path)
+        if group.id == post.group_id:
+            return post
+        if not group.may_post(actor):
+            raise PostingRestricted(group.path)
+        old_path = post.group.path
+        # group_id follows at flush
+        post.group = group
+
+        entry = await record_post_log_entry(
+            self.session,
+            action=PostLogAction.POST_MOVED,
+            actor_id=actor.id,
+            post_id=post.id,
+            details={"old": old_path, "new": group.path},
+        )
+        action = await record_mod_action(
+            self.session,
+            action=ModAction.POST_MOVED,
+            actor_id=actor.id,
+            post_id=post.id,
+            post_log_entry_id=entry.id,
+            reason=normalized_reason,
+        )
+        record_audit_event(
+            self.session,
+            action=AuditAction.POST_MOVED,
+            origin=origin,
+            actor_id=actor.id,
+            target_user_id=post.user_id,
+            details={"mod_action_id": action.id},
+        )
+        await self.session.commit()
+        return post
 
     async def set_post_distinguished(
         self,

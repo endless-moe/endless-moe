@@ -22,9 +22,9 @@ from endless_moe.models.mod_action import (
 from endless_moe.models.mod_note import MOD_NOTE_LABELS, ModNoteType
 from endless_moe.models.post import DISTINGUISHED_AS_LABELS, DistinguishedAs, Post
 from endless_moe.models.post_log import (
+    AUTHOR_NAMED_POST_LOG_ACTIONS,
     COMMENT_DISTINGUISH_LOG_ACTIONS,
     NAMED_POST_LOG_ACTIONS,
-    POST_DISTINGUISH_LOG_ACTIONS,
     REDACTABLE_POST_LOG_ACTIONS,
     PostLogAction,
     PostLogEntry,
@@ -45,7 +45,8 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
     Return the log text for `action` with `details`, after the actor's name.
 
     Serves both logs: post log and moderation log actions share their strings. A tag or title
-    action with `redacted` or empty `details` (redacted or purged) is described without values.
+    action with `redacted` or empty `details` (redacted or purged) is described without values,
+    and so is a move with empty `details` (purged).
     """
     match action:
         case PostLogAction.POST_TAGS_EDITED | PostLogAction.POST_TITLE_EDITED:
@@ -109,6 +110,10 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             return "locked a comment"
         case ModAction.COMMENT_UNLOCKED:
             return "unlocked a comment"
+        case ModAction.POST_MOVED:
+            if not details:
+                return "moved the post"
+            return f"moved the post from ~{details['old']} to ~{details['new']}"
         case ModAction.POST_DELETED:
             return "deleted the post"
         case ModAction.COMMENT_DELETED:
@@ -191,11 +196,12 @@ class ModLogService:
 
         Empty without a query when the post is purged, or deleted and `viewer` isn't an admin.
         The actor of an entry outside `NAMED_POST_LOG_ACTIONS` is `None` unless `viewer` is an
-        admin or holds the action's grant (`MOD_LOG_GRANT`), or the entry is a distinguish
-        action by the author of the post or comment it marked. On a removed post `viewer` can't
-        see, `NAMED_POST_LOG_ACTIONS` and `POST_DISTINGUISH_LOG_ACTIONS` entries are left out:
-        they hold the title and tags, or name the author. An entry about a comment `viewer`
-        can't see is left out.
+        admin or holds the action's grant (`MOD_LOG_GRANT`), or the entry is an
+        `AUTHOR_NAMED_POST_LOG_ACTIONS` or `COMMENT_DISTINGUISH_LOG_ACTIONS` one by the author of
+        the post or comment acted on. On a removed post `viewer` can't see,
+        `NAMED_POST_LOG_ACTIONS` and `AUTHOR_NAMED_POST_LOG_ACTIONS` entries are left out: they
+        hold the title and tags, or name the author. An entry about a comment `viewer` can't see
+        is left out.
         """
         if post.title is None or (
             post.deleted_at is not None and not (viewer is not None and viewer.is_admin)
@@ -205,7 +211,7 @@ class ModLogService:
         entries = []
         for row in await list_post_log(self.session, post.id):
             named_action = row.action in NAMED_POST_LOG_ACTIONS
-            if hidden and (named_action or row.action in POST_DISTINGUISH_LOG_ACTIONS):
+            if hidden and (named_action or row.action in AUTHOR_NAMED_POST_LOG_ACTIONS):
                 continue
             comment = row.comment
             if comment is not None and not comment.visible_to(viewer):
@@ -217,7 +223,7 @@ class ModLogService:
             named = (
                 named_action
                 or (
-                    row.action in POST_DISTINGUISH_LOG_ACTIONS | COMMENT_DISTINGUISH_LOG_ACTIONS
+                    row.action in AUTHOR_NAMED_POST_LOG_ACTIONS | COMMENT_DISTINGUISH_LOG_ACTIONS
                     and row.actor_id == item_author_id
                 )
                 or (

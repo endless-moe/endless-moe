@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import create_autospec
 
+import pytest
 from fastapi import Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -442,3 +443,37 @@ async def test_current_viewer_sets_ban_conversation_slug() -> None:
 
     bans.conversation_slug.assert_awaited_once_with(user)
     assert request.state.ban_conversation_slug == "convaaaa"
+
+
+@pytest.mark.parametrize(
+    ("viewer", "expected"),
+    [
+        (_viewer(frozenset({Grant.POST_MOVE})), ["anime", "manga"]),
+        (_viewer(), []),
+        (_viewer(frozenset({Grant.POST_MOVE}), ViewerBan(id=51, expires_at=None)), []),
+        (None, []),
+    ],
+    ids=["holder", "member", "banned holder", "logged out"],
+)
+async def test_current_viewer_move_targets(viewer: Viewer | None, expected: list[str]) -> None:
+    settings = Settings(database_url="", redis_url="")
+    auth = create_autospec(AuthService, instance=True)
+    auth.current_user.return_value = viewer
+    conversations = create_autospec(ConversationService, instance=True)
+    modmail = create_autospec(ModmailService, instance=True)
+    reports = create_autospec(ReportService, instance=True)
+    bans = create_autospec(BanService, instance=True)
+    notifications = create_autospec(NotificationService, instance=True)
+    groups = create_autospec(GroupService, instance=True)
+    groups.move_targets.return_value = ["anime", "manga"]
+    request = _current_viewer_request(settings)
+
+    await current_viewer(
+        request, auth, settings, conversations, modmail, reports, bans, notifications, groups
+    )
+
+    assert request.state.move_targets == expected
+    if expected:
+        groups.move_targets.assert_awaited_once_with(viewer)
+    else:
+        groups.move_targets.assert_not_called()

@@ -134,7 +134,7 @@ def test_title_edit_needs_grant(
     new_path = edited.headers["location"]
     assert new_path != post_path
     moved = author.client.get(post_path)
-    assert moved.status_code == 301
+    assert moved.status_code == 302
     assert moved.headers["location"] == new_path
     assert new_title in author.client.get(new_path).text
 
