@@ -1,11 +1,11 @@
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, Unpack
 from unittest.mock import MagicMock, call, create_autospec
 
 import pytest
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.comments import UserCommentPage
@@ -16,21 +16,14 @@ from endless_moe.data.user_activity import UserItemPage
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.cursors import ItemKind, TimeCursor
-from endless_moe.models import (
-    Comment,
-    Group,
-    ModActionEntry,
-    Post,
-    PostLogEntry,
-    User,
-)
+from endless_moe.models import Comment, Group, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
+from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.services import posts as post_service_module
 from endless_moe.services.posts import (
     POSTS_PER_PAGE,
@@ -43,97 +36,15 @@ from endless_moe.services.posts import (
     UserPage,
     title_locked,
 )
+from tests.unit.builders import PostFields, make_comment, make_post, make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
-USER = User(id=7, username="MyUser")
-VIEWER = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
-
-
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
-    user = Viewer(
-        id=user_id, username="Helper", is_admin=is_admin, grants=frozenset(grants), ban=None
-    )
-    return user
-
-
-def _banned() -> Viewer:
-    user = Viewer(
-        id=USER.id,
-        username="MyUser",
-        is_admin=False,
-        grants=frozenset(),
-        ban=ViewerBan(id=1, expires_at=None),
-    )
-    return user
-
-
+VIEWER = make_viewer(id=7)
+BANNED = make_viewer(id=7, banned=True)
+TITLE_HOLDER = make_viewer(Grant.EDIT_TITLE, id=7)
 LIMIT_KEY = rate_limit_key("post", "7")
-
-_PATCHED = (
-    "add_post_edit",
-    "get_group",
-    "get_group_listing_default",
-    "group_has_subgroups",
-    "list_groups",
-    "list_group_paths",
-    "list_subscribed_group_ids",
-    "list_subtree_group_ids",
-    "create_post",
-    "get_post",
-    "list_posts",
-    "list_user_posts",
-    "list_user_comments",
-    "list_user_items",
-    "get_user_by_username",
-    "attempt_count",
-    "count_attempt",
-    "retry_after",
-    "render_markdown",
-    "plain_excerpt",
-    "record_post_log_entry",
-    "record_post_visit",
-    "get_previous_post_visit",
-    "count_new_comments",
-    "record_mod_action",
-    "record_audit_event",
-    "close_open_reports",
-    "notify_post",
-    "sync_post_mentions",
-)
-
-
-@dataclass
-class Calls:
-    """The functions `PostService` calls, each replaced by an autospecced mock."""
-
-    add_post_edit: MagicMock
-    get_group: MagicMock
-    get_group_listing_default: MagicMock
-    group_has_subgroups: MagicMock
-    list_groups: MagicMock
-    list_group_paths: MagicMock
-    list_subscribed_group_ids: MagicMock
-    list_subtree_group_ids: MagicMock
-    create_post: MagicMock
-    get_post: MagicMock
-    list_posts: MagicMock
-    list_user_posts: MagicMock
-    list_user_comments: MagicMock
-    list_user_items: MagicMock
-    get_user_by_username: MagicMock
-    attempt_count: MagicMock
-    count_attempt: MagicMock
-    retry_after: MagicMock
-    render_markdown: MagicMock
-    plain_excerpt: MagicMock
-    record_post_log_entry: MagicMock
-    record_post_visit: MagicMock
-    get_previous_post_visit: MagicMock
-    count_new_comments: MagicMock
-    record_mod_action: MagicMock
-    record_audit_event: MagicMock
-    close_open_reports: MagicMock
-    notify_post: MagicMock
-    sync_post_mentions: MagicMock
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -142,11 +53,46 @@ def group() -> Group:
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
-    mocks = {name: create_autospec(getattr(post_service_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(post_service_module, name, mock)
-    calls = Calls(**mocks)
+def user() -> User:
+    """Return MyUser, who is `VIEWER`."""
+    return make_user(id=7, username="MyUser")
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch, group: Group, user: User) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        post_service_module,
+        "add_post_edit",
+        "get_group",
+        "get_group_listing_default",
+        "group_has_subgroups",
+        "list_groups",
+        "list_group_paths",
+        "list_subscribed_group_ids",
+        "list_subtree_group_ids",
+        "create_post",
+        "get_post",
+        "list_posts",
+        "list_user_posts",
+        "list_user_comments",
+        "list_user_items",
+        "get_user_by_username",
+        "attempt_count",
+        "count_attempt",
+        "retry_after",
+        "render_markdown",
+        "plain_excerpt",
+        "record_post_log_entry",
+        "record_post_visit",
+        "get_previous_post_visit",
+        "count_new_comments",
+        "record_mod_action",
+        "record_audit_event",
+        "close_open_reports",
+        "notify_post",
+        "sync_post_mentions",
+    )
     calls.get_group.return_value = group
     calls.get_group_listing_default.return_value = None
     calls.list_groups.return_value = [group]
@@ -154,14 +100,14 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
     calls.group_has_subgroups.return_value = False
     calls.list_subscribed_group_ids.return_value = {1, 4}
     calls.list_subtree_group_ids.return_value = [1, 2]
-    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title")
+    calls.create_post.return_value = make_post(id=3, title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
     calls.list_user_posts.return_value = UserPostPage([], None)
     calls.list_user_comments.return_value = UserCommentPage([], None)
     calls.list_user_items.return_value = UserItemPage([], None)
     calls.count_new_comments.return_value = {}
-    calls.get_user_by_username.return_value = USER
+    calls.get_user_by_username.return_value = user
     calls.attempt_count.return_value = 0
     calls.count_attempt.return_value = 1
     calls.retry_after.return_value = timedelta(minutes=20)
@@ -177,36 +123,38 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group) -> Calls:
 
 
 @pytest.fixture
-def redis() -> MagicMock:
-    # only passed through to the mocked rate limit functions
-    return MagicMock(spec=Redis)
-
-
-@pytest.fixture
 def settings() -> Settings:
     return Settings(database_url="", redis_url="")
 
 
 @pytest.fixture
-def service(session: MagicMock, redis: MagicMock, settings: Settings) -> PostService:
-    return PostService(cast(AsyncSession, session), cast(Redis, redis), settings)
+def service(session: MagicMock, redis: Redis, settings: Settings) -> PostService:
+    return PostService(session, redis, settings)
+
+
+@pytest.fixture
+def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    clock = create_autospec(datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr(post_service_module, "datetime", clock)
+    return NOW
 
 
 async def test_submit_group(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
 ) -> None:
     assert await service.submit_group(VIEWER, "Anime") is group
     calls.get_group.assert_awaited_once_with(session, "Anime")
 
 
-async def test_submit_group_banned(service: PostService, calls: Calls) -> None:
+async def test_submit_group_banned(service: PostService, calls: SimpleNamespace) -> None:
     with pytest.raises(Banned):
-        await service.submit_group(_banned(), "anime")
+        await service.submit_group(BANNED, "anime")
 
     calls.get_group.assert_not_called()
 
 
-async def test_submit_group_unknown(service: PostService, calls: Calls) -> None:
+async def test_submit_group_unknown(service: PostService, calls: SimpleNamespace) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound) as raised:
@@ -215,7 +163,9 @@ async def test_submit_group_unknown(service: PostService, calls: Calls) -> None:
     assert raised.value.path == "nope"
 
 
-async def test_submit_group_restricted(service: PostService, calls: Calls, group: Group) -> None:
+async def test_submit_group_restricted(
+    service: PostService, calls: SimpleNamespace, group: Group
+) -> None:
     group.restricted = True
 
     with pytest.raises(PostingRestricted) as raised:
@@ -239,9 +189,11 @@ async def _submit(
     )
 
 
-async def test_submit_creates_normalized_post(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+async def test_submit(
+    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
 ) -> None:
+    calls.create_post.return_value = make_post(id=3, title="Title", text="one\ntwo")
+
     post = await _submit(
         service,
         title="  Title  ",
@@ -261,74 +213,6 @@ async def test_submit_creates_normalized_post(
         text="one\ntwo",
         tags=["spoiler", "frieren"],
     )
-
-
-async def test_submit_banned(service: PostService, calls: Calls) -> None:
-    with pytest.raises(Banned):
-        await service.submit(
-            actor=_banned(), group_path="anime", title="Title", link="", text="", tags=""
-        )
-
-    calls.attempt_count.assert_not_called()
-    calls.create_post.assert_not_called()
-
-
-async def test_submit_empty_optional_fields_are_none(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    await _submit(service, link="  ", text=" \r\n ", tags="\r\n")
-
-    calls.create_post.assert_awaited_once_with(
-        session, group=group, user_id=7, title="Title", link=None, text=None, tags=[]
-    )
-
-
-async def test_submit_commits_then_counts(
-    service: PostService, session: MagicMock, calls: Calls, redis: MagicMock
-) -> None:
-    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="x")
-    order = MagicMock()
-    order.attach_mock(calls.render_markdown, "render_markdown")
-    order.attach_mock(session.commit, "commit")
-    order.attach_mock(calls.count_attempt, "count_attempt")
-
-    await _submit(service, text="x")
-
-    assert order.mock_calls == [
-        call.render_markdown("x", "post-abc123", {"anime"}),
-        call.commit(),
-        call.count_attempt(redis, LIMIT_KEY),
-    ]
-
-
-async def test_submit_notifies_before_commit(
-    service: PostService, session: MagicMock, calls: Calls
-) -> None:
-    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="x")
-    order = MagicMock()
-    order.attach_mock(calls.render_markdown, "render_markdown")
-    order.attach_mock(calls.notify_post, "notify_post")
-    order.attach_mock(session.commit, "commit")
-
-    post = await _submit(service, text="x")
-
-    assert [c[0] for c in order.mock_calls] == ["render_markdown", "notify_post", "commit"]
-    calls.notify_post.assert_awaited_once_with(session, post=post)
-
-
-async def test_submit_post_without_text_skips_notify(service: PostService, calls: Calls) -> None:
-    await _submit(service)
-
-    calls.notify_post.assert_not_awaited()
-
-
-async def test_submit_stores_rendered_text(
-    service: PostService, session: MagicMock, calls: Calls
-) -> None:
-    calls.create_post.return_value = Post(id=3, slug="abc123", title="Title", text="one\ntwo")
-
-    post = await _submit(service, text="one\ntwo")
-
     calls.list_group_paths.assert_awaited_once_with(session)
     calls.render_markdown.assert_called_once_with("one\ntwo", "post-abc123", {"anime"})
     assert post.text_html == "<p>html</p>"
@@ -336,18 +220,59 @@ async def test_submit_stores_rendered_text(
     assert post.excerpt == "excerpt"
 
 
-async def test_submit_without_text_skips_render(service: PostService, calls: Calls) -> None:
-    post = await _submit(service)
+async def test_submit_banned(service: PostService, calls: SimpleNamespace) -> None:
+    with pytest.raises(Banned):
+        await _submit(service, actor=BANNED)
 
+    calls.attempt_count.assert_not_called()
+    calls.create_post.assert_not_called()
+
+
+@pytest.mark.parametrize(("link", "text", "tags"), [("", "", ""), ("  ", " \r\n ", "\r\n")])
+async def test_submit_without_text(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    group: Group,
+    link: str,
+    text: str,
+    tags: str,
+) -> None:
+    post = await _submit(service, link=link, text=text, tags=tags)
+
+    calls.create_post.assert_awaited_once_with(
+        session, group=group, user_id=7, title="Title", link=None, text=None, tags=[]
+    )
     calls.render_markdown.assert_not_called()
     calls.list_group_paths.assert_not_awaited()
     assert post.text_html is None
     calls.plain_excerpt.assert_not_called()
     assert post.excerpt is None
+    calls.notify_post.assert_not_awaited()
+
+
+async def test_submit_order(
+    service: PostService, session: MagicMock, calls: SimpleNamespace, redis: Redis
+) -> None:
+    calls.create_post.return_value = make_post(id=3, title="Title", text="x")
+    order = MagicMock()
+    order.attach_mock(calls.render_markdown, "render_markdown")
+    order.attach_mock(calls.notify_post, "notify_post")
+    order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.count_attempt, "count_attempt")
+
+    post = await _submit(service, text="x")
+
+    assert order.mock_calls == [
+        call.render_markdown("x", "post-abc123", {"anime"}),
+        call.notify_post(session, post=post),
+        call.commit(),
+        call.count_attempt(redis, LIMIT_KEY),
+    ]
 
 
 async def test_submit_under_limit_allowed(
-    service: PostService, calls: Calls, settings: Settings
+    service: PostService, calls: SimpleNamespace, settings: Settings
 ) -> None:
     calls.attempt_count.return_value = settings.post_user_limit - 1
 
@@ -357,7 +282,11 @@ async def test_submit_under_limit_allowed(
 
 
 async def test_submit_at_limit_refused_before_checking(
-    service: PostService, session: MagicMock, calls: Calls, settings: Settings, redis: MagicMock
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    settings: Settings,
+    redis: Redis,
 ) -> None:
     calls.attempt_count.return_value = settings.post_user_limit
 
@@ -372,7 +301,7 @@ async def test_submit_at_limit_refused_before_checking(
 
 
 async def test_submit_restricted_refused_before_limit(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
 ) -> None:
     group.restricted = True
 
@@ -385,18 +314,18 @@ async def test_submit_restricted_refused_before_limit(
 
 
 async def test_submit_restricted_with_grant(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
 ) -> None:
     group.restricted = True
 
-    post = await _submit(service, actor=_holder(Grant.POST_RESTRICTED))
+    post = await _submit(service, actor=make_viewer(Grant.POST_RESTRICTED, id=9))
 
     assert post is calls.create_post.return_value
     assert calls.create_post.await_args.kwargs["group"] is group
     session.commit.assert_awaited_once()
 
 
-async def test_submit_unknown_group(service: PostService, calls: Calls) -> None:
+async def test_submit_unknown_group(service: PostService, calls: SimpleNamespace) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
@@ -407,7 +336,7 @@ async def test_submit_unknown_group(service: PostService, calls: Calls) -> None:
 
 
 async def test_submit_collects_every_error(
-    service: PostService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(SubmissionInvalid) as raised:
         await _submit(
@@ -424,7 +353,9 @@ async def test_submit_collects_every_error(
     session.commit.assert_not_awaited()
 
 
-async def test_submit_refused_values_normalized(service: PostService, calls: Calls) -> None:
+async def test_submit_refused_values_normalized(
+    service: PostService, calls: SimpleNamespace
+) -> None:
     with pytest.raises(SubmissionInvalid) as raised:
         await _submit(
             service, title="  bad\x00title  ", link=" example.com ", text="a\r\nb", tags="A\r\nB"
@@ -439,91 +370,87 @@ async def test_submit_refused_values_normalized(service: PostService, calls: Cal
     }
 
 
-NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
-
-
-@pytest.fixture
-def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
-    clock = create_autospec(datetime)
-    clock.now.return_value = NOW
-    monkeypatch.setattr(post_service_module, "datetime", clock)
-    return NOW
-
-
-async def test_front_page_passes_sort_and_since(
-    service: PostService, session: MagicMock, calls: Calls, frozen_now: datetime
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.parametrize(
+    ("after", "before", "sort", "period", "since"),
+    [
+        ("p2", None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, NOW - timedelta(days=3)),
+        (None, "p9", PostSort.NEW, ListingPeriod.ALL, None),
+    ],
+)
+async def test_front_page_logged_out(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    after: str | None,
+    before: str | None,
+    sort: PostSort,
+    period: ListingPeriod,
+    since: datetime | None,
 ) -> None:
-    page = await service.front_page("p2", None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None)
+    page = await service.front_page(after, before, sort, period, None)
 
     assert page is calls.list_posts.return_value
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
         group_ids=None,
-        after="p2",
-        before=None,
-        sort=PostSort.COMMENTS,
-        since=frozen_now - timedelta(days=3),
+        after=after,
+        before=before,
+        sort=sort,
+        since=since,
         ignored_by=None,
     )
     calls.count_new_comments.assert_not_awaited()
     calls.list_subscribed_group_ids.assert_not_awaited()
 
 
-async def test_front_page_all_time_no_since(
-    service: PostService, session: MagicMock, calls: Calls
+@pytest.mark.usefixtures("frozen_now")
+@pytest.mark.parametrize(
+    ("after", "before", "view", "since"),
+    [
+        (None, "p9", ListingView(PostSort.OLD, ListingPeriod.WEEK), NOW - timedelta(days=7)),
+        ("p2", None, ListingView(PostSort.ACTIVITY, ListingPeriod.ALL), None),
+    ],
+)
+async def test_group_page_logged_out(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    group: Group,
+    after: str | None,
+    before: str | None,
+    view: ListingView,
+    since: datetime | None,
 ) -> None:
-    await service.front_page(None, "p9", PostSort.NEW, ListingPeriod.ALL, None)
+    calls.group_has_subgroups.return_value = True
 
-    calls.list_posts.assert_awaited_once_with(
-        session,
-        limit=POSTS_PER_PAGE,
-        group_ids=None,
-        after=None,
-        before="p9",
-        sort=PostSort.NEW,
-        since=None,
-        ignored_by=None,
-    )
-    calls.list_subscribed_group_ids.assert_not_awaited()
+    result = await service.group_page("Anime", after, before, view, None, all_subgroups=False)
 
-
-async def test_group_page_passes_sort_and_since(
-    service: PostService, session: MagicMock, calls: Calls, group: Group, frozen_now: datetime
-) -> None:
-    result = await service.group_page(
-        "Anime",
-        None,
-        "p9",
-        ListingView(PostSort.OLD, ListingPeriod.WEEK),
-        None,
-        all_subgroups=False,
-    )
-
+    # a logged-out page includes the posts of every subgroup
     assert result == GroupListing(
-        group,
-        calls.list_posts.return_value,
-        has_subgroups=False,
-        view=ListingView(PostSort.OLD, ListingPeriod.WEEK),
+        group, calls.list_posts.return_value, has_subgroups=False, view=view
     )
+    calls.group_has_subgroups.assert_not_awaited()
     calls.get_group.assert_awaited_once_with(session, "Anime")
+    calls.list_subtree_group_ids.assert_awaited_once_with(session, path="anime", subscribed_by=None)
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
         group_ids=[1, 2],
-        after=None,
-        before="p9",
-        sort=PostSort.OLD,
-        since=frozen_now - timedelta(days=7),
+        after=after,
+        before=before,
+        sort=view.sort,
+        since=since,
         ignored_by=None,
     )
     calls.count_new_comments.assert_not_awaited()
 
 
 async def test_front_page_new_comments(
-    service: PostService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    posts = [Post(id=3, slug="abc12"), Post(id=5, slug="def34")]
+    posts = [make_post(id=3, slug="abc12"), make_post(id=5, slug="def34")]
     calls.list_posts.return_value = PostPage(posts, "def34")
     calls.count_new_comments.return_value = {3: 2}
 
@@ -544,34 +471,10 @@ async def test_front_page_new_comments(
     calls.list_subscribed_group_ids.assert_awaited_once_with(session, user_id=7)
 
 
-async def test_group_page_all_time_no_since(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    await service.group_page(
-        "Anime",
-        "p2",
-        None,
-        ListingView(PostSort.ACTIVITY, ListingPeriod.ALL),
-        None,
-        all_subgroups=False,
-    )
-
-    calls.list_posts.assert_awaited_once_with(
-        session,
-        limit=POSTS_PER_PAGE,
-        group_ids=[1, 2],
-        after="p2",
-        before=None,
-        sort=PostSort.ACTIVITY,
-        since=None,
-        ignored_by=None,
-    )
-
-
 async def test_group_page_new_comments(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
 ) -> None:
-    posts = [Post(id=3, slug="abc12")]
+    posts = [make_post(id=3, slug="abc12")]
     calls.list_posts.return_value = PostPage(posts, None)
     calls.count_new_comments.return_value = {3: 4}
 
@@ -603,7 +506,7 @@ async def test_group_page_new_comments(
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3])
 
 
-async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
+async def test_group_page_unknown(service: PostService, calls: SimpleNamespace) -> None:
     calls.get_group.return_value = None
 
     with pytest.raises(GroupNotFound):
@@ -619,26 +522,12 @@ async def test_group_page_unknown(service: PostService, calls: Calls) -> None:
     calls.list_posts.assert_not_awaited()
 
 
-async def test_group_page_logged_out(
-    service: PostService, session: MagicMock, calls: Calls
-) -> None:
-    calls.group_has_subgroups.return_value = True
-
-    listing = await service.group_page(
-        "Anime", None, None, ListingView(PostSort.NEW, ListingPeriod.ALL), None, all_subgroups=False
-    )
-
-    assert listing.has_subgroups is False
-    calls.group_has_subgroups.assert_not_awaited()
-    calls.list_subtree_group_ids.assert_awaited_once_with(session, path="anime", subscribed_by=None)
-
-
 @pytest.mark.parametrize(("all_subgroups", "subscribed_by"), [(False, 7), (True, None)])
 @pytest.mark.parametrize("has_subgroups", [True, False])
 async def test_group_page_logged_in_subgroups(
     service: PostService,
     session: MagicMock,
-    calls: Calls,
+    calls: SimpleNamespace,
     all_subgroups: bool,
     subscribed_by: int | None,
     has_subgroups: bool,
@@ -667,29 +556,39 @@ COMMENTS_THREE_DAYS = ListingView(PostSort.COMMENTS, ListingPeriod.THREE_DAYS)
 OLD_ALL = ListingView(PostSort.OLD, ListingPeriod.ALL)
 
 
+@pytest.mark.usefixtures("frozen_now")
 @pytest.mark.parametrize(
-    ("saved", "home", "requested", "used", "default_view"),
+    ("saved", "home", "requested", "used", "default_view", "since"),
     [
-        (None, ACTIVITY_ALL, None, ACTIVITY_ALL, ACTIVITY_ALL),
-        (None, NEW_WEEK, None, NEW_WEEK, NEW_WEEK),
-        (ACTIVITY_ALL, NEW_WEEK, None, ACTIVITY_ALL, ACTIVITY_ALL),
-        (COMMENTS_THREE_DAYS, NEW_WEEK, None, COMMENTS_THREE_DAYS, COMMENTS_THREE_DAYS),
-        (NEW_WEEK, ACTIVITY_ALL, OLD_ALL, OLD_ALL, NEW_WEEK),
+        (None, ACTIVITY_ALL, None, ACTIVITY_ALL, ACTIVITY_ALL, None),
+        (None, NEW_WEEK, None, NEW_WEEK, NEW_WEEK, NOW - timedelta(days=7)),
+        (ACTIVITY_ALL, NEW_WEEK, None, ACTIVITY_ALL, ACTIVITY_ALL, None),
+        (
+            COMMENTS_THREE_DAYS,
+            NEW_WEEK,
+            None,
+            COMMENTS_THREE_DAYS,
+            COMMENTS_THREE_DAYS,
+            NOW - timedelta(days=3),
+        ),
+        (NEW_WEEK, ACTIVITY_ALL, OLD_ALL, OLD_ALL, NEW_WEEK, None),
     ],
 )
 async def test_group_page_default_view(
     service: PostService,
     session: MagicMock,
-    calls: Calls,
-    frozen_now: datetime,
+    calls: SimpleNamespace,
     saved: ListingView | None,
     home: ListingView,
     requested: ListingView | None,
     used: ListingView,
     default_view: ListingView,
+    since: datetime | None,
 ) -> None:
     calls.get_group_listing_default.return_value = saved
-    viewer = replace(VIEWER, preferences=Preferences(home_sort=home.sort, home_period=home.period))
+    viewer = make_viewer(
+        id=7, preferences=Preferences(home_sort=home.sort, home_period=home.period)
+    )
 
     listing = await service.group_page("Anime", None, None, requested, viewer, all_subgroups=False)
 
@@ -697,12 +596,13 @@ async def test_group_page_default_view(
     assert listing.default_view == default_view
     assert listing.has_own_default is (saved is not None)
     calls.get_group_listing_default.assert_awaited_once_with(session, user_id=7, group_id=1)
-    window = used.period.window
     assert calls.list_posts.await_args.kwargs["sort"] is used.sort
-    assert calls.list_posts.await_args.kwargs["since"] == (window and frozen_now - window)
+    assert calls.list_posts.await_args.kwargs["since"] == since
 
 
-async def test_group_page_default_view_logged_out(service: PostService, calls: Calls) -> None:
+async def test_group_page_default_view_logged_out(
+    service: PostService, calls: SimpleNamespace
+) -> None:
     listing = await service.group_page("Anime", None, None, None, None, all_subgroups=False)
 
     assert listing.view == ACTIVITY_ALL
@@ -717,18 +617,22 @@ CURSOR = TimeCursor(datetime(2026, 12, 20, 12, 0, tzinfo=UTC))
 PREV = TimeCursor(datetime(2026, 12, 20, 13, 0, tzinfo=UTC))
 
 
-async def test_user_page_all(service: PostService, session: MagicMock, calls: Calls) -> None:
-    items: list[Post | Comment] = [Comment(id=9, slug="c9xxxx"), Post(id=3, slug="abc12")]
+async def test_user_page_all(
+    service: PostService, session: MagicMock, calls: SimpleNamespace, user: User
+) -> None:
+    items: list[Post | Comment] = [make_comment(id=9, slug="c9xxxx"), make_post(id=3, slug="abc12")]
     calls.list_user_items.return_value = UserItemPage(items, CURSOR, PREV)
     calls.count_new_comments.return_value = {3: 1}
 
-    assert await service.user_page("myuser", None, CURSOR, None, _holder(Grant.COMMENT_REMOVE)) == (
-        USER,
+    assert await service.user_page(
+        "myuser", None, CURSOR, None, make_viewer(Grant.COMMENT_REMOVE, id=9)
+    ) == (
+        user,
         UserPage(items, CURSOR, {3: 1}, PREV),
     )
     calls.list_user_items.assert_awaited_once_with(
         session,
-        user_id=USER.id,
+        user_id=7,
         limit=POSTS_PER_PAGE,
         after=CURSOR,
         before=None,
@@ -741,29 +645,30 @@ async def test_user_page_all(service: PostService, session: MagicMock, calls: Ca
     calls.list_user_comments.assert_not_awaited()
 
 
-async def test_user_page_all_post_grant(service: PostService, calls: Calls) -> None:
-    await service.user_page("myuser", None, None, None, _holder(Grant.POST_REMOVE))
+async def test_user_page_all_post_grant(service: PostService, calls: SimpleNamespace) -> None:
+    await service.user_page("myuser", None, None, None, make_viewer(Grant.POST_REMOVE, id=9))
 
-    assert calls.list_user_items.await_args is not None
     assert calls.list_user_items.await_args.kwargs["include_hidden_posts"] is True
     assert calls.list_user_items.await_args.kwargs["include_hidden_comments"] is False
 
 
-async def test_user_page_posts(service: PostService, session: MagicMock, calls: Calls) -> None:
-    viewer = _holder(user_id=8)
-    posts = [Post(id=3, slug="abc12")]
+async def test_user_page_posts(
+    service: PostService, session: MagicMock, calls: SimpleNamespace, user: User
+) -> None:
+    viewer = make_viewer(id=8)
+    posts = [make_post(id=3, slug="abc12")]
     calls.list_user_posts.return_value = UserPostPage(posts, CURSOR, PREV)
     calls.count_new_comments.return_value = {3: 1}
 
     assert await service.user_page("myuser", ItemKind.POST, None, PREV, viewer) == (
-        USER,
+        user,
         UserPage([*posts], CURSOR, {3: 1}, PREV),
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=8, post_ids=[3])
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
     calls.list_user_posts.assert_awaited_once_with(
         session,
-        user_id=USER.id,
+        user_id=7,
         limit=POSTS_PER_PAGE,
         after=None,
         before=PREV,
@@ -772,40 +677,37 @@ async def test_user_page_posts(service: PostService, session: MagicMock, calls: 
     calls.list_user_comments.assert_not_awaited()
 
 
-async def test_user_page_posts_for_owner(service: PostService, calls: Calls) -> None:
-    await service.user_page("myuser", ItemKind.POST, None, None, _holder(user_id=USER.id))
-
-    assert calls.list_user_posts.await_args is not None
-    assert calls.list_user_posts.await_args.kwargs["include_hidden"] is True
-
-
 @pytest.mark.parametrize(
-    ("grants", "include_hidden"),
+    ("viewer", "include_hidden"),
     [
-        ((Grant.POST_REMOVE,), True),
+        (make_viewer(id=7), True),
+        (make_viewer(Grant.POST_REMOVE, id=8), True),
         # the other remove grant and the lock grants don't show removed posts
-        ((Grant.COMMENT_REMOVE, Grant.POST_LOCK), False),
+        (make_viewer(Grant.COMMENT_REMOVE, Grant.POST_LOCK, id=8), False),
     ],
+    ids=["owner", "remove grant", "other grants"],
 )
-async def test_user_page_posts_grant(
-    service: PostService, calls: Calls, grants: tuple[Grant, ...], include_hidden: bool
+async def test_user_page_posts_include_hidden(
+    service: PostService, calls: SimpleNamespace, viewer: Viewer, include_hidden: bool
 ) -> None:
-    await service.user_page("myuser", ItemKind.POST, None, None, _holder(*grants, user_id=8))
+    await service.user_page("myuser", ItemKind.POST, None, None, viewer)
 
-    assert calls.list_user_posts.await_args is not None
     assert calls.list_user_posts.await_args.kwargs["include_hidden"] is include_hidden
 
 
-async def test_user_page_comments(service: PostService, session: MagicMock, calls: Calls) -> None:
-    comments = [Comment(id=5, post_id=3)]
+async def test_user_page_comments(
+    service: PostService, session: MagicMock, calls: SimpleNamespace, user: User
+) -> None:
+    comments = [make_comment(id=5)]
     calls.list_user_comments.return_value = UserCommentPage(comments, CURSOR, PREV)
 
-    assert await service.user_page(
-        "myuser", ItemKind.COMMENT, CURSOR, None, _holder(user_id=8)
-    ) == (USER, UserPage([*comments], CURSOR, {}, PREV))
+    assert await service.user_page("myuser", ItemKind.COMMENT, CURSOR, None, make_viewer(id=8)) == (
+        user,
+        UserPage([*comments], CURSOR, {}, PREV),
+    )
     calls.list_user_comments.assert_awaited_once_with(
         session,
-        user_id=USER.id,
+        user_id=7,
         limit=POSTS_PER_PAGE,
         after=CURSOR,
         before=None,
@@ -816,89 +718,63 @@ async def test_user_page_comments(service: PostService, session: MagicMock, call
     calls.count_new_comments.assert_not_awaited()
 
 
-async def test_user_page_comments_hidden_for_others(service: PostService, calls: Calls) -> None:
-    # the post remove grant and the lock grants don't show removed comments
-    viewer = _holder(Grant.POST_REMOVE, Grant.COMMENT_LOCK, user_id=8)
-
+@pytest.mark.parametrize(
+    ("viewer", "include_hidden"),
+    [
+        (make_viewer(id=7), True),
+        (make_viewer(Grant.COMMENT_REMOVE, id=8), True),
+        # the post remove grant and the lock grants don't show removed comments
+        (make_viewer(Grant.POST_REMOVE, Grant.COMMENT_LOCK, id=8), False),
+    ],
+    ids=["owner", "remove grant", "other grants"],
+)
+async def test_user_page_comments_include_hidden(
+    service: PostService, calls: SimpleNamespace, viewer: Viewer, include_hidden: bool
+) -> None:
     await service.user_page("myuser", ItemKind.COMMENT, None, None, viewer)
 
-    assert calls.list_user_comments.await_args is not None
-    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is False
-
-
-async def test_user_page_comments_author(service: PostService, calls: Calls) -> None:
-    await service.user_page("myuser", ItemKind.COMMENT, None, None, _holder(user_id=USER.id))
-
-    assert calls.list_user_comments.await_args is not None
-    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is True
-
-
-async def test_user_page_comments_grant_holder(service: PostService, calls: Calls) -> None:
-    await service.user_page("myuser", ItemKind.COMMENT, None, None, _holder(Grant.COMMENT_REMOVE))
-
-    assert calls.list_user_comments.await_args is not None
-    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is True
+    assert calls.list_user_comments.await_args.kwargs["include_hidden"] is include_hidden
 
 
 @pytest.mark.parametrize("kind", list(ItemKind))
-async def test_user_page_unknown_user(service: PostService, calls: Calls, kind: ItemKind) -> None:
+async def test_user_page_unknown_user(
+    service: PostService, calls: SimpleNamespace, kind: ItemKind
+) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
-        await service.user_page("nobody", kind, None, None, _holder(user_id=8))
+        await service.user_page("nobody", kind, None, None, make_viewer(id=8))
 
     calls.list_user_posts.assert_not_awaited()
     calls.list_user_comments.assert_not_awaited()
 
 
-async def test_post(service: PostService, session: MagicMock, calls: Calls) -> None:
+async def test_post(service: PostService, session: MagicMock, calls: SimpleNamespace) -> None:
     assert await service.post("abc123") is None
     calls.get_post.assert_awaited_once_with(session, "abc123")
 
 
-async def test_groups(service: PostService, session: MagicMock, calls: Calls) -> None:
+async def test_groups(service: PostService, session: MagicMock, calls: SimpleNamespace) -> None:
     assert await service.groups() == calls.list_groups.return_value
     calls.list_groups.assert_awaited_once_with(session)
 
 
-DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
-
-
 async def test_delete_post(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, user: User
 ) -> None:
-    post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
-    calls.get_post.return_value = post
-
-    assert await service.delete_post(actor=VIEWER, slug="ABC12") is post
-
-    assert post.deleted_at is not None
-    assert not post.admin_deleted
-    session.commit.assert_awaited_once_with()
-
-
-async def test_delete_post_locks_row(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
-
-    await service.delete_post(actor=VIEWER, slug="ABC12")
-
-    # a concurrent report waits for the delete, then sees the post deleted
-    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
-
-
-async def test_delete_post_closes_reports(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = Post(id=3, slug="abc12", user_id=USER.id, group=group)
+    post = make_post(id=3, slug="abc12", user=user)
     calls.get_post.return_value = post
     order = MagicMock()
     order.attach_mock(calls.close_open_reports, "close_open_reports")
     order.attach_mock(session.commit, "commit")
 
-    await service.delete_post(actor=VIEWER, slug="ABC12")
+    assert await service.delete_post(actor=VIEWER, slug="ABC12") is post
 
+    # a concurrent report waits for the delete, then sees the post deleted
+    calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
+    assert post.deleted_at is not None
+    assert not post.admin_deleted
+    # only the post's own id is given: reports on its comments stay open
     assert order.mock_calls == [
         call.close_open_reports(
             session, post_id=3, outcome=ReportOutcome.DELETED, closed_by_id=None, at=post.deleted_at
@@ -907,42 +783,48 @@ async def test_delete_post_closes_reports(
     ]
 
 
-async def test_delete_post_leaves_comment_reports(
-    service: PostService, calls: Calls, group: Group
+async def test_delete_post_unknown(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = Post(id=3, slug="abc12", user_id=USER.id, group=group)
-
-    await service.delete_post(actor=VIEWER, slug="ABC12")
-
-    assert calls.close_open_reports.await_args is not None
-    assert "comment_id" not in calls.close_open_reports.await_args.kwargs
-
-
-async def test_delete_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
     with pytest.raises(PostNotFound):
         await service.delete_post(actor=VIEWER, slug="gone1")
 
     session.commit.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("deleted_at", "error", "message"),
+    [
+        (None, NotPostAuthor, "not the author of post abc12"),
+        # not found, not a refusal that confirms it exists
+        (DELETED_AT, PostNotFound, "no post ABC12"),
+    ],
+    ids=["live", "deleted"],
+)
 async def test_delete_post_not_author(
-    service: PostService, session: MagicMock, calls: Calls
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    deleted_at: datetime | None,
+    error: type[Exception],
+    message: str,
 ) -> None:
-    post = Post(id=3, slug="abc12", user_id=8)
+    post = make_post(id=3, slug="abc12", user=make_user(id=8), deleted_at=deleted_at)
     calls.get_post.return_value = post
 
-    with pytest.raises(NotPostAuthor):
-        await service.delete_post(actor=VIEWER, slug="abc12")
+    with pytest.raises(error) as caught:
+        await service.delete_post(actor=VIEWER, slug="ABC12")
 
-    assert post.deleted_at is None
+    assert str(caught.value) == message
+    assert post.deleted_at == deleted_at
     calls.close_open_reports.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
 async def test_delete_post_already_deleted_is_noop(
-    service: PostService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: SimpleNamespace, user: User
 ) -> None:
-    post = Post(id=3, slug="abc12", user_id=USER.id, deleted_at=DELETED_AT)
+    post = make_post(id=3, slug="abc12", user=user, deleted_at=DELETED_AT)
     calls.get_post.return_value = post
 
     assert await service.delete_post(actor=VIEWER, slug="abc12") is post
@@ -970,46 +852,51 @@ def test_title_locked(grace: timedelta, message: str) -> None:
     assert title_locked(grace) == message
 
 
-def _own_post(
-    group: Group, *, age: timedelta, link: str | None = None, text: str | None = "old words"
-) -> Post:
-    return Post(
-        id=3,
-        slug="abc12",
-        user_id=USER.id,
-        group=group,
-        title="Old title",
-        link=link,
-        text=text,
-        text_html="<p>stored</p>",
-        excerpt="stored",
-        tags=["spoiler"],
-        pinned_tags=[],
-        barred_tags=[],
-        created_at=datetime.now(UTC) - age,
-    )
+def _own_post(*, age: timedelta, **values: Unpack[PostFields]) -> Post:
+    """Return `VIEWER`'s post, created `age` ago."""
+    defaults: PostFields = {
+        "id": 3,
+        "slug": "abc12",
+        "user": make_user(id=7, username="MyUser"),
+        "title": "Old title",
+        "text": "old words",
+        "text_html": "<p>stored</p>",
+        "excerpt": "stored",
+        "tags": ["spoiler"],
+        "pinned_tags": [],
+        "barred_tags": [],
+        "created_at": datetime.now(UTC) - age,
+    }
+    return make_post(**(defaults | values))
 
 
 async def _edit_post(
     service: PostService,
     *,
+    actor: Viewer = VIEWER,
     title: str | None = "Old title",
     text: str = "new words",
     tags: str = "spoiler",
 ) -> Post:
-    return await service.edit_post(actor=VIEWER, slug="ABC12", title=title, text=text, tags=tags)
+    return await service.edit_post(actor=actor, slug="ABC12", title=title, text=text, tags=tags)
+
+
+async def _edit_post_tags(service: PostService, tags: str = "spoiler\nfrieren") -> Post:
+    return await service.edit_post_tags(actor=VIEWER, slug="ABC12", tags=tags)
 
 
 async def test_edit_post_text_after_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
     # the text the post held when the version was saved
     saved: list[str | None] = []
     calls.add_post_edit.side_effect = lambda *_, **__: saved.append(post.text)
     order = MagicMock()
     order.attach_mock(calls.add_post_edit, "add_post_edit")
+    order.attach_mock(calls.render_markdown, "render_markdown")
+    order.attach_mock(calls.sync_post_mentions, "sync_post_mentions")
     order.attach_mock(session.commit, "commit")
 
     assert await _edit_post(service) is post
@@ -1020,48 +907,32 @@ async def test_edit_post_text_after_grace(
     assert abs(datetime.now(UTC) - post.edited_at) < timedelta(minutes=1)
     assert order.mock_calls == [
         call.add_post_edit(session, post, at=post.edited_at),
+        call.render_markdown("new words", "post-abc12", {"anime"}),
+        call.sync_post_mentions(session, post=post),
         call.commit(),
     ]
     assert post.text == "new words"
-    calls.render_markdown.assert_called_once_with("new words", "post-abc12", {"anime"})
     assert post.text_html == "<p>html</p>"
     calls.plain_excerpt.assert_called_once_with("<p>html</p>")
     assert post.excerpt == "excerpt"
 
 
 async def test_edit_post_banned_allowed(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=IN_GRACE)
+    post = _own_post(age=IN_GRACE)
     calls.get_post.return_value = post
 
-    await service.edit_post(actor=_banned(), slug="ABC12", title=None, text="new", tags="")
+    await _edit_post(service, actor=BANNED, title=None, text="new", tags="")
 
     assert post.text == "new"
     session.commit.assert_awaited_once_with()
 
 
-async def test_edit_post_syncs_mentions_before_commit(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    calls.get_post.return_value = post
-    order = MagicMock()
-    order.attach_mock(calls.render_markdown, "render_markdown")
-    order.attach_mock(calls.sync_post_mentions, "sync_post_mentions")
-    order.attach_mock(session.commit, "commit")
-
-    await _edit_post(service)
-
-    assert [c[0] for c in order.mock_calls] == ["render_markdown", "sync_post_mentions", "commit"]
-    calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
-    assert post.text == "new words"
-
-
 async def test_edit_post_adds_text_syncs(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE, text=None)
+    post = _own_post(age=AFTER_GRACE, text=None)
     calls.get_post.return_value = post
 
     await _edit_post(service)
@@ -1069,88 +940,79 @@ async def test_edit_post_adds_text_syncs(
     calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
 
 
-async def test_edit_post_clear_text_syncs(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+async def test_edit_post_text_and_tags_in_grace(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=IN_GRACE)
     calls.get_post.return_value = post
 
-    await _edit_post(service, text=" \n")
-
-    calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
-
-
-async def test_edit_without_text_change_skips_sync(
-    service: PostService, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    calls.get_post.return_value = post
-
-    # tags only
-    await _edit_post(service, text="old words", tags="Frieren")
-    # nothing changed
-    await _edit_post(service, text="old words", tags="Frieren")
-    # title only, in the grace period
-    post = _own_post(group, age=timedelta(minutes=1))
-    calls.get_post.return_value = post
-    await _edit_post(service, title="New title", text="old words")
-
-    assert post.title == "New title"
-    calls.sync_post_mentions.assert_not_awaited()
-
-
-async def test_edit_post_text_in_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=IN_GRACE)
-    calls.get_post.return_value = post
-
-    await _edit_post(service)
+    await _edit_post(service, tags="frieren")
 
     calls.add_post_edit.assert_not_called()
+    calls.record_post_log_entry.assert_not_awaited()
     assert post.edited_at is None
     assert post.text == "new words"
+    assert post.tags == ["frieren"]
     session.commit.assert_awaited_once_with()
 
 
 async def test_edit_post_tags_only_after_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
+    order = MagicMock()
+    order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
+    order.attach_mock(session.commit, "commit")
 
-    await _edit_post(service, text="old words", tags="Frieren")
+    await _edit_post(service, text="old words", tags="spoiler\nFrieren")
 
+    assert post.tags == ["spoiler", "frieren"]
+    assert order.mock_calls == [
+        call.record_post_log_entry(
+            session,
+            action=PostLogAction.POST_TAGS_EDITED,
+            actor_id=7,
+            post_id=3,
+            details={"old": ["spoiler"], "new": ["spoiler", "frieren"]},
+        ),
+        call.commit(),
+    ]
     # the post log records the tag change
     calls.add_post_edit.assert_not_called()
     assert post.edited_at is None
-    assert post.tags == ["frieren"]
+    # an author's own edit isn't a moderation action
+    calls.record_mod_action.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
     assert post.text_html == "<p>stored</p>"
     assert post.excerpt == "stored"
     calls.render_markdown.assert_not_called()
     calls.plain_excerpt.assert_not_called()
-    session.commit.assert_awaited_once_with()
+    calls.sync_post_mentions.assert_not_awaited()
 
 
+@pytest.mark.parametrize("actor", [VIEWER, TITLE_HOLDER], ids=["author", "author with grant"])
 async def test_edit_post_title_in_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, actor: Viewer
 ) -> None:
-    post = _own_post(group, age=IN_GRACE)
+    post = _own_post(age=IN_GRACE)
     calls.get_post.return_value = post
 
-    await _edit_post(service, title="  New title ", text="old words")
+    await _edit_post(service, actor=actor, title="  New title ", text="old words")
 
     assert post.title == "New title"
     assert post.url_path == "/~anime/abc12/new_title"
     assert post.edited_at is None
     calls.add_post_edit.assert_not_called()
+    calls.record_post_log_entry.assert_not_awaited()
+    calls.sync_post_mentions.assert_not_awaited()
     session.commit.assert_awaited_once_with()
 
 
 async def test_edit_post_title_after_window(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1165,25 +1027,21 @@ async def test_edit_post_title_after_window(
 
 
 async def test_edit_post_uses_configured_grace(
-    session: MagicMock, redis: MagicMock, calls: Calls, group: Group
+    session: MagicMock, redis: Redis, calls: SimpleNamespace
 ) -> None:
-    service = PostService(
-        cast(AsyncSession, session),
-        cast(Redis, redis),
-        Settings(database_url="", redis_url="", edit_grace_seconds=30),
-    )
-    calls.get_post.return_value = _own_post(group, age=IN_GRACE)
+    settings = Settings(database_url="", redis_url="", edit_grace_seconds=30)
+    calls.get_post.return_value = _own_post(age=IN_GRACE)
 
     with pytest.raises(PostEditInvalid) as caught:
-        await _edit_post(service, title="New title")
+        await _edit_post(PostService(session, redis, settings), title="New title")
 
     assert caught.value.errors == {"title": "Titles can only be changed in the first 30 seconds."}
 
 
 async def test_edit_post_title_after_window_replaces_blank_error(
-    service: PostService, calls: Calls, group: Group
+    service: PostService, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = _own_post(age=AFTER_GRACE)
 
     with pytest.raises(PostEditInvalid) as caught:
         await _edit_post(service, title=" ")
@@ -1191,10 +1049,8 @@ async def test_edit_post_title_after_window_replaces_blank_error(
     assert caught.value.errors == {"title": TITLE_LOCKED}
 
 
-async def test_edit_post_blank_title_in_grace(
-    service: PostService, calls: Calls, group: Group
-) -> None:
-    calls.get_post.return_value = _own_post(group, age=IN_GRACE)
+async def test_edit_post_blank_title_in_grace(service: PostService, calls: SimpleNamespace) -> None:
+    calls.get_post.return_value = _own_post(age=IN_GRACE)
 
     with pytest.raises(PostEditInvalid) as caught:
         await _edit_post(service, title=" ")
@@ -1204,9 +1060,9 @@ async def test_edit_post_blank_title_in_grace(
 
 
 async def test_edit_post_title_none_keeps_title(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
 
     await _edit_post(service, title=None)
@@ -1217,9 +1073,9 @@ async def test_edit_post_title_none_keeps_title(
 
 
 async def test_edit_post_clear_text(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE, link="https://example.com/")
+    post = _own_post(age=AFTER_GRACE, link="https://example.com/")
     calls.get_post.return_value = post
     saved: list[str | None] = []
     calls.add_post_edit.side_effect = lambda *_, **__: saved.append(post.text)
@@ -1233,13 +1089,14 @@ async def test_edit_post_clear_text(
     assert post.edited_at is not None
     calls.render_markdown.assert_not_called()
     calls.plain_excerpt.assert_not_called()
+    calls.sync_post_mentions.assert_awaited_once_with(session, post=post)
     session.commit.assert_awaited_once_with()
 
 
 async def test_edit_post_noop(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
 
     assert (
@@ -1248,93 +1105,74 @@ async def test_edit_post_noop(
 
     calls.add_post_edit.assert_not_called()
     assert post.edited_at is None
+    calls.sync_post_mentions.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
 async def test_edit_post_invalid_tags(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = _own_post(age=AFTER_GRACE, pinned_tags=["spoiler"])
 
     with pytest.raises(PostEditInvalid) as caught:
         await _edit_post(service, tags="\n".join(f"tag {n}" for n in range(11)))
 
+    # the limit error, not the pinned tag's
     assert set(caught.value.errors) == {"tags"}
+    assert "moderator" not in caught.value.errors["tags"]
     session.commit.assert_not_awaited()
 
 
-async def test_edit_post_unknown(service: PostService, session: MagicMock, calls: Calls) -> None:
+@pytest.mark.parametrize("edit", [_edit_post, _edit_post_tags])
+async def test_edit_post_unknown(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    edit: Callable[[PostService], Awaitable[Post]],
+) -> None:
+    calls.get_post.return_value = None
+
     with pytest.raises(PostNotFound):
-        await _edit_post(service)
+        await edit(service)
 
     session.commit.assert_not_awaited()
 
 
-async def test_edit_post_not_author(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+@pytest.mark.parametrize("edit", [_edit_post, _edit_post_tags])
+@pytest.mark.parametrize(
+    ("author_id", "deleted_at", "error", "message"),
+    [
+        (8, None, NotPostAuthor, "not the author of post abc12"),
+        (7, DELETED_AT, PostNotFound, "no post ABC12"),
+        # not found for everyone, not a refusal that confirms it exists
+        (8, DELETED_AT, PostNotFound, "no post ABC12"),
+    ],
+    ids=["not author", "deleted", "deleted not author"],
+)
+async def test_edit_post_refused(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    edit: Callable[[PostService], Awaitable[Post]],
+    author_id: int,
+    deleted_at: datetime | None,
+    error: type[Exception],
+    message: str,
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.user_id = 8
+    post = _own_post(age=AFTER_GRACE, user=make_user(id=author_id), deleted_at=deleted_at)
     calls.get_post.return_value = post
 
-    with pytest.raises(NotPostAuthor):
-        await _edit_post(service)
+    with pytest.raises(error) as caught:
+        await edit(service)
 
+    assert str(caught.value) == message
     assert post.text == "old words"
+    assert post.tags == ["spoiler"]
     session.commit.assert_not_awaited()
-
-
-async def test_edit_post_deleted(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
-    calls.get_post.return_value = post
-
-    with pytest.raises(PostNotFound) as caught:
-        await _edit_post(service)
-
-    assert caught.value.slug == "ABC12"
-    assert post.text == "old words"
-    session.commit.assert_not_awaited()
-
-
-async def test_edit_post_deleted_not_author(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.user_id = 8
-    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
-    calls.get_post.return_value = post
-
-    # not found for everyone, not a refusal that confirms it exists
-    with pytest.raises(PostNotFound):
-        await _edit_post(service)
-
-    session.commit.assert_not_awaited()
-
-
-async def test_delete_post_deleted_not_author(
-    service: PostService, session: MagicMock, calls: Calls
-) -> None:
-    deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
-    post = Post(id=3, slug="abc12", user_id=8, deleted_at=deleted_at)
-    calls.get_post.return_value = post
-
-    # not found, not a refusal that confirms it exists
-    with pytest.raises(PostNotFound) as caught:
-        await service.delete_post(actor=VIEWER, slug="ABC12")
-
-    assert caught.value.slug == "ABC12"
-    assert post.deleted_at == deleted_at
-    session.commit.assert_not_awaited()
-
-
-DELETED_AT_SOURCE = datetime(2026, 10, 20, tzinfo=UTC)
 
 
 async def test_record_visit(
-    service: PostService, session: MagicMock, calls: Calls, frozen_now: datetime
+    service: PostService, session: MagicMock, calls: SimpleNamespace, frozen_now: datetime
 ) -> None:
     previous = datetime(2026, 12, 10, 9, tzinfo=UTC)
     calls.record_post_visit.return_value = previous
@@ -1342,7 +1180,7 @@ async def test_record_visit(
     order.attach_mock(calls.record_post_visit, "record_post_visit")
     order.attach_mock(session.commit, "commit")
 
-    assert await service.record_visit(Post(id=3, slug="abc12"), VIEWER) == previous
+    assert await service.record_visit(make_post(id=3, slug="abc12"), VIEWER) == previous
 
     # recorded visit_lookback (default 5 seconds) early
     assert order.mock_calls == [
@@ -1351,104 +1189,108 @@ async def test_record_visit(
     ]
 
 
-async def test_previous_visit(service: PostService, session: MagicMock, calls: Calls) -> None:
+async def test_previous_visit(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     previous = datetime(2026, 12, 10, 9, tzinfo=UTC)
     calls.get_previous_post_visit.return_value = previous
 
-    assert await service.previous_visit(Post(id=3, slug="abc12"), VIEWER) == previous
+    assert await service.previous_visit(make_post(id=3, slug="abc12"), VIEWER) == previous
 
     calls.get_previous_post_visit.assert_awaited_once_with(session, user_id=7, post_id=3)
     session.commit.assert_not_awaited()
 
 
-async def test_post_source(service: PostService, session: MagicMock, calls: Calls) -> None:
-    post = Post(id=3, slug="abc12", title="Title", text="**hi**")
+async def test_post_source(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    post = make_post(id=3, slug="abc12", title="Title", text="**hi**")
     calls.get_post.return_value = post
 
     assert await service.post_source("ABC12", None) == (post, "**hi**")
     calls.get_post.assert_awaited_once_with(session, "ABC12")
 
 
+@pytest.mark.parametrize("read", [PostService.post_source, PostService.post_body])
 @pytest.mark.parametrize(
-    ("is_admin", "deleted", "title", "text", "visible"),
+    ("viewer", "values"),
     [
-        (False, True, "Title", "body", False),
-        (True, True, "Title", "body", True),
-        # purged
-        (True, True, None, None, False),
-        # a link post without text
-        (False, False, "Title", None, False),
-        (True, False, "Title", None, False),
-        (True, False, "Title", "body", True),
+        (make_viewer(id=8), {"text": "body", "deleted_at": DELETED_AT}),
+        (
+            make_viewer(id=8, is_admin=True),
+            {"title": None, "text": None, "deleted_at": DELETED_AT},
+        ),
+        (make_viewer(id=8), {"text": None}),
+        (make_viewer(id=8, is_admin=True), {"text": None}),
+        (None, {"text": "body", "removed_at": DELETED_AT}),
+        (
+            make_viewer(Grant.COMMENT_REMOVE, id=8),
+            {"text": "body", "removed_at": DELETED_AT},
+        ),
+    ],
+    ids=[
+        "deleted",
+        "purged, admin",
+        "link post",
+        "link post, admin",
+        "removed, logged out",
+        "removed, comment grant",
     ],
 )
-async def test_post_source_hidden(
+async def test_post_text_hidden(
     service: PostService,
-    calls: Calls,
-    is_admin: bool,
-    deleted: bool,
-    title: str | None,
-    text: str | None,
-    visible: bool,
+    calls: SimpleNamespace,
+    user: User,
+    read: Callable[[PostService, str, Viewer | None], Awaitable[tuple[Post, str]]],
+    viewer: Viewer | None,
+    values: dict[str, Any],
 ) -> None:
-    calls.get_post.return_value = Post(
-        id=3,
-        slug="abc12",
-        user_id=USER.id,
-        title=title,
-        text=text,
-        deleted_at=DELETED_AT_SOURCE if deleted else None,
-    )
-    viewer = _holder(user_id=8, is_admin=is_admin)
+    calls.get_post.return_value = make_post(id=3, slug="abc12", user=user, **values)
 
-    if visible:
-        assert (await service.post_source("abc12", viewer))[1] == "body"
-    else:
-        with pytest.raises(PostNotFound) as caught:
-            await service.post_source("abc12", viewer)
-        assert caught.value.slug == "abc12"
+    with pytest.raises(PostNotFound) as caught:
+        await read(service, "abc12", viewer)
 
-
-def _removed_post() -> Post:
-    return Post(
-        id=3,
-        slug="abc12",
-        user_id=USER.id,
-        title="Title",
-        text="body",
-        removed_at=DELETED_AT_SOURCE,
-        removed_by_id=9,
-    )
-
-
-@pytest.mark.parametrize("viewer", [None, _holder(Grant.COMMENT_REMOVE, user_id=8)])
-async def test_post_source_removed_hidden(
-    service: PostService, calls: Calls, viewer: Viewer | None
-) -> None:
-    calls.get_post.return_value = _removed_post()
-
-    with pytest.raises(PostNotFound):
-        await service.post_source("abc12", viewer)
+    assert caught.value.slug == "abc12"
 
 
 @pytest.mark.parametrize(
-    "viewer", [_holder(user_id=USER.id), _holder(Grant.POST_REMOVE, user_id=8)]
+    ("viewer", "values"),
+    [
+        (make_viewer(id=8, is_admin=True), {"deleted_at": DELETED_AT}),
+        (make_viewer(id=8, is_admin=True), {}),
+        (make_viewer(id=7), {"removed_at": DELETED_AT}),
+        (make_viewer(Grant.POST_REMOVE, id=8), {"removed_at": DELETED_AT}),
+    ],
+    ids=["deleted, admin", "live, admin", "removed, author", "removed, grant"],
 )
-async def test_post_source_removed_visible_to_author(
-    service: PostService, calls: Calls, viewer: Viewer
+async def test_post_source_visible(
+    service: PostService,
+    calls: SimpleNamespace,
+    user: User,
+    viewer: Viewer,
+    values: dict[str, Any],
 ) -> None:
-    calls.get_post.return_value = _removed_post()
+    calls.get_post.return_value = make_post(id=3, slug="abc12", user=user, text="body", **values)
 
     assert (await service.post_source("abc12", viewer))[1] == "body"
 
 
-async def test_post_source_unknown(service: PostService, calls: Calls) -> None:
+@pytest.mark.parametrize("read", [PostService.post_source, PostService.post_body])
+async def test_post_text_unknown(
+    service: PostService,
+    calls: SimpleNamespace,
+    read: Callable[[PostService, str, Viewer | None], Awaitable[tuple[Post, str]]],
+) -> None:
+    calls.get_post.return_value = None
+
     with pytest.raises(PostNotFound):
-        await service.post_source("gone1", _holder(user_id=8, is_admin=True))
+        await read(service, "gone1", make_viewer(id=8, is_admin=True))
 
 
-async def test_post_body_stored(service: PostService, session: MagicMock, calls: Calls) -> None:
-    post = Post(id=3, slug="abc12", title="Title", text="**hi**", text_html="<p>stored</p>")
+async def test_post_body_stored(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    post = make_post(id=3, slug="abc12", title="Title", text="**hi**", text_html="<p>stored</p>")
     calls.get_post.return_value = post
 
     assert await service.post_body("ABC12", None) == (post, "<p>stored</p>")
@@ -1456,8 +1298,10 @@ async def test_post_body_stored(service: PostService, session: MagicMock, calls:
     calls.render_markdown.assert_not_called()
 
 
-async def test_post_body_live(service: PostService, session: MagicMock, calls: Calls) -> None:
-    post = Post(id=3, slug="abc12", title="Title", text="**hi**")
+async def test_post_body_live(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    post = make_post(id=3, slug="abc12", title="Title", text="**hi**")
     calls.get_post.return_value = post
 
     assert await service.post_body("abc12", None) == (post, "<p>html</p>")
@@ -1465,35 +1309,11 @@ async def test_post_body_live(service: PostService, session: MagicMock, calls: C
     calls.render_markdown.assert_called_once_with("**hi**", "post-abc12", {"anime"})
 
 
-@pytest.mark.parametrize("viewer", [None, _holder(Grant.COMMENT_REMOVE, user_id=8)])
-async def test_post_body_removed_hidden(
-    service: PostService, calls: Calls, viewer: Viewer | None
-) -> None:
-    calls.get_post.return_value = _removed_post()
-
-    with pytest.raises(PostNotFound) as caught:
-        await service.post_body("abc12", viewer)
-    assert caught.value.slug == "abc12"
-
-
-async def test_post_body_without_text(service: PostService, calls: Calls) -> None:
-    calls.get_post.return_value = Post(id=3, slug="abc12", title="Title", text=None)
-
-    with pytest.raises(PostNotFound):
-        await service.post_body("abc12", _holder(user_id=8, is_admin=True))
-
-
-async def test_post_body_unknown(service: PostService, calls: Calls) -> None:
-    with pytest.raises(PostNotFound):
-        await service.post_body("gone1", None)
-
-
+@pytest.mark.parametrize("age", [IN_GRACE, AFTER_GRACE], ids=["in grace", "after grace"])
 async def test_edit_post_missing_pinned_tag(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace, age: timedelta
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.tags = ["x", "spoiler"]
-    post.pinned_tags = ["spoiler"]
+    post = _own_post(age=age, tags=["x", "spoiler"], pinned_tags=["spoiler"])
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1508,11 +1328,9 @@ async def test_edit_post_missing_pinned_tag(
 
 
 async def test_edit_post_barred_tag(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.pinned_tags = ["spoiler"]
-    post.barred_tags = ["news"]
+    post = _own_post(age=AFTER_GRACE, pinned_tags=["spoiler"], barred_tags=["news"])
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1524,25 +1342,10 @@ async def test_edit_post_barred_tag(
     session.commit.assert_not_awaited()
 
 
-async def test_edit_post_pins_apply_in_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=IN_GRACE)
-    post.pinned_tags = ["spoiler"]
-    calls.get_post.return_value = post
-
-    with pytest.raises(PostEditInvalid) as caught:
-        await _edit_post(service, tags="")
-
-    assert set(caught.value.errors) == {"tags"}
-    session.commit.assert_not_awaited()
-
-
 async def test_edit_post_barred_exact_match_only(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=IN_GRACE)
-    post.barred_tags = ["a.b"]
+    post = _own_post(age=IN_GRACE, barred_tags=["a.b"])
     calls.get_post.return_value = post
 
     await _edit_post(service, tags="spoiler\na")
@@ -1551,58 +1354,11 @@ async def test_edit_post_barred_exact_match_only(
     session.commit.assert_awaited_once_with()
 
 
-async def test_edit_post_invalid_tags_skip_lock_check(
-    service: PostService, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.pinned_tags = ["spoiler"]
-    calls.get_post.return_value = post
-
-    with pytest.raises(PostEditInvalid) as caught:
-        await _edit_post(service, tags="\n".join(f"tag {n}" for n in range(11)))
-
-    assert "moderator" not in caught.value.errors["tags"]
-
-
-async def test_edit_post_logs_tag_change_after_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    calls.get_post.return_value = post
-    order = MagicMock()
-    order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
-    order.attach_mock(session.commit, "commit")
-
-    await _edit_post(service, text="old words", tags="spoiler\nfrieren")
-
-    assert order.mock_calls == [
-        call.record_post_log_entry(
-            session,
-            action=PostLogAction.POST_TAGS_EDITED,
-            actor_id=USER.id,
-            post_id=3,
-            details={"old": ["spoiler"], "new": ["spoiler", "frieren"]},
-        ),
-        call.commit(),
-    ]
-    # an author's own edit isn't a moderation action
-    calls.record_mod_action.assert_not_awaited()
-    calls.record_audit_event.assert_not_called()
-
-
-async def test_edit_post_no_log_in_grace(service: PostService, calls: Calls, group: Group) -> None:
-    calls.get_post.return_value = _own_post(group, age=IN_GRACE)
-
-    await _edit_post(service, tags="frieren")
-
-    calls.record_post_log_entry.assert_not_awaited()
-
-
 @pytest.mark.parametrize("tags", ["spoiler", "Spoiler"])
 async def test_edit_post_text_only_no_log(
-    service: PostService, session: MagicMock, calls: Calls, group: Group, tags: str
+    service: PostService, session: MagicMock, calls: SimpleNamespace, tags: str
 ) -> None:
-    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = _own_post(age=AFTER_GRACE)
 
     await _edit_post(service, tags=tags)
 
@@ -1611,10 +1367,9 @@ async def test_edit_post_text_only_no_log(
 
 
 async def test_edit_post_reorder_no_log(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.tags = ["a", "b"]
+    post = _own_post(age=AFTER_GRACE, tags=["a", "b"])
     calls.get_post.return_value = post
 
     await _edit_post(service, text="old words", tags="b\na")
@@ -1626,14 +1381,10 @@ async def test_edit_post_reorder_no_log(
     session.commit.assert_awaited_once_with()
 
 
-async def _edit_post_tags(service: PostService, tags: str = "spoiler\nfrieren") -> Post:
-    return await service.edit_post_tags(actor=VIEWER, slug="ABC12", tags=tags)
-
-
 async def test_edit_post_tags_in_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=IN_GRACE)
+    post = _own_post(age=IN_GRACE)
     calls.get_post.return_value = post
 
     assert await _edit_post_tags(service, " Spoiler\n\nFrieren ") is post
@@ -1646,9 +1397,9 @@ async def test_edit_post_tags_in_grace(
 
 
 async def test_edit_post_tags_after_grace(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
     order = MagicMock()
     order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
@@ -1660,7 +1411,7 @@ async def test_edit_post_tags_after_grace(
         call.record_post_log_entry(
             session,
             action=PostLogAction.POST_TAGS_EDITED,
-            actor_id=USER.id,
+            actor_id=7,
             post_id=3,
             details={"old": ["spoiler"], "new": ["spoiler", "frieren"]},
         ),
@@ -1676,9 +1427,9 @@ async def test_edit_post_tags_after_grace(
 
 
 async def test_edit_post_tags_noop(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = _own_post(age=AFTER_GRACE)
 
     await _edit_post_tags(service, "Spoiler")
 
@@ -1687,11 +1438,9 @@ async def test_edit_post_tags_noop(
 
 
 async def test_edit_post_tags_missing_pinned_tag(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.tags = ["x", "spoiler"]
-    post.pinned_tags = ["spoiler"]
+    post = _own_post(age=AFTER_GRACE, tags=["x", "spoiler"], pinned_tags=["spoiler"])
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1707,10 +1456,9 @@ async def test_edit_post_tags_missing_pinned_tag(
 
 
 async def test_edit_post_tags_barred_tag(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=IN_GRACE)
-    post.barred_tags = ["news"]
+    post = _own_post(age=IN_GRACE, barred_tags=["news"])
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1723,10 +1471,9 @@ async def test_edit_post_tags_barred_tag(
 
 
 async def test_edit_post_tags_invalid(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.pinned_tags = ["spoiler"]
+    post = _own_post(age=AFTER_GRACE, pinned_tags=["spoiler"])
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
@@ -1738,50 +1485,13 @@ async def test_edit_post_tags_invalid(
     session.commit.assert_not_awaited()
 
 
-async def test_edit_post_tags_not_author(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.user_id = 8
-    calls.get_post.return_value = post
-
-    with pytest.raises(NotPostAuthor):
-        await _edit_post_tags(service)
-
-    assert post.tags == ["spoiler"]
-    session.commit.assert_not_awaited()
-
-
-async def test_edit_post_tags_deleted(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
-    post.deleted_at = datetime(2026, 10, 20, tzinfo=UTC)
-    calls.get_post.return_value = post
-
-    with pytest.raises(PostNotFound) as caught:
-        await _edit_post_tags(service)
-
-    assert caught.value.slug == "ABC12"
-    session.commit.assert_not_awaited()
-
-
-async def test_edit_post_tags_unknown(service: PostService, session: MagicMock) -> None:
-    with pytest.raises(PostNotFound):
-        await _edit_post_tags(service)
-
-    session.commit.assert_not_awaited()
-
-
 GRANT_ORIGIN = Origin("203.0.113.5", "UA")
 
 
-def _others_post(group: Group, **values: object) -> Post:
-    post = _own_post(group, age=timedelta(days=1))
-    post.tags = ["news", "x"]
-    for name, value in values.items():
-        setattr(post, name, value)
-    return post
+def _others_post(**values: Unpack[PostFields]) -> Post:
+    """Return MyUser's day-old post, for viewers who didn't write it."""
+    defaults: PostFields = {"tags": ["news", "x"]}
+    return _own_post(age=timedelta(days=1), **(defaults | values))
 
 
 async def _grant_edit(
@@ -1797,7 +1507,7 @@ async def _grant_edit(
     )
 
 
-def _nothing_written(session: MagicMock, calls: Calls) -> None:
+def _nothing_written(session: MagicMock, calls: SimpleNamespace) -> None:
     calls.record_post_log_entry.assert_not_awaited()
     calls.record_mod_action.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
@@ -1805,11 +1515,11 @@ def _nothing_written(session: MagicMock, calls: Calls) -> None:
 
 
 async def test_edit_by_grant_tags(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _others_post(group)
+    post = _others_post()
     calls.get_post.return_value = post
-    holder = _holder(Grant.EDIT_TAGS)
+    holder = make_viewer(Grant.EDIT_TAGS, id=9)
     order = MagicMock()
     order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
     order.attach_mock(calls.record_mod_action, "record_mod_action")
@@ -1843,41 +1553,36 @@ async def test_edit_by_grant_tags(
             action=AuditAction.POST_TAGS_EDITED,
             origin=GRANT_ORIGIN,
             actor_id=9,
-            target_user_id=USER.id,
+            target_user_id=7,
             details={"mod_action_id": 31},
         ),
         call.commit(),
     ]
-
-
-async def test_edit_by_grant_skips_sync(service: PostService, calls: Calls, group: Group) -> None:
-    calls.get_post.return_value = _others_post(group)
-
-    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nSpoiler", reason="mark it")
-
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
     calls.notify_post.assert_not_awaited()
     calls.sync_post_mentions.assert_not_awaited()
 
 
 async def test_edit_by_grant_reverses_pin_and_bar(
-    service: PostService, calls: Calls, group: Group
+    service: PostService, calls: SimpleNamespace
 ) -> None:
-    post = _others_post(group, tags=["spoiler", "x"], pinned_tags=["spoiler"], barred_tags=["news"])
+    post = _others_post(tags=["spoiler", "x"], pinned_tags=["spoiler"], barred_tags=["news"])
     calls.get_post.return_value = post
 
-    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="x\nnews")
+    await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="x\nnews")
 
     assert post.pinned_tags == ["news"]
     assert post.barred_tags == ["spoiler"]
 
 
 async def test_edit_by_grant_title(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _others_post(group)
+    post = _others_post()
     calls.get_post.return_value = post
 
-    await _grant_edit(service, _holder(Grant.EDIT_TITLE), title=" New title ")
+    await _grant_edit(service, make_viewer(Grant.EDIT_TITLE, id=9), title=" New title ")
 
     assert post.title == "New title"
     calls.record_post_log_entry.assert_awaited_once_with(
@@ -1900,18 +1605,21 @@ async def test_edit_by_grant_title(
         action=AuditAction.POST_TITLE_EDITED,
         origin=GRANT_ORIGIN,
         actor_id=9,
-        target_user_id=USER.id,
+        target_user_id=7,
         details={"mod_action_id": 31},
     )
     session.commit.assert_awaited_once_with()
 
 
 async def test_edit_by_grant_both_writes_two_rows_same_reason(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _others_post(group)
+    post = _others_post()
+    calls.get_post.return_value = post
 
-    await _grant_edit(service, _holder(Grant.ALL), title="New title", tags="x", reason="cleanup")
+    await _grant_edit(
+        service, make_viewer(Grant.ALL, id=9), title="New title", tags="x", reason="cleanup"
+    )
 
     entries = calls.record_post_log_entry.await_args_list
     assert [entry.kwargs["action"] for entry in entries] == [
@@ -1925,6 +1633,8 @@ async def test_edit_by_grant_both_writes_two_rows_same_reason(
         {"mod_action_id": 31},
         {"mod_action_id": 32},
     ]
+    calls.add_post_edit.assert_not_called()
+    assert post.edited_at is None
     session.commit.assert_awaited_once_with()
 
 
@@ -1940,15 +1650,14 @@ async def test_edit_by_grant_both_writes_two_rows_same_reason(
 async def test_edit_by_grant_no_change(
     service: PostService,
     session: MagicMock,
-    calls: Calls,
-    group: Group,
+    calls: SimpleNamespace,
     title: str | None,
     tags: str | None,
 ) -> None:
-    post = _others_post(group)
+    post = _others_post()
     calls.get_post.return_value = post
 
-    assert await _grant_edit(service, _holder(Grant.ALL), title=title, tags=tags) is post
+    assert await _grant_edit(service, make_viewer(Grant.ALL, id=9), title=title, tags=tags) is post
 
     assert post.tags == ["news", "x"]
     assert post.pinned_tags == []
@@ -1956,105 +1665,106 @@ async def test_edit_by_grant_no_change(
 
 
 async def test_edit_by_grant_same_tag_other_spelling(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _others_post(group, tags=["spoilers frieren"])
+    post = _others_post(tags=["spoilers frieren"])
     calls.get_post.return_value = post
 
-    await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="Spoilers_Frieren")
+    await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="Spoilers_Frieren")
 
     assert post.tags == ["spoilers frieren"]
     _nothing_written(session, calls)
 
 
 @pytest.mark.parametrize(
-    ("grants", "title", "tags", "own"),
+    ("viewer", "title", "tags"),
     [
-        ((Grant.ALL,), None, None, False),
-        ((Grant.EDIT_TAGS,), "New title", None, False),
-        ((Grant.EDIT_TITLE,), None, "x", False),
-        ((Grant.EDIT_TITLE,), "New title", "x", False),
-        ((), "New title", None, False),
+        (make_viewer(Grant.ALL, id=9), None, None),
+        (make_viewer(Grant.EDIT_TAGS, id=9), "New title", None),
+        (make_viewer(Grant.EDIT_TITLE, id=9), None, "x"),
+        (make_viewer(Grant.EDIT_TITLE, id=9), "New title", "x"),
+        (make_viewer(id=9), "New title", None),
         # an author edits their own post through edit_post, grants or not
-        ((Grant.ALL,), None, "x", True),
-        ((Grant.ALL,), "New title", None, True),
+        (make_viewer(Grant.ALL, id=7), None, "x"),
+        (make_viewer(Grant.ALL, id=7), "New title", None),
     ],
 )
 async def test_edit_by_grant_refused(
     service: PostService,
     session: MagicMock,
-    calls: Calls,
-    group: Group,
-    grants: tuple[Grant, ...],
+    calls: SimpleNamespace,
+    viewer: Viewer,
     title: str | None,
     tags: str | None,
-    own: bool,
 ) -> None:
-    post = _others_post(group)
+    post = _others_post()
     calls.get_post.return_value = post
 
     with pytest.raises(NotAllowed):
-        await _grant_edit(
-            service, _holder(*grants, user_id=USER.id if own else 9), title=title, tags=tags
-        )
+        await _grant_edit(service, viewer, title=title, tags=tags)
 
     assert (post.title, post.tags) == ("Old title", ["news", "x"])
     _nothing_written(session, calls)
 
 
-async def test_edit_by_grant_deleted_post(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+@pytest.mark.parametrize(
+    ("viewer", "values"),
+    [
+        (make_viewer(Grant.ALL, id=9), {"deleted_at": DELETED_AT}),
+        # an admin can see the deleted post, but not edit it
+        (make_viewer(id=9, is_admin=True), {"deleted_at": DELETED_AT}),
+        # holds the tags grant but not post.remove, so the removed post is unknown to them
+        (make_viewer(Grant.EDIT_TAGS, id=9), {"removed_at": DELETED_AT, "removed_by_id": 5}),
+    ],
+    ids=["deleted", "deleted, admin", "removed"],
+)
+async def test_edit_by_grant_hidden(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    viewer: Viewer,
+    values: dict[str, Any],
 ) -> None:
-    calls.get_post.return_value = _others_post(group, deleted_at=DELETED_AT)
+    calls.get_post.return_value = _others_post(**values)
 
     with pytest.raises(PostNotFound) as caught:
-        await _grant_edit(service, _holder(Grant.ALL), title="New title")
+        await _grant_edit(service, viewer, tags="news")
 
     assert caught.value.slug == "ABC12"
     _nothing_written(session, calls)
 
 
-async def test_edit_by_grant_removed_hidden(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
-) -> None:
-    calls.get_post.return_value = _others_post(group, removed_at=DELETED_AT, removed_by_id=5)
-
-    # holds the tags grant but not post.remove, so the removed post is unknown to them
-    with pytest.raises(PostNotFound):
-        await _grant_edit(service, _holder(Grant.EDIT_TAGS), tags="news")
-
-    _nothing_written(session, calls)
-
-
 async def test_edit_by_grant_removed_visible(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _others_post(group, removed_at=DELETED_AT, removed_by_id=5)
+    calls.get_post.return_value = _others_post(removed_at=DELETED_AT, removed_by_id=5)
 
-    await _grant_edit(service, _holder(Grant.EDIT_TAGS, Grant.POST_REMOVE), tags="news\ny")
+    await _grant_edit(
+        service, make_viewer(Grant.EDIT_TAGS, Grant.POST_REMOVE, id=9), tags="news\ny"
+    )
 
     session.commit.assert_awaited_once()
 
 
 async def test_edit_by_grant_unknown_post(
-    service: PostService, session: MagicMock, calls: Calls
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(PostNotFound):
-        await _grant_edit(service, _holder(Grant.ALL), title="New title")
+        await _grant_edit(service, make_viewer(Grant.ALL, id=9), title="New title")
 
     _nothing_written(session, calls)
 
 
 async def test_edit_by_grant_invalid(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _others_post(group)
+    post = _others_post()
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
         await _grant_edit(
             service,
-            _holder(Grant.ALL),
+            make_viewer(Grant.ALL, id=9),
             title="  ",
             tags="\n".join(f"Tag {n}" for n in range(11)),
             reason=" " + "r" * 501,
@@ -2072,71 +1782,46 @@ async def test_edit_by_grant_invalid(
 
 
 async def test_edit_by_grant_invalid_values_hold_only_submitted(
-    service: PostService, calls: Calls, group: Group
+    service: PostService, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _others_post(group)
+    calls.get_post.return_value = _others_post()
 
     with pytest.raises(PostEditInvalid) as caught:
-        await _grant_edit(service, _holder(Grant.EDIT_TITLE), title="", reason="why")
+        await _grant_edit(service, make_viewer(Grant.EDIT_TITLE, id=9), title="", reason="why")
 
     assert caught.value.values == {"title": "", "reason": "why"}
     assert set(caught.value.errors) == {"title"}
 
 
 async def test_edit_by_grant_admin(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _others_post(group)
+    post = _others_post()
     calls.get_post.return_value = post
 
-    await _grant_edit(service, _holder(is_admin=True), title="New title", tags="x")
+    await _grant_edit(service, make_viewer(is_admin=True, id=9), title="New title", tags="x")
 
     assert (post.title, post.tags) == ("New title", ["x"])
     session.commit.assert_awaited_once_with()
 
 
-async def test_edit_by_grant_no_post_edit_row(
-    service: PostService, calls: Calls, group: Group
-) -> None:
-    post = _others_post(group)
-    calls.get_post.return_value = post
-
-    await _grant_edit(service, _holder(Grant.ALL), title="New title", tags="x")
-
-    calls.add_post_edit.assert_not_called()
-    assert post.edited_at is None
-
-
-def _title_holder() -> Viewer:
-    holder = Viewer(
-        id=USER.id,
-        username="MyUser",
-        is_admin=False,
-        grants=frozenset({Grant.EDIT_TITLE}),
-        ban=None,
-    )
-    return holder
-
-
 async def test_edit_post_title_after_grace_with_grant(
-    service: PostService, session: MagicMock, calls: Calls, group: Group
+    service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _own_post(group, age=AFTER_GRACE)
+    post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
     order = MagicMock()
     order.attach_mock(calls.record_post_log_entry, "record_post_log_entry")
     order.attach_mock(session.commit, "commit")
 
-    await service.edit_post(
-        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoiler"
-    )
+    await _edit_post(service, actor=TITLE_HOLDER, title="New title", text="old words")
 
     assert post.title == "New title"
     assert order.mock_calls == [
         call.record_post_log_entry(
             session,
             action=PostLogAction.POST_TITLE_EDITED,
-            actor_id=USER.id,
+            actor_id=7,
             post_id=3,
             details={"old": "Old title", "new": "New title"},
         ),
@@ -2150,12 +1835,12 @@ async def test_edit_post_title_after_grace_with_grant(
 
 
 async def test_edit_post_title_and_tags_after_grace_with_grant(
-    service: PostService, calls: Calls, group: Group
+    service: PostService, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _own_post(group, age=AFTER_GRACE)
+    calls.get_post.return_value = _own_post(age=AFTER_GRACE)
 
-    await service.edit_post(
-        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="frieren"
+    await _edit_post(
+        service, actor=TITLE_HOLDER, title="New title", text="old words", tags="frieren"
     )
 
     calls.add_post_edit.assert_not_called()
@@ -2163,17 +1848,3 @@ async def test_edit_post_title_and_tags_after_grace_with_grant(
         PostLogAction.POST_TAGS_EDITED,
         PostLogAction.POST_TITLE_EDITED,
     ]
-
-
-async def test_edit_post_title_in_grace_with_grant_no_log(
-    service: PostService, calls: Calls, group: Group
-) -> None:
-    post = _own_post(group, age=IN_GRACE)
-    calls.get_post.return_value = post
-
-    await service.edit_post(
-        actor=_title_holder(), slug="ABC12", title="New title", text="old words", tags="spoiler"
-    )
-
-    assert post.title == "New title"
-    calls.record_post_log_entry.assert_not_awaited()
