@@ -15,6 +15,11 @@ HTMX = {"HX-Request": "true"}
 ORIGIN = Origin("testclient", "testclient")
 LISTING_BACK = "/~anime?sort=new&period=7d"
 BOOKMARKS_BACK = "/bookmarks?type=post&after=1734567890123456"
+# pages listing comment entries: the bookmarks page's Comments tab and the user page's
+ENTRY_PAGES = [
+    "/bookmarks?type=comment&after=1734567890123456",
+    "/user/SomeOne?type=comment&after=1734567890123456",
+]
 ITEM_START = '<article id="post-item-abc123" class="post-listing-item">'
 
 

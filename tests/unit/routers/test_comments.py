@@ -23,6 +23,7 @@ from endless_moe.services.comments import (
 )
 from endless_moe.services.mod_notes import ModNoteSummary
 from tests.unit.routers.pages import (
+    ENTRY_PAGES,
     comments_section,
 )
 
@@ -1828,11 +1829,6 @@ def test_comment_label_beside_deleted_author(
 
 
 # actions on comment entries: the bookmarks page's Comments tab and the user page's
-
-ENTRY_PAGES = [
-    "/bookmarks?type=comment&after=1734567890123456",
-    "/user/SomeOne?type=comment&after=1734567890123456",
-]
 
 
 def _from(page: str) -> dict[str, str]:
