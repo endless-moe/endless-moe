@@ -1,6 +1,7 @@
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, create_autospec
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -13,7 +14,6 @@ from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models import Comment, Post
-from endless_moe.models.viewer import Viewer
 from endless_moe.services import bookmarks as bookmarks_module
 from endless_moe.services.bookmarks import (
     BookmarkCommentPage,
@@ -22,49 +22,33 @@ from endless_moe.services.bookmarks import (
     BookmarkService,
     BookmarkState,
 )
+from tests.unit.builders import make_comment, make_post, make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
-_PATCHED = (
-    "get_post",
-    "get_comment",
-    "add_post_bookmark",
-    "delete_post_bookmark",
-    "add_comment_bookmark",
-    "delete_comment_bookmark",
-    "list_bookmarked_post_ids",
-    "list_bookmarked_comment_ids",
-    "list_bookmarked_posts",
-    "list_bookmarked_comments",
-    "list_bookmarked_items",
-    "count_new_comments",
-)
-
+ACTOR = make_viewer(id=7)
 REMOVED_AT = datetime(2026, 12, 18, tzinfo=UTC)
 
 
-@dataclass
-class Calls:
-    """The functions `BookmarkService` calls, each replaced by an autospecced mock."""
-
-    get_post: MagicMock
-    get_comment: MagicMock
-    add_post_bookmark: MagicMock
-    delete_post_bookmark: MagicMock
-    add_comment_bookmark: MagicMock
-    delete_comment_bookmark: MagicMock
-    list_bookmarked_post_ids: MagicMock
-    list_bookmarked_comment_ids: MagicMock
-    list_bookmarked_posts: MagicMock
-    list_bookmarked_comments: MagicMock
-    list_bookmarked_items: MagicMock
-    count_new_comments: MagicMock
-
-
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    mocks = {name: create_autospec(getattr(bookmarks_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(bookmarks_module, name, mock)
-    calls = Calls(**mocks)
+def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        bookmarks_module,
+        "get_post",
+        "get_comment",
+        "add_post_bookmark",
+        "delete_post_bookmark",
+        "add_comment_bookmark",
+        "delete_comment_bookmark",
+        "list_bookmarked_post_ids",
+        "list_bookmarked_comment_ids",
+        "list_bookmarked_posts",
+        "list_bookmarked_comments",
+        "list_bookmarked_items",
+        "count_new_comments",
+    )
+    calls.get_post.return_value = None
+    calls.get_comment.return_value = None
     calls.add_post_bookmark.return_value = None
     calls.delete_post_bookmark.return_value = None
     calls.add_comment_bookmark.return_value = None
@@ -77,183 +61,150 @@ def service(session: MagicMock) -> BookmarkService:
     return BookmarkService(session)
 
 
-@pytest.fixture
-def actor() -> Viewer:
-    return Viewer(id=7, username="Reader", is_admin=False, grants=frozenset(), ban=None)
+def _set_item(calls: SimpleNamespace, kind: str, **values: Any) -> Post | Comment:
+    """Return post 3 or comment 12 by SomeOne, which the service then finds."""
+    if kind == "post":
+        post = make_post(id=3, **values)
+        calls.get_post.return_value = post
+        return post
+    comment = make_comment(id=12, **values)
+    calls.get_comment.return_value = comment
+    return comment
 
 
-def _post(*, removed: bool = False) -> Post:
-    return Post(
-        id=3,
-        slug="abc123",
-        user_id=9,
-        title="Frieren",
-        removed_at=REMOVED_AT if removed else None,
-    )
+async def _bookmark(service: BookmarkService, kind: str, post: Post) -> Post | Comment:
+    if kind == "post":
+        return await service.bookmark_post(ACTOR, "abc123")
+    return await service.bookmark_comment(ACTOR, post, "cmt123")
 
 
-def _comment(*, removed: bool = False) -> Comment:
-    return Comment(
-        id=12,
-        slug="cmt123",
-        post_id=3,
-        user_id=9,
-        text="Hi",
-        removed_at=REMOVED_AT if removed else None,
-    )
+async def _unbookmark(service: BookmarkService, kind: str, post: Post) -> Post | Comment:
+    if kind == "post":
+        return await service.unbookmark_post(ACTOR, "abc123")
+    return await service.unbookmark_comment(ACTOR, post, "cmt123")
 
 
-async def test_bookmark_post(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+# `post` is the post a comment is looked up on
+
+
+@pytest.mark.parametrize(("kind", "item_id"), [("post", 3), ("comment", 12)])
+async def test_bookmark(
+    service: BookmarkService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    post: Post,
+    kind: str,
+    item_id: int,
 ) -> None:
-    post = _post()
-    calls.get_post.return_value = post
+    item = _set_item(calls, kind)
 
-    assert await service.bookmark_post(actor, "abc123") is post
+    assert await _bookmark(service, kind, post) is item
 
-    calls.get_post.assert_awaited_once_with(session, "abc123")
-    calls.add_post_bookmark.assert_awaited_once()
-    assert calls.add_post_bookmark.await_args is not None
-    kwargs = calls.add_post_bookmark.await_args.kwargs
+    lookups = {
+        "post": call(session, "abc123"),
+        "comment": call(session, post, "cmt123", with_users=True),
+    }
+    assert getattr(calls, f"get_{kind}").await_args_list == [lookups[kind]]
+    add_bookmark = getattr(calls, f"add_{kind}_bookmark")
+    add_bookmark.assert_awaited_once()
+    kwargs = add_bookmark.await_args.kwargs
     assert kwargs["user_id"] == 7
-    assert kwargs["post_id"] == 3
+    assert kwargs[f"{kind}_id"] == item_id
     assert kwargs["at"].tzinfo is not None
     assert abs(datetime.now(UTC) - kwargs["at"]) < timedelta(minutes=1)
     session.commit.assert_awaited_once()
 
 
-async def test_bookmark_post_unknown(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+@pytest.mark.parametrize(("kind", "error"), [("post", PostNotFound), ("comment", CommentNotFound)])
+async def test_bookmark_unknown(
+    service: BookmarkService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    post: Post,
+    kind: str,
+    error: type[Exception],
 ) -> None:
-    calls.get_post.return_value = None
+    with pytest.raises(error):
+        await _bookmark(service, kind, post)
 
-    with pytest.raises(PostNotFound):
-        await service.bookmark_post(actor, "abc123")
-
-    calls.add_post_bookmark.assert_not_awaited()
+    getattr(calls, f"add_{kind}_bookmark").assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
-async def test_bookmark_post_hidden(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+@pytest.mark.parametrize(("kind", "error"), [("post", PostNotFound), ("comment", CommentNotFound)])
+async def test_bookmark_hidden(
+    service: BookmarkService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    post: Post,
+    kind: str,
+    error: type[Exception],
 ) -> None:
-    calls.get_post.return_value = _post(removed=True)
+    # removed, and the actor is neither its author nor a holder of a removal grant
+    _set_item(calls, kind, removed_at=REMOVED_AT)
 
-    with pytest.raises(PostNotFound):
-        await service.bookmark_post(actor, "abc123")
+    with pytest.raises(error):
+        await _bookmark(service, kind, post)
 
-    calls.add_post_bookmark.assert_not_awaited()
+    getattr(calls, f"add_{kind}_bookmark").assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
-async def test_unbookmark_post_hidden(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+@pytest.mark.parametrize(("kind", "item_id"), [("post", 3), ("comment", 12)])
+async def test_unbookmark_hidden(
+    service: BookmarkService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    post: Post,
+    kind: str,
+    item_id: int,
 ) -> None:
-    post = _post(removed=True)
-    calls.get_post.return_value = post
+    item = _set_item(calls, kind, removed_at=REMOVED_AT)
 
-    assert await service.unbookmark_post(actor, "abc123") is post
+    assert await _unbookmark(service, kind, post) is item
 
-    calls.delete_post_bookmark.assert_awaited_once_with(session, user_id=7, post_id=3)
+    lookups = {
+        "post": call(session, "abc123"),
+        "comment": call(session, post, "cmt123", with_users=True),
+    }
+    assert getattr(calls, f"get_{kind}").await_args_list == [lookups[kind]]
+    delete_bookmark = getattr(calls, f"delete_{kind}_bookmark")
+    delete_bookmark.assert_awaited_once_with(session, user_id=7, **{f"{kind}_id": item_id})
     session.commit.assert_awaited_once()
 
 
-async def test_unbookmark_post_unknown(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+@pytest.mark.parametrize(("kind", "error"), [("post", PostNotFound), ("comment", CommentNotFound)])
+async def test_unbookmark_unknown(
+    service: BookmarkService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    post: Post,
+    kind: str,
+    error: type[Exception],
 ) -> None:
-    calls.get_post.return_value = None
+    with pytest.raises(error):
+        await _unbookmark(service, kind, post)
 
-    with pytest.raises(PostNotFound):
-        await service.unbookmark_post(actor, "abc123")
-
-    calls.delete_post_bookmark.assert_not_awaited()
+    getattr(calls, f"delete_{kind}_bookmark").assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
-async def test_bookmark_comment(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
+async def test_state_logged_out(
+    service: BookmarkService, calls: SimpleNamespace, post: Post, comment: Comment
 ) -> None:
-    post = _post()
-    comment = _comment()
-    calls.get_comment.return_value = comment
-
-    assert await service.bookmark_comment(actor, post, "cmt123") is comment
-
-    calls.get_comment.assert_awaited_once_with(session, post, "cmt123", with_users=True)
-    assert calls.add_comment_bookmark.await_args is not None
-    kwargs = calls.add_comment_bookmark.await_args.kwargs
-    assert kwargs["user_id"] == 7
-    assert kwargs["comment_id"] == 12
-    assert kwargs["at"].tzinfo is not None
-    assert abs(datetime.now(UTC) - kwargs["at"]) < timedelta(minutes=1)
-    session.commit.assert_awaited_once()
-
-
-async def test_bookmark_comment_unknown(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
-) -> None:
-    calls.get_comment.return_value = None
-
-    with pytest.raises(CommentNotFound):
-        await service.bookmark_comment(actor, _post(), "cmt123")
-
-    calls.add_comment_bookmark.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-async def test_bookmark_comment_hidden(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
-) -> None:
-    calls.get_comment.return_value = _comment(removed=True)
-
-    with pytest.raises(CommentNotFound):
-        await service.bookmark_comment(actor, _post(), "cmt123")
-
-    calls.add_comment_bookmark.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-async def test_unbookmark_comment_hidden(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
-) -> None:
-    post = _post()
-    comment = _comment(removed=True)
-    calls.get_comment.return_value = comment
-
-    assert await service.unbookmark_comment(actor, post, "cmt123") is comment
-
-    calls.get_comment.assert_awaited_once_with(session, post, "cmt123", with_users=True)
-    calls.delete_comment_bookmark.assert_awaited_once_with(session, user_id=7, comment_id=12)
-    session.commit.assert_awaited_once()
-
-
-async def test_unbookmark_comment_unknown(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
-) -> None:
-    calls.get_comment.return_value = None
-
-    with pytest.raises(CommentNotFound):
-        await service.unbookmark_comment(actor, _post(), "cmt123")
-
-    calls.delete_comment_bookmark.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-async def test_state_logged_out(service: BookmarkService, calls: Calls) -> None:
-    assert await service.state(None, posts=[_post()], comments=[_comment()]) == BookmarkState()
+    assert await service.state(None, posts=[post], comments=[comment]) == BookmarkState()
 
     calls.list_bookmarked_post_ids.assert_not_awaited()
     calls.list_bookmarked_comment_ids.assert_not_awaited()
 
 
-async def test_state(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer
-) -> None:
+async def test_state(service: BookmarkService, session: MagicMock, calls: SimpleNamespace) -> None:
     calls.list_bookmarked_post_ids.return_value = {3}
     calls.list_bookmarked_comment_ids.return_value = {12}
-    other = Post(id=5, slug="def456", user_id=9, title="Dungeon Meshi")
 
-    state = await service.state(actor, posts=[_post(), other], comments=[_comment()])
+    state = await service.state(
+        ACTOR, posts=[make_post(id=3), make_post(id=5)], comments=[make_comment(id=12)]
+    )
 
     assert state == BookmarkState(post_ids=frozenset({3}), comment_ids=frozenset({12}))
     assert isinstance(state.post_ids, frozenset)
@@ -264,10 +215,10 @@ async def test_state(
 
 @pytest.mark.parametrize("before_page", [False, True])
 async def test_posts_page(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer, before_page: bool
+    service: BookmarkService, session: MagicMock, calls: SimpleNamespace, before_page: bool
 ) -> None:
-    removed = _post(removed=True)
-    other = Post(id=4, slug="def456", user_id=9, title="Dungeon Meshi")
+    removed = make_post(id=3, removed_at=REMOVED_AT)
+    other = make_post(id=4)
     cursor = TimeCursor(REMOVED_AT)
     # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
@@ -278,7 +229,7 @@ async def test_posts_page(
     )
     calls.count_new_comments.return_value = {4: 2}
 
-    page = await service.posts_page(actor, after, before)
+    page = await service.posts_page(ACTOR, after, before)
 
     assert page == BookmarkPostPage(
         [removed, other],
@@ -296,23 +247,23 @@ async def test_posts_page(
 
 @pytest.mark.parametrize("before_page", [False, True])
 async def test_comments_page(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer, before_page: bool
+    service: BookmarkService, session: MagicMock, calls: SimpleNamespace, before_page: bool
 ) -> None:
-    removed = _comment(removed=True)
-    other = Comment(id=13, slug="cmt456", post_id=3, user_id=7, text="Mine")
+    removed = make_comment(id=12, removed_at=REMOVED_AT)
+    own = make_comment(id=13, user=make_user(id=7))
     cursor = TimeCursor(REMOVED_AT)
     # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
     next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
     prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
     calls.list_bookmarked_comments.return_value = BookmarkedCommentPage(
-        [removed, other], next_after, prev_before
+        [removed, own], next_after, prev_before
     )
 
-    page = await service.comments_page(actor, after, before)
+    page = await service.comments_page(ACTOR, after, before)
 
     assert page == BookmarkCommentPage(
-        [removed, other], next_after, BookmarkState(comment_ids=frozenset({12, 13})), prev_before
+        [removed, own], next_after, BookmarkState(comment_ids=frozenset({12, 13})), prev_before
     )
     calls.list_bookmarked_comments.assert_awaited_once_with(
         session, user_id=7, limit=25, after=after, before=before
@@ -322,11 +273,11 @@ async def test_comments_page(
 
 @pytest.mark.parametrize("before_page", [False, True])
 async def test_items_page(
-    service: BookmarkService, session: MagicMock, calls: Calls, actor: Viewer, before_page: bool
+    service: BookmarkService, session: MagicMock, calls: SimpleNamespace, before_page: bool
 ) -> None:
-    removed = _post(removed=True)
-    comment = Comment(id=13, slug="cmt456", post_id=3, user_id=7, text="Mine")
-    other = Post(id=4, slug="def456", user_id=9, title="Dungeon Meshi")
+    removed = make_post(id=3, removed_at=REMOVED_AT)
+    comment = make_comment(id=13, user=make_user(id=7))
+    other = make_post(id=4)
     cursor = TimeCursor(REMOVED_AT)
     # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
@@ -337,7 +288,7 @@ async def test_items_page(
     )
     calls.count_new_comments.return_value = {4: 2}
 
-    page = await service.items_page(actor, after, before)
+    page = await service.items_page(ACTOR, after, before)
 
     assert page == BookmarkItemPage(
         [removed, comment, other],

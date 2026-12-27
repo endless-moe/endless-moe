@@ -1,25 +1,16 @@
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import cast
-from unittest.mock import ANY, MagicMock, call, create_autospec
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import ANY, MagicMock, call
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.posts import PostNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import (
-    Ban,
-    Comment,
-    Conversation,
-    Group,
-    Message,
-    ModActionEntry,
-    Post,
-    User,
-)
+from endless_moe.models import Ban, Conversation, Message, ModActionEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.ban import validate_ban_message
 from endless_moe.models.conversation import TeamKind, TeamState
@@ -27,74 +18,22 @@ from endless_moe.models.mod_action import ModAction
 from endless_moe.models.mod_note import ModNote, ModNoteType
 from endless_moe.models.post import validate_text
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import bans as bans_module
 from endless_moe.services.bans import BanHistory, BanInvalid, BanService, ban_message_text
+from tests.unit.builders import UserFields, make_comment, make_post, make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
 ORIGIN = Origin("203.0.113.5", "UA")
 TARGET_ID = 7
 ACTOR_ID = 9
 HOUR = timedelta(hours=1)
+REMOVED_AT = datetime(2026, 11, 1, tzinfo=UTC)
 
-_PATCHED = (
-    "lock_user_by_username",
-    "get_user_by_username",
-    "get_post",
-    "get_comment",
-    "lock_open_ban",
-    "create_ban",
-    "list_bans",
-    "banned_user_ids",
-    "delete_unused_invite_codes",
-    "create_mod_note",
-    "record_mod_action",
-    "record_audit_event",
-    "create_team_conversation",
-    "create_message",
-    "render_markdown",
-    "list_group_paths",
-    "mark_team_read",
-    "team_conversation_slugs_for_bans",
-    "list_user_grants",
-)
+HOLDER = make_viewer(Grant.USER_BAN, id=ACTOR_ID)
+ADMIN = make_viewer(id=ACTOR_ID, is_admin=True)
 
-
-@dataclass
-class Calls:
-    """The functions `BanService` calls, each replaced by an autospecced mock."""
-
-    lock_user_by_username: MagicMock
-    get_user_by_username: MagicMock
-    get_post: MagicMock
-    get_comment: MagicMock
-    lock_open_ban: MagicMock
-    create_ban: MagicMock
-    list_bans: MagicMock
-    banned_user_ids: MagicMock
-    delete_unused_invite_codes: MagicMock
-    create_mod_note: MagicMock
-    record_mod_action: MagicMock
-    record_audit_event: MagicMock
-    create_team_conversation: MagicMock
-    create_message: MagicMock
-    render_markdown: MagicMock
-    list_group_paths: MagicMock
-    mark_team_read: MagicMock
-    team_conversation_slugs_for_bans: MagicMock
-    list_user_grants: MagicMock
-
-
-def _user(*, user_id: int = TARGET_ID, is_admin: bool = False) -> User:
-    return User(id=user_id, username=f"User{user_id}", is_admin=is_admin)
-
-
-def _actor(*grants: Grant, is_admin: bool = False, ban: ViewerBan | None = None) -> Viewer:
-    return Viewer(id=ACTOR_ID, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=ban)
-
-
-ACTOR_BAN = ViewerBan(id=51, expires_at=None)
-HOLDER = _actor(Grant.USER_BAN)
-ADMIN = _actor(is_admin=True)
+type Operation = Callable[..., Awaitable[Ban | None]]
 
 
 def _ban(**values: object) -> Ban:
@@ -103,15 +42,34 @@ def _ban(**values: object) -> Ban:
 
 @pytest.fixture
 def target() -> User:
-    return _user()
+    return make_user(id=TARGET_ID)
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> Calls:
-    mocks = {name: create_autospec(getattr(bans_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(bans_module, name, mock)
-    calls = Calls(**mocks)
+def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        bans_module,
+        "lock_user_by_username",
+        "get_user_by_username",
+        "get_post",
+        "get_comment",
+        "lock_open_ban",
+        "create_ban",
+        "list_bans",
+        "banned_user_ids",
+        "delete_unused_invite_codes",
+        "create_mod_note",
+        "record_mod_action",
+        "record_audit_event",
+        "create_team_conversation",
+        "create_message",
+        "render_markdown",
+        "list_group_paths",
+        "mark_team_read",
+        "team_conversation_slugs_for_bans",
+        "list_user_grants",
+    )
     calls.lock_user_by_username.return_value = target
     calls.get_user_by_username.return_value = target
     calls.get_post.return_value = None
@@ -136,21 +94,18 @@ def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> Calls:
 
 @pytest.fixture
 def service(session: MagicMock) -> BanService:
-    return BanService(cast(AsyncSession, session))
+    return BanService(session)
 
 
-def _post(**values: object) -> Post:
-    post = Post(id=3, slug="abc12", user_id=TARGET_ID, title="Title", group=Group(path="anime"))
-    for name, value in values.items():
-        setattr(post, name, value)
-    return post
-
-
-def _comment(**values: object) -> Comment:
-    comment = Comment(id=11, slug="k3x9qa", post_id=3, user_id=TARGET_ID, text="x")
-    for name, value in values.items():
-        setattr(comment, name, value)
-    return comment
+def _set_items(
+    calls: SimpleNamespace, post: dict[str, Any] | None, comment: dict[str, Any] | None
+) -> None:
+    """Have the service find post 3 and comment 11 by the target; `None` leaves one unknown."""
+    target = make_user(id=TARGET_ID)
+    if post is not None:
+        calls.get_post.return_value = make_post(**{"id": 3, "user": target, **post})
+    if comment is not None:
+        calls.get_comment.return_value = make_comment(**{"id": 11, "user": target, **comment})
 
 
 async def _ban_user(
@@ -175,7 +130,11 @@ async def _ban_user(
     )
 
 
-def _nothing_written(calls: Calls) -> None:
+async def _unban(service: BanService, actor: Viewer = HOLDER, *, reason: str = " sorry ") -> None:
+    await service.unban(actor=actor, username="target", reason=reason, origin=ORIGIN)
+
+
+def _nothing_written(calls: SimpleNamespace) -> None:
     calls.lock_open_ban.assert_not_awaited()
     calls.create_ban.assert_not_awaited()
     calls.delete_unused_invite_codes.assert_not_awaited()
@@ -186,11 +145,98 @@ def _nothing_written(calls: Calls) -> None:
     calls.create_message.assert_not_awaited()
 
 
+# banning and unbanning
+
+
+@pytest.mark.parametrize("operation", [_ban_user, _unban])
+@pytest.mark.parametrize(
+    "actor",
+    [
+        make_viewer(id=ACTOR_ID),
+        make_viewer(Grant.USER_MOD_NOTES, id=ACTOR_ID),
+        make_viewer(Grant.USER_BAN, id=ACTOR_ID, banned=True),
+    ],
+    ids=["no-grants", "other-grant", "banned-holder"],
+)
+async def test_needs_grant(
+    service: BanService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    operation: Operation,
+    actor: Viewer,
+) -> None:
+    with pytest.raises(NotAllowed):
+        await operation(service, actor)
+
+    calls.lock_user_by_username.assert_not_awaited()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", [_ban_user, _unban])
+async def test_unknown_user(
+    service: BanService, calls: SimpleNamespace, operation: Operation
+) -> None:
+    # deleted users have no username, so the lookup doesn't find them either
+    calls.lock_user_by_username.return_value = None
+
+    with pytest.raises(UserNotFound):
+        await operation(service)
+
+    _nothing_written(calls)
+
+
+@pytest.mark.parametrize("operation", [_ban_user, _unban])
+@pytest.mark.parametrize(
+    ("actor", "refused"),
+    [
+        (HOLDER, {"id": TARGET_ID, "is_admin": True}),
+        (HOLDER, {"id": ACTOR_ID}),
+        (ADMIN, {"id": TARGET_ID, "is_admin": True}),
+    ],
+    ids=["admin", "self", "admin-by-admin"],
+)
+async def test_target_refused(
+    service: BanService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    operation: Operation,
+    actor: Viewer,
+    refused: UserFields,
+) -> None:
+    calls.lock_user_by_username.return_value = make_user(**refused)
+
+    with pytest.raises(NotAllowed):
+        await operation(service, actor)
+
+    session.commit.assert_awaited_once()
+    _nothing_written(calls)
+
+
+@pytest.mark.parametrize("operation", [_ban_user, _unban])
+@pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
+async def test_holder_refused(
+    service: BanService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    operation: Operation,
+    grant: Grant,
+) -> None:
+    # the grant rows are read, so a banned holder's grants still protect them
+    calls.list_user_grants.return_value = frozenset({grant})
+
+    with pytest.raises(NotAllowed):
+        await operation(service)
+
+    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
+    session.commit.assert_awaited_once()
+    _nothing_written(calls)
+
+
 # banning
 
 
 async def test_ban_temporary(
-    service: BanService, session: MagicMock, calls: Calls, target: User
+    service: BanService, session: MagicMock, calls: SimpleNamespace, target: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.lock_user_by_username, "lock_user_by_username")
@@ -280,18 +326,12 @@ async def test_ban_temporary(
     expires_at = calls.create_ban.await_args.kwargs["expires_at"]
     assert abs(datetime.now(UTC) + timedelta(days=7) - expires_at) < timedelta(minutes=1)
 
-
-async def test_ban_starts_conversation(
-    service: BanService, session: MagicMock, calls: Calls
-) -> None:
-    await _ban_user(service, message="Please stop.")
-
     text = calls.create_message.await_args.kwargs["text"]
-    assert text == ban_message_text(
-        days=7,
-        expires_at=calls.create_ban.await_args.kwargs["expires_at"],
-        message="Please stop.",
-    )
+    assert text == ban_message_text(days=7, expires_at=expires_at, message="Please stop.\nThanks.")
+    assert "> Please stop." in text
+    # neither the reason nor the moderator's name is shown to the user
+    assert "spam" not in text
+    assert HOLDER.username not in text
     calls.list_group_paths.assert_awaited_once_with(session)
     calls.render_markdown.assert_called_once_with(text, "message-msgaaaaa", ["anime"])
     assert calls.create_message.return_value.text_html == "<p>rendered</p>"
@@ -300,35 +340,6 @@ async def test_ban_starts_conversation(
     assert calls.create_message.await_args.kwargs["at"] == now
     assert calls.mark_team_read.await_args.kwargs["at"] == now
     assert abs(datetime.now(UTC) - now) < timedelta(minutes=1)
-    session.commit.assert_awaited_once()
-
-
-async def test_ban_conversation_has_no_reason(service: BanService, calls: Calls) -> None:
-    await _ban_user(service, reason="R-secret", message="M-visible")
-
-    text = calls.create_message.await_args.kwargs["text"]
-    assert "R-secret" not in text
-    assert "> M-visible" in text
-    assert "User9" not in text
-
-
-async def test_ban_permanent_conversation_text(service: BanService, calls: Calls) -> None:
-    await _ban_user(service, days=None)
-
-    text = calls.create_message.await_args.kwargs["text"]
-    assert text.startswith("Your account is banned permanently.\n\n")
-    assert "Message from the moderators" not in text
-
-
-async def test_replace_starts_new_conversation(service: BanService, calls: Calls) -> None:
-    calls.lock_open_ban.return_value = _ban(expires_at=datetime.now(UTC) + HOUR)
-    calls.create_ban.return_value = Ban(id=53)
-
-    await _ban_user(service)
-
-    calls.create_team_conversation.assert_awaited_once()
-    assert calls.create_team_conversation.await_args.kwargs["ban_id"] == 53
-    calls.create_message.assert_awaited_once()
 
 
 _UNTIL = datetime(2026, 11, 21, 14, 0, 30, tzinfo=UTC)
@@ -338,74 +349,89 @@ _SUMMARY = (
     " invite codes, or message other users.\n\n"
     "You can reply to this conversation to reach the moderators."
 )
+_QUOTE = "Message from the moderators:\n\n"
 
 
-def test_ban_message_text_temporary() -> None:
-    text = ban_message_text(days=7, expires_at=_UNTIL, message="the message")
+@pytest.mark.parametrize(
+    ("days", "expires_at", "message", "text"),
+    [
+        (
+            7,
+            _UNTIL,
+            "the message",
+            "Your account is banned for 7 days, until 2026-11-21 14:00 UTC.\n\n"
+            f"{_SUMMARY}\n\n{_QUOTE}> the message",
+        ),
+        (
+            1,
+            _UNTIL,
+            None,
+            f"Your account is banned for 1 day, until 2026-11-21 14:00 UTC.\n\n{_SUMMARY}",
+        ),
+        (None, None, None, f"Your account is banned permanently.\n\n{_SUMMARY}"),
+        (
+            None,
+            None,
+            "First line.\n\nSecond\tline.",
+            f"Your account is banned permanently.\n\n{_SUMMARY}\n\n"
+            f"{_QUOTE}> First line.\n> \n> Second\tline.",
+        ),
+        # a message at its limit with the most lines, each quoted, still fits a message's text
+        (
+            None,
+            None,
+            "x" + "\n" * 9_998 + "x",
+            f"Your account is banned permanently.\n\n{_SUMMARY}\n\n"
+            f"{_QUOTE}> x\n" + "> \n" * 9_997 + "> x",
+        ),
+    ],
+    ids=["temporary", "one-day", "permanent", "two-lines", "longest"],
+)
+def test_ban_message_text(
+    days: int | None, expires_at: datetime | None, message: str | None, text: str
+) -> None:
+    # the ban form accepts each message as it is
+    assert validate_ban_message(message or "") == message
 
-    assert text == (
-        "Your account is banned for 7 days, until 2026-11-21 14:00 UTC.\n\n"
-        f"{_SUMMARY}\n\n"
-        "Message from the moderators:\n\n"
-        "> the message"
-    )
+    assert ban_message_text(days=days, expires_at=expires_at, message=message) == text
     validate_text(text)
 
 
-def test_ban_message_text_one_day() -> None:
-    text = ban_message_text(days=1, expires_at=_UNTIL, message=None)
-
-    assert text == f"Your account is banned for 1 day, until 2026-11-21 14:00 UTC.\n\n{_SUMMARY}"
-
-
-def test_ban_message_text_permanent() -> None:
-    text = ban_message_text(days=None, expires_at=None, message=None)
-
-    assert text == f"Your account is banned permanently.\n\n{_SUMMARY}"
-    validate_text(text)
-
-
-def test_ban_message_text_two_line_message() -> None:
-    text = ban_message_text(days=None, expires_at=None, message="First line.\n\nSecond\tline.")
-
-    assert text.endswith("Message from the moderators:\n\n> First line.\n> \n> Second\tline.")
-    validate_text(text)
-
-
-def test_ban_message_text_longest_message() -> None:
-    # a message at its limit with the most lines, each quoted, still fits a message's text
-    message = "x" + "\n" * 9_998 + "x"
-    assert validate_ban_message(message) == message
-    validate_text(ban_message_text(days=None, expires_at=None, message=message))
-
-
-async def test_ban_one_day_note_text(service: BanService, calls: Calls) -> None:
+async def test_ban_one_day_note_text(service: BanService, calls: SimpleNamespace) -> None:
     await _ban_user(service, days=1)
 
     assert calls.create_mod_note.await_args.kwargs["text"] == "1 day: spam"
 
 
-async def test_ban_permanent(service: BanService, calls: Calls) -> None:
-    await _ban_user(service, days=None)
+@pytest.mark.parametrize(
+    ("reason", "saved_reason", "note_text"),
+    [(" spam ", "spam", "Permanent: spam"), ("  ", None, "Permanent")],
+    ids=["reason", "without-reason"],
+)
+async def test_ban_permanent(
+    service: BanService,
+    calls: SimpleNamespace,
+    reason: str,
+    saved_reason: str | None,
+    note_text: str,
+) -> None:
+    await _ban_user(service, days=None, reason=reason)
 
     assert calls.create_ban.await_args.kwargs["expires_at"] is None
+    assert calls.create_ban.await_args.kwargs["reason"] == saved_reason
     assert calls.create_mod_note.await_args.kwargs["note_type"] == ModNoteType.PERMABAN
-    assert calls.create_mod_note.await_args.kwargs["text"] == "Permanent: spam"
+    assert calls.create_mod_note.await_args.kwargs["text"] == note_text
     assert calls.record_mod_action.await_args.kwargs["details"]["days"] is None
-
-
-async def test_ban_no_reason_note_text(service: BanService, calls: Calls) -> None:
-    await _ban_user(service, days=None, reason="  ")
-
-    assert calls.create_mod_note.await_args.kwargs["text"] == "Permanent"
-    assert calls.create_ban.await_args.kwargs["reason"] is None
-    assert calls.record_mod_action.await_args.kwargs["reason"] is None
+    assert calls.record_mod_action.await_args.kwargs["reason"] == saved_reason
+    text = calls.create_message.await_args.kwargs["text"]
+    assert text.startswith("Your account is banned permanently.\n\n")
+    assert "Message from the moderators" not in text
 
 
 async def test_ban_from_post_stores_item(
-    service: BanService, session: MagicMock, calls: Calls
+    service: BanService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_post.return_value = _post()
+    calls.get_post.return_value = make_post(id=3, user=make_user(id=TARGET_ID))
 
     await _ban_user(service, post_slug="ABC12")
 
@@ -417,11 +443,12 @@ async def test_ban_from_post_stores_item(
 
 
 async def test_ban_from_comment_stores_items(
-    service: BanService, session: MagicMock, calls: Calls
+    service: BanService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post = _post(user_id=99)
+    # only the comment is by the target
+    post = make_post(id=3, user=make_user(id=99))
     calls.get_post.return_value = post
-    calls.get_comment.return_value = _comment()
+    calls.get_comment.return_value = make_comment(id=11, user=make_user(id=TARGET_ID))
 
     await _ban_user(service, post_slug="abc12", comment_slug="K3X9QA")
 
@@ -431,72 +458,33 @@ async def test_ban_from_comment_stores_items(
         assert mock.await_args.kwargs["comment_id"] == 11
 
 
-async def test_ban_replaces_active(service: BanService, calls: Calls) -> None:
-    old = _ban(expires_at=datetime.now(UTC) + HOUR)
+@pytest.mark.parametrize(
+    ("expires_in", "replaced"), [(HOUR, True), (-HOUR, False)], ids=["active", "expired"]
+)
+async def test_ban_replaces_open_ban(
+    service: BanService, calls: SimpleNamespace, expires_in: timedelta, replaced: bool
+) -> None:
+    old = _ban(expires_at=datetime.now(UTC) + expires_in)
     calls.lock_open_ban.return_value = old
+    calls.create_ban.return_value = Ban(id=53)
 
     await _ban_user(service)
 
     assert old.lifted_by_id == ACTOR_ID
     assert old.lifted_at is not None
     assert abs(datetime.now(UTC) - old.lifted_at) < timedelta(minutes=1)
-    assert calls.record_mod_action.await_args.kwargs["details"]["replaced"] is True
+    assert calls.record_mod_action.await_args.kwargs["details"]["replaced"] is replaced
     calls.create_mod_note.assert_awaited_once()
     calls.create_ban.assert_awaited_once()
-
-
-async def test_ban_over_expired_row(service: BanService, calls: Calls) -> None:
-    old = _ban(expires_at=datetime.now(UTC) - HOUR)
-    calls.lock_open_ban.return_value = old
-
-    await _ban_user(service)
-
-    assert old.lifted_by_id == ACTOR_ID
-    assert old.lifted_at is not None
-    assert calls.record_mod_action.await_args.kwargs["details"]["replaced"] is False
-
-
-@pytest.mark.parametrize(
-    "refused", [_user(is_admin=True), _user(user_id=ACTOR_ID)], ids=["admin", "self"]
-)
-async def test_ban_refusals(
-    service: BanService, session: MagicMock, calls: Calls, refused: User
-) -> None:
-    calls.lock_user_by_username.return_value = refused
-
-    with pytest.raises(NotAllowed):
-        await _ban_user(service)
-
-    session.commit.assert_awaited_once()
-    _nothing_written(calls)
-
-
-@pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
-async def test_ban_holder_refused(
-    service: BanService, session: MagicMock, calls: Calls, grant: Grant
-) -> None:
-    calls.list_user_grants.return_value = frozenset({grant})
-
-    with pytest.raises(NotAllowed):
-        await _ban_user(service)
-
-    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
-    session.commit.assert_awaited_once()
-    _nothing_written(calls)
-
-
-async def test_ban_admin_by_admin(service: BanService, session: MagicMock, calls: Calls) -> None:
-    calls.lock_user_by_username.return_value = _user(is_admin=True)
-
-    with pytest.raises(NotAllowed):
-        await _ban_user(service, ADMIN)
-
-    _nothing_written(calls)
+    # the new ban starts its own conversation
+    calls.create_team_conversation.assert_awaited_once()
+    assert calls.create_team_conversation.await_args.kwargs["ban_id"] == 53
+    calls.create_message.assert_awaited_once()
 
 
 @pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
 async def test_admin_bans_holder_skips_grants_query(
-    service: BanService, calls: Calls, grant: Grant
+    service: BanService, calls: SimpleNamespace, grant: Grant
 ) -> None:
     calls.list_user_grants.return_value = frozenset({grant})
 
@@ -506,7 +494,7 @@ async def test_admin_bans_holder_skips_grants_query(
     calls.list_user_grants.assert_not_awaited()
 
 
-async def test_ban_user_with_other_grants(service: BanService, calls: Calls) -> None:
+async def test_ban_user_with_other_grants(service: BanService, calls: SimpleNamespace) -> None:
     calls.list_user_grants.return_value = frozenset({Grant.POST_REMOVE, Grant.USER_MOD_NOTES})
 
     await _ban_user(service)
@@ -514,81 +502,36 @@ async def test_ban_user_with_other_grants(service: BanService, calls: Calls) -> 
     calls.create_ban.assert_awaited_once()
 
 
-async def test_ban_banned_holder_target_by_holder(
-    service: BanService, session: MagicMock, calls: Calls
-) -> None:
-    # may() is False for the banned holder; their grants still protect them
-    calls.list_user_grants.return_value = frozenset({Grant.USER_BAN})
-
-    with pytest.raises(NotAllowed):
-        await _ban_user(service)
-
-    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
-    _nothing_written(calls)
-
-
-async def test_ban_deleted_user(service: BanService, session: MagicMock, calls: Calls) -> None:
-    # deleted users have no username, so the lookup finds none
-    calls.lock_user_by_username.return_value = None
-
-    with pytest.raises(UserNotFound):
-        await _ban_user(service)
-
-    _nothing_written(calls)
-
-
-REMOVED_AT = datetime(2026, 11, 1, tzinfo=UTC)
-
-
 @pytest.mark.parametrize(
     ("post", "comment", "comment_slug", "error"),
     [
         (None, None, None, PostNotFound),
-        (_post(user_id=99), None, None, PostNotFound),
-        (_post(), None, "k3x9qa", CommentNotFound),
-        (_post(), _comment(user_id=99), "k3x9qa", CommentNotFound),
+        ({"user_id": 99}, None, None, PostNotFound),
+        ({"removed_at": REMOVED_AT}, None, None, PostNotFound),
+        ({}, None, "k3x9qa", CommentNotFound),
+        ({}, {"user_id": 99}, "k3x9qa", CommentNotFound),
+        ({}, {"removed_at": REMOVED_AT}, "k3x9qa", CommentNotFound),
     ],
-    ids=["unknown-post", "post-author", "unknown-comment", "comment-author"],
+    ids=[
+        "unknown-post",
+        "post-author",
+        "removed-post",
+        "unknown-comment",
+        "comment-author",
+        "removed-comment",
+    ],
 )
-async def test_ban_item_author_mismatch(
+async def test_ban_item_refused(
     service: BanService,
     session: MagicMock,
-    calls: Calls,
-    post: Post | None,
-    comment: Comment | None,
-    comment_slug: str | None,
-    error: type[Exception],
-) -> None:
-    calls.get_post.return_value = post
-    calls.get_comment.return_value = comment
-
-    with pytest.raises(error):
-        await _ban_user(service, post_slug="abc12", comment_slug=comment_slug)
-
-    session.commit.assert_awaited_once()
-    _nothing_written(calls)
-
-
-@pytest.mark.parametrize(
-    ("post", "comment", "comment_slug", "error"),
-    [
-        (_post(removed_at=REMOVED_AT), None, None, PostNotFound),
-        (_post(), _comment(removed_at=REMOVED_AT), "k3x9qa", CommentNotFound),
-    ],
-    ids=["post", "comment"],
-)
-async def test_ban_item_not_visible(
-    service: BanService,
-    session: MagicMock,
-    calls: Calls,
-    post: Post,
-    comment: Comment | None,
+    calls: SimpleNamespace,
+    post: dict[str, Any] | None,
+    comment: dict[str, Any] | None,
     comment_slug: str | None,
     error: type[Exception],
 ) -> None:
     # a holder of "Ban users" alone can't see removed items
-    calls.get_post.return_value = post
-    calls.get_comment.return_value = comment
+    _set_items(calls, post, comment)
 
     with pytest.raises(error):
         await _ban_user(service, post_slug="abc12", comment_slug=comment_slug)
@@ -598,7 +541,7 @@ async def test_ban_item_not_visible(
 
 
 async def test_ban_comment_without_post(
-    service: BanService, session: MagicMock, calls: Calls
+    service: BanService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(PostNotFound):
         await _ban_user(service, comment_slug="k3x9qa")
@@ -608,60 +551,44 @@ async def test_ban_comment_without_post(
     _nothing_written(calls)
 
 
-async def test_ban_invalid_reason(
-    service: BanService, session: MagicMock, calls: Calls, target: User
+@pytest.mark.parametrize(
+    ("reason", "message", "fields"),
+    [
+        ("x" * 501, "hello", {"reason"}),
+        ("bad\x00", "x" * 10_001, {"reason", "message"}),
+        ("bad\x00", "a\x00b", {"reason", "message"}),
+    ],
+    ids=["reason", "both-long-message", "both-control-character"],
+)
+async def test_ban_invalid(
+    service: BanService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    target: User,
+    reason: str,
+    message: str,
+    fields: set[str],
 ) -> None:
     with pytest.raises(BanInvalid) as caught:
-        await _ban_user(service, reason="x" * 501, message="hello")
+        await _ban_user(service, reason=reason, message=message)
 
     assert caught.value.target is target
-    assert caught.value.values == {"reason": "x" * 501, "message": "hello"}
-    assert set(caught.value.errors) == {"reason"}
+    assert caught.value.values == {"reason": reason, "message": message}
+    assert set(caught.value.errors) == fields
     session.commit.assert_awaited_once()
     _nothing_written(calls)
 
 
-@pytest.mark.parametrize("message", ["x" * 10_001, "a\x00b"])
-async def test_ban_invalid_message(
-    service: BanService, session: MagicMock, calls: Calls, message: str
-) -> None:
-    with pytest.raises(BanInvalid) as caught:
-        await _ban_user(service, reason="bad\x00", message=message)
-
-    assert set(caught.value.errors) == {"reason", "message"}
-    session.commit.assert_awaited_once()
-    _nothing_written(calls)
-
-
-async def test_ban_message_keeps_line_breaks(service: BanService, calls: Calls) -> None:
+async def test_ban_message_keeps_line_breaks(service: BanService, calls: SimpleNamespace) -> None:
     await _ban_user(service, message="  one\r\n\ttwo\rthree  ")
 
     assert calls.create_ban.await_args.kwargs["message"] == "one\n\ttwo\nthree"
 
 
-async def test_ban_needs_grant(service: BanService, session: MagicMock, calls: Calls) -> None:
-    with pytest.raises(NotAllowed):
-        await _ban_user(service, _actor(Grant.USER_MOD_NOTES))
-
-    calls.lock_user_by_username.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-async def test_ban_by_banned_holder(service: BanService, session: MagicMock, calls: Calls) -> None:
-    with pytest.raises(NotAllowed):
-        await _ban_user(service, _actor(Grant.USER_BAN, ban=ACTOR_BAN))
-
-    calls.lock_user_by_username.assert_not_awaited()
-
-
 # unbanning
 
 
-async def _unban(service: BanService, actor: Viewer = HOLDER, *, reason: str = " sorry ") -> None:
-    await service.unban(actor=actor, username="target", reason=reason, origin=ORIGIN)
-
-
-async def test_unban(service: BanService, session: MagicMock, calls: Calls) -> None:
+async def test_unban(service: BanService, session: MagicMock, calls: SimpleNamespace) -> None:
     active = _ban(expires_at=datetime.now(UTC) + HOUR)
     calls.lock_open_ban.return_value = active
     order = MagicMock()
@@ -700,7 +627,7 @@ async def test_unban(service: BanService, session: MagicMock, calls: Calls) -> N
     calls.create_ban.assert_not_awaited()
 
 
-async def test_unban_permanent(service: BanService, calls: Calls) -> None:
+async def test_unban_permanent(service: BanService, calls: SimpleNamespace) -> None:
     active = _ban()
     calls.lock_open_ban.return_value = active
 
@@ -710,36 +637,7 @@ async def test_unban_permanent(service: BanService, calls: Calls) -> None:
     assert calls.record_mod_action.await_args.kwargs["reason"] is None
 
 
-@pytest.mark.parametrize(
-    "refused", [_user(is_admin=True), _user(user_id=ACTOR_ID)], ids=["admin", "self"]
-)
-async def test_unban_refusals(
-    service: BanService, session: MagicMock, calls: Calls, refused: User
-) -> None:
-    calls.lock_user_by_username.return_value = refused
-
-    with pytest.raises(NotAllowed):
-        await _unban(service)
-
-    session.commit.assert_awaited_once()
-    _nothing_written(calls)
-
-
-@pytest.mark.parametrize("grant", [Grant.USER_BAN, Grant.ALL])
-async def test_unban_holder_refused(
-    service: BanService, session: MagicMock, calls: Calls, grant: Grant
-) -> None:
-    calls.list_user_grants.return_value = frozenset({grant})
-
-    with pytest.raises(NotAllowed):
-        await _unban(service)
-
-    calls.list_user_grants.assert_awaited_once_with(session, TARGET_ID)
-    session.commit.assert_awaited_once()
-    _nothing_written(calls)
-
-
-async def test_unban_holder_by_admin(service: BanService, calls: Calls) -> None:
+async def test_unban_holder_by_admin(service: BanService, calls: SimpleNamespace) -> None:
     active = _ban()
     calls.list_user_grants.return_value = frozenset({Grant.USER_BAN})
     calls.lock_open_ban.return_value = active
@@ -751,7 +649,9 @@ async def test_unban_holder_by_admin(service: BanService, calls: Calls) -> None:
     calls.list_user_grants.assert_not_awaited()
 
 
-async def test_unban_not_banned(service: BanService, session: MagicMock, calls: Calls) -> None:
+async def test_unban_not_banned(
+    service: BanService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     await _unban(service)
 
     session.commit.assert_awaited_once()
@@ -759,7 +659,9 @@ async def test_unban_not_banned(service: BanService, session: MagicMock, calls: 
     calls.record_audit_event.assert_not_called()
 
 
-async def test_unban_expired(service: BanService, session: MagicMock, calls: Calls) -> None:
+async def test_unban_expired(
+    service: BanService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     expired = _ban(expires_at=datetime.now(UTC) - HOUR)
     calls.lock_open_ban.return_value = expired
 
@@ -772,7 +674,9 @@ async def test_unban_expired(service: BanService, session: MagicMock, calls: Cal
     calls.record_audit_event.assert_not_called()
 
 
-async def test_unban_invalid_reason(service: BanService, session: MagicMock, calls: Calls) -> None:
+async def test_unban_invalid_reason(
+    service: BanService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     with pytest.raises(ValueError, match="500"):
         await _unban(service, reason="x" * 501)
 
@@ -780,27 +684,11 @@ async def test_unban_invalid_reason(service: BanService, session: MagicMock, cal
     session.commit.assert_not_awaited()
 
 
-async def test_unban_needs_grant(service: BanService, calls: Calls) -> None:
-    with pytest.raises(NotAllowed):
-        await _unban(service, _actor())
-
-    calls.lock_user_by_username.assert_not_awaited()
-
-
-async def test_unban_unknown_user(service: BanService, calls: Calls) -> None:
-    calls.lock_user_by_username.return_value = None
-
-    with pytest.raises(UserNotFound):
-        await _unban(service)
-
-    calls.lock_open_ban.assert_not_awaited()
-
-
 # history
 
 
 async def test_history_split(
-    service: BanService, session: MagicMock, calls: Calls, target: User
+    service: BanService, session: MagicMock, calls: SimpleNamespace, target: User
 ) -> None:
     now = datetime.now(UTC)
     active = _ban(id=3, expires_at=now + HOUR)
@@ -817,7 +705,7 @@ async def test_history_split(
     calls.team_conversation_slugs_for_bans.assert_not_awaited()
 
 
-async def test_history_no_active(service: BanService, calls: Calls, target: User) -> None:
+async def test_history_no_active(service: BanService, calls: SimpleNamespace, target: User) -> None:
     expired = _ban(expires_at=datetime.now(UTC) - HOUR)
     calls.list_bans.return_value = [expired]
 
@@ -825,13 +713,13 @@ async def test_history_no_active(service: BanService, calls: Calls, target: User
 
 
 async def test_history_conversation_slugs_for_modmail_holder(
-    service: BanService, session: MagicMock, calls: Calls, target: User
+    service: BanService, session: MagicMock, calls: SimpleNamespace, target: User
 ) -> None:
     active = _ban(id=3, expires_at=datetime.now(UTC) + HOUR)
     lifted = _ban(id=2, lifted_at=datetime.now(UTC) - HOUR)
     calls.list_bans.return_value = [active, lifted]
     calls.team_conversation_slugs_for_bans.return_value = {3: "convaaaa"}
-    viewer = _actor(Grant.USER_BAN, Grant.MODMAIL)
+    viewer = make_viewer(Grant.USER_BAN, Grant.MODMAIL, id=ACTOR_ID)
 
     history = await service.history(viewer, "target")
 
@@ -839,16 +727,16 @@ async def test_history_conversation_slugs_for_modmail_holder(
     calls.team_conversation_slugs_for_bans.assert_awaited_once_with(session, {2, 3})
 
 
-async def test_history_unknown_user(service: BanService, calls: Calls) -> None:
+async def test_history_unknown_user(service: BanService, calls: SimpleNamespace) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
         await service.history(HOLDER, "target")
 
 
-async def test_history_needs_grant(service: BanService, calls: Calls) -> None:
+async def test_history_needs_grant(service: BanService, calls: SimpleNamespace) -> None:
     with pytest.raises(NotAllowed):
-        await service.history(_actor(Grant.USER_MOD_NOTES), "target")
+        await service.history(make_viewer(Grant.USER_MOD_NOTES), "target")
 
     calls.get_user_by_username.assert_not_awaited()
 
@@ -856,31 +744,37 @@ async def test_history_needs_grant(service: BanService, calls: Calls) -> None:
 # conversation slug
 
 
+@pytest.mark.parametrize(
+    ("slugs", "slug"),
+    [({1: "convaaaa"}, "convaaaa"), ({}, None)],
+    ids=["conversation", "without-conversation"],
+)
 async def test_conversation_slug_banned(
-    service: BanService, session: MagicMock, calls: Calls
+    service: BanService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    slugs: dict[int, str],
+    slug: str | None,
 ) -> None:
-    calls.team_conversation_slugs_for_bans.return_value = {51: "convaaaa"}
+    calls.team_conversation_slugs_for_bans.return_value = slugs
 
-    assert await service.conversation_slug(_actor(ban=ACTOR_BAN)) == "convaaaa"
-    calls.team_conversation_slugs_for_bans.assert_awaited_once_with(session, {51})
-
-
-async def test_conversation_slug_ban_without_conversation(
-    service: BanService, calls: Calls
-) -> None:
-    assert await service.conversation_slug(_actor(ban=ACTOR_BAN)) is None
+    # the viewer's ban has id 1
+    assert await service.conversation_slug(make_viewer(banned=True)) == slug
+    calls.team_conversation_slugs_for_bans.assert_awaited_once_with(session, {1})
 
 
-async def test_conversation_slug_not_banned(service: BanService, calls: Calls) -> None:
+async def test_conversation_slug_not_banned(service: BanService, calls: SimpleNamespace) -> None:
     # an expired ban never reaches the Viewer: load_viewer selects only a ban in force
-    assert await service.conversation_slug(_actor()) is None
+    assert await service.conversation_slug(make_viewer()) is None
     calls.team_conversation_slugs_for_bans.assert_not_awaited()
 
 
 # markers
 
 
-async def test_markers_grant(service: BanService, session: MagicMock, calls: Calls) -> None:
+async def test_markers_grant(
+    service: BanService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     calls.banned_user_ids.return_value = {3}
 
     assert await service.markers(HOLDER, {3, 4}) == {3}
@@ -889,7 +783,7 @@ async def test_markers_grant(service: BanService, session: MagicMock, calls: Cal
     assert abs(datetime.now(UTC) - now) < timedelta(minutes=1)
 
 
-async def test_markers_empty_set(service: BanService, calls: Calls) -> None:
+async def test_markers_empty_set(service: BanService, calls: SimpleNamespace) -> None:
     # the data function skips the query for an empty set
     assert await service.markers(HOLDER, set()) == set()
 
@@ -898,13 +792,13 @@ async def test_markers_empty_set(service: BanService, calls: Calls) -> None:
     "viewer",
     [
         None,
-        _actor(Grant.USER_MOD_NOTES),
-        _actor(Grant.USER_BAN, ban=ACTOR_BAN),
+        make_viewer(Grant.USER_MOD_NOTES),
+        make_viewer(Grant.USER_BAN, banned=True),
     ],
     ids=["logged-out", "no-grant", "banned-holder"],
 )
 async def test_markers_without_grant(
-    service: BanService, calls: Calls, viewer: Viewer | None
+    service: BanService, calls: SimpleNamespace, viewer: Viewer | None
 ) -> None:
     assert await service.markers(viewer, {3}) == set()
     calls.banned_user_ids.assert_not_awaited()
