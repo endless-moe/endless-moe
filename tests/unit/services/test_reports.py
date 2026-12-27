@@ -4,9 +4,6 @@ from typing import Any
 from unittest.mock import ANY, MagicMock, call
 
 import pytest
-
-# asyncpg doesn't include py.typed
-from asyncpg.exceptions import UniqueViolationError  # type: ignore[import-untyped]
 from redis.asyncio import Redis
 from sqlalchemy.exc import IntegrityError
 
@@ -40,7 +37,7 @@ from endless_moe.services.reports import (
     ReportView,
 )
 from tests.unit.builders import make_comment, make_post, make_user, make_viewer
-from tests.unit.mocks import patch_calls
+from tests.unit.mocks import patch_calls, unique_violation
 
 ORIGIN = Origin(ip="203.0.113.5", user_agent="Browser")
 EARLIER = datetime(2026, 11, 17, tzinfo=UTC)
@@ -54,15 +51,6 @@ LIMIT_KEY = rate_limit_key("report", "8")
 SPAM = ReportReason(id=1, slug="spam", label="Spam", position=1)
 ABUSE = ReportReason(id=2, slug="abus", label="Harassment or abuse", position=2)
 ILLEGAL = ReportReason(id=3, slug="ille", label="Illegal content", position=3)
-
-
-def _unique_violation(constraint: str) -> IntegrityError:
-    # matches the asyncpg dialect: driver exception at .orig.__cause__, not .orig
-    cause = UniqueViolationError("duplicate key value violates unique constraint")
-    cause.constraint_name = constraint
-    wrapper = Exception("wrapped by the asyncpg dialect")
-    wrapper.__cause__ = cause
-    return IntegrityError("INSERT ...", {}, wrapper)
 
 
 @pytest.fixture
@@ -425,7 +413,7 @@ async def test_submit_duplicate_open(
 async def test_submit_unique_violation(
     service: ReportService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.create_report.side_effect = _unique_violation("uq_reports_open_reporter_comment")
+    calls.create_report.side_effect = unique_violation("uq_reports_open_reporter_comment")
 
     with pytest.raises(ReportInvalid) as info:
         await _submit(service, comment_slug="k3x9qa")
@@ -440,7 +428,7 @@ async def test_submit_unique_violation(
 
 
 async def test_submit_other_integrity_error(service: ReportService, calls: SimpleNamespace) -> None:
-    calls.create_report.side_effect = _unique_violation("reports_pkey")
+    calls.create_report.side_effect = unique_violation("reports_pkey")
 
     with pytest.raises(IntegrityError):
         await _submit(service)

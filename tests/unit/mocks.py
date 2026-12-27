@@ -6,6 +6,10 @@ from unittest.mock import MagicMock, NonCallableMock, create_autospec
 
 import pytest
 
+# asyncpg doesn't include py.typed
+from asyncpg.exceptions import UniqueViolationError  # type: ignore[import-untyped]
+from sqlalchemy.exc import IntegrityError
+
 
 @dataclass(frozen=True)
 class _Reused:
@@ -59,3 +63,13 @@ def patch_calls(
         monkeypatch.setattr(module, name, mock)
         setattr(calls, name, mock)
     return calls
+
+
+def unique_violation(constraint: str) -> IntegrityError:
+    """Return the error SQLAlchemy raises when a row violates the unique index `constraint`."""
+    # matches the asyncpg dialect: driver exception at .orig.__cause__, not .orig
+    cause = UniqueViolationError("duplicate key value violates unique constraint")
+    cause.constraint_name = constraint
+    wrapper = Exception("wrapped by the asyncpg dialect")
+    wrapper.__cause__ = cause
+    return IntegrityError("INSERT ...", {}, wrapper)
