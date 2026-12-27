@@ -37,6 +37,7 @@ class PostFields(TypedDict, total=False):
     barred_tags: list[str]
     comment_count: int
     created_at: datetime
+    last_activity_at: datetime
     edited_at: datetime | None
     locked_at: datetime | None
     distinguished_as: str | None
@@ -47,6 +48,7 @@ class PostFields(TypedDict, total=False):
     removed_by_id: int | None
     removal_reason: str | None
     group: Group
+    group_id: int
     user: User
     user_id: int
 
@@ -105,9 +107,10 @@ def make_user(**values: Unpack[UserFields]) -> User:
 
 def make_post(**values: Unpack[PostFields]) -> Post:
     """
-    Return a post in ~anime by SomeOne; `user_id` and `removed_by_id` follow `user` and
-    `removed_by` unless given.
+    Return a post in ~anime by SomeOne; `group_id`, `user_id` and `removed_by_id` follow `group`,
+    `user` and `removed_by` unless given.
     """
+    group = values.get("group") or Group(id=1, path="anime", short_description="Japanese animation")
     user = values.get("user") or make_user()
     removed_by = values.get("removed_by")
     defaults: PostFields = {
@@ -119,7 +122,8 @@ def make_post(**values: Unpack[PostFields]) -> Post:
         "created_at": datetime(2026, 10, 18, 12, 0, tzinfo=UTC),
         "removed_by": None,
         "removed_by_id": removed_by.id if removed_by else None,
-        "group": Group(id=1, path="anime", short_description="Japanese animation"),
+        "group": group,
+        "group_id": group.id,
         "user": user,
         "user_id": user.id,
     }
