@@ -1,62 +1,69 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.mod_notes import ModNoteNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, Group, ModNote, Post, User
-from endless_moe.models.audit_event import Origin
+from endless_moe.models import ModNote, Post
 from endless_moe.models.mod_note import ModNoteType
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.mod_notes import ModNoteInvalid, ModNoteSummary, ModNoteView
+from tests.unit.builders import make_comment, make_post, make_user, make_viewer
+from tests.unit.routers.pages import HTMX, LISTING_HTMX, ORIGIN, page_header, referer
 
-# TestClient's request.client.host and default User-Agent
-ORIGIN = Origin("testclient", "testclient")
 AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
-SUBJECT = User(id=3, username="SomeOne")
-POST = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"))
-COMMENT = Comment(id=11, slug="k3x9qa")
-HTMX = {"hx-request": "true"}
 
 
 @pytest.fixture
-def holder(client: TestClient, auth: MagicMock) -> Viewer:
-    user = Viewer(
-        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.USER_MOD_NOTES}), ban=None
-    )
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+def holder(log_in: Callable[[Viewer], Viewer]) -> Viewer:
+    """Log in MyUser with only the mod notes grant."""
+    return log_in(make_viewer(Grant.USER_MOD_NOTES))
+
+
+@pytest.fixture
+def mod_note_service(mod_note_service: MagicMock) -> MagicMock:
+    mod_note_service.history.return_value = (make_user(), [])
+    return mod_note_service
 
 
 def _note(**values: object) -> ModNote:
-    note = ModNote(
-        id=41,
-        slug="nt1234",
-        user_id=3,
-        author_id=7,
-        type="spam_warning",
-        text="links to spam",
-        created_at=AT,
-    )
-    set_committed_value(note, "author", User(id=7, username="MyUser"))
-    set_committed_value(note, "subject", SUBJECT)
-    set_committed_value(note, "post", values.pop("post", None))
-    set_committed_value(note, "comment", values.pop("comment", None))
-    for name, value in values.items():
-        setattr(note, name, value)
-    return note
+    """Return a spam warning about SomeOne by MyUser, written from the user page."""
+    fields: dict[str, object] = {
+        "id": 41,
+        "slug": "nt1234",
+        "user_id": 3,
+        "author_id": 7,
+        "type": "spam_warning",
+        "text": "links to spam",
+        "created_at": AT,
+        "author": make_user(id=7, username="MyUser"),
+        "subject": make_user(),
+        "post": None,
+        "comment": None,
+    }
+    return ModNote(**(fields | values))
+
+
+def _post_note() -> ModNote:
+    """Return a note written from post abc123."""
+    return _note(post=make_post(slug="abc123"))
+
+
+def _comment_note() -> ModNote:
+    """Return a note written from comment k3x9qa on post abc123."""
+    post = make_post(slug="abc123")
+    return _note(post=post, comment=make_comment(slug="k3x9qa", post=post))
 
 
 def _invalid(**values: str) -> ModNoteInvalid:
     return ModNoteInvalid(
-        SUBJECT,
+        make_user(),
         {"type": "general", "text": "  ", "post": "", "comment": ""} | values,
         {"text": "General notes need text."},
     )
@@ -88,20 +95,17 @@ def test_logged_out_redirects(
 # history
 
 
+@pytest.mark.parametrize(("error", "status"), [(NotAllowed, 403), (UserNotFound, 404)])
 def test_history_refused(
-    client: TestClient, logged_in: Viewer, mod_note_service: MagicMock
+    client: TestClient,
+    logged_in: Viewer,
+    mod_note_service: MagicMock,
+    error: type[Exception],
+    status: int,
 ) -> None:
-    mod_note_service.history.side_effect = NotAllowed
+    mod_note_service.history.side_effect = error("SomeOne")
 
-    assert client.get("/mod/notes/SomeOne").status_code == 403
-
-
-def test_history_unknown_user(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.history.side_effect = UserNotFound("nobody")
-
-    assert client.get("/mod/notes/nobody").status_code == 404
+    assert client.get("/mod/notes/SomeOne").status_code == status
 
 
 def test_history_renders(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
@@ -109,7 +113,7 @@ def test_history_renders(client: TestClient, holder: Viewer, mod_note_service: M
     on_post = _note(slug="nt0002", type="general", text="good catch", post_id=1, author_id=5)
     hidden = _note(slug="nt0001", type="retired_type", text=None, post_id=1)
     mod_note_service.history.return_value = (
-        SUBJECT,
+        make_user(),
         [
             ModNoteView(on_comment, "/~anime/abc123/a-post#comment-k3x9qa", None, True),
             ModNoteView(on_post, "/~anime/abc123/a-post", None, False),
@@ -146,20 +150,15 @@ def test_history_renders(client: TestClient, holder: Viewer, mod_note_service: M
     mod_note_service.history.assert_awaited_once_with(holder, "SomeOne")
 
 
-def test_history_empty(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
-    mod_note_service.history.return_value = (SUBJECT, [])
+def test_notes_history_empty(client: TestClient, holder: Viewer) -> None:
+    text = client.get("/mod/notes/SomeOne").text
 
-    response = client.get("/mod/notes/SomeOne")
+    assert '<a href="/user/SomeOne">SomeOne</a>' in page_header(text)
+    assert "No notes yet." in text
+    assert '<span class="mod-notes-total">(0)</span>' in text
 
-    assert "No notes yet." in response.text
-    assert '<span class="mod-notes-total">(0)</span>' in response.text
 
-
-def test_history_redirects_to_canonical_case(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.history.return_value = (SUBJECT, [])
-
+def test_history_redirects_to_canonical_case(client: TestClient, holder: Viewer) -> None:
     response = client.get("/mod/notes/someone")
 
     assert response.status_code == 301
@@ -176,15 +175,28 @@ def test_add_unknown_type(client: TestClient, holder: Viewer, mod_note_service: 
     mod_note_service.add.assert_not_awaited()
 
 
-def test_add_passes_values(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
+@pytest.mark.parametrize(
+    ("data", "note_type"),
+    [({"type": "spam_warning"}, ModNoteType.SPAM_WARNING), ({}, ModNoteType.GENERAL)],
+    ids=["type", "default-type"],
+)
+def test_add_user_note(
+    client: TestClient,
+    holder: Viewer,
+    mod_note_service: MagicMock,
+    data: dict[str, str],
+    note_type: ModNoteType,
+) -> None:
     mod_note_service.add.return_value = _note()
 
-    client.post("/mod/notes/someone", data={"type": "spam_warning", "text": " x ", "post": ""})
+    response = client.post("/mod/notes/someone", data={"text": " x ", "post": ""} | data)
 
+    assert response.status_code == 303
+    assert response.headers["location"] == "/mod/notes/SomeOne"
     mod_note_service.add.assert_awaited_once_with(
         actor=holder,
         username="someone",
-        note_type=ModNoteType.SPAM_WARNING,
+        note_type=note_type,
         text=" x ",
         post_slug=None,
         comment_slug=None,
@@ -192,73 +204,80 @@ def test_add_passes_values(client: TestClient, holder: Viewer, mod_note_service:
     )
 
 
-def test_add_defaults_to_general(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        # the post page: the item's own branch
+        referer("/~anime/abc123/a_post"),
+        {"referer": "https://evil.example/~anime"},
+        referer("/~anime?sort=junk"),
+    ],
+    ids=["no-referer", "post-page", "other-site", "bad-sort"],
+)
+def test_add_redirects_to_post(
+    client: TestClient,
+    holder: Viewer,
+    mod_note_service: MagicMock,
+    post: Post,
+    headers: dict[str, str],
 ) -> None:
-    mod_note_service.add.return_value = _note()
+    mod_note_service.add.return_value = _note(post=post)
 
-    client.post("/mod/notes/SomeOne", data={"text": "x"})
-
-    assert mod_note_service.add.await_args.kwargs["note_type"] == ModNoteType.GENERAL
-
-
-def test_add_redirects_to_history(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.add.return_value = _note()
-
-    response = client.post("/mod/notes/someone", data={"type": "ban"})
+    response = client.post(
+        "/mod/notes/SomeOne", data={"type": "ban", "post": "ABC123"}, headers=headers
+    )
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/mod/notes/SomeOne"
-
-
-def test_add_redirects_to_post(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.add.return_value = _note(post=POST)
-
-    response = client.post("/mod/notes/SomeOne", data={"type": "ban", "post": "ABC123"})
-
-    assert response.headers["location"] == POST.url_path
+    assert response.headers["location"] == post.url_path
     # lowercased, as slugs are stored
     assert mod_note_service.add.await_args.kwargs["post_slug"] == "abc123"
 
 
+@pytest.mark.parametrize(
+    "headers", [{}, referer("/~anime/abc123")], ids=["no-referer", "post-page"]
+)
 def test_add_redirects_to_comment(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
+    client: TestClient,
+    holder: Viewer,
+    mod_note_service: MagicMock,
+    post: Post,
+    headers: dict[str, str],
 ) -> None:
-    mod_note_service.add.return_value = _note(post=POST, comment=COMMENT)
+    comment = make_comment(slug="k3x9qa", post=post)
+    mod_note_service.add.return_value = _note(post=post, comment=comment)
 
     response = client.post(
-        "/mod/notes/SomeOne", data={"type": "ban", "post": "abc123", "comment": "k3x9qa"}
+        "/mod/notes/SomeOne",
+        data={"type": "ban", "post": "abc123", "comment": "k3x9qa"},
+        headers=headers,
     )
 
-    assert response.headers["location"] == f"{POST.url_path}#comment-k3x9qa"
+    assert response.headers["location"] == f"{post.url_path}#comment-k3x9qa"
     assert mod_note_service.add.await_args.kwargs["comment_slug"] == "k3x9qa"
 
 
-def test_add_refused(client: TestClient, logged_in: Viewer, mod_note_service: MagicMock) -> None:
-    mod_note_service.add.side_effect = NotAllowed
-
-    assert client.post("/mod/notes/SomeOne", data={"type": "ban"}).status_code == 403
-
-
-def test_add_unknown_item(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
-    mod_note_service.add.side_effect = CommentNotFound("k3x9qa")
+@pytest.mark.parametrize(("error", "status"), [(NotAllowed, 403), (CommentNotFound, 404)])
+def test_add_refused(
+    client: TestClient,
+    logged_in: Viewer,
+    mod_note_service: MagicMock,
+    error: type[Exception],
+    status: int,
+) -> None:
+    mod_note_service.add.side_effect = error("k3x9qa")
 
     response = client.post(
         "/mod/notes/SomeOne", data={"type": "ban", "post": "abc123", "comment": "k3x9qa"}
     )
 
-    assert response.status_code == 404
+    assert response.status_code == status
 
 
 def test_add_invalid_rerenders_history(
     client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
     mod_note_service.add.side_effect = _invalid(text="typed words", post="abc123", comment="k3x9qa")
-    mod_note_service.history.return_value = (SUBJECT, [])
 
     response = client.post(
         "/mod/notes/someone",
@@ -283,7 +302,7 @@ def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: 
     mod_note_service.add.side_effect = _invalid(text="typed", post="abc123")
 
     response = client.post(
-        "/mod/notes/SomeOne", data={"type": "general", "post": "abc123"}, headers=HTMX
+        "/mod/notes/SomeOne", data={"type": "general", "post": "abc123"}, headers=LISTING_HTMX
     )
 
     assert response.status_code == 422
@@ -299,23 +318,24 @@ def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: 
     # a refusal morphs the open control in place; an add replaces it
     assert 'hx-swap="outerHTML"' in text
     assert 'hx-status:422="swap:outerMorph"' in text
-    assert "Notes on" not in text
+    assert 'name="back"' not in text
+    assert "Mod notes on" not in text
     mod_note_service.history.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
-    ("note", "data", "badge_id", "control_id", "group"),
+    ("build_note", "data", "badge_id", "control_id", "group"),
     [
-        (_note(), {}, "mod-note-badge-user", "user", ""),
+        (_note, {}, "mod-note-badge-user", "user", ""),
         (
-            _note(post=POST),
+            _post_note,
             {"post": "abc123"},
             "mod-note-badge-post-abc123",
             "post-abc123",
             ' name="mod-post-abc123"',
         ),
         (
-            _note(post=POST, comment=COMMENT),
+            _comment_note,
             {"post": "abc123", "comment": "K3X9QA"},
             "mod-note-badge-comment-k3x9qa",
             "comment-k3x9qa",
@@ -327,19 +347,21 @@ def test_add_htmx_success(
     client: TestClient,
     holder: Viewer,
     mod_note_service: MagicMock,
-    note: ModNote,
+    build_note: Callable[[], ModNote],
     data: dict[str, str],
     badge_id: str,
     control_id: str,
     group: str,
 ) -> None:
-    mod_note_service.add.return_value = note
+    mod_note_service.add.return_value = build_note()
     mod_note_service.summary.return_value = ModNoteSummary(
         4, "spam_warning", "Spam warning", "links to spam", AT
     )
 
     response = client.post(
-        "/mod/notes/someone", data={"type": "spam_warning", "text": "x"} | data, headers=HTMX
+        "/mod/notes/someone",
+        data={"type": "spam_warning", "text": "x"} | data,
+        headers=LISTING_HTMX,
     )
 
     assert response.status_code == 200
@@ -350,6 +372,7 @@ def test_add_htmx_success(
     )
     assert 'value=""' in text
     assert "form-error" not in text
+    assert 'name="back"' not in text
     assert 'action="/mod/notes/SomeOne"' in text
     assert f'<span id="{badge_id}" class="mod-note-badge-slot" hx-swap-oob="true">' in text
     assert 'class="mod-note-badge mod-note-spam_warning" href="/mod/notes/SomeOne"' in text
@@ -400,7 +423,7 @@ def test_add_htmx_no_summary(
 
 
 def test_delete_redirects(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
-    mod_note_service.delete.return_value = SUBJECT
+    mod_note_service.delete.return_value = make_user()
 
     response = client.post("/mod/notes/someone/NT1234/delete")
 
@@ -411,83 +434,45 @@ def test_delete_redirects(client: TestClient, holder: Viewer, mod_note_service: 
     )
 
 
-def test_delete_refused(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
-    mod_note_service.delete.side_effect = NotAllowed
-
-    assert client.post("/mod/notes/SomeOne/nt1234/delete").status_code == 403
-
-
-def test_delete_unknown(client: TestClient, holder: Viewer, mod_note_service: MagicMock) -> None:
-    mod_note_service.delete.side_effect = ModNoteNotFound("nt1234")
-
-    assert client.post("/mod/notes/SomeOne/nt1234/delete").status_code == 404
-
-
-def _header(html: str) -> str:
-    start = html.index('<header id="site-header">')
-    return html[start : html.index("</header>", start)]
-
-
-def test_history_header_context(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.history.return_value = (SUBJECT, [])
-
-    header = _header(client.get("/mod/notes/SomeOne").text)
-
-    assert '<a href="/user/SomeOne">SomeOne</a>' in header
-
-
-@pytest.mark.parametrize(
-    ("referer", "location"),
-    [
-        ("http://testserver/~anime?sort=new", "/~anime?sort=new"),
-        ("http://testserver/mod/reports?after=abc123", "/mod/reports?after=abc123"),
-        # the post page: the item's own branch
-        ("http://testserver/~anime/abc123/a_post", POST.url_path),
-        ("https://evil.example/~anime", POST.url_path),
-        ("http://testserver/~anime?sort=junk", POST.url_path),
-        (None, POST.url_path),
-    ],
-)
-def test_add_returns_to_origin(
+@pytest.mark.parametrize(("error", "status"), [(NotAllowed, 403), (ModNoteNotFound, 404)])
+def test_delete_refused(
     client: TestClient,
     holder: Viewer,
     mod_note_service: MagicMock,
-    referer: str | None,
-    location: str,
+    error: type[Exception],
+    status: int,
 ) -> None:
-    mod_note_service.add.return_value = _note(post=POST)
+    mod_note_service.delete.side_effect = error("nt1234")
+
+    assert client.post("/mod/notes/SomeOne/nt1234/delete").status_code == status
+
+
+@pytest.mark.parametrize("origin", ["/~anime?sort=new", "/mod/reports?after=abc123"])
+def test_add_returns_to_origin(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock, origin: str
+) -> None:
+    mod_note_service.add.return_value = _post_note()
 
     response = client.post(
-        "/mod/notes/SomeOne",
-        data={"type": "ban", "post": "abc123"},
-        headers={"referer": referer} if referer else {},
+        "/mod/notes/SomeOne", data={"type": "ban", "post": "abc123"}, headers=referer(origin)
     )
 
     assert response.status_code == 303
-    assert response.headers["location"] == location
+    assert response.headers["location"] == origin
 
 
-@pytest.mark.parametrize(
-    ("referer", "location"),
-    [
-        ("http://testserver/~anime/abc123", f"{POST.url_path}#comment-k3x9qa"),
-        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
-    ],
-)
 def test_add_comment_note_returns_to_origin(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock, referer: str, location: str
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
-    mod_note_service.add.return_value = _note(post=POST, comment=COMMENT)
+    mod_note_service.add.return_value = _comment_note()
 
     response = client.post(
         "/mod/notes/SomeOne",
         data={"type": "ban", "post": "abc123", "comment": "k3x9qa"},
-        headers={"referer": referer},
+        headers=referer("/mod/mail/cv2abc34"),
     )
 
-    assert response.headers["location"] == location
+    assert response.headers["location"] == "/mod/mail/cv2abc34"
 
 
 def test_add_user_note_without_origin(
@@ -499,7 +484,7 @@ def test_add_user_note_without_origin(
     response = client.post(
         "/mod/notes/SomeOne",
         data={"type": "ban"},
-        headers={"referer": "http://testserver/mod/notes/SomeOne"},
+        headers=referer("/mod/notes/SomeOne"),
     )
 
     assert response.headers["location"] == "/mod/notes/SomeOne"
@@ -508,76 +493,52 @@ def test_add_user_note_without_origin(
 def test_add_back_wins_over_referer(
     client: TestClient, holder: Viewer, mod_note_service: MagicMock
 ) -> None:
-    mod_note_service.add.return_value = _note(post=POST)
+    mod_note_service.add.return_value = _post_note()
 
     response = client.post(
         "/mod/notes/SomeOne",
         data={"type": "ban", "post": "abc123", "back": "/~anime?sort=new"},
-        headers={"referer": "http://testserver/mod/notes/SomeOne"},
+        headers=referer("/mod/notes/SomeOne"),
     )
 
     assert response.headers["location"] == "/~anime?sort=new"
 
 
-def test_add_htmx_control_without_back(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.add.return_value = _note(post=POST)
-
-    response = client.post(
-        "/mod/notes/SomeOne",
-        data={"type": "ban", "post": "abc123"},
-        headers=HTMX | {"referer": "http://testserver/~anime?sort=new"},
-    )
-
-    assert response.status_code == 200
-    assert '<details id="mod-note-control-post-abc123"' in response.text
-    assert 'name="back"' not in response.text
-
-
-def test_add_invalid_htmx_control_without_back(
-    client: TestClient, holder: Viewer, mod_note_service: MagicMock
-) -> None:
-    mod_note_service.add.side_effect = _invalid(text="", post="abc123")
-
-    response = client.post(
-        "/mod/notes/SomeOne",
-        data={"type": "general", "post": "abc123"},
-        headers=HTMX | {"referer": "http://testserver/~anime?sort=new"},
-    )
-
-    assert response.status_code == 422
-    assert 'name="back"' not in response.text
-
-
 @pytest.mark.parametrize(
-    ("referer", "written"),
+    ("source", "written"),
     [
-        ("http://testserver/~anime?sort=new&utm=x", "/~anime?sort=new"),
-        ("http://testserver/~anime/abc123", "/~anime/abc123"),
-        ("http://evil.example/~anime", None),
-        (None, None),
+        ("/~anime?sort=new&utm=x", "/~anime?sort=new"),
+        ("/~anime/abc123", "/~anime/abc123"),
     ],
 )
 def test_add_invalid_writes_origin(
-    client: TestClient,
-    holder: Viewer,
-    mod_note_service: MagicMock,
-    referer: str | None,
-    written: str | None,
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock, source: str, written: str
 ) -> None:
     mod_note_service.add.side_effect = _invalid(text="", post="abc123")
-    mod_note_service.history.return_value = (SUBJECT, [])
 
     response = client.post(
         "/mod/notes/SomeOne",
         data={"type": "general", "post": "abc123"},
-        headers={"referer": referer} if referer else {},
+        headers=referer(source),
     )
 
     assert response.status_code == 422
     assert "Mod notes on SomeOne" in response.text
-    if written is None:
-        assert 'name="back"' not in response.text
-    else:
-        assert f'<input type="hidden" name="back" value="{written}">' in response.text
+    assert f'<input type="hidden" name="back" value="{written}">' in response.text
+
+
+@pytest.mark.parametrize(
+    "headers", [{"referer": "http://evil.example/~anime"}, {}], ids=["other-site", "no-referer"]
+)
+def test_add_invalid_without_origin(
+    client: TestClient, holder: Viewer, mod_note_service: MagicMock, headers: dict[str, str]
+) -> None:
+    mod_note_service.add.side_effect = _invalid(text="", post="abc123")
+
+    response = client.post(
+        "/mod/notes/SomeOne", data={"type": "general", "post": "abc123"}, headers=headers
+    )
+
+    assert response.status_code == 422
+    assert "Mod notes on SomeOne" in response.text
+    assert 'name="back"' not in response.text

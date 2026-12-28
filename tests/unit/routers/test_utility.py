@@ -10,8 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from endless_moe.config import Settings, get_settings
 from endless_moe.main import app
 from endless_moe.routers import utility
+from tests.unit.mocks import patch_calls
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+# an unset commit is left out of the response
+COMMITS = pytest.mark.parametrize(
+    ("git_commit", "commit"), [(None, {}), ("", {}), (COMMIT, {"commit": COMMIT})]
+)
 
 
 def _use_commit(git_commit: str | None) -> None:
@@ -22,10 +27,7 @@ def _use_commit(git_commit: str | None) -> None:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, redis: Redis) -> Iterator[TestClient]:
     # TestClient outside a `with` block skips lifespan, so no real engine/redis get created
-    async def ping_postgres(engine: object) -> None:
-        pass
-
-    monkeypatch.setattr(utility, "_ping_postgres", ping_postgres)
+    patch_calls(monkeypatch, utility, "_ping_postgres")
     app.state.engine = object()
     app.state.redis = redis
     _use_commit(None)
@@ -34,36 +36,43 @@ def client(monkeypatch: pytest.MonkeyPatch, redis: Redis) -> Iterator[TestClient
     del app.state.engine, app.state.redis
 
 
-def test_ping(client: TestClient) -> None:
-    response = client.get("/utility/ping")
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_ping(client: TestClient, method: str) -> None:
+    response = client.request(method, "/utility/ping")
 
     assert response.status_code == 204
     assert response.content == b""
 
 
-def test_ping_head(client: TestClient) -> None:
-    response = client.head("/utility/ping")
+@COMMITS
+def test_healthcheck_pass(
+    client: TestClient, git_commit: str | None, commit: dict[str, str]
+) -> None:
+    _use_commit(git_commit)
 
-    assert response.status_code == 204
-
-
-def test_healthcheck_pass(client: TestClient) -> None:
     response = client.get("/utility/healthcheck")
 
     assert response.status_code == 200
     assert response.json() == {
         "status": "pass",
         "checks": {"postgres": {"status": "pass"}, "valkey": {"status": "pass"}},
+        **commit,
     }
 
 
+@COMMITS
 def test_healthcheck_fail(
-    client: TestClient, redis: Redis, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    redis: Redis,
+    monkeypatch: pytest.MonkeyPatch,
+    git_commit: str | None,
+    commit: dict[str, str],
 ) -> None:
     async def refused() -> bool:
         raise ConnectionError("valkey:6379 refused")
 
     monkeypatch.setattr(redis, "ping", refused)
+    _use_commit(git_commit)
 
     response = client.get("/utility/healthcheck")
 
@@ -74,40 +83,8 @@ def test_healthcheck_fail(
             "postgres": {"status": "pass"},
             "valkey": {"status": "fail", "error": "ConnectionError"},
         },
+        **commit,
     }
-
-
-def test_healthcheck_reports_commit(client: TestClient) -> None:
-    _use_commit(COMMIT)
-
-    response = client.get("/utility/healthcheck")
-
-    assert response.status_code == 200
-    assert response.json()["commit"] == COMMIT
-
-
-@pytest.mark.parametrize("git_commit", [None, ""])
-def test_healthcheck_omits_unset_commit(client: TestClient, git_commit: str | None) -> None:
-    _use_commit(git_commit)
-
-    response = client.get("/utility/healthcheck")
-
-    assert "commit" not in response.json()
-
-
-def test_healthcheck_fail_reports_commit(
-    client: TestClient, redis: Redis, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def refused() -> bool:
-        raise ConnectionError("valkey:6379 refused")
-
-    monkeypatch.setattr(redis, "ping", refused)
-    _use_commit(COMMIT)
-
-    response = client.get("/utility/healthcheck")
-
-    assert response.status_code == 503
-    assert response.json()["commit"] == COMMIT
 
 
 def test_healthcheck_timeout(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

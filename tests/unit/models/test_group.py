@@ -6,17 +6,13 @@ from sqlalchemy.schema import CreateTable
 from endless_moe.lib.group_paths import GROUP_PATH_MAX_LENGTH, GROUP_PATH_PATTERN
 from endless_moe.models import Base
 from endless_moe.models.group import GROUP_DESCRIPTION_MAX_LENGTH, Group, validate_group_path
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
+from tests.unit.builders import make_viewer
 
 
 def _groups() -> Table:
     return Base.metadata.tables["groups"]
-
-
-def _viewer(
-    *, is_admin: bool = False, grants: frozenset[str] = frozenset(), ban: ViewerBan | None = None
-) -> Viewer:
-    return Viewer(id=7, username="alice", is_admin=is_admin, grants=grants, ban=ban)
 
 
 @pytest.mark.parametrize(
@@ -82,18 +78,14 @@ def test_restricted_defaults_false() -> None:
 @pytest.mark.parametrize(
     ("restricted", "viewer", "allowed"),
     [
-        (False, _viewer(), True),
-        (True, _viewer(), False),
-        (True, _viewer(grants=frozenset({"post.edit_tags"})), False),
-        (True, _viewer(grants=frozenset({"post.restricted"})), True),
-        (True, _viewer(grants=frozenset({"all"})), True),
-        (True, _viewer(is_admin=True), True),
-        (False, _viewer(ban=ViewerBan(id=1, expires_at=None)), False),
-        (
-            True,
-            _viewer(grants=frozenset({"post.restricted"}), ban=ViewerBan(id=1, expires_at=None)),
-            False,
-        ),
+        (False, make_viewer(), True),
+        (True, make_viewer(), False),
+        (True, make_viewer(Grant.EDIT_TAGS), False),
+        (True, make_viewer(Grant.POST_RESTRICTED), True),
+        (True, make_viewer(Grant.ALL), True),
+        (True, make_viewer(is_admin=True), True),
+        (False, make_viewer(banned=True), False),
+        (True, make_viewer(Grant.POST_RESTRICTED, banned=True), False),
     ],
 )
 def test_may_post(restricted: bool, viewer: Viewer, allowed: bool) -> None:

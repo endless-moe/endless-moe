@@ -1,20 +1,17 @@
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
-from unittest.mock import MagicMock, call, create_autospec
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer, MailFailed
 from endless_moe.data.email_confirmations import PendingEmail
 from endless_moe.data.rate_limits import RateLimited, rate_limit_key
-from endless_moe.lib.hashing import hash_secret, verify_secret
+from endless_moe.lib.hashing import verify_secret
 from endless_moe.models import User
 from endless_moe.models.audit_event import AuditAction, Origin
-from endless_moe.models.viewer import Viewer
 from endless_moe.services import recovery as recovery_module
 from endless_moe.services.recovery import (
     INVALID_EMAIL,
@@ -28,6 +25,10 @@ from endless_moe.services.recovery import (
     send_email_confirmation,
 )
 from endless_moe.services.users import WRONG_PASSWORD
+from tests.unit.builders import make_user, make_viewer
+from tests.unit.mocks import patch_calls, reused_autospec
+
+ACTOR = make_viewer(id=7, username="MyUser")
 
 PASSWORD = "mai waifu"
 EMAIL = "Sg-epk@Example.com"
@@ -38,80 +39,43 @@ SETTINGS = Settings(
     database_url="", redis_url="", site_url="https://endless.moe", site_name="Test Site"
 )
 
-_PATCHED = (
-    "authenticate",
-    "get_user",
-    "has_email",
-    "lock_user",
-    "record_audit_event",
-    "attempt_count",
-    "count_attempt",
-    "retry_after",
-    "create_email_confirmation",
-    "cancel_email_confirmation",
-    "email_confirmation_pending",
-    "peek_email_confirmation",
-    "take_email_confirmation",
-    "cancel_password_reset",
-    "find_user_by_email",
-    "get_user_by_username",
-    "create_password_reset",
-    "peek_password_reset",
-    "take_password_reset",
-    "clear_attempts",
-    "create_login_session",
-    "delete_login_session",
-    "end_other_login_sessions",
-)
-
-
-@dataclass
-class Calls:
-    """The functions `services.recovery` calls, each replaced by an autospecced mock."""
-
-    authenticate: MagicMock
-    get_user: MagicMock
-    has_email: MagicMock
-    lock_user: MagicMock
-    record_audit_event: MagicMock
-    attempt_count: MagicMock
-    count_attempt: MagicMock
-    retry_after: MagicMock
-    create_email_confirmation: MagicMock
-    cancel_email_confirmation: MagicMock
-    email_confirmation_pending: MagicMock
-    peek_email_confirmation: MagicMock
-    take_email_confirmation: MagicMock
-    cancel_password_reset: MagicMock
-    find_user_by_email: MagicMock
-    get_user_by_username: MagicMock
-    create_password_reset: MagicMock
-    peek_password_reset: MagicMock
-    take_password_reset: MagicMock
-    clear_attempts: MagicMock
-    create_login_session: MagicMock
-    delete_login_session: MagicMock
-    end_other_login_sessions: MagicMock
-
-
-@pytest.fixture
-def viewer() -> Viewer:
-    return Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
-
 
 @pytest.fixture
 def locked() -> User:
-    return User(id=7, username="MyUser", email_hash="old-email-hash", email_note="work")
+    return make_user(id=7, username="MyUser", email_hash="old-email-hash", email_note="work")
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> Calls:
-    mocks = {name: create_autospec(getattr(recovery_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(recovery_module, name, mock)
-    calls = Calls(**mocks)
-    calls.authenticate.return_value = User(id=7, username="MyUser")
-    calls.get_user.return_value = User(id=7, username="MyUser", email_note="work")
+def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        recovery_module,
+        "authenticate",
+        "get_user",
+        "has_email",
+        "lock_user",
+        "record_audit_event",
+        "attempt_count",
+        "count_attempt",
+        "retry_after",
+        "create_email_confirmation",
+        "cancel_email_confirmation",
+        "email_confirmation_pending",
+        "peek_email_confirmation",
+        "take_email_confirmation",
+        "cancel_password_reset",
+        "find_user_by_email",
+        "get_user_by_username",
+        "create_password_reset",
+        "peek_password_reset",
+        "take_password_reset",
+        "clear_attempts",
+        "create_login_session",
+        "delete_login_session",
+        "end_other_login_sessions",
+    )
+    calls.authenticate.return_value = make_user(id=7, username="MyUser")
+    calls.get_user.return_value = make_user(id=7, username="MyUser", email_note="work")
     calls.has_email.return_value = True
     calls.lock_user.return_value = locked
     calls.record_audit_event.return_value = None
@@ -144,29 +108,25 @@ def redis() -> MagicMock:
 
 @pytest.fixture
 def mailer() -> MagicMock:
-    mock: MagicMock = create_autospec(Mailer, instance=True)
-    return mock
+    return reused_autospec(Mailer)
 
 
 @pytest.fixture
 def service(session: MagicMock, redis: MagicMock, mailer: MagicMock) -> RecoveryService:
-    return RecoveryService(
-        cast(AsyncSession, session), cast(Redis, redis), SETTINGS, cast(Mailer, mailer)
-    )
+    return RecoveryService(session, redis, SETTINGS, mailer)
 
 
 async def _request(
     service: RecoveryService,
-    viewer: Viewer,
     *,
     email: str = EMAIL,
     note: str = " work ",
     password: str = PASSWORD,
 ) -> None:
-    await service.request_email_change(actor=viewer, email=email, note=note, password=password)
+    await service.request_email_change(actor=ACTOR, email=email, note=note, password=password)
 
 
-def _pending(calls: Calls) -> PendingEmail:
+def _pending(calls: SimpleNamespace) -> PendingEmail:
     calls.create_email_confirmation.assert_awaited_once()
     assert calls.create_email_confirmation.await_args is not None
     pending = calls.create_email_confirmation.await_args.args[1]
@@ -174,10 +134,12 @@ def _pending(calls: Calls) -> PendingEmail:
     return pending
 
 
-async def test_send_email_confirmation(redis: MagicMock, mailer: MagicMock, calls: Calls) -> None:
+async def test_send_email_confirmation(
+    redis: MagicMock, mailer: MagicMock, calls: SimpleNamespace
+) -> None:
     await send_email_confirmation(
-        cast(Redis, redis),
-        cast(Mailer, mailer),
+        redis,
+        mailer,
         SETTINGS,
         user_id=7,
         username="MyUser",
@@ -210,10 +172,9 @@ async def test_request_email_change(
     session: MagicMock,
     redis: MagicMock,
     mailer: MagicMock,
-    calls: Calls,
-    viewer: Viewer,
+    calls: SimpleNamespace,
 ) -> None:
-    await _request(service, viewer)
+    await _request(service)
 
     calls.authenticate.assert_awaited_once_with(session, username="MyUser", password=PASSWORD)
     calls.count_attempt.assert_awaited_once_with(redis, SENDS_KEY)
@@ -226,12 +187,12 @@ async def test_request_email_change(
 
 
 async def test_request_email_change_mail_failed_cancels(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, viewer: Viewer
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: SimpleNamespace
 ) -> None:
     mailer.send.side_effect = MailFailed()
 
     with pytest.raises(MailFailed) as raised:
-        await _request(service, viewer)
+        await _request(service)
 
     assert EMAIL not in str(raised.value)
     assert EMAIL.lower() not in str(raised.value.args)
@@ -254,13 +215,12 @@ async def test_request_email_change_mail_failed_cancels(
 async def test_request_email_change_invalid(
     service: RecoveryService,
     mailer: MagicMock,
-    calls: Calls,
-    viewer: Viewer,
+    calls: SimpleNamespace,
     fields: dict[str, str],
     errors: dict[str, str],
 ) -> None:
     with pytest.raises(EmailChangeInvalid) as raised:
-        await _request(service, viewer, **fields)
+        await _request(service, **fields)
 
     assert raised.value.errors == errors
     calls.authenticate.assert_not_awaited()
@@ -270,12 +230,12 @@ async def test_request_email_change_invalid(
 
 
 async def test_request_email_change_wrong_password(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, viewer: Viewer
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.authenticate.return_value = None
 
     with pytest.raises(EmailChangeInvalid) as raised:
-        await _request(service, viewer, password="wrong")
+        await _request(service, password="wrong")
 
     assert raised.value.errors == {"password": WRONG_PASSWORD}
     calls.count_attempt.assert_awaited_once_with(redis, FAILURES_KEY)
@@ -284,12 +244,12 @@ async def test_request_email_change_wrong_password(
 
 
 async def test_request_email_change_failure_limited(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, viewer: Viewer
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.attempt_count.return_value = 6
 
     with pytest.raises(RateLimited) as raised:
-        await _request(service, viewer, email="not an email")
+        await _request(service, email="not an email")
 
     assert raised.value.retry_after == timedelta(minutes=20)
     calls.attempt_count.assert_awaited_once_with(redis, FAILURES_KEY)
@@ -300,12 +260,12 @@ async def test_request_email_change_failure_limited(
 
 
 async def test_request_email_change_send_limited(
-    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: Calls, viewer: Viewer
+    service: RecoveryService, redis: MagicMock, mailer: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.attempt_count.side_effect = [0, 5]
 
     with pytest.raises(RateLimited):
-        await _request(service, viewer)
+        await _request(service)
 
     assert calls.attempt_count.await_args_list == [
         call(redis, FAILURES_KEY),
@@ -321,8 +281,7 @@ async def test_remove_email(
     service: RecoveryService,
     session: MagicMock,
     redis: MagicMock,
-    calls: Calls,
-    viewer: Viewer,
+    calls: SimpleNamespace,
     locked: User,
 ) -> None:
     order = MagicMock()
@@ -331,7 +290,7 @@ async def test_remove_email(
     order.attach_mock(calls.cancel_email_confirmation, "cancel_email_confirmation")
     order.attach_mock(calls.cancel_password_reset, "cancel_password_reset")
 
-    await service.remove_email(actor=viewer, password=PASSWORD, origin=ORIGIN)
+    await service.remove_email(actor=ACTOR, password=PASSWORD, origin=ORIGIN)
 
     calls.authenticate.assert_awaited_once_with(session, username="MyUser", password=PASSWORD)
     calls.lock_user.assert_awaited_once_with(session, 7, with_email_hash=True)
@@ -351,26 +310,17 @@ async def test_remove_email(
     ]
 
 
-async def test_remove_email_cancels_reset(
-    service: RecoveryService, redis: MagicMock, calls: Calls, viewer: Viewer
-) -> None:
-    await service.remove_email(actor=viewer, password=PASSWORD, origin=ORIGIN)
-
-    calls.cancel_password_reset.assert_awaited_once_with(redis, 7)
-
-
 async def test_remove_email_none_set(
     service: RecoveryService,
     session: MagicMock,
     redis: MagicMock,
-    calls: Calls,
-    viewer: Viewer,
+    calls: SimpleNamespace,
     locked: User,
 ) -> None:
     locked.email_hash = None
     locked.email_note = None
 
-    await service.remove_email(actor=viewer, password=PASSWORD, origin=ORIGIN)
+    await service.remove_email(actor=ACTOR, password=PASSWORD, origin=ORIGIN)
 
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
@@ -379,12 +329,12 @@ async def test_remove_email_none_set(
 
 
 async def test_remove_email_wrong_password(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls, viewer: Viewer
+    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.authenticate.return_value = None
 
     with pytest.raises(EmailChangeInvalid) as raised:
-        await service.remove_email(actor=viewer, password="wrong", origin=ORIGIN)
+        await service.remove_email(actor=ACTOR, password="wrong", origin=ORIGIN)
 
     assert raised.value.errors == {"password": WRONG_PASSWORD}
     calls.count_attempt.assert_awaited_once_with(redis, FAILURES_KEY)
@@ -394,12 +344,12 @@ async def test_remove_email_wrong_password(
 
 
 async def test_remove_email_failure_limited(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls, viewer: Viewer
+    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.attempt_count.return_value = 6
 
     with pytest.raises(RateLimited):
-        await service.remove_email(actor=viewer, password=PASSWORD, origin=ORIGIN)
+        await service.remove_email(actor=ACTOR, password=PASSWORD, origin=ORIGIN)
 
     calls.attempt_count.assert_awaited_once_with(redis, FAILURES_KEY)
     calls.authenticate.assert_not_awaited()
@@ -407,18 +357,26 @@ async def test_remove_email_failure_limited(
     session.commit.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("old_hash", "old_note"),
+    [(None, None), ("old-email-hash", "work")],
+    ids=["none_set", "replaces"],
+)
 async def test_confirm_email(
     service: RecoveryService,
     session: MagicMock,
     redis: MagicMock,
-    calls: Calls,
+    calls: SimpleNamespace,
     locked: User,
+    old_hash: str | None,
+    old_note: str | None,
 ) -> None:
-    locked.email_hash = None
-    locked.email_note = None
+    locked.email_hash = old_hash
+    locked.email_note = old_note
     order = MagicMock()
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
+    order.attach_mock(calls.cancel_password_reset, "cancel_password_reset")
 
     assert await service.confirm_email(token="confirm-token", origin=ORIGIN) is True
 
@@ -432,42 +390,15 @@ async def test_confirm_email(
             action=AuditAction.EMAIL_SET,
             origin=ORIGIN,
             actor_id=7,
-            details={"old_hash": None},
+            details={"old_hash": old_hash},
         ),
         call.commit(),
+        call.cancel_password_reset(redis, 7),
     ]
 
 
-async def test_confirm_email_replaces(
-    service: RecoveryService, session: MagicMock, calls: Calls, locked: User
-) -> None:
-    assert await service.confirm_email(token="confirm-token", origin=ORIGIN) is True
-
-    calls.record_audit_event.assert_called_once_with(
-        session,
-        action=AuditAction.EMAIL_SET,
-        origin=ORIGIN,
-        actor_id=7,
-        details={"old_hash": "old-email-hash"},
-    )
-    assert locked.email_hash == "new-email-hash"
-    assert locked.email_note == "personal"
-
-
-async def test_confirm_email_cancels_reset(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls
-) -> None:
-    order = MagicMock()
-    order.attach_mock(session.commit, "commit")
-    order.attach_mock(calls.cancel_password_reset, "cancel_password_reset")
-
-    await service.confirm_email(token="confirm-token", origin=ORIGIN)
-
-    assert order.mock_calls == [call.commit(), call.cancel_password_reset(redis, 7)]
-
-
 async def test_confirm_email_expired(
-    service: RecoveryService, session: MagicMock, calls: Calls
+    service: RecoveryService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.take_email_confirmation.return_value = None
 
@@ -479,7 +410,7 @@ async def test_confirm_email_expired(
 
 
 async def test_confirm_email_deleted_user(
-    service: RecoveryService, session: MagicMock, calls: Calls, locked: User
+    service: RecoveryService, session: MagicMock, calls: SimpleNamespace, locked: User
 ) -> None:
     locked.username = None
     locked.email_hash = None
@@ -493,14 +424,21 @@ async def test_confirm_email_deleted_user(
     calls.cancel_password_reset.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("pending", "live"), [(None, False), (PendingEmail(7, "new-email-hash", None), True)]
+)
 async def test_email_confirmation_live(
-    service: RecoveryService, redis: MagicMock, calls: Calls
+    service: RecoveryService,
+    redis: MagicMock,
+    calls: SimpleNamespace,
+    pending: PendingEmail | None,
+    live: bool,
 ) -> None:
-    assert await service.email_confirmation_live("confirm-token") is False
-    calls.peek_email_confirmation.return_value = PendingEmail(7, "new-email-hash", None)
-    assert await service.email_confirmation_live("confirm-token") is True
+    calls.peek_email_confirmation.return_value = pending
 
-    calls.peek_email_confirmation.assert_awaited_with(redis, "confirm-token")
+    assert await service.email_confirmation_live("confirm-token") is live
+
+    calls.peek_email_confirmation.assert_awaited_once_with(redis, "confirm-token")
 
 
 @pytest.mark.parametrize(("has_email", "pending"), [(True, False), (False, True)])
@@ -508,15 +446,14 @@ async def test_email_status(
     service: RecoveryService,
     session: MagicMock,
     redis: MagicMock,
-    calls: Calls,
-    viewer: Viewer,
+    calls: SimpleNamespace,
     has_email: bool,
     pending: bool,
 ) -> None:
     calls.has_email.return_value = has_email
     calls.email_confirmation_pending.return_value = pending
 
-    assert await service.email_status(viewer) == EmailStatus(
+    assert await service.email_status(ACTOR) == EmailStatus(
         is_set=has_email, note="work", pending=pending
     )
     calls.get_user.assert_awaited_once_with(session, 7)
@@ -537,50 +474,117 @@ async def _request_reset(
     return await service.request_password_reset(username=username, email=email, origin=RESET_ORIGIN)
 
 
-@pytest.mark.parametrize(
-    ("outcome", "email", "named"),
-    [
-        ("unknown user", EMAIL, None),
-        ("deleted user", EMAIL, None),
-        ("no email", EMAIL, User(id=7, username="MyUser")),
-        ("malformed email", "not an email", User(id=7, username="MyUser")),
-        ("wrong email", "other@example.com", User(id=7, username="MyUser")),
-        ("match", EMAIL, User(id=7, username="MyUser")),
-    ],
-)
-async def test_request_reset_outcomes_identical(
+def _reset_order(session: MagicMock, calls: SimpleNamespace) -> MagicMock:
+    order = MagicMock()
+    order.attach_mock(calls.count_attempt, "count_attempt")
+    order.attach_mock(calls.find_user_by_email, "find")
+    order.attach_mock(calls.get_user_by_username, "lookup")
+    order.attach_mock(calls.record_audit_event, "record")
+    order.attach_mock(session.commit, "commit")
+    return order
+
+
+async def test_request_reset_unknown_user(
     service: RecoveryService,
     session: MagicMock,
     redis: MagicMock,
     mailer: MagicMock,
-    calls: Calls,
-    outcome: str,
-    email: str,
-    named: User | None,
+    calls: SimpleNamespace,
 ) -> None:
-    calls.get_user_by_username.return_value = named
-    if outcome == "match":
-        calls.find_user_by_email.return_value = named
+    # a deleted user has no username, so theirs is unknown too
+    calls.get_user_by_username.return_value = None
+    calls.find_user_by_email.return_value = None
+    order = _reset_order(session, calls)
 
-    mail = await _request_reset(service, email=email)
+    assert await _request_reset(service, username=" MyUser ", email=EMAIL) is None
 
-    calls.find_user_by_email.assert_awaited_once_with(session, username="MyUser", email=email)
-    calls.record_audit_event.assert_called_once()
-    session.commit.assert_awaited_once()
+    assert order.mock_calls == [
+        call.count_attempt(redis, RESET_IP_KEY),
+        call.count_attempt(redis, RESET_USERNAME_KEY),
+        call.find(session, username="MyUser", email=EMAIL),
+        call.lookup(session, "MyUser"),
+        call.record(
+            session,
+            action=AuditAction.PASSWORD_RESET_REQUESTED,
+            origin=RESET_ORIGIN,
+            actor_id=None,
+            attempted_username="MyUser",
+        ),
+        call.commit(),
+    ]
+    calls.create_password_reset.assert_not_awaited()
     mailer.send.assert_not_awaited()
-    if outcome == "match":
-        assert mail is not None
-        calls.create_password_reset.assert_awaited_once_with(redis, 7)
-    else:
-        assert mail is None
-        calls.create_password_reset.assert_not_awaited()
 
 
-async def test_request_reset_mail(service: RecoveryService, calls: Calls, locked: User) -> None:
-    calls.find_user_by_email.return_value = locked
+@pytest.mark.parametrize(
+    "email",
+    [EMAIL, "not an email", "other@example.com"],
+    ids=["no_email_set", "malformed_email", "wrong_email"],
+)
+async def test_request_reset_no_match(
+    service: RecoveryService,
+    session: MagicMock,
+    redis: MagicMock,
+    mailer: MagicMock,
+    calls: SimpleNamespace,
+    email: str,
+) -> None:
+    calls.get_user_by_username.return_value = make_user(id=7, username="MyUser")
+    calls.find_user_by_email.return_value = None
+    order = _reset_order(session, calls)
+
+    assert await _request_reset(service, username=" MyUser ", email=email) is None
+
+    # the same work as for a match
+    assert order.mock_calls == [
+        call.count_attempt(redis, RESET_IP_KEY),
+        call.count_attempt(redis, RESET_USERNAME_KEY),
+        call.find(session, username="MyUser", email=email),
+        call.lookup(session, "MyUser"),
+        call.record(
+            session,
+            action=AuditAction.PASSWORD_RESET_REQUESTED,
+            origin=RESET_ORIGIN,
+            actor_id=7,
+            attempted_username="MyUser",
+        ),
+        call.commit(),
+    ]
+    calls.create_password_reset.assert_not_awaited()
+    mailer.send.assert_not_awaited()
+
+
+async def test_request_reset_match(
+    service: RecoveryService,
+    session: MagicMock,
+    redis: MagicMock,
+    mailer: MagicMock,
+    calls: SimpleNamespace,
+) -> None:
+    user = make_user(id=7, username="MyUser")
+    calls.get_user_by_username.return_value = user
+    calls.find_user_by_email.return_value = user
+    order = _reset_order(session, calls)
 
     mail = await _request_reset(service, username=" myuser ", email=f" {EMAIL} ")
 
+    assert order.mock_calls == [
+        call.count_attempt(redis, RESET_IP_KEY),
+        call.count_attempt(redis, RESET_USERNAME_KEY),
+        call.find(session, username="myuser", email=f" {EMAIL} "),
+        call.lookup(session, "myuser"),
+        call.record(
+            session,
+            action=AuditAction.PASSWORD_RESET_REQUESTED,
+            origin=RESET_ORIGIN,
+            actor_id=7,
+            attempted_username="myuser",
+        ),
+        call.commit(),
+    ]
+    calls.create_password_reset.assert_awaited_once_with(redis, 7)
+    # returned for the caller to send after the response
+    mailer.send.assert_not_awaited()
     assert mail is not None
     assert mail.to == EMAIL
     assert mail.subject == "Reset your Test Site password"
@@ -592,24 +596,8 @@ async def test_request_reset_mail(service: RecoveryService, calls: Calls, locked
     )
 
 
-async def test_request_reset_counts_before_lookup(
-    service: RecoveryService, redis: MagicMock, calls: Calls
-) -> None:
-    order = MagicMock()
-    order.attach_mock(calls.count_attempt, "count_attempt")
-    order.attach_mock(calls.find_user_by_email, "find")
-
-    await _request_reset(service)
-
-    assert order.mock_calls[:2] == [
-        call.count_attempt(redis, RESET_IP_KEY),
-        call.count_attempt(redis, RESET_USERNAME_KEY),
-    ]
-    assert order.mock_calls[2][0] == "find"
-
-
 async def test_request_reset_rate_limited_ip(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls
+    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.count_attempt.return_value = 11
 
@@ -624,7 +612,7 @@ async def test_request_reset_rate_limited_ip(
 
 
 async def test_request_reset_rate_limited_username(
-    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: Calls
+    service: RecoveryService, session: MagicMock, redis: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.count_attempt.side_effect = [10, 4]
 
@@ -634,34 +622,6 @@ async def test_request_reset_rate_limited_username(
     calls.retry_after.assert_awaited_once_with(redis, RESET_USERNAME_KEY)
     calls.find_user_by_email.assert_not_awaited()
     session.commit.assert_not_awaited()
-
-
-@pytest.mark.parametrize(("named", "actor_id"), [(User(id=7, username="MyUser"), 7), (None, None)])
-async def test_request_reset_audit(
-    service: RecoveryService,
-    session: MagicMock,
-    calls: Calls,
-    named: User | None,
-    actor_id: int | None,
-) -> None:
-    calls.get_user_by_username.return_value = named
-    order = MagicMock()
-    order.attach_mock(calls.record_audit_event, "record")
-    order.attach_mock(session.commit, "commit")
-
-    await _request_reset(service)
-
-    calls.get_user_by_username.assert_awaited_once_with(session, "MyUser")
-    assert order.mock_calls == [
-        call.record(
-            session,
-            action=AuditAction.PASSWORD_RESET_REQUESTED,
-            origin=RESET_ORIGIN,
-            actor_id=actor_id,
-            attempted_username="MyUser",
-        ),
-        call.commit(),
-    ]
 
 
 def test_outgoing_mail_repr_redacts() -> None:
@@ -691,7 +651,11 @@ async def test_send_reset_mail_failure_logged(
 
 @pytest.mark.parametrize(("user_id", "live"), [(7, True), (None, False)])
 async def test_reset_token_live(
-    service: RecoveryService, redis: MagicMock, calls: Calls, user_id: int | None, live: bool
+    service: RecoveryService,
+    redis: MagicMock,
+    calls: SimpleNamespace,
+    user_id: int | None,
+    live: bool,
 ) -> None:
     calls.peek_password_reset.return_value = user_id
 
@@ -702,8 +666,8 @@ async def test_reset_token_live(
 
 @pytest.fixture
 def hashed(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(hash_secret, return_value="new-password-hash")
-    monkeypatch.setattr(recovery_module, "hash_secret", mock)
+    mock: MagicMock = patch_calls(monkeypatch, recovery_module, "hash_secret").hash_secret
+    mock.return_value = "new-password-hash"
     return mock
 
 
@@ -729,7 +693,7 @@ async def test_reset_password(
     service: RecoveryService,
     session: MagicMock,
     redis: MagicMock,
-    calls: Calls,
+    calls: SimpleNamespace,
     hashed: MagicMock,
     locked: User,
 ) -> None:
@@ -773,7 +737,7 @@ async def test_reset_password(
 
 
 async def test_reset_password_ends_other_sessions(
-    service: RecoveryService, redis: MagicMock, calls: Calls, hashed: MagicMock
+    service: RecoveryService, redis: MagicMock, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.create_login_session, "create_session")
@@ -789,7 +753,7 @@ async def test_reset_password_ends_other_sessions(
 
 
 async def test_reset_password_without_session(
-    service: RecoveryService, calls: Calls, hashed: MagicMock
+    service: RecoveryService, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
     await _reset(service, old_login_token=None)
 
@@ -798,7 +762,7 @@ async def test_reset_password_without_session(
 
 
 async def test_reset_password_normalizes(
-    service: RecoveryService, calls: Calls, hashed: MagicMock
+    service: RecoveryService, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
     await _reset(service, password="caf\u0065\u0301 pass", password_confirm="caf\u00e9 pass")
 
@@ -808,26 +772,31 @@ async def test_reset_password_normalizes(
 @pytest.mark.parametrize(
     ("password", "password_confirm", "errors"),
     [
-        ("short", "short", {"password"}),
-        (NEW_PASSWORD, "something else", {"password_confirm"}),
-        ("short", "other", {"password", "password_confirm"}),
+        ("short", "short", {"password": "Passwords must be at least 8 characters."}),
+        (NEW_PASSWORD, "something else", {"password_confirm": PASSWORDS_DIFFER}),
+        (
+            "short",
+            "other",
+            {
+                "password": "Passwords must be at least 8 characters.",
+                "password_confirm": PASSWORDS_DIFFER,
+            },
+        ),
     ],
 )
 async def test_reset_password_invalid_keeps_token(
     service: RecoveryService,
     session: MagicMock,
-    calls: Calls,
+    calls: SimpleNamespace,
     hashed: MagicMock,
     password: str,
     password_confirm: str,
-    errors: set[str],
+    errors: dict[str, str],
 ) -> None:
     with pytest.raises(PasswordResetInvalid) as raised:
         await _reset(service, password=password, password_confirm=password_confirm)
 
-    assert set(raised.value.errors) == errors
-    if "password_confirm" in errors:
-        assert raised.value.errors["password_confirm"] == PASSWORDS_DIFFER
+    assert raised.value.errors == errors
     calls.take_password_reset.assert_not_awaited()
     hashed.assert_not_awaited()
     session.commit.assert_not_awaited()
@@ -835,7 +804,7 @@ async def test_reset_password_invalid_keeps_token(
 
 
 async def test_reset_password_expired(
-    service: RecoveryService, session: MagicMock, calls: Calls, hashed: MagicMock
+    service: RecoveryService, session: MagicMock, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
     calls.peek_password_reset.return_value = None
 
@@ -848,7 +817,7 @@ async def test_reset_password_expired(
 
 
 async def test_reset_token_single_use(
-    service: RecoveryService, session: MagicMock, calls: Calls, hashed: MagicMock
+    service: RecoveryService, session: MagicMock, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
     # live at the peek, taken by another request before this one
     calls.take_password_reset.return_value = None
@@ -863,9 +832,9 @@ async def test_reset_token_single_use(
 
 
 async def test_reset_password_deleted_user(
-    service: RecoveryService, session: MagicMock, calls: Calls, hashed: MagicMock
+    service: RecoveryService, session: MagicMock, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
-    calls.lock_user.return_value = User(
+    calls.lock_user.return_value = make_user(
         id=7, username=None, password_hash="old", deleted_at=datetime.now(UTC)
     )
 

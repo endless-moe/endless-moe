@@ -1,6 +1,9 @@
 from datetime import UTC, datetime, timedelta
+from itertools import accumulate
 
-from endless_moe.models import Comment, CommentEdit
+import pytest
+
+from endless_moe.models import CommentEdit
 from endless_moe.services.comment_tree import (
     MAX_NESTING_DEPTH,
     CommentNode,
@@ -10,11 +13,16 @@ from endless_moe.services.comment_tree import (
     prune_hidden,
     visit_marks,
 )
+from tests.unit.builders import make_comment, make_post, make_user
 
 
 def _chain(length: int) -> list[CommentNode]:
     # comment n replies to comment n - 1
-    comments = [Comment(id=n, parent_id=n - 1 if n else None, slug=f"c{n}") for n in range(length)]
+    post, user = make_post(), make_user()
+    comments = [
+        make_comment(id=n, parent_id=n - 1 if n else None, slug=f"c{n}", post=post, user=user)
+        for n in range(length)
+    ]
     return build_tree(comments, {n: "" for n in range(length)})
 
 
@@ -28,10 +36,10 @@ def _slug(token: TreeToken) -> str:
 
 
 def test_build_tree_nests_and_orders() -> None:
-    a = Comment(id=1, parent_id=None, slug="a")
-    a1 = Comment(id=2, parent_id=1, slug="a1")
-    b = Comment(id=3, parent_id=None, slug="b")
-    a2 = Comment(id=4, parent_id=1, slug="a2")
+    a = make_comment(id=1, slug="a")
+    a1 = make_comment(id=2, parent_id=1, slug="a1")
+    b = make_comment(id=3, slug="b")
+    a2 = make_comment(id=4, parent_id=1, slug="a2")
 
     roots = build_tree([a, a1, b, a2], {1: "", 2: "", 3: "", 4: ""})
 
@@ -45,8 +53,8 @@ def test_build_tree_nests_and_orders() -> None:
 
 
 def test_build_tree_child_before_parent() -> None:
-    parent = Comment(id=1, parent_id=None, slug="parent")
-    child = Comment(id=2, parent_id=1, slug="child")
+    parent = make_comment(id=1, slug="parent")
+    child = make_comment(id=2, parent_id=1, slug="child")
 
     roots = build_tree([child, parent], {1: "", 2: ""})
 
@@ -56,9 +64,9 @@ def test_build_tree_child_before_parent() -> None:
 
 
 def test_build_tree_grandchild_first() -> None:
-    parent = Comment(id=1, parent_id=None, slug="parent")
-    child = Comment(id=2, parent_id=1, slug="child")
-    grandchild = Comment(id=3, parent_id=2, slug="grandchild")
+    parent = make_comment(id=1, slug="parent")
+    child = make_comment(id=2, parent_id=1, slug="child")
+    grandchild = make_comment(id=3, parent_id=2, slug="grandchild")
 
     roots = build_tree([grandchild, child, parent], {1: "", 2: "", 3: ""})
 
@@ -77,8 +85,8 @@ def test_flatten_empty() -> None:
 
 def test_build_tree_text_html() -> None:
     comments = [
-        Comment(id=1, parent_id=None, slug="a"),
-        Comment(id=2, parent_id=1, slug="b"),
+        make_comment(id=1, slug="a"),
+        make_comment(id=2, parent_id=1, slug="b"),
     ]
 
     roots = build_tree(comments, {1: "<p>one</p>", 2: "<p>two</p>"})
@@ -89,9 +97,9 @@ def test_build_tree_text_html() -> None:
 
 def test_flatten_simple_tree() -> None:
     comments = [
-        Comment(id=1, parent_id=None, slug="a"),
-        Comment(id=2, parent_id=1, slug="a1"),
-        Comment(id=3, parent_id=None, slug="b"),
+        make_comment(id=1, slug="a"),
+        make_comment(id=2, parent_id=1, slug="a1"),
+        make_comment(id=3, slug="b"),
     ]
 
     tokens = flatten_tree(build_tree(comments, {1: "", 2: "", 3: ""}))
@@ -111,10 +119,10 @@ def test_flatten_simple_tree() -> None:
 
 def test_flatten_reply_counts() -> None:
     comments = [
-        Comment(id=1, parent_id=None, slug="a"),
-        Comment(id=2, parent_id=1, slug="a1"),
-        Comment(id=3, parent_id=1, slug="a2"),
-        Comment(id=4, parent_id=None, slug="b"),
+        make_comment(id=1, slug="a"),
+        make_comment(id=2, parent_id=1, slug="a1"),
+        make_comment(id=3, parent_id=1, slug="a2"),
+        make_comment(id=4, slug="b"),
     ]
 
     tokens = flatten_tree(build_tree(comments, {1: "", 2: "", 3: "", 4: ""}))
@@ -151,26 +159,26 @@ def test_flatten_cap_boundary() -> None:
 def test_flatten_cap_small() -> None:
     # r > a > b, which has replies c (with reply d) and e, all past max_depth=2
     comments = [
-        Comment(id=1, parent_id=None, slug="r"),
-        Comment(id=2, parent_id=1, slug="a"),
-        Comment(id=3, parent_id=2, slug="b"),
-        Comment(id=4, parent_id=3, slug="c"),
-        Comment(id=5, parent_id=4, slug="d"),
-        Comment(id=6, parent_id=3, slug="e"),
+        make_comment(id=1, slug="r"),
+        make_comment(id=2, parent_id=1, slug="a"),
+        make_comment(id=3, parent_id=2, slug="b"),
+        make_comment(id=4, parent_id=3, slug="c"),
+        make_comment(id=5, parent_id=4, slug="d"),
+        make_comment(id=6, parent_id=3, slug="e"),
     ]
 
     tokens = flatten_tree(build_tree(comments, {n: "" for n in range(1, 7)}), max_depth=2)
 
     assert [
-        (_slug(t), t.depth, t.replies, t.reply_to and t.reply_to.comment.slug)
+        (_slug(t), t.depth, t.replies, t.descendants, t.reply_to and t.reply_to.comment.slug)
         for t in _starts(tokens)
     ] == [
-        ("r", 0, 1, None),
-        ("a", 1, 1, None),
-        ("b", 2, 0, None),
-        ("c", 2, 0, "b"),
-        ("d", 2, 0, "c"),
-        ("e", 2, 0, "b"),
+        ("r", 0, 1, 5, None),
+        ("a", 1, 1, 4, None),
+        ("b", 2, 0, 0, None),
+        ("c", 2, 0, 0, "b"),
+        ("d", 2, 0, 0, "c"),
+        ("e", 2, 0, 0, "b"),
     ]
     # c, d and e close before a's replies do: they render as siblings of b
     assert [_slug(t) if t.kind == "comment_start" else t.kind for t in tokens] == [
@@ -196,11 +204,11 @@ def test_flatten_cap_small() -> None:
 def test_flatten_descendant_counts() -> None:
     # a > a1 > a1x, a > a2; b alone
     comments = [
-        Comment(id=1, parent_id=None, slug="a"),
-        Comment(id=2, parent_id=1, slug="a1"),
-        Comment(id=3, parent_id=2, slug="a1x"),
-        Comment(id=4, parent_id=1, slug="a2"),
-        Comment(id=5, parent_id=None, slug="b"),
+        make_comment(id=1, slug="a"),
+        make_comment(id=2, parent_id=1, slug="a1"),
+        make_comment(id=3, parent_id=2, slug="a1x"),
+        make_comment(id=4, parent_id=1, slug="a2"),
+        make_comment(id=5, slug="b"),
     ]
 
     tokens = flatten_tree(build_tree(comments, {n: "" for n in range(1, 6)}))
@@ -211,29 +219,6 @@ def test_flatten_descendant_counts() -> None:
         ("a1x", 0),
         ("a2", 0),
         ("b", 0),
-    ]
-
-
-def test_flatten_descendants_at_cap() -> None:
-    # r > a > b, which has replies c (with reply d) and e; b's descendants render flat
-    comments = [
-        Comment(id=1, parent_id=None, slug="r"),
-        Comment(id=2, parent_id=1, slug="a"),
-        Comment(id=3, parent_id=2, slug="b"),
-        Comment(id=4, parent_id=3, slug="c"),
-        Comment(id=5, parent_id=4, slug="d"),
-        Comment(id=6, parent_id=3, slug="e"),
-    ]
-
-    tokens = flatten_tree(build_tree(comments, {n: "" for n in range(1, 7)}), max_depth=2)
-
-    assert [(_slug(t), t.descendants) for t in _starts(tokens)] == [
-        ("r", 5),
-        ("a", 4),
-        ("b", 0),
-        ("c", 0),
-        ("d", 0),
-        ("e", 0),
     ]
 
 
@@ -248,15 +233,11 @@ def test_deep_chain_2000() -> None:
 
     tokens = flatten_tree(roots)
 
-    open_replies = deepest = 0
-    for token in tokens:
-        if token.kind == "replies_start":
-            open_replies += 1
-            deepest = max(deepest, open_replies)
-        elif token.kind == "replies_end":
-            open_replies -= 1
-    assert open_replies == 0
-    assert deepest == MAX_NESTING_DEPTH
+    steps = {"replies_start": 1, "replies_end": -1}
+    # how many replies lists are open after each token
+    nesting = list(accumulate(steps.get(t.kind, 0) for t in tokens))
+    assert nesting[-1] == 0
+    assert max(nesting) == MAX_NESTING_DEPTH
     assert len(_starts(tokens)) == 2000
     node = roots[0]
     while node.replies:
@@ -265,7 +246,8 @@ def test_deep_chain_2000() -> None:
 
 
 def _tree(text_html: dict[int, str | None], parents: dict[int, int | None]) -> list[CommentNode]:
-    comments = [Comment(id=n, parent_id=parents[n], slug=f"c{n}") for n in text_html]
+    post, user = make_post(), make_user()
+    comments = [make_comment(id=n, parent_id=parents[n], post=post, user=user) for n in text_html]
     return build_tree(comments, text_html)
 
 
@@ -326,8 +308,8 @@ def test_prune_hidden_deep_chain() -> None:
 
 
 def test_build_tree_edits() -> None:
-    a = Comment(id=1, parent_id=None, slug="a")
-    a1 = Comment(id=2, parent_id=1, slug="a1")
+    a = make_comment(id=1, slug="a")
+    a1 = make_comment(id=2, parent_id=1, slug="a1")
     edits = [CommentEdit(id=5, comment_id=1), CommentEdit(id=4, comment_id=1)]
 
     roots = build_tree([a, a1], {1: "", 2: ""}, {1: edits})
@@ -353,9 +335,9 @@ OTHER_ID = 8
 
 def _visit_tree(spec: list[tuple[int, int | None, datetime]]) -> list[CommentNode]:
     """Build a tree from (id, parent id, created_at), all by OTHER_ID and visible."""
+    post, user = make_post(), make_user(id=OTHER_ID)
     comments = [
-        Comment(id=i, parent_id=p, slug=f"c{i}", user_id=OTHER_ID, created_at=at)
-        for i, p, at in spec
+        make_comment(id=i, parent_id=p, created_at=at, post=post, user=user) for i, p, at in spec
     ]
     return build_tree(comments, {i: "" for i, _, _ in spec})
 
@@ -364,19 +346,14 @@ def _marks(roots: list[CommentNode], collapse: bool = True) -> tuple[set[int], s
     return visit_marks(roots, since=T0, viewer_id=VIEWER_ID, collapse=collapse)
 
 
-# r1 (1) > a (2, old) > b (3, new); r2 (4) > c (5); r3 (6)
-_FIRST_TREE = [
-    (1, None, OLD),
-    (2, 1, OLD),
-    (3, 2, NEW),
-    (4, None, OLD),
-    (5, 4, OLD),
-    (6, None, OLD),
-]
+@pytest.mark.parametrize(("collapse", "collapsed"), [(True, {4, 6}), (False, set())])
+def test_visit_marks_new_and_ancestors_open(collapse: bool, collapsed: set[int]) -> None:
+    # r1 (1) > a (2, old) > b (3, new); r2 (4) > c (5); r3 (6)
+    roots = _visit_tree(
+        [(1, None, OLD), (2, 1, OLD), (3, 2, NEW), (4, None, OLD), (5, 4, OLD), (6, None, OLD)]
+    )
 
-
-def test_visit_marks_new_and_ancestors_open() -> None:
-    assert _marks(_visit_tree(_FIRST_TREE)) == ({3}, {4, 6})
+    assert _marks(roots, collapse=collapse) == ({3}, collapsed)
 
 
 def test_visit_marks_sibling_of_open_collapses() -> None:
@@ -400,9 +377,9 @@ def test_visit_marks_own_comment_not_new() -> None:
 
 
 def test_visit_marks_removed_placeholder() -> None:
-    a = Comment(id=1, parent_id=None, slug="a", user_id=OTHER_ID, created_at=OLD, removed_at=NEW)
-    b = Comment(id=2, parent_id=1, slug="b", user_id=OTHER_ID, created_at=NEW)
-    c = Comment(id=3, parent_id=None, slug="c", user_id=OTHER_ID, created_at=OLD)
+    a = make_comment(id=1, slug="a", user=make_user(id=OTHER_ID), created_at=OLD, removed_at=NEW)
+    b = make_comment(id=2, parent_id=1, slug="b", user=make_user(id=OTHER_ID), created_at=NEW)
+    c = make_comment(id=3, slug="c", user=make_user(id=OTHER_ID), created_at=OLD)
     roots = build_tree([a, b, c], {1: None, 2: "", 3: ""})
 
     # a stays open as b's ancestor; c, top-level and outside it, collapses
@@ -410,16 +387,12 @@ def test_visit_marks_removed_placeholder() -> None:
 
 
 def test_visit_marks_deleted_new_not_new() -> None:
-    c = Comment(id=1, parent_id=None, slug="c", user_id=OTHER_ID, created_at=NEW, deleted_at=NEW)
-    d = Comment(id=2, parent_id=1, slug="d", user_id=OTHER_ID, created_at=NEW)
-    e = Comment(id=3, parent_id=None, slug="e", user_id=OTHER_ID, created_at=OLD)
+    c = make_comment(id=1, slug="c", user=make_user(id=OTHER_ID), created_at=NEW, deleted_at=NEW)
+    d = make_comment(id=2, parent_id=1, slug="d", user=make_user(id=OTHER_ID), created_at=NEW)
+    e = make_comment(id=3, slug="e", user=make_user(id=OTHER_ID), created_at=OLD)
     roots = build_tree([c, d, e], {1: None, 2: "", 3: ""})
 
     assert _marks(roots) == ({2}, {3})
-
-
-def test_visit_marks_collapse_off() -> None:
-    assert _marks(_visit_tree(_FIRST_TREE), collapse=False) == ({3}, set())
 
 
 def test_visit_marks_deep_chain() -> None:

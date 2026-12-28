@@ -1,8 +1,4 @@
-from typing import Any, cast
 from unittest.mock import MagicMock
-
-from sqlalchemy.dialects import postgresql
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.user_grants import (
     delete_user_grants,
@@ -10,13 +6,10 @@ from endless_moe.data.user_grants import (
     list_user_grants,
     replace_user_grants,
 )
-from endless_moe.models import User, UserGrant
+from endless_moe.models import UserGrant
 from endless_moe.models.user_grant import Grant
-
-
-def _sql(statement: Any) -> str:
-    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
-    return str(statement.compile(dialect=dialect, compile_kwargs={"literal_binds": True}))
+from tests.unit.builders import make_user
+from tests.unit.data.statements import executed, sql
 
 
 def _held(session: MagicMock, *grants: Grant) -> list[UserGrant]:
@@ -28,9 +21,7 @@ def _held(session: MagicMock, *grants: Grant) -> list[UserGrant]:
 
 
 async def _replace(session: MagicMock, grants: set[Grant]) -> tuple[list[Grant], list[Grant]]:
-    return await replace_user_grants(
-        cast(AsyncSession, session), user_id=7, grants=grants, granted_by_id=2
-    )
+    return await replace_user_grants(session, user_id=7, grants=grants, granted_by_id=2)
 
 
 def _added(session: MagicMock) -> list[UserGrant]:
@@ -42,9 +33,8 @@ async def test_replace_reads_sitewide_rows(session: MagicMock) -> None:
 
     await _replace(session, set())
 
-    assert session.scalars.await_args is not None
-    sql = _sql(session.scalars.await_args.args[0])
-    assert "WHERE user_grants.user_id = 7 AND user_grants.group_id IS NULL" in sql
+    compiled = sql(session.scalars.await_args.args[0], literal_binds=True)
+    assert "WHERE user_grants.user_id = 7 AND user_grants.group_id IS NULL" in compiled
 
 
 async def test_replace_adds_and_removes(session: MagicMock) -> None:
@@ -93,10 +83,9 @@ async def test_replace_to_empty(session: MagicMock) -> None:
 
 
 async def test_delete_user_grants(session: MagicMock) -> None:
-    await delete_user_grants(cast(AsyncSession, session), user_id=7)
+    await delete_user_grants(session, user_id=7)
 
-    assert session.execute.await_args is not None
-    assert _sql(session.execute.await_args.args[0]) == (
+    assert sql(executed(session), literal_binds=True) == (
         "DELETE FROM user_grants WHERE user_grants.user_id = 7"
     )
     session.commit.assert_not_awaited()
@@ -105,34 +94,35 @@ async def test_delete_user_grants(session: MagicMock) -> None:
 async def test_list_user_grants(session: MagicMock) -> None:
     session.scalars.return_value = ["post.lock", "all"]
 
-    assert await list_user_grants(cast(AsyncSession, session), 7) == frozenset({"post.lock", "all"})
+    assert await list_user_grants(session, 7) == frozenset({"post.lock", "all"})
 
-    assert session.scalars.await_args is not None
     statement = session.scalars.await_args.args[0]
     assert [d["name"] for d in statement.column_descriptions] == ["grant"]
-    assert "WHERE user_grants.user_id = 7 AND user_grants.group_id IS NULL" in _sql(statement)
+    assert "WHERE user_grants.user_id = 7 AND user_grants.group_id IS NULL" in sql(
+        statement, literal_binds=True
+    )
 
 
 async def test_list_site_grant_holders_query(session: MagicMock) -> None:
     session.execute.return_value = []
 
-    assert await list_site_grant_holders(cast(AsyncSession, session)) == []
+    assert await list_site_grant_holders(session) == []
 
-    assert session.execute.await_args is not None
-    sql = _sql(session.execute.await_args.args[0])
+    compiled = sql(executed(session), literal_binds=True)
     assert (
         "LEFT OUTER JOIN user_grants ON user_grants.user_id = users.id"
-        " AND user_grants.group_id IS NULL" in sql
+        " AND user_grants.group_id IS NULL" in compiled
     )
     assert (
-        "WHERE users.deleted_at IS NULL AND (users.is_admin OR user_grants.id IS NOT NULL)" in sql
+        "WHERE users.deleted_at IS NULL AND (users.is_admin OR user_grants.id IS NOT NULL)"
+        in compiled
     )
 
 
 async def test_list_site_grant_holders_groups_grants(session: MagicMock) -> None:
-    amy = User(id=1, username="Amy", is_admin=False)
-    bob = User(id=2, username="bob", is_admin=False)
-    root = User(id=3, username="root", is_admin=True)
+    amy = make_user(id=1, username="Amy", is_admin=False)
+    bob = make_user(id=2, username="bob", is_admin=False)
+    root = make_user(id=3, username="root", is_admin=True)
     session.execute.return_value = [
         (amy, "all"),
         (bob, "post.edit_tags"),
@@ -140,7 +130,7 @@ async def test_list_site_grant_holders_groups_grants(session: MagicMock) -> None
         (root, None),
     ]
 
-    assert await list_site_grant_holders(cast(AsyncSession, session)) == [
+    assert await list_site_grant_holders(session) == [
         (amy, frozenset({"all"})),
         (bob, frozenset({"post.edit_tags", "post.edit_title"})),
         (root, frozenset()),

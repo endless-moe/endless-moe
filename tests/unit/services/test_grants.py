@@ -1,9 +1,7 @@
-from dataclasses import dataclass
-from typing import cast
-from unittest.mock import MagicMock, call, create_autospec
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
@@ -14,45 +12,32 @@ from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services import grants as grant_service_module
 from endless_moe.services.grants import GrantService
+from tests.unit.builders import make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
 ORIGIN = Origin("203.0.113.5", "UA")
-ADMIN = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
-
-_PATCHED = (
-    "lock_user_by_username",
-    "list_user_grants",
-    "replace_user_grants",
-    "record_mod_action",
-    "record_audit_event",
-    "list_site_grant_holders",
-    "banned_user_ids",
-)
-
-
-@dataclass
-class Calls:
-    """The functions `GrantService` calls, each replaced by an autospecced mock."""
-
-    lock_user_by_username: MagicMock
-    list_user_grants: MagicMock
-    replace_user_grants: MagicMock
-    record_mod_action: MagicMock
-    record_audit_event: MagicMock
-    list_site_grant_holders: MagicMock
-    banned_user_ids: MagicMock
+ADMIN = make_viewer(id=1, is_admin=True)
+MOD = make_viewer(Grant.ALL, id=9)
 
 
 @pytest.fixture
 def target() -> User:
-    return User(id=3, username="SomeOne", is_admin=False)
+    return make_user(id=3)
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> Calls:
-    mocks = {name: create_autospec(getattr(grant_service_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(grant_service_module, name, mock)
-    calls = Calls(**mocks)
+def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        grant_service_module,
+        "lock_user_by_username",
+        "list_user_grants",
+        "replace_user_grants",
+        "record_mod_action",
+        "record_audit_event",
+        "list_site_grant_holders",
+        "banned_user_ids",
+    )
     calls.lock_user_by_username.return_value = target
     calls.list_user_grants.return_value = frozenset()
     calls.replace_user_grants.return_value = ([], [])
@@ -65,14 +50,14 @@ def calls(monkeypatch: pytest.MonkeyPatch, target: User) -> Calls:
 
 @pytest.fixture
 def service(session: MagicMock) -> GrantService:
-    return GrantService(cast(AsyncSession, session))
+    return GrantService(session)
 
 
 async def _set(service: GrantService, grants: set[Grant]) -> User:
     return await service.set_grants(actor=ADMIN, username="someone", grants=grants, origin=ORIGIN)
 
 
-def _order(session: MagicMock, calls: Calls) -> MagicMock:
+def _order(session: MagicMock, calls: SimpleNamespace) -> MagicMock:
     order = MagicMock()
     order.attach_mock(calls.record_mod_action, "record_mod_action")
     order.attach_mock(calls.record_audit_event, "record_audit_event")
@@ -81,7 +66,7 @@ def _order(session: MagicMock, calls: Calls) -> MagicMock:
 
 
 async def test_set_grants_adds(
-    service: GrantService, session: MagicMock, calls: Calls, target: User
+    service: GrantService, session: MagicMock, calls: SimpleNamespace, target: User
 ) -> None:
     calls.replace_user_grants.return_value = ([Grant.EDIT_TAGS, Grant.EDIT_TITLE], [])
     order = _order(session, calls)
@@ -127,7 +112,9 @@ async def test_set_grants_adds(
     ]
 
 
-async def test_set_grants_removes(service: GrantService, session: MagicMock, calls: Calls) -> None:
+async def test_set_grants_removes(
+    service: GrantService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     calls.replace_user_grants.return_value = ([Grant.EDIT_TITLE], [Grant.EDIT_TAGS])
     order = _order(session, calls)
 
@@ -154,7 +141,7 @@ async def test_set_grants_removes(service: GrantService, session: MagicMock, cal
 
 
 async def test_set_grants_everything_drops_others(
-    service: GrantService, session: MagicMock, calls: Calls
+    service: GrantService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.replace_user_grants.return_value = ([Grant.ALL], [])
 
@@ -173,7 +160,7 @@ async def test_set_grants_everything_drops_others(
 
 
 async def test_set_grants_empty_removes_all(
-    service: GrantService, session: MagicMock, calls: Calls
+    service: GrantService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.replace_user_grants.return_value = ([], [Grant.ALL])
 
@@ -193,7 +180,7 @@ async def test_set_grants_empty_removes_all(
 
 
 async def test_set_grants_unchanged_records_nothing(
-    service: GrantService, session: MagicMock, calls: Calls, target: User
+    service: GrantService, session: MagicMock, calls: SimpleNamespace, target: User
 ) -> None:
     assert await _set(service, {Grant.EDIT_TAGS}) is target
 
@@ -204,7 +191,7 @@ async def test_set_grants_unchanged_records_nothing(
 
 
 async def test_set_grants_unknown_user(
-    service: GrantService, session: MagicMock, calls: Calls
+    service: GrantService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.lock_user_by_username.return_value = None
 
@@ -217,7 +204,7 @@ async def test_set_grants_unknown_user(
 
 
 async def test_set_grants_target_admin(
-    service: GrantService, session: MagicMock, calls: Calls, target: User
+    service: GrantService, session: MagicMock, calls: SimpleNamespace, target: User
 ) -> None:
     target.is_admin = True
 
@@ -228,74 +215,56 @@ async def test_set_grants_target_admin(
     session.commit.assert_not_awaited()
 
 
-async def test_site_grants(service: GrantService, session: MagicMock, calls: Calls) -> None:
+async def test_site_grants(
+    service: GrantService, session: MagicMock, calls: SimpleNamespace, target: User
+) -> None:
     calls.list_user_grants.return_value = frozenset({"post.lock"})
 
-    assert await service.site_grants(User(id=3, username="someone")) == frozenset({"post.lock"})
+    assert await service.site_grants(target) == frozenset({"post.lock"})
     calls.list_user_grants.assert_awaited_once_with(session, 3)
 
 
-MOD = Viewer(id=9, username="Mod", is_admin=False, grants=frozenset({"all"}), ban=None)
-
-
-def _user(user_id: int, username: str, *, is_admin: bool = False) -> User:
-    return User(id=user_id, username=username, is_admin=is_admin)
-
-
-async def test_roster_orders_by_role_then_name(service: GrantService, calls: Calls) -> None:
+async def test_roster(service: GrantService, calls: SimpleNamespace) -> None:
     calls.list_site_grant_holders.return_value = [
-        (_user(1, "zed"), frozenset({"all"})),
-        (_user(2, "Amy"), frozenset({"post.edit_tags"})),
-        (_user(3, "bob"), frozenset({"all"})),
-        (_user(4, "root", is_admin=True), frozenset()),
+        (make_user(id=1, username="Zed"), frozenset({"all"})),
+        (make_user(id=2, username="Amy"), frozenset({"post.edit_title", "post.edit_tags"})),
+        (make_user(id=3, username="bob"), frozenset({"all"})),
+        (make_user(id=4, username="root", is_admin=True), frozenset()),
+        (make_user(id=5, username="Boss", is_admin=True), frozenset({"all"})),
     ]
 
     entries = await service.roster(MOD)
 
-    assert [entry.user.username for entry in entries] == ["root", "bob", "zed", "Amy"]
-    assert [entry.role for entry in entries] == ["Admin", "Moderator", "Moderator", "Trusted user"]
+    # by role, then name
+    assert [(entry.user.username, entry.role, entry.grants) for entry in entries] == [
+        ("Boss", "Admin", []),
+        ("root", "Admin", []),
+        ("bob", "Moderator", ["Everything"]),
+        ("Zed", "Moderator", ["Everything"]),
+        ("Amy", "Trusted user", ["Edit tags", "Edit title"]),
+    ]
     assert calls.banned_user_ids.await_args is not None
-    assert calls.banned_user_ids.await_args.args[1] == {1, 2, 3, 4}
+    assert calls.banned_user_ids.await_args.args[1] == {1, 2, 3, 4, 5}
 
 
-async def test_roster_grant_labels(service: GrantService, calls: Calls) -> None:
-    calls.list_site_grant_holders.return_value = [
-        (_user(1, "a"), frozenset({"post.edit_title", "post.edit_tags"})),
-        (_user(2, "b"), frozenset({"all"})),
-        (_user(3, "c", is_admin=True), frozenset({"all"})),
-    ]
-
-    entries = await service.roster(MOD)
-
-    assert [(entry.user.username, entry.grants) for entry in entries] == [
-        ("c", []),
-        ("b", ["Everything"]),
-        ("a", ["Edit tags", "Edit title"]),
-    ]
-
-
-async def test_roster_banned_holder_hidden_for_non_admin(
-    service: GrantService, calls: Calls
+@pytest.mark.parametrize(
+    ("viewer", "listed"),
+    [(MOD, [("a", False)]), (ADMIN, [("a", False), ("b", True)])],
+    ids=["moderator", "admin"],
+)
+async def test_roster_banned_holder(
+    service: GrantService, calls: SimpleNamespace, viewer: Viewer, listed: list[tuple[str, bool]]
 ) -> None:
     calls.list_site_grant_holders.return_value = [
-        (_user(1, "a"), frozenset({"all"})),
-        (_user(2, "b"), frozenset({"all"})),
+        (make_user(id=1, username="a"), frozenset({"all"})),
+        (make_user(id=2, username="b"), frozenset({"all"})),
     ]
     calls.banned_user_ids.return_value = {2}
 
-    entries = await service.roster(MOD)
+    entries = await service.roster(viewer)
 
-    assert [(entry.user.username, entry.banned) for entry in entries] == [("a", False)]
-
-
-async def test_roster_banned_holder_marked_for_admin(service: GrantService, calls: Calls) -> None:
-    calls.list_site_grant_holders.return_value = [(_user(2, "b"), frozenset({"all"}))]
-    calls.banned_user_ids.return_value = {2}
-
-    entries = await service.roster(ADMIN)
-
-    assert [(entry.user.username, entry.banned) for entry in entries] == [("b", True)]
+    assert [(entry.user.username, entry.banned) for entry in entries] == listed
 
 
-async def test_roster_empty(service: GrantService, calls: Calls) -> None:
+async def test_roster_empty(service: GrantService, calls: SimpleNamespace) -> None:
     assert await service.roster(MOD) == []

@@ -16,18 +16,13 @@ def test_ttl() -> None:
     assert timedelta(days=30) == LOGIN_SESSION_TTL
 
 
-async def test_create_stores_digest_with_ttl(redis: Redis) -> None:
+async def test_create_stores_and_indexes_digest_with_ttl(redis: Redis) -> None:
     token = await create_login_session(redis, 7)
 
     key = f"session:{token_digest(token)}"
     assert await redis.get(key) == b"7"
     assert await redis.ttl(key) == LOGIN_SESSION_TTL.total_seconds()
     assert await redis.dbsize() == 2
-
-
-async def test_create_indexes_session(redis: Redis) -> None:
-    token = await create_login_session(redis, 7)
-
     assert await redis.smembers("sessions-user:7") == {token_digest(token).encode()}
     assert await redis.ttl("sessions-user:7") == LOGIN_SESSION_TTL.total_seconds()
 

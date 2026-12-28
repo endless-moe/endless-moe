@@ -1,44 +1,39 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Ban, Comment, Group, Post, User
-from endless_moe.models.audit_event import Origin
+from endless_moe.models import Ban
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bans import BanHistory, BanInvalid
+from tests.unit.builders import make_comment, make_post, make_user, make_viewer
+from tests.unit.routers.pages import HTMX, ORIGIN, page_header, referer
 
-# TestClient's request.client.host and default User-Agent
-ORIGIN = Origin("testclient", "testclient")
 AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
-SUBJECT = User(id=3, username="SomeOne")
-MOD = User(id=8, username="ModUser")
 
 
 @pytest.fixture
-def holder(client: TestClient, auth: MagicMock) -> Viewer:
-    user = Viewer(
-        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.USER_BAN}), ban=None
-    )
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+def holder(log_in: Callable[[Viewer], Viewer]) -> Viewer:
+    """Log in MyUser with only the grant to ban users."""
+    return log_in(make_viewer(Grant.USER_BAN))
 
 
 def _ban(**values: object) -> Ban:
-    ban = Ban(id=51, created_at=AT, expires_at=None, reason=None, message=None, lifted_at=None)
-    set_committed_value(ban, "banned_by", MOD)
-    set_committed_value(ban, "lifted_by", values.pop("lifted_by", None))
-    set_committed_value(ban, "post", values.pop("post", None))
-    set_committed_value(ban, "comment", values.pop("comment", None))
-    for name, value in values.items():
-        setattr(ban, name, value)
-    return ban
+    """Return a permanent ban by ModUser, in force."""
+    fields: dict[str, object] = {
+        "id": 51,
+        "created_at": AT,
+        "banned_by": make_user(id=8, username="ModUser"),
+        "lifted_by": None,
+        "post": None,
+        "comment": None,
+    }
+    return Ban(**(fields | values))
 
 
 def _history(
@@ -46,16 +41,18 @@ def _history(
     earlier: list[Ban] | None = None,
     conversation_slugs: dict[int, str] | None = None,
 ) -> BanHistory:
-    return BanHistory(SUBJECT, active, earlier or [], conversation_slugs or {})
+    """Return SomeOne's bans."""
+    return BanHistory(make_user(), active, earlier or [], conversation_slugs or {})
 
 
 def _text(response_text: str) -> str:
     return " ".join(response_text.split())
 
 
-@pytest.fixture(autouse=True)
-def _default_history(ban_service: MagicMock) -> None:
+@pytest.fixture
+def ban_service(ban_service: MagicMock) -> MagicMock:
     ban_service.history.return_value = _history()
+    return ban_service
 
 
 # logged out
@@ -72,7 +69,7 @@ def _default_history(ban_service: MagicMock) -> None:
 def test_logged_out_redirects(
     client: TestClient, ban_service: MagicMock, method: str, path: str
 ) -> None:
-    response = client.request(method, path, data={"duration": "7"} if method == "post" else None)
+    response = client.request(method, path)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
@@ -109,10 +106,11 @@ def test_page_redirects_to_canonical_username(
     ban_service.history.assert_awaited_once_with(holder, "someone")
 
 
-def test_page_without_ban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
+def test_ban_page_without_ban(client: TestClient, holder: Viewer) -> None:
     response = client.get("/mod/bans/SomeOne")
 
     assert response.status_code == 200
+    assert '<a href="/user/SomeOne">SomeOne</a>' in page_header(response.text)
     text = _text(response.text)
     assert "<title>Bans: SomeOne" in text
     assert '<h1 class="heading-main">Bans: SomeOne</h1>' in text
@@ -131,7 +129,7 @@ def test_page_without_ban(client: TestClient, holder: Viewer, ban_service: Magic
     assert 'name="comment"' not in text
 
 
-def test_page_carries_item(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
+def test_page_carries_item(client: TestClient, holder: Viewer) -> None:
     response = client.get("/mod/bans/SomeOne?post=ABC123&comment=K3X9QA")
 
     text = _text(response.text)
@@ -140,13 +138,13 @@ def test_page_carries_item(client: TestClient, holder: Viewer, ban_service: Magi
 
 
 def test_page_with_active_ban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    post = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"))
+    post = make_post(slug="abc123", title="A post")
     active = _ban(
         expires_at=AT + timedelta(days=7),
         reason="spam links",
         message="Line one\nLine <two>",
         post=post,
-        comment=Comment(slug="k3x9qa", text="x"),
+        comment=make_comment(slug="k3x9qa", post=post),
     )
     ban_service.history.return_value = _history(active)
 
@@ -165,12 +163,13 @@ def test_page_with_active_ban(client: TestClient, holder: Viewer, ban_service: M
     assert '<button class="btn btn-primary" type="submit">Unban</button>' in text
     assert "This replaces the current ban." in text
     assert '<button class="btn btn-danger" type="submit">Replace ban</button>' in text
+    assert "<dt>Conversation</dt>" not in text
 
 
 def test_page_active_permanent_from_hidden_post(
     client: TestClient, holder: Viewer, ban_service: MagicMock
 ) -> None:
-    post = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"), removed_at=AT)
+    post = make_post(slug="abc123", removed_at=AT)
     ban_service.history.return_value = _history(_ban(post=post))
 
     response = client.get("/mod/bans/SomeOne")
@@ -183,7 +182,7 @@ def test_page_active_permanent_from_hidden_post(
 
 
 def test_page_earlier_bans(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    post = Post(id=1, slug="abc123", title="A post", group=Group(path="anime"))
+    post = make_post(slug="abc123", title="A post")
     expired = _ban(
         created_at=AT - timedelta(days=40),
         expires_at=AT - timedelta(days=37),
@@ -195,12 +194,12 @@ def test_page_earlier_bans(client: TestClient, holder: Viewer, ban_service: Magi
         created_at=AT - timedelta(days=30),
         expires_at=AT - timedelta(days=29),
         lifted_at=AT - timedelta(days=20),
-        lifted_by=MOD,
+        lifted_by=make_user(),
     )
     lifted = _ban(
         created_at=AT - timedelta(days=10),
         lifted_at=AT - timedelta(days=5),
-        lifted_by=User(id=9, username="Lifter"),
+        lifted_by=make_user(id=9, username="Lifter"),
         message="Bye",
     )
     ban_service.history.return_value = _history(None, [lifted, replaced_after_expiry, expired])
@@ -228,9 +227,9 @@ def test_page_conversation_links(
     client: TestClient, holder: Viewer, ban_service: MagicMock
 ) -> None:
     active = _ban(id=53, expires_at=AT + timedelta(days=7))
-    lifted = _ban(id=52, lifted_at=AT - timedelta(days=5), lifted_by=MOD)
+    lifted = _ban(id=52, lifted_at=AT - timedelta(days=5), lifted_by=make_user())
     # made before ban conversations existed
-    older = _ban(id=51, lifted_at=AT - timedelta(days=9), lifted_by=MOD)
+    older = _ban(id=51, lifted_at=AT - timedelta(days=9), lifted_by=make_user())
     ban_service.history.return_value = _history(
         active, [lifted, older], {53: "convaaaa", 52: "convbbbb"}
     )
@@ -246,21 +245,7 @@ def test_page_conversation_links(
     assert text.count('class="ban-conversation"') == 2
 
 
-def test_page_active_without_conversation(
-    client: TestClient, holder: Viewer, ban_service: MagicMock
-) -> None:
-    ban_service.history.return_value = _history(_ban(expires_at=AT + timedelta(days=7)))
-
-    text = _text(client.get("/mod/bans/SomeOne").text)
-
-    assert "<dt>Conversation</dt>" not in text
-
-
 # banning
-
-
-def _post_ban(client: TestClient, **data: str) -> object:
-    return client.post("/mod/bans/SomeOne", data={"reason": "spam", "message": "Stop."} | data)
 
 
 @pytest.mark.parametrize(
@@ -321,7 +306,13 @@ def test_ban_duration_refused(
 ) -> None:
     response = client.post(
         "/mod/bans/SomeOne",
-        data={"reason": "spam links", "message": "Please stop.", "post": "ABC123"} | data,
+        data={
+            "reason": "spam links",
+            "message": "Please stop.",
+            "post": "ABC123",
+            "back": "/~anime",
+        }
+        | data,
     )
 
     assert response.status_code == 422
@@ -333,11 +324,10 @@ def test_ban_duration_refused(
     assert 'value="spam links"' in text
     assert ">Please stop.</textarea>" in text
     assert '<input type="hidden" name="post" value="abc123">' in text
+    assert '<input type="hidden" name="back" value="/~anime">' in text
 
 
-def test_ban_duration_refused_keeps_custom(
-    client: TestClient, holder: Viewer, ban_service: MagicMock
-) -> None:
+def test_ban_duration_refused_keeps_custom(client: TestClient, holder: Viewer) -> None:
     response = client.post("/mod/bans/SomeOne", data={"duration": "custom", "custom_days": "0"})
 
     text = _text(response.text)
@@ -347,7 +337,7 @@ def test_ban_duration_refused_keeps_custom(
 
 def test_ban_invalid(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
     ban_service.ban.side_effect = BanInvalid(
-        SUBJECT,
+        make_user(),
         {"reason": "x\x01", "message": "m"},
         {"reason": "Bad reason.", "message": "Bad message."},
     )
@@ -377,10 +367,8 @@ def test_ban_refused(
     assert response.status_code == status
 
 
-def test_ban_htmx_redirects(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    response = client.post(
-        "/mod/bans/SomeOne", data={"duration": "7"}, headers={"hx-request": "true"}
-    )
+def test_ban_htmx_redirects(client: TestClient, holder: Viewer) -> None:
+    response = client.post("/mod/bans/SomeOne", data={"duration": "7"}, headers=HTMX)
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/mod/bans/SomeOne"
@@ -389,47 +377,46 @@ def test_ban_htmx_redirects(client: TestClient, holder: Viewer, ban_service: Mag
 # unbanning
 
 
-def test_unban(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    response = client.post("/mod/bans/SomeOne/unban", data={"reason": "appeal accepted"})
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [({"reason": "appeal accepted"}, "appeal accepted"), ({}, "")],
+    ids=["reason", "no-reason"],
+)
+def test_unban(
+    client: TestClient, holder: Viewer, ban_service: MagicMock, data: dict[str, str], reason: str
+) -> None:
+    response = client.post("/mod/bans/SomeOne/unban", data=data)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/mod/bans/SomeOne"
     ban_service.unban.assert_awaited_once_with(
-        actor=holder, username="SomeOne", reason="appeal accepted", origin=ORIGIN
+        actor=holder, username="SomeOne", reason=reason, origin=ORIGIN
     )
 
 
 @pytest.mark.parametrize(
-    ("referer", "location"),
+    ("headers", "location"),
     [
-        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        (referer("/mod/mail/cv2abc34"), "/mod/mail/cv2abc34"),
         # the bans page's own form
-        ("http://testserver/mod/bans/SomeOne", "/mod/bans/SomeOne"),
-        ("https://evil.example/mod/mail/cv2abc34", "/mod/bans/SomeOne"),
+        (referer("/mod/bans/SomeOne"), "/mod/bans/SomeOne"),
+        ({"referer": "https://evil.example/mod/mail/cv2abc34"}, "/mod/bans/SomeOne"),
     ],
 )
 def test_unban_origin(
-    client: TestClient, holder: Viewer, ban_service: MagicMock, referer: str, location: str
+    client: TestClient, holder: Viewer, headers: dict[str, str], location: str
 ) -> None:
-    response = client.post("/mod/bans/SomeOne/unban", headers={"referer": referer})
+    response = client.post("/mod/bans/SomeOne/unban", headers=headers)
 
     assert response.status_code == 303
     assert response.headers["location"] == location
 
 
-def test_unban_back_token_ignored(
-    client: TestClient, holder: Viewer, ban_service: MagicMock
-) -> None:
+def test_unban_back_token_ignored(client: TestClient, holder: Viewer) -> None:
     response = client.post("/mod/bans/SomeOne/unban", data={"back": "mail-cv2abc34"})
 
     assert response.status_code == 303
     assert response.headers["location"] == "/mod/bans/SomeOne"
-
-
-def test_unban_no_reason(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    client.post("/mod/bans/SomeOne/unban")
-
-    assert ban_service.unban.await_args.kwargs["reason"] == ""
 
 
 def test_unban_invalid_reason(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
@@ -457,81 +444,46 @@ def test_unban_refused(
     assert response.status_code == status
 
 
-def _header(html: str) -> str:
-    start = html.index('<header id="site-header">')
-    return html[start : html.index("</header>", start)]
-
-
-def test_page_header_context(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    header = _header(client.get("/mod/bans/SomeOne").text)
-
-    assert '<a href="/user/SomeOne">SomeOne</a>' in header
-
-
 @pytest.mark.parametrize(
-    ("referer", "back"),
+    ("params", "source", "back"),
     [
-        # the team conversation's Bans link and the queue carry the origin
-        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
-        ("http://testserver/mod/reports?after=abc123", "/mod/reports?after=abc123"),
-        # a link without an item from a profile or the log: the ban returns to the bans page
-        ("http://testserver/user/SomeOne", None),
-        ("http://testserver/mod/log", None),
-        ("http://testserver/~anime", None),
-    ],
-)
-def test_page_without_item_carries_mod_origin_only(
-    client: TestClient,
-    holder: Viewer,
-    ban_service: MagicMock,
-    referer: str,
-    back: str | None,
-) -> None:
-    text = _text(client.get("/mod/bans/SomeOne", headers={"referer": referer}).text)
-
-    if back is None:
-        assert 'name="back"' not in text
-    else:
-        assert f'<input type="hidden" name="back" value="{back}">' in text
-
-
-@pytest.mark.parametrize(
-    ("referer", "back"),
-    [
-        ("http://testserver/~anime?sort=new&utm=x#top", "/~anime?sort=new"),
-        ("http://testserver/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
-        # the post page: the ban returns to the bans page
-        ("http://testserver/~anime/abc123/a_title", None),
-        ("http://testserver.evil.example/~anime", None),
-        ("http://testserver/~anime?sort=junk", None),
-        (None, None),
+        # without an item: the team conversation's Bans link and the queue carry the origin
+        ({}, "/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
+        ({}, "/mod/reports?after=abc123", "/mod/reports?after=abc123"),
+        ({"post": "abc123"}, "/~anime?sort=new&utm=x#top", "/~anime?sort=new"),
+        ({"post": "abc123"}, "/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
     ],
 )
 def test_page_carries_origin(
-    client: TestClient,
-    holder: Viewer,
-    ban_service: MagicMock,
-    referer: str | None,
-    back: str | None,
+    client: TestClient, holder: Viewer, params: dict[str, str], source: str, back: str
 ) -> None:
-    response = client.get(
-        "/mod/bans/SomeOne",
-        params={"post": "abc123"},
-        headers={"referer": referer} if referer else {},
-    )
+    response = client.get("/mod/bans/SomeOne", params=params, headers=referer(source))
 
-    text = _text(response.text)
-    if back is None:
-        assert 'name="back"' not in text
-    else:
-        assert f'<input type="hidden" name="back" value="{back}">' in text
+    assert f'<input type="hidden" name="back" value="{back}">' in _text(response.text)
 
 
-def test_page_ignores_back_query(
-    client: TestClient, holder: Viewer, ban_service: MagicMock
+@pytest.mark.parametrize(
+    ("params", "headers"),
+    [
+        # a link without an item from a profile or the log: the ban returns to the bans page
+        ({}, referer("/user/SomeOne")),
+        ({}, referer("/mod/log")),
+        ({}, referer("/~anime")),
+        # the post page: the ban returns to the bans page
+        ({"post": "abc123"}, referer("/~anime/abc123/a_title")),
+        ({"post": "abc123"}, {"referer": "http://testserver.evil.example/~anime"}),
+        ({"post": "abc123"}, referer("/~anime?sort=junk")),
+        ({"post": "abc123"}, {}),
+        # `back` in the query is ignored
+        ({"post": "abc123", "back": "/~anime"}, {}),
+    ],
+)
+def test_page_without_origin(
+    client: TestClient, holder: Viewer, params: dict[str, str], headers: dict[str, str]
 ) -> None:
-    response = client.get("/mod/bans/SomeOne", params={"post": "abc123", "back": "/~anime"})
+    response = client.get("/mod/bans/SomeOne", params=params, headers=headers)
 
+    assert response.status_code == 200
     assert 'name="back"' not in response.text
 
 
@@ -547,22 +499,13 @@ def test_page_ignores_back_query(
         ("mail-cv2abc34", "/mod/bans/SomeOne"),
     ],
 )
-def test_ban_back(
-    client: TestClient, holder: Viewer, ban_service: MagicMock, back: str, location: str
-) -> None:
+def test_ban_back(client: TestClient, holder: Viewer, back: str, location: str) -> None:
     response = client.post(
         "/mod/bans/SomeOne",
         data={"duration": "permanent", "post": "abc123", "back": back},
         # the form's page; the written back wins
-        headers={"referer": "http://testserver/mod/bans/SomeOne"},
+        headers=referer("/mod/bans/SomeOne"),
     )
 
     assert response.status_code == 303
     assert response.headers["location"] == location
-
-
-def test_ban_invalid_keeps_back(client: TestClient, holder: Viewer, ban_service: MagicMock) -> None:
-    response = client.post("/mod/bans/SomeOne", data={"duration": "9", "back": "/~anime"})
-
-    assert response.status_code == 422
-    assert '<input type="hidden" name="back" value="/~anime">' in _text(response.text)

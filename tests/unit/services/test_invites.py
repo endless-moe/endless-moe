@@ -1,76 +1,31 @@
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
-from unittest.mock import MagicMock, call, create_autospec
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.models import InviteCode, User
 from endless_moe.models.audit_event import AuditAction, Origin
-from endless_moe.models.viewer import Viewer, ViewerBan
-from endless_moe.services import invites as invite_service_module
+from endless_moe.models.viewer import Viewer
+from endless_moe.services import invites as invites_module
 from endless_moe.services.invites import (
     InviteOverview,
     InviteService,
     InviteTree,
     NoInvitesLeft,
 )
+from tests.unit.builders import make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
 EXPIRY = timedelta(days=10)
 ORIGIN = Origin("203.0.113.5", "UA")
 
-_PATCHED = (
-    "get_user",
-    "get_user_by_username",
-    "lock_user",
-    "lock_user_by_username",
-    "count_live_invite_codes",
-    "list_live_invite_codes",
-    "create_invite_code",
-    "revoke_invite_code",
-    "record_audit_event",
-    "get_inviter",
-    "list_invitees",
-    "count_invitees",
-)
-
-
-@dataclass
-class Calls:
-    """The functions `InviteService` calls, each replaced by an autospecced mock."""
-
-    get_user: MagicMock
-    get_user_by_username: MagicMock
-    lock_user: MagicMock
-    lock_user_by_username: MagicMock
-    count_live_invite_codes: MagicMock
-    list_live_invite_codes: MagicMock
-    create_invite_code: MagicMock
-    revoke_invite_code: MagicMock
-    record_audit_event: MagicMock
-    get_inviter: MagicMock
-    list_invitees: MagicMock
-    count_invitees: MagicMock
-
 
 def _member(invites_available: int) -> User:
-    return User(id=7, username="MyUser", is_admin=False, invites_available=invites_available)
-
-
-def _admin() -> User:
-    return User(id=7, username="MyUser", is_admin=True, invites_available=0)
-
-
-def _viewer(*, is_admin: bool = False, ban: ViewerBan | None = None) -> Viewer:
-    return Viewer(id=7, username="MyUser", is_admin=is_admin, grants=frozenset(), ban=ban)
-
-
-def _banned() -> Viewer:
-    return _viewer(ban=ViewerBan(id=1, expires_at=None))
+    return make_user(id=7, username="MyUser", invites_available=invites_available)
 
 
 def _codes(count: int) -> list[InviteCode]:
@@ -78,27 +33,35 @@ def _codes(count: int) -> list[InviteCode]:
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    mocks = {name: create_autospec(getattr(invite_service_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(invite_service_module, name, mock)
-    calls = Calls(**mocks)
-    calls.get_user_by_username.return_value = User(
-        id=3, username="SomeOne", is_admin=False, invites_available=2
+def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        invites_module,
+        "get_user",
+        "get_user_by_username",
+        "lock_user",
+        "lock_user_by_username",
+        "count_live_invite_codes",
+        "list_live_invite_codes",
+        "create_invite_code",
+        "revoke_invite_code",
+        "record_audit_event",
+        "get_inviter",
+        "list_invitees",
+        "count_invitees",
     )
+    calls.get_user_by_username.return_value = make_user(id=3)
     calls.get_user.return_value = _member(1)
     calls.lock_user.return_value = _member(1)
-    calls.lock_user_by_username.return_value = User(
-        id=3, username="SomeOne", is_admin=False, invites_available=0
-    )
+    calls.lock_user_by_username.return_value = make_user(id=3, invites_available=0)
     calls.count_live_invite_codes.return_value = 0
     calls.list_live_invite_codes.return_value = []
     calls.create_invite_code.return_value = InviteCode(id=1, code="ABCDEFGHJKMNPQR")
     calls.revoke_invite_code.return_value = True
     calls.record_audit_event.return_value = None
-    calls.get_inviter.return_value = User(id=2, username="Inviter")
+    calls.get_inviter.return_value = make_user(id=2, username="Inviter")
     calls.list_invitees.return_value = [
-        (User(id=4, username="Invitee"), datetime(2026, 11, 5, tzinfo=UTC))
+        (make_user(id=4, username="Invitee"), datetime(2026, 11, 5, tzinfo=UTC))
     ]
     calls.count_invitees.return_value = 1
     return calls
@@ -106,39 +69,37 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
 @pytest.fixture
 def service(session: MagicMock) -> InviteService:
-    return InviteService(cast(AsyncSession, session), Settings(database_url="", redis_url=""))
+    return InviteService(session, Settings(database_url="", redis_url=""))
 
 
-async def test_overview_member(service: InviteService, session: MagicMock, calls: Calls) -> None:
+@pytest.mark.parametrize(("available", "remaining"), [(3, 1), (1, 0)], ids=["left", "over"])
+async def test_overview_member(
+    service: InviteService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    available: int,
+    remaining: int,
+) -> None:
     # the allowance is read from the row: it isn't on the Viewer
     codes = _codes(2)
     calls.list_live_invite_codes.return_value = codes
-    calls.get_user.return_value = _member(3)
+    calls.get_user.return_value = _member(available)
 
-    assert await service.overview(_viewer()) == InviteOverview(codes, 1)
+    assert await service.overview(make_viewer(id=7)) == InviteOverview(codes, remaining)
+
     calls.list_live_invite_codes.assert_awaited_once_with(session, user_id=7, expiry=EXPIRY)
     calls.get_user.assert_awaited_once_with(session, 7)
     session.commit.assert_not_awaited()
 
 
-async def test_overview_never_negative(service: InviteService, calls: Calls) -> None:
+async def test_overview_admin_unlimited(service: InviteService, calls: SimpleNamespace) -> None:
     calls.list_live_invite_codes.return_value = _codes(2)
 
-    calls.get_user.return_value = _member(1)
-
-    assert (await service.overview(_viewer())).remaining == 0
-
-
-async def test_overview_admin_unlimited(service: InviteService, calls: Calls) -> None:
-    calls.list_live_invite_codes.return_value = _codes(2)
-
-    assert (await service.overview(_viewer(is_admin=True))).remaining is None
+    assert (await service.overview(make_viewer(id=7, is_admin=True))).remaining is None
     calls.get_user.assert_not_awaited()
 
 
-async def test_generate_locks_then_creates(
-    service: InviteService, session: MagicMock, calls: Calls
-) -> None:
+async def test_generate(service: InviteService, session: MagicMock, calls: SimpleNamespace) -> None:
     locked = calls.lock_user.return_value
     order = MagicMock()
     order.attach_mock(calls.lock_user, "lock_user")
@@ -147,7 +108,7 @@ async def test_generate_locks_then_creates(
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
-    invite = await service.generate(_viewer(), ORIGIN)
+    invite = await service.generate(make_viewer(id=7), ORIGIN)
 
     assert invite is calls.create_invite_code.return_value
     assert order.mock_calls == [
@@ -165,32 +126,30 @@ async def test_generate_locks_then_creates(
     ]
 
 
-async def test_generate_banned(service: InviteService, session: MagicMock, calls: Calls) -> None:
+async def test_generate_banned(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     with pytest.raises(Banned):
-        await service.generate(_banned(), ORIGIN)
+        await service.generate(make_viewer(id=7, banned=True), ORIGIN)
 
     calls.lock_user.assert_not_awaited()
     calls.create_invite_code.assert_not_awaited()
 
 
-async def test_generate_uses_locked_row(
-    service: InviteService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize(("available", "live"), [(0, 0), (1, 1)])
+async def test_generate_none_left(
+    service: InviteService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    available: int,
+    live: int,
 ) -> None:
-    calls.lock_user.return_value = _member(0)
+    # `get_user` returns a row with an allowance of 1; only the locked row's allowance counts
+    calls.lock_user.return_value = _member(available)
+    calls.count_live_invite_codes.return_value = live
 
     with pytest.raises(NoInvitesLeft):
-        await service.generate(_viewer(), ORIGIN)
-
-    calls.create_invite_code.assert_not_awaited()
-
-
-async def test_generate_at_allowance_refused(
-    service: InviteService, session: MagicMock, calls: Calls
-) -> None:
-    calls.count_live_invite_codes.return_value = 1
-
-    with pytest.raises(NoInvitesLeft):
-        await service.generate(_viewer(), ORIGIN)
+        await service.generate(make_viewer(id=7), ORIGIN)
 
     calls.create_invite_code.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
@@ -200,27 +159,31 @@ async def test_generate_at_allowance_refused(
 
 
 async def test_generate_admin_ignores_allowance(
-    service: InviteService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.lock_user.return_value = _admin()
+    calls.lock_user.return_value = make_user(
+        id=7, username="MyUser", is_admin=True, invites_available=0
+    )
 
-    await service.generate(_viewer(), ORIGIN)
+    await service.generate(make_viewer(id=7), ORIGIN)
 
     calls.count_live_invite_codes.assert_not_awaited()
     calls.create_invite_code.assert_awaited_once_with(session, user_id=7)
     session.commit.assert_awaited_once()
 
 
-async def test_revoke_records_event(
-    service: InviteService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize(
+    "actor", [make_viewer(id=7), make_viewer(id=7, banned=True)], ids=["member", "banned"]
+)
+async def test_revoke(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace, actor: Viewer
 ) -> None:
-    user = _viewer()
     order = MagicMock()
     order.attach_mock(calls.revoke_invite_code, "revoke")
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
-    await service.revoke(user, "ABCDEFGHJKMNPQR", ORIGIN)
+    await service.revoke(actor, "ABCDEFGHJKMNPQR", ORIGIN)
 
     assert order.mock_calls == [
         call.revoke(session, user_id=7, code="ABCDEFGHJKMNPQR"),
@@ -235,29 +198,20 @@ async def test_revoke_records_event(
     ]
 
 
-async def test_revoke_invite_banned_allowed(
-    service: InviteService, session: MagicMock, calls: Calls
-) -> None:
-    user = _banned()
-
-    await service.revoke(user, "ABCDEFGHJKMNPQR", ORIGIN)
-
-    calls.revoke_invite_code.assert_awaited_once_with(session, user_id=7, code="ABCDEFGHJKMNPQR")
-    session.commit.assert_awaited_once_with()
-
-
-async def test_revoke_nothing_revoked_records_nothing(
-    service: InviteService, session: MagicMock, calls: Calls
+async def test_revoke_unknown_code(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.revoke_invite_code.return_value = False
 
-    await service.revoke(_viewer(), "ABCDEFGHJKMNPQR", ORIGIN)
+    await service.revoke(make_viewer(id=7), "ABCDEFGHJKMNPQR", ORIGIN)
 
     calls.record_audit_event.assert_not_called()
     session.commit.assert_awaited_once()
 
 
-async def test_invite_target(service: InviteService, session: MagicMock, calls: Calls) -> None:
+async def test_invite_target(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     target = await service.invite_target("someone")
 
     assert target is calls.get_user_by_username.return_value
@@ -266,7 +220,7 @@ async def test_invite_target(service: InviteService, session: MagicMock, calls: 
     session.commit.assert_not_awaited()
 
 
-async def test_invite_target_unknown(service: InviteService, calls: Calls) -> None:
+async def test_invite_target_unknown(service: InviteService, calls: SimpleNamespace) -> None:
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
@@ -274,14 +228,14 @@ async def test_invite_target_unknown(service: InviteService, calls: Calls) -> No
 
 
 async def test_set_invites_available(
-    service: InviteService, session: MagicMock, calls: Calls
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.record_audit_event, "record")
     order.attach_mock(session.commit, "commit")
 
     target = await service.set_invites_available(
-        actor=_viewer(is_admin=True), username="someone", value=3, origin=ORIGIN
+        actor=make_viewer(id=7, is_admin=True), username="someone", value=3, origin=ORIGIN
     )
 
     assert target is calls.lock_user_by_username.return_value
@@ -300,33 +254,40 @@ async def test_set_invites_available(
     ]
 
 
-@pytest.mark.parametrize(
-    ("target", "error"),
-    [
-        (None, UserNotFound),
-        (User(id=3, username="SomeOne", is_admin=True, invites_available=0), NotAllowed),
-    ],
-)
-async def test_set_invites_unknown_or_admin_target(
-    service: InviteService,
-    session: MagicMock,
-    calls: Calls,
-    target: User | None,
-    error: type[Exception],
+async def test_set_invites_available_unknown_user(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.lock_user_by_username.return_value = target
+    calls.lock_user_by_username.return_value = None
 
-    with pytest.raises(error):
+    with pytest.raises(UserNotFound):
         await service.set_invites_available(
-            actor=_viewer(is_admin=True), username="SomeOne", value=3, origin=ORIGIN
+            actor=make_viewer(id=7, is_admin=True), username="SomeOne", value=3, origin=ORIGIN
         )
 
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
 
 
-async def test_invite_tree(service: InviteService, session: MagicMock, calls: Calls) -> None:
-    tree = await service.invite_tree(_viewer(is_admin=True), "someone")
+async def test_set_invites_available_admin_target(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    target = make_user(id=3, is_admin=True, invites_available=0)
+    calls.lock_user_by_username.return_value = target
+
+    with pytest.raises(NotAllowed):
+        await service.set_invites_available(
+            actor=make_viewer(id=7, is_admin=True), username="SomeOne", value=3, origin=ORIGIN
+        )
+
+    assert target.invites_available == 0
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+async def test_invite_tree(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    tree = await service.invite_tree(make_viewer(id=7, is_admin=True), "someone")
 
     target = calls.get_user_by_username.return_value
     assert tree == InviteTree(
@@ -338,49 +299,51 @@ async def test_invite_tree(service: InviteService, session: MagicMock, calls: Ca
     session.commit.assert_not_awaited()
 
 
-async def test_invite_tree_admin_only(service: InviteService, calls: Calls) -> None:
+async def test_invite_tree_admin_only(service: InviteService, calls: SimpleNamespace) -> None:
     with pytest.raises(NotAllowed):
-        await service.invite_tree(_viewer(), "someone")
+        await service.invite_tree(make_viewer(id=7), "someone")
 
     calls.get_user_by_username.assert_not_awaited()
     calls.get_inviter.assert_not_awaited()
     calls.list_invitees.assert_not_awaited()
 
 
-async def test_invite_tree_unknown(service: InviteService, calls: Calls) -> None:
+async def test_invite_tree_unknown(service: InviteService, calls: SimpleNamespace) -> None:
     # deleted accounts have no username, so the lookup misses them as well
     calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
-        await service.invite_tree(_viewer(is_admin=True), "someone")
+        await service.invite_tree(make_viewer(id=7, is_admin=True), "someone")
 
     calls.get_inviter.assert_not_awaited()
 
 
-async def test_invite_tree_deleted_user(service: InviteService, calls: Calls) -> None:
+async def test_invite_tree_deleted_user(service: InviteService, calls: SimpleNamespace) -> None:
     deleted_at = datetime(2026, 11, 1, tzinfo=UTC)
-    inviter = User(id=2, username=None, deleted_at=deleted_at)
-    invitee = (User(id=4, username=None, deleted_at=deleted_at), deleted_at)
+    inviter = make_user(id=2, username=None, deleted_at=deleted_at)
+    invitee = (make_user(id=4, username=None, deleted_at=deleted_at), deleted_at)
     calls.get_inviter.return_value = inviter
     calls.list_invitees.return_value = [invitee]
 
-    tree = await service.invite_tree(_viewer(is_admin=True), "someone")
+    tree = await service.invite_tree(make_viewer(id=7, is_admin=True), "someone")
 
     assert tree.inviter is inviter
     assert tree.invitees == [invitee]
 
 
-async def test_invitee_count(service: InviteService, session: MagicMock, calls: Calls) -> None:
-    target = User(id=3, username="SomeOne")
+async def test_invitee_count(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    target = make_user(id=3)
 
-    assert await service.invitee_count(_viewer(is_admin=True), target) == 1
+    assert await service.invitee_count(make_viewer(id=7, is_admin=True), target) == 1
 
     calls.count_invitees.assert_awaited_once_with(session, 3)
     session.commit.assert_not_awaited()
 
 
-async def test_invitee_count_admin_only(service: InviteService, calls: Calls) -> None:
+async def test_invitee_count_admin_only(service: InviteService, calls: SimpleNamespace) -> None:
     with pytest.raises(NotAllowed):
-        await service.invitee_count(_viewer(), User(id=3, username="SomeOne"))
+        await service.invitee_count(make_viewer(id=7), make_user(id=3))
 
     calls.count_invitees.assert_not_awaited()

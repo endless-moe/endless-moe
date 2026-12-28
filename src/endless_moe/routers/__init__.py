@@ -69,8 +69,8 @@ def is_htmx(request: Request) -> bool:
     Return whether `request` is an htmx form submission.
 
     Only POST responses change shape for htmx here; a GET carrying the header gets the full
-    page. The Source GETs in `routers/posts.py` are the exception: they check the header
-    themselves and send `Vary: HX-Request`.
+    page. The Source GETs in `routers/posts.py` and `routers/comments.py` are the exception:
+    they check the header themselves and send `Vary: HX-Request`.
     """
     return request.method == "POST" and request.headers.get("hx-request") == "true"
 

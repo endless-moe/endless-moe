@@ -8,8 +8,8 @@ from endless_moe.data.groups import GroupNotFound
 from endless_moe.models import Group
 from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.viewer import Viewer
+from tests.unit.routers.pages import HTMX, page_part, referer
 
-HTMX = {"HX-Request": "true"}
 ANIME = Group(id=1, path="anime", short_description="Japanese animation")
 EPISODES = Group(id=2, path="anime.episodes")
 MANGA = Group(id=3, path="manga", short_description="Japanese comics")
@@ -17,12 +17,16 @@ MANGA = Group(id=3, path="manga", short_description="Japanese comics")
 
 def _outline(html: str) -> list[str]:
     """Return the group list's tags and links, in order."""
-    main = html[html.index("<main>") : html.index("</main>")]
+    main = page_part(html, "<main>", "</main>")
     return re.findall(r'<ol class="group-list">|</ol>|<li>|</li>|<a href="/~[^>]*>[^<]*</a>', main)
 
 
-def _links(html: str) -> list[str]:
-    return re.findall(r'<a href="/~([^"]*)">', html)
+def _link_depths(html: str) -> list[tuple[str, int]]:
+    """Return each linked group path with the number of lists its link is in, in order."""
+    return [
+        (link[1], html.count("<ol", 0, link.start()) - html.count("</ol>", 0, link.start()))
+        for link in re.finditer(r'<a href="/~([^"]*)">', html)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -61,8 +65,8 @@ def test_toggle_htmx(
 @pytest.mark.parametrize(
     ("headers", "location"),
     [
-        ({"referer": "http://testserver/groups"}, "/groups"),
-        ({"referer": "http://testserver/~anime?sort=new"}, "/~anime?sort=new"),
+        (referer("/groups"), "/groups"),
+        (referer("/~anime?sort=new"), "/~anime?sort=new"),
         ({"referer": "http://evil.example/groups"}, "/~anime"),
         ({}, "/~anime"),
     ],
@@ -81,15 +85,6 @@ def test_toggle_no_js(
 
     assert response.status_code == 303
     assert response.headers["location"] == location
-
-
-@pytest.mark.parametrize("route", ["subscribe", "unsubscribe"])
-def test_toggle_logged_out(client: TestClient, group_service: MagicMock, route: str) -> None:
-    response = client.post(f"/~anime/{route}")
-
-    assert response.status_code == 303
-    assert response.headers["location"] == "/login"
-    getattr(group_service, route).assert_not_awaited()
 
 
 @pytest.mark.parametrize("route", ["subscribe", "unsubscribe"])
@@ -113,10 +108,7 @@ NEW_WEEK_FORM = {"sort": "new", "period": "7d"}
 @pytest.mark.parametrize(
     ("headers", "location"),
     [
-        (
-            {"Referer": "http://testserver/~anime?sort=new&period=7d"},
-            "/~anime?sort=new&period=7d",
-        ),
+        (referer("/~anime?sort=new&period=7d"), "/~anime?sort=new&period=7d"),
         # the returned group's path, not the one in the URL
         ({}, "/~anime"),
     ],
@@ -156,7 +148,7 @@ def test_set_listing_default_invalid(
 
 
 # the redirect drops the page cursor of the page the form was on
-@pytest.mark.parametrize("headers", [{"Referer": "http://testserver/~anime?after=abc12"}, {}])
+@pytest.mark.parametrize("headers", [referer("/~anime?after=abc12"), {}])
 def test_clear_listing_default(
     client: TestClient, group_service: MagicMock, logged_in: Viewer, headers: dict[str, str]
 ) -> None:
@@ -175,8 +167,15 @@ LISTING_DEFAULT_ROUTES = [
 ]
 
 
-@pytest.mark.parametrize(("route", "method"), LISTING_DEFAULT_ROUTES)
-def test_listing_default_logged_out(
+@pytest.mark.parametrize(
+    ("route", "method"),
+    [
+        ("/subscribe", "subscribe"),
+        ("/unsubscribe", "unsubscribe"),
+        *LISTING_DEFAULT_ROUTES,
+    ],
+)
+def test_group_action_logged_out(
     client: TestClient, group_service: MagicMock, route: str, method: str
 ) -> None:
     response = client.post(f"/~anime{route}", data=NEW_WEEK_FORM)
@@ -266,14 +265,14 @@ def test_groups_page_order_and_missing_parent(client: TestClient, post_service: 
 
     text = client.get("/groups").text
 
-    assert _links(text) == ["a", "a.b.c", "a.b.c.d", "a_c", "ab", "z.y"]
-    depth = 0
-    depths = []
-    for tag in _outline(text):
-        depth += {'<ol class="group-list">': 1, "</ol>": -1}.get(tag, 0)
-        if tag.startswith("<a"):
-            depths.append(depth)
-    assert depths == [1, 2, 3, 1, 1, 1]
+    assert _link_depths(text) == [
+        ("a", 1),
+        ("a.b.c", 2),
+        ("a.b.c.d", 3),
+        ("a_c", 1),
+        ("ab", 1),
+        ("z.y", 1),
+    ]
 
 
 def test_groups_page_empty(client: TestClient) -> None:
