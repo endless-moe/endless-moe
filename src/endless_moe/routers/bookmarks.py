@@ -15,7 +15,7 @@ from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models.post import TITLE_MAX_LENGTH, Post
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.routers import Router
-from endless_moe.routers.posts import comment_entry_html
+from endless_moe.routers._items import comment_entry_html
 from endless_moe.templating import templates
 
 router = Router(tags=["bookmarks"], include_in_schema=False, dependencies=[Depends(current_viewer)])

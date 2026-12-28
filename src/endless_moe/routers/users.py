@@ -24,7 +24,7 @@ from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
 from endless_moe.models.user import User
 from endless_moe.models.user_grant import GRANT_LABELS, Grant
 from endless_moe.routers import FormStr, Router, is_htmx, request_origin
-from endless_moe.routers.posts import comment_entry_html
+from endless_moe.routers._items import comment_entry_html
 from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.comments import CommentService

@@ -1,33 +1,22 @@
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import cast
-from unittest.mock import ANY, MagicMock, call, create_autospec
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import ANY, MagicMock, call
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.conversations import ConversationNotFound, TeamInboxRow
 from endless_moe.data.reports import ReportNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import (
-    Ban,
-    Comment,
-    Conversation,
-    Group,
-    Message,
-    Post,
-    Report,
-    User,
-)
+from endless_moe.models import Ban, Comment, Conversation, Message, Post, Report, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
-from endless_moe.services import modmail as modmail_service_module
+from endless_moe.services import modmail as modmail_module
 from endless_moe.services.conversations import BLANK_TEXT
 from endless_moe.services.modmail import (
     REPORT_REPLY_SUBJECT,
@@ -39,90 +28,120 @@ from endless_moe.services.modmail import (
     TeamMessageInvalid,
     TeamMessageView,
 )
+from tests.unit.builders import UserFields, make_comment, make_post, make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
-
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
-    user = Viewer(id=user_id, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=None)
-    return user
-
-
-HOLDER = _holder(Grant.MODMAIL)
-MEMBER = _holder(user_id=10)
-USER = User(id=7, username="MyUser")
-HOLDER_USER = User(id=9, username="Mod")
-DELETED = User(id=8, username=None, deleted_at=datetime(2026, 11, 1, tzinfo=UTC))
+HOLDER_ID = 9
+HOLDER = make_viewer(Grant.MODMAIL, id=HOLDER_ID)
+REPORT_HOLDER = make_viewer(Grant.MODMAIL, Grant.REPORTS, id=HOLDER_ID)
+ADMIN = make_viewer(id=HOLDER_ID, is_admin=True)
 ORIGIN = Origin(ip="203.0.113.5", user_agent="Browser")
 AT = datetime(2026, 11, 20, 12, tzinfo=UTC)
+TOO_LONG = "Text may not exceed 50000 characters."
 
-_PATCHED = (
-    "get_user_by_username",
-    "create_team_conversation",
-    "create_message",
-    "get_team_conversation",
-    "list_messages",
-    "mark_team_read",
-    "list_team_conversations",
-    "count_unread_team_conversations",
-    "list_group_paths",
-    "render_markdown",
-    "record_audit_event",
-    "get_report",
-)
+type Operation = Callable[[ModmailService, Viewer], Awaitable[object]]
 
 
-@dataclass
-class Calls:
-    """The functions `ModmailService` calls, each replaced by an autospecced mock."""
-
-    get_user_by_username: MagicMock
-    create_team_conversation: MagicMock
-    create_message: MagicMock
-    get_team_conversation: MagicMock
-    list_messages: MagicMock
-    mark_team_read: MagicMock
-    list_team_conversations: MagicMock
-    count_unread_team_conversations: MagicMock
-    list_group_paths: MagicMock
-    render_markdown: MagicMock
-    record_audit_event: MagicMock
-    get_report: MagicMock
+def _user() -> User:
+    """Return the user the team writes to, who also wrote the reported items."""
+    return make_user(id=7, username="MyUser")
 
 
-def _conversation(team_state: TeamState = TeamState.IN_PROGRESS) -> Conversation:
-    return Conversation(id=3, slug="convslug", subject="Hello", team_state=team_state)
+def _deleted_user() -> User:
+    return make_user(id=8, username=None, deleted_at=AT)
 
 
-def _message(
-    slug: str = "msgslug1",
-    author: User = HOLDER_USER,
-    team_kind: TeamKind | None = None,
-    **values: object,
-) -> Message:
-    message = Message(
+def _conversation(**values: Any) -> Conversation:
+    """Return an In progress team conversation, about an item, ban or report only if given one."""
+    defaults: dict[str, Any] = {
+        "id": 3,
+        "slug": "convslug",
+        "subject": "Hello",
+        "team_state": TeamState.IN_PROGRESS,
+        "post": None,
+        "comment": None,
+        "ban": None,
+        "report": None,
+    }
+    return Conversation(**(defaults | values))
+
+
+def _message(slug: str, author: User, **values: Any) -> Message:
+    return Message(
         id=5,
         slug=slug,
         conversation_id=3,
+        author=author,
         author_id=author.id,
         text="hi",
         text_html=f"<p>{slug}</p>",
         created_at=AT,
-        team_kind=team_kind,
         **values,
     )
-    set_committed_value(message, "author", author)
-    return message
+
+
+def _post(**values: Any) -> Post:
+    defaults: dict[str, Any] = {
+        "id": 3,
+        "slug": "abc12",
+        "title": "Title",
+        "text": "x",
+        "user": _user(),
+    }
+    return make_post(**(defaults | values))
+
+
+def _comment(**values: Any) -> Comment:
+    defaults: dict[str, Any] = {
+        "id": 11,
+        "slug": "k3x9qa",
+        "text": "x",
+        "post": _post(),
+        "user": _user(),
+    }
+    return make_comment(**(defaults | values))
+
+
+def _report(**values: Any) -> Report:
+    """Return report 31 by Reporter on `post` or `comment`; the item and reporter ids follow."""
+    post, comment = values.get("post"), values.get("comment")
+    reporter = values.get("reporter") or make_user(id=21, username="Reporter")
+    defaults: dict[str, Any] = {
+        "id": 31,
+        "slug": "rep12345",
+        "reporter": reporter,
+        "reporter_id": reporter.id,
+        "post": None,
+        "post_id": post.id if post else None,
+        "comment": None,
+        "comment_id": comment.id if comment else None,
+        "reporter_revealed_at": None,
+    }
+    return Report(**(defaults | values))
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    mocks = {name: create_autospec(getattr(modmail_service_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(modmail_service_module, name, mock)
-    calls = Calls(**mocks)
-    calls.get_user_by_username.return_value = USER
+def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        modmail_module,
+        "get_user_by_username",
+        "create_team_conversation",
+        "create_message",
+        "get_team_conversation",
+        "list_messages",
+        "mark_team_read",
+        "list_team_conversations",
+        "count_unread_team_conversations",
+        "list_group_paths",
+        "render_markdown",
+        "record_audit_event",
+        "get_report",
+    )
+    calls.get_user_by_username.return_value = _user()
     calls.create_team_conversation.return_value = _conversation()
-    calls.create_message.return_value = _message()
-    calls.get_team_conversation.return_value = (_conversation(), USER)
+    calls.create_message.return_value = _message("msgslug1", make_user(id=HOLDER_ID))
+    calls.get_team_conversation.return_value = (_conversation(), _user())
     calls.list_messages.return_value = []
     calls.mark_team_read.return_value = None
     calls.list_team_conversations.return_value = ([], None, None)
@@ -130,13 +149,21 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     calls.list_group_paths.return_value = {"anime"}
     calls.render_markdown.return_value = "<p>html</p>"
     calls.record_audit_event.return_value = None
-    calls.get_report.return_value = _report()
+    calls.get_report.return_value = _report(post=_post())
     return calls
 
 
 @pytest.fixture
 def service(session: MagicMock) -> ModmailService:
-    return ModmailService(cast(AsyncSession, session))
+    return ModmailService(session)
+
+
+def _nothing_written(session: MagicMock, calls: SimpleNamespace) -> None:
+    calls.create_team_conversation.assert_not_called()
+    calls.create_message.assert_not_called()
+    calls.mark_team_read.assert_not_called()
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_called()
 
 
 async def _reply(
@@ -163,45 +190,6 @@ async def _start(
     )
 
 
-REPORTER = User(id=21, username="Reporter")
-REPORT_HOLDER = _holder(Grant.MODMAIL, Grant.REPORTS)
-
-
-def _reported_post(**values: object) -> Post:
-    post = Post(**{"id": 3, "slug": "abc12", "user_id": 7, "title": "Title", "text": "x", **values})
-    set_committed_value(post, "group", Group(id=1, path="anime"))
-    return post
-
-
-def _report(
-    *,
-    post: Post | None = None,
-    comment: Comment | None = None,
-    reporter: User = REPORTER,
-    **values: object,
-) -> Report:
-    if post is None and comment is None:
-        post = _reported_post()
-    report = Report(
-        id=31,
-        slug="rep12345",
-        reporter_id=reporter.id,
-        post_id=post.id if post is not None else None,
-        comment_id=comment.id if comment is not None else None,
-        **{"reporter_revealed_at": None, **values},
-    )
-    set_committed_value(report, "reporter", reporter)
-    set_committed_value(report, "post", post)
-    set_committed_value(report, "comment", comment)
-    return report
-
-
-def _reported_comment(**values: object) -> Comment:
-    comment = Comment(id=11, slug="k3x9qa", post_id=3, user_id=7, text="x", **values)
-    set_committed_value(comment, "post", _reported_post())
-    return comment
-
-
 async def _reply_to_report(
     service: ModmailService,
     *,
@@ -214,50 +202,58 @@ async def _reply_to_report(
     )
 
 
-def _operations(service: ModmailService, actor: Viewer) -> list[Callable[[], Awaitable[object]]]:
-    return [
-        lambda: service.inbox(actor, TeamState.NEW, None, None),
-        lambda: service.unread_count(actor),
-        lambda: service.conversation(actor, "convslug"),
-        lambda: _reply(service, actor=actor),
-        lambda: service.set_archived(actor=actor, slug="convslug", archived=True),
-        lambda: service.compose_target(actor, "MyUser"),
-        lambda: _start(service, actor=actor),
-        lambda: service.report_reply_target(actor, "rep12345"),
-        lambda: _reply_to_report(service, actor=actor),
-    ]
+REPORT_OPERATIONS: dict[str, Operation] = {
+    "report_reply_target": lambda service, actor: service.report_reply_target(actor, "rep12345"),
+    "reply_to_report": lambda service, actor: _reply_to_report(service, actor=actor),
+}
+OPERATIONS: dict[str, Operation] = {
+    "inbox": lambda service, actor: service.inbox(actor, TeamState.NEW, None, None),
+    "unread_count": lambda service, actor: service.unread_count(actor),
+    "conversation": lambda service, actor: service.conversation(actor, "convslug"),
+    "reply": lambda service, actor: _reply(service, actor=actor),
+    "set_archived": lambda service, actor: service.set_archived(
+        actor=actor, slug="convslug", archived=True
+    ),
+    "compose_target": lambda service, actor: service.compose_target(actor, "MyUser"),
+    "start": lambda service, actor: _start(service, actor=actor),
+    **REPORT_OPERATIONS,
+}
 
 
-async def test_team_routes_need_grant(
-    service: ModmailService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize("operation", OPERATIONS.values(), ids=OPERATIONS)
+async def test_operations_need_grant(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, operation: Operation
 ) -> None:
-    for operation in _operations(service, _holder(Grant.POST_REMOVE)):
-        with pytest.raises(NotAllowed):
-            await operation()
+    with pytest.raises(NotAllowed):
+        await operation(service, make_viewer(Grant.POST_REMOVE, id=HOLDER_ID))
 
-    for name in _PATCHED:
-        getattr(calls, name).assert_not_called()
+    for mock in vars(calls).values():
+        mock.assert_not_called()
     session.commit.assert_not_called()
 
 
-@pytest.mark.parametrize("actor", [_holder(is_admin=True), _holder(Grant.ALL)])
-async def test_team_routes_allowed(service: ModmailService, calls: Calls, actor: Viewer) -> None:
-    for operation in _operations(service, actor):
-        await operation()
-
-
-async def test_conversation_marks_read_and_shows_private_notes(
-    service: ModmailService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize("operation", OPERATIONS.values(), ids=OPERATIONS)
+@pytest.mark.parametrize(
+    "actor", [ADMIN, make_viewer(Grant.ALL, id=HOLDER_ID)], ids=["admin", "all"]
+)
+@pytest.mark.usefixtures("calls")
+async def test_operations_allowed(
+    service: ModmailService, actor: Viewer, operation: Operation
 ) -> None:
-    conversation = _conversation()
-    calls.get_team_conversation.return_value = (conversation, USER)
-    other_holder = User(id=11, username="Mod")
-    deleted_at = datetime(2026, 11, 21, tzinfo=UTC)
+    await operation(service, actor)
+
+
+async def test_conversation(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    conversation, user = calls.get_team_conversation.return_value
+    holder = make_user(id=HOLDER_ID, username="Mod")
+    other_holder = make_user(id=11, username="Mod")
     calls.list_messages.return_value = [
-        _message("msgslug1", author=USER),
-        _message("msgslug2", team_kind=TeamKind.TEAM),
-        _message("msgslug3", author=other_holder, team_kind=TeamKind.PRIVATE_NOTE),
-        _message("msgslug4", author=USER, deleted_at=deleted_at),
+        _message("msgslug1", user),
+        _message("msgslug2", holder, team_kind=TeamKind.TEAM),
+        _message("msgslug3", other_holder, team_kind=TeamKind.PRIVATE_NOTE),
+        _message("msgslug4", user, deleted_at=AT),
     ]
     order = MagicMock()
     order.attach_mock(calls.mark_team_read, "mark_team_read")
@@ -268,25 +264,26 @@ async def test_conversation_marks_read_and_shows_private_notes(
     calls.get_team_conversation.assert_awaited_once_with(session, "convslug", with_reference=True)
     calls.list_messages.assert_awaited_once_with(session, 3)
     assert order.mock_calls == [
-        call.mark_team_read(session, conversation_id=3, user_id=HOLDER.id, at=ANY),
+        call.mark_team_read(session, conversation_id=3, user_id=9, at=ANY),
         call.commit(),
     ]
     assert calls.mark_team_read.call_args.kwargs["at"].tzinfo is not None
     assert view.conversation is conversation
-    assert view.user is USER
+    assert view.user is user
     assert view.can_send
+    assert view.reference is None
     assert view.messages == [
-        TeamMessageView("msgslug1", AT, None, USER, False, "<p>msgslug1</p>"),
-        TeamMessageView("msgslug2", AT, TeamKind.TEAM, HOLDER_USER, False, "<p>msgslug2</p>"),
+        TeamMessageView("msgslug1", AT, None, user, False, "<p>msgslug1</p>"),
+        TeamMessageView("msgslug2", AT, TeamKind.TEAM, holder, False, "<p>msgslug2</p>"),
         TeamMessageView(
             "msgslug3", AT, TeamKind.PRIVATE_NOTE, other_holder, False, "<p>msgslug3</p>"
         ),
-        TeamMessageView("msgslug4", AT, None, USER, True, None),
+        TeamMessageView("msgslug4", AT, None, user, True, None),
     ]
 
 
 async def test_conversation_unknown(
-    service: ModmailService, session: MagicMock, calls: Calls
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.get_team_conversation.return_value = None
 
@@ -297,96 +294,79 @@ async def test_conversation_unknown(
     session.commit.assert_not_called()
 
 
-async def test_conversation_can_send_false_for_deleted_user(
-    service: ModmailService, calls: Calls
-) -> None:
-    calls.get_team_conversation.return_value = (_conversation(), DELETED)
+async def test_conversation_user_deleted(service: ModmailService, calls: SimpleNamespace) -> None:
+    calls.get_team_conversation.return_value = (_conversation(), _deleted_user())
 
     view = await service.conversation(HOLDER, "convslug")
 
     assert not view.can_send
 
 
-def _referring(**relationships: object) -> Conversation:
-    conversation = _conversation()
-    for name in ("post", "comment", "ban", "report"):
-        set_committed_value(conversation, name, relationships.get(name))
-    return conversation
-
-
-async def test_reference_none(service: ModmailService, calls: Calls) -> None:
-    calls.get_team_conversation.return_value = (_referring(), USER)
-
-    view = await service.conversation(HOLDER, "convslug")
-
-    assert view.reference is None
-
-
-async def test_reference_post(service: ModmailService, calls: Calls) -> None:
-    post = _reported_post(text_html="<p>x</p>")
-    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+@pytest.mark.parametrize(
+    ("text", "text_html", "content_html", "renders"),
+    [
+        ("x", "<p>x</p>", "<p>x</p>", []),
+        ("x", None, "<p>html</p>", [call("x", "post-abc12", {"anime"})]),
+        (None, None, None, []),
+    ],
+    ids=["stored_html", "rendered_live", "without_text"],
+)
+async def test_reference_post(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    text: str | None,
+    text_html: str | None,
+    content_html: str | None,
+    renders: list[Any],
+) -> None:
+    post = _post(text=text, text_html=text_html)
+    calls.get_team_conversation.return_value = (_conversation(post=post), _user())
 
     view = await service.conversation(HOLDER, "convslug")
 
     assert view.reference == Reference(
-        "post", post=post, item_visible=True, post_visible=True, content_html="<p>x</p>"
+        "post", post=post, item_visible=True, post_visible=True, content_html=content_html
     )
-    calls.render_markdown.assert_not_called()
+    assert calls.render_markdown.call_args_list == renders
+    assert calls.list_group_paths.await_args_list == [call(session)] * len(renders)
 
 
-async def test_reference_post_renders_live(
-    service: ModmailService, calls: Calls, session: MagicMock
+@pytest.mark.parametrize(
+    ("viewer", "post_values", "values", "post_visible"),
+    [
+        (
+            make_viewer(Grant.MODMAIL, Grant.COMMENT_REMOVE, id=HOLDER_ID),
+            {},
+            {"removed_at": AT},
+            True,
+        ),
+        (HOLDER, {"removed_at": AT}, {}, False),
+    ],
+    ids=["removed", "on_hidden_post"],
+)
+async def test_reference_comment(
+    service: ModmailService,
+    calls: SimpleNamespace,
+    viewer: Viewer,
+    post_values: dict[str, Any],
+    values: dict[str, Any],
+    post_visible: bool,
 ) -> None:
-    post = _reported_post(text_html=None)
-    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+    post = _post(**post_values)
+    comment = _comment(post=post, text_html="<p>c</p>", **values)
+    calls.get_team_conversation.return_value = (_conversation(comment=comment), _user())
 
-    view = await service.conversation(HOLDER, "convslug")
-
-    calls.render_markdown.assert_called_once_with("x", "post-abc12", {"anime"})
-    calls.list_group_paths.assert_awaited_once_with(session)
-    assert view.reference is not None
-    assert view.reference.content_html == "<p>html</p>"
-
-
-async def test_reference_post_without_text(service: ModmailService, calls: Calls) -> None:
-    post = _reported_post(text=None, text_html=None)
-    calls.get_team_conversation.return_value = (_referring(post=post), USER)
-
-    view = await service.conversation(HOLDER, "convslug")
-
-    assert view.reference is not None
-    assert view.reference.item_visible
-    assert view.reference.content_html is None
-    calls.render_markdown.assert_not_called()
-
-
-async def test_reference_comment(service: ModmailService, calls: Calls) -> None:
-    comment = _reported_comment(text_html="<p>c</p>", removed_at=AT, removed_by_id=2)
-    calls.get_team_conversation.return_value = (_referring(comment=comment), USER)
-    holder = _holder(Grant.MODMAIL, Grant.COMMENT_REMOVE)
-
-    view = await service.conversation(holder, "convslug")
+    view = await service.conversation(viewer, "convslug")
 
     assert view.reference == Reference(
         "comment",
-        post=comment.post,
+        post=post,
         comment=comment,
         item_visible=True,
-        post_visible=True,
+        post_visible=post_visible,
         content_html="<p>c</p>",
     )
-
-
-async def test_reference_comment_on_hidden_post(service: ModmailService, calls: Calls) -> None:
-    comment = _reported_comment(text_html="<p>c</p>")
-    comment.post.removed_at = AT
-    calls.get_team_conversation.return_value = (_referring(comment=comment), USER)
-
-    view = await service.conversation(HOLDER, "convslug")
-
-    assert view.reference is not None
-    assert view.reference.item_visible
-    assert not view.reference.post_visible
 
 
 @pytest.mark.parametrize(
@@ -397,12 +377,13 @@ async def test_reference_comment_on_hidden_post(service: ModmailService, calls: 
         ({"expires_at": datetime(2026, 1, 1, tzinfo=UTC)}, False),
         ({"expires_at": None, "lifted_at": datetime(2026, 1, 1, tzinfo=UTC)}, False),
     ],
+    ids=["permanent", "running", "expired", "lifted"],
 )
 async def test_reference_ban(
-    service: ModmailService, calls: Calls, values: dict[str, object], active: bool
+    service: ModmailService, calls: SimpleNamespace, values: dict[str, Any], active: bool
 ) -> None:
     ban = Ban(id=4, user_id=7, banned_by_id=9, created_at=AT, **values)
-    calls.get_team_conversation.return_value = (_referring(ban=ban), USER)
+    calls.get_team_conversation.return_value = (_conversation(ban=ban), _user())
 
     view = await service.conversation(HOLDER, "convslug")
 
@@ -410,10 +391,10 @@ async def test_reference_ban(
     calls.render_markdown.assert_not_called()
 
 
-async def test_reference_report_post(service: ModmailService, calls: Calls) -> None:
-    post = _reported_post(text_html="<p>x</p>")
+async def test_reference_report_post(service: ModmailService, calls: SimpleNamespace) -> None:
+    post = _post(text_html="<p>x</p>")
     report = _report(post=post)
-    calls.get_team_conversation.return_value = (_referring(report=report), USER)
+    calls.get_team_conversation.return_value = (_conversation(report=report), _user())
 
     view = await service.conversation(HOLDER, "convslug")
 
@@ -427,10 +408,10 @@ async def test_reference_report_post(service: ModmailService, calls: Calls) -> N
     )
 
 
-async def test_reference_report_comment(service: ModmailService, calls: Calls) -> None:
-    comment = _reported_comment(text_html="<p>c</p>")
+async def test_reference_report_comment(service: ModmailService, calls: SimpleNamespace) -> None:
+    comment = _comment(text_html="<p>c</p>")
     report = _report(comment=comment)
-    calls.get_team_conversation.return_value = (_referring(report=report), USER)
+    calls.get_team_conversation.return_value = (_conversation(report=report), _user())
 
     view = await service.conversation(HOLDER, "convslug")
 
@@ -445,52 +426,65 @@ async def test_reference_report_comment(service: ModmailService, calls: Calls) -
     )
 
 
-async def test_reference_item_not_visible(service: ModmailService, calls: Calls) -> None:
-    post = _reported_post(text_html="<p>x</p>", removed_at=AT, removed_by_id=2)
-    calls.get_team_conversation.return_value = (_referring(post=post), USER)
+@pytest.mark.parametrize(
+    ("viewer", "values"),
+    [
+        (HOLDER, {"text_html": "<p>x</p>", "removed_at": AT}),
+        (
+            make_viewer(Grant.MODMAIL, Grant.POST_REMOVE, id=HOLDER_ID),
+            {"text_html": "<p>x</p>", "deleted_at": AT, "admin_deleted": True},
+        ),
+        (ADMIN, {"title": None, "text": None, "text_html": None, "deleted_at": AT}),
+    ],
+    ids=["removed", "deleted", "purged"],
+)
+async def test_reference_not_visible(
+    service: ModmailService, calls: SimpleNamespace, viewer: Viewer, values: dict[str, Any]
+) -> None:
+    post = _post(**values)
+    calls.get_team_conversation.return_value = (_conversation(post=post), _user())
 
-    view = await service.conversation(HOLDER, "convslug")
+    view = await service.conversation(viewer, "convslug")
 
-    assert view.reference == Reference("post", post=post)
+    assert view.reference == Reference(
+        "post", post=post, item_visible=False, post_visible=False, content_html=None
+    )
     calls.render_markdown.assert_not_called()
 
 
+async def test_reference_deleted_for_admin(service: ModmailService, calls: SimpleNamespace) -> None:
+    post = _post(text_html="<p>x</p>", deleted_at=AT, admin_deleted=True)
+    calls.get_team_conversation.return_value = (_conversation(post=post), _user())
+
+    view = await service.conversation(ADMIN, "convslug")
+
+    assert view.reference == Reference(
+        "post", post=post, item_visible=True, post_visible=True, content_html="<p>x</p>"
+    )
+
+
 @pytest.mark.parametrize(
-    ("holder", "visible"),
+    ("kind", "before", "after"),
     [
-        (_holder(Grant.MODMAIL, Grant.POST_REMOVE), False),
-        (_holder(is_admin=True), True),
+        (TeamKind.TEAM, TeamState.IN_PROGRESS, TeamState.IN_PROGRESS),
+        (TeamKind.TEAM_NAMED, TeamState.IN_PROGRESS, TeamState.IN_PROGRESS),
+        (TeamKind.PRIVATE_NOTE, TeamState.IN_PROGRESS, TeamState.IN_PROGRESS),
+        (TeamKind.TEAM, TeamState.NEW, TeamState.IN_PROGRESS),
+        (TeamKind.TEAM_NAMED, TeamState.NEW, TeamState.IN_PROGRESS),
+        (TeamKind.PRIVATE_NOTE, TeamState.NEW, TeamState.NEW),
+        (TeamKind.TEAM, TeamState.ARCHIVED, TeamState.ARCHIVED),
     ],
 )
-async def test_reference_item_deleted(
-    service: ModmailService, calls: Calls, holder: Viewer, visible: bool
+async def test_team_reply(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    kind: TeamKind,
+    before: TeamState,
+    after: TeamState,
 ) -> None:
-    post = _reported_post(text_html="<p>x</p>", deleted_at=AT, admin_deleted=True)
-    calls.get_team_conversation.return_value = (_referring(post=post), USER)
-
-    view = await service.conversation(holder, "convslug")
-
-    assert view.reference is not None
-    assert view.reference.item_visible is visible
-    assert view.reference.post_visible is visible
-    assert view.reference.content_html == ("<p>x</p>" if visible else None)
-
-
-async def test_reference_item_purged(service: ModmailService, calls: Calls) -> None:
-    post = _reported_post(title=None, text=None, text_html=None, deleted_at=AT)
-    calls.get_team_conversation.return_value = (_referring(post=post), USER)
-
-    view = await service.conversation(_holder(is_admin=True), "convslug")
-
-    assert view.reference == Reference("post", post=post)
-
-
-@pytest.mark.parametrize("kind", list(TeamKind))
-async def test_team_reply_kinds(
-    service: ModmailService, session: MagicMock, calls: Calls, kind: TeamKind
-) -> None:
-    conversation = _conversation()
-    calls.get_team_conversation.return_value = (conversation, USER)
+    conversation = _conversation(team_state=before)
+    calls.get_team_conversation.return_value = (conversation, _user())
     order = MagicMock()
     for name in ("get_team_conversation", "create_message", "mark_team_read", "record_audit_event"):
         order.attach_mock(getattr(calls, name), name)
@@ -504,18 +498,18 @@ async def test_team_reply_kinds(
         call.create_message(
             session,
             conversation=conversation,
-            author_id=HOLDER.id,
+            author_id=9,
             text="one\ntwo",
             at=ANY,
             team_kind=kind,
         ),
-        call.mark_team_read(session, conversation_id=3, user_id=HOLDER.id, at=ANY),
+        call.mark_team_read(session, conversation_id=3, user_id=9, at=ANY),
         call.record_audit_event(
             session,
             action=AuditAction.MODMAIL_SENT,
             origin=ORIGIN,
-            actor_id=HOLDER.id,
-            target_user_id=USER.id,
+            actor_id=9,
+            target_user_id=7,
             details={"conversation_id": 3, "kind": kind},
         ),
         call.commit(),
@@ -525,134 +519,114 @@ async def test_team_reply_kinds(
     assert calls.mark_team_read.call_args.kwargs["at"] == at
     calls.render_markdown.assert_called_once_with("one\ntwo", "message-msgslug1", {"anime"})
     assert message.text_html == "<p>html</p>"
+    assert conversation.team_state == after
 
 
 async def test_team_reply_unknown(
-    service: ModmailService, session: MagicMock, calls: Calls
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.get_team_conversation.return_value = None
 
     with pytest.raises(ConversationNotFound):
         await _reply(service)
 
-    calls.create_message.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_team_reply_blank(service: ModmailService, session: MagicMock, calls: Calls) -> None:
+@pytest.mark.parametrize(
+    ("text", "kind", "values", "error"),
+    [
+        (" \r\n ", TeamKind.PRIVATE_NOTE, {"text": "", "kind": "private_note"}, BLANK_TEXT),
+        (
+            "x" * (TEXT_MAX_LENGTH + 1),
+            TeamKind.TEAM_NAMED,
+            {"text": "x" * (TEXT_MAX_LENGTH + 1), "kind": "team_named"},
+            TOO_LONG,
+        ),
+    ],
+    ids=["blank", "too_long"],
+)
+async def test_team_reply_invalid(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    text: str,
+    kind: TeamKind,
+    values: dict[str, str],
+    error: str,
+) -> None:
     with pytest.raises(TeamMessageInvalid) as info:
-        await _reply(service, text=" \r\n ", kind=TeamKind.PRIVATE_NOTE)
+        await _reply(service, text=text, kind=kind)
 
-    assert info.value.values == {"text": "", "kind": "private_note"}
-    assert info.value.errors == {"text": BLANK_TEXT}
-    calls.create_message.assert_not_called()
-    session.commit.assert_not_called()
-
-
-async def test_team_reply_invalid(service: ModmailService, calls: Calls) -> None:
-    with pytest.raises(TeamMessageInvalid) as info:
-        await _reply(service, text="x" * (TEXT_MAX_LENGTH + 1), kind=TeamKind.TEAM_NAMED)
-
-    assert info.value.values == {"text": "x" * (TEXT_MAX_LENGTH + 1), "kind": "team_named"}
-    assert list(info.value.errors) == ["text"]
-    calls.create_message.assert_not_called()
+    assert info.value.values == values
+    assert info.value.errors == {"text": error}
+    _nothing_written(session, calls)
 
 
 @pytest.mark.parametrize("kind", list(TeamKind))
 async def test_team_reply_user_deleted(
-    service: ModmailService, session: MagicMock, calls: Calls, kind: TeamKind
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, kind: TeamKind
 ) -> None:
-    calls.get_team_conversation.return_value = (_conversation(), DELETED)
+    calls.get_team_conversation.return_value = (_conversation(), _deleted_user())
 
     with pytest.raises(NotAllowed):
         await _reply(service, kind=kind)
 
-    calls.create_message.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_state_private_note_keeps_new(service: ModmailService, calls: Calls) -> None:
-    conversation = _conversation(TeamState.NEW)
-    calls.get_team_conversation.return_value = (conversation, USER)
-
-    await _reply(service, kind=TeamKind.PRIVATE_NOTE)
-
-    assert conversation.team_state == TeamState.NEW
-
-
-@pytest.mark.parametrize("kind", [TeamKind.TEAM, TeamKind.TEAM_NAMED])
-async def test_state_first_public_reply(
-    service: ModmailService, calls: Calls, kind: TeamKind
+@pytest.mark.parametrize(
+    ("before", "archived", "after"),
+    [
+        (TeamState.NEW, True, TeamState.ARCHIVED),
+        (TeamState.IN_PROGRESS, True, TeamState.ARCHIVED),
+        (TeamState.ARCHIVED, False, TeamState.IN_PROGRESS),
+    ],
+    ids=["archive_new", "archive_in_progress", "unarchive"],
+)
+async def test_set_archived(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    before: TeamState,
+    archived: bool,
+    after: TeamState,
 ) -> None:
-    conversation = _conversation(TeamState.NEW)
-    calls.get_team_conversation.return_value = (conversation, USER)
+    conversation = _conversation(team_state=before)
+    calls.get_team_conversation.return_value = (conversation, _user())
 
-    await _reply(service, kind=kind)
-
-    assert conversation.team_state == TeamState.IN_PROGRESS
-
-
-async def test_state_public_reply_keeps_archived(service: ModmailService, calls: Calls) -> None:
-    conversation = _conversation(TeamState.ARCHIVED)
-    calls.get_team_conversation.return_value = (conversation, USER)
-
-    await _reply(service)
-
-    assert conversation.team_state == TeamState.ARCHIVED
-
-
-@pytest.mark.parametrize("state", [TeamState.NEW, TeamState.IN_PROGRESS])
-async def test_state_archive(
-    service: ModmailService, session: MagicMock, calls: Calls, state: TeamState
-) -> None:
-    conversation = _conversation(state)
-    calls.get_team_conversation.return_value = (conversation, USER)
-
-    result = await service.set_archived(actor=HOLDER, slug="convslug", archived=True)
+    result = await service.set_archived(actor=HOLDER, slug="convslug", archived=archived)
 
     assert result is conversation
-    assert conversation.team_state == TeamState.ARCHIVED
+    assert conversation.team_state == after
     calls.get_team_conversation.assert_awaited_once_with(session, "convslug", lock=True)
     session.commit.assert_awaited_once_with()
 
 
-async def test_state_archive_twice(
-    service: ModmailService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize(
+    ("state", "archived"),
+    [(TeamState.ARCHIVED, True), (TeamState.NEW, False), (TeamState.IN_PROGRESS, False)],
+    ids=["archive_twice", "unarchive_new", "unarchive_in_progress"],
+)
+async def test_set_archived_unchanged(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    state: TeamState,
+    archived: bool,
 ) -> None:
-    conversation = _conversation(TeamState.ARCHIVED)
-    calls.get_team_conversation.return_value = (conversation, USER)
+    conversation = _conversation(team_state=state)
+    calls.get_team_conversation.return_value = (conversation, _user())
 
-    await service.set_archived(actor=HOLDER, slug="convslug", archived=True)
+    result = await service.set_archived(actor=HOLDER, slug="convslug", archived=archived)
 
-    assert conversation.team_state == TeamState.ARCHIVED
-    session.commit.assert_not_called()
-
-
-async def test_state_unarchive(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    conversation = _conversation(TeamState.ARCHIVED)
-    calls.get_team_conversation.return_value = (conversation, USER)
-
-    await service.set_archived(actor=HOLDER, slug="convslug", archived=False)
-
-    assert conversation.team_state == TeamState.IN_PROGRESS
-    session.commit.assert_awaited_once_with()
-
-
-@pytest.mark.parametrize("state", [TeamState.NEW, TeamState.IN_PROGRESS])
-async def test_state_unarchive_not_archived(
-    service: ModmailService, session: MagicMock, calls: Calls, state: TeamState
-) -> None:
-    conversation = _conversation(state)
-    calls.get_team_conversation.return_value = (conversation, USER)
-
-    await service.set_archived(actor=HOLDER, slug="convslug", archived=False)
-
+    assert result is conversation
     assert conversation.team_state == state
     session.commit.assert_not_called()
 
 
-async def test_state_change_unknown(
-    service: ModmailService, session: MagicMock, calls: Calls
+async def test_set_archived_unknown(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.get_team_conversation.return_value = None
 
@@ -662,15 +636,9 @@ async def test_state_change_unknown(
     session.commit.assert_not_called()
 
 
-async def test_state_team_started_in_progress(service: ModmailService, calls: Calls) -> None:
-    await _start(service)
-
-    assert calls.create_team_conversation.call_args.kwargs["state"] == TeamState.IN_PROGRESS
-
-
 @pytest.mark.parametrize("kind", [TeamKind.TEAM, TeamKind.TEAM_NAMED])
-async def test_start_from_team(
-    service: ModmailService, session: MagicMock, calls: Calls, kind: TeamKind
+async def test_start(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, kind: TeamKind
 ) -> None:
     order = MagicMock()
     for name in (
@@ -690,8 +658,8 @@ async def test_start_from_team(
         call.get_user_by_username(session, "MyUser"),
         call.create_team_conversation(
             session,
-            user_id=USER.id,
-            creator_id=HOLDER.id,
+            user_id=7,
+            creator_id=9,
             subject="Hello",
             state=TeamState.IN_PROGRESS,
             at=ANY,
@@ -699,18 +667,18 @@ async def test_start_from_team(
         call.create_message(
             session,
             conversation=conversation,
-            author_id=HOLDER.id,
+            author_id=9,
             text="one\ntwo",
             at=ANY,
             team_kind=kind,
         ),
-        call.mark_team_read(session, conversation_id=3, user_id=HOLDER.id, at=ANY),
+        call.mark_team_read(session, conversation_id=3, user_id=9, at=ANY),
         call.record_audit_event(
             session,
             action=AuditAction.MODMAIL_SENT,
             origin=ORIGIN,
-            actor_id=HOLDER.id,
-            target_user_id=USER.id,
+            actor_id=9,
+            target_user_id=7,
             details={"conversation_id": 3, "kind": kind},
         ),
         call.commit(),
@@ -724,57 +692,73 @@ async def test_start_from_team(
 
 
 async def test_start_private_note_kind_refused(
-    service: ModmailService, session: MagicMock, calls: Calls
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(ValueError, match="private_note"):
         await _start(service, kind=TeamKind.PRIVATE_NOTE)
 
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_start_self(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    calls.get_user_by_username.return_value = HOLDER_USER
+async def test_start_self(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    calls.get_user_by_username.return_value = make_user(id=HOLDER_ID, username="Mod")
 
     with pytest.raises(NotAllowed):
         await _start(service, username="Mod")
 
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-@pytest.mark.parametrize("found", [None, DELETED])
-async def test_start_deleted_user(
-    service: ModmailService, session: MagicMock, calls: Calls, found: User | None
+async def test_start_unknown_user(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    calls.get_user_by_username.return_value = found
+    calls.get_user_by_username.return_value = None
 
     with pytest.raises(UserNotFound):
         await _start(service, username="gone")
 
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_start_invalid(service: ModmailService, session: MagicMock, calls: Calls) -> None:
+async def test_start_deleted_user(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    calls.get_user_by_username.return_value = _deleted_user()
+
+    with pytest.raises(UserNotFound):
+        await _start(service, username="gone")
+
+    _nothing_written(session, calls)
+
+
+async def test_start_invalid(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     with pytest.raises(TeamConversationInvalid) as info:
         await _start(service, subject="   ", text=" ", kind=TeamKind.TEAM_NAMED)
 
-    assert info.value.recipient is USER
+    assert info.value.recipient is calls.get_user_by_username.return_value
     assert info.value.values == {"subject": "", "text": "", "kind": "team_named"}
     assert info.value.errors == {"subject": "Subjects can't be blank.", "text": BLANK_TEXT}
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_compose_target(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    assert await service.compose_target(HOLDER, "myuser") is USER
+async def test_compose_target(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    user = calls.get_user_by_username.return_value
+
+    assert await service.compose_target(HOLDER, "myuser") is user
 
     calls.get_user_by_username.assert_awaited_once_with(session, "myuser")
 
 
-async def test_inbox_passthrough(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    rows = [TeamInboxRow(_conversation(), USER, unread=True)]
+async def test_inbox_passthrough(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    rows = [TeamInboxRow(_conversation(), _user(), unread=True)]
     calls.list_team_conversations.return_value = (rows, "convslug", "prevslug")
 
     page = await service.inbox(HOLDER, TeamState.ARCHIVED, None, "beforesl")
@@ -782,7 +766,7 @@ async def test_inbox_passthrough(service: ModmailService, session: MagicMock, ca
     assert page == TeamInboxPage(rows, "convslug", "prevslug")
     calls.list_team_conversations.assert_awaited_once_with(
         session,
-        holder_id=HOLDER.id,
+        holder_id=9,
         state=TeamState.ARCHIVED,
         limit=TEAM_CONVERSATIONS_PER_PAGE,
         after=None,
@@ -791,12 +775,12 @@ async def test_inbox_passthrough(service: ModmailService, session: MagicMock, ca
 
 
 async def test_unread_count_passthrough(
-    service: ModmailService, session: MagicMock, calls: Calls
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.count_unread_team_conversations.return_value = 2
 
     assert await service.unread_count(HOLDER) == 2
-    calls.count_unread_team_conversations.assert_awaited_once_with(session, HOLDER.id)
+    calls.count_unread_team_conversations.assert_awaited_once_with(session, 9)
 
 
 # replying to a reporter
@@ -804,10 +788,9 @@ async def test_unread_count_passthrough(
 
 @pytest.mark.parametrize("kind", [TeamKind.TEAM, TeamKind.TEAM_NAMED])
 async def test_reply_to_report(
-    service: ModmailService, session: MagicMock, calls: Calls, kind: TeamKind
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, kind: TeamKind
 ) -> None:
-    report = _report(text="spam")
-    calls.get_report.return_value = report
+    report = calls.get_report.return_value
     order = MagicMock()
     for name in (
         "get_report",
@@ -827,8 +810,8 @@ async def test_reply_to_report(
         call.get_report(session, "rep12345", lock=True),
         call.create_team_conversation(
             session,
-            user_id=REPORTER.id,
-            creator_id=REPORT_HOLDER.id,
+            user_id=21,
+            creator_id=9,
             subject=REPORT_REPLY_SUBJECT,
             state=TeamState.IN_PROGRESS,
             at=ANY,
@@ -837,18 +820,18 @@ async def test_reply_to_report(
         call.create_message(
             session,
             conversation=conversation,
-            author_id=REPORT_HOLDER.id,
+            author_id=9,
             text=lead_in,
             at=ANY,
             team_kind=kind,
         ),
-        call.mark_team_read(session, conversation_id=3, user_id=REPORT_HOLDER.id, at=ANY),
+        call.mark_team_read(session, conversation_id=3, user_id=9, at=ANY),
         call.record_audit_event(
             session,
             action=AuditAction.MODMAIL_SENT,
             origin=ORIGIN,
-            actor_id=REPORT_HOLDER.id,
-            target_user_id=REPORTER.id,
+            actor_id=9,
+            target_user_id=21,
             details={"conversation_id": 3, "kind": kind},
         ),
         call.commit(),
@@ -863,8 +846,10 @@ async def test_reply_to_report(
     assert calls.create_message.return_value.text_html == "<p>html</p>"
 
 
-async def test_reply_comment_report_lead_in(service: ModmailService, calls: Calls) -> None:
-    calls.get_report.return_value = _report(comment=_reported_comment())
+async def test_reply_comment_report_lead_in(
+    service: ModmailService, calls: SimpleNamespace
+) -> None:
+    calls.get_report.return_value = _report(comment=_comment())
 
     await _reply_to_report(service)
 
@@ -873,8 +858,10 @@ async def test_reply_comment_report_lead_in(service: ModmailService, calls: Call
     )
 
 
-async def test_reply_twice_keeps_revealed_at(service: ModmailService, calls: Calls) -> None:
-    report = _report(reporter_revealed_at=AT)
+async def test_reply_twice_keeps_revealed_at(
+    service: ModmailService, calls: SimpleNamespace
+) -> None:
+    report = _report(post=_post(), reporter_revealed_at=AT)
     calls.get_report.return_value = report
 
     await _reply_to_report(service)
@@ -883,114 +870,139 @@ async def test_reply_twice_keeps_revealed_at(service: ModmailService, calls: Cal
     calls.create_team_conversation.assert_awaited_once()
 
 
-@pytest.mark.parametrize(
-    "actor", [_holder(Grant.MODMAIL), _holder(Grant.REPORTS), _holder(Grant.POST_REMOVE)]
-)
+@pytest.mark.parametrize("operation", REPORT_OPERATIONS.values(), ids=REPORT_OPERATIONS)
+@pytest.mark.parametrize("grant", [Grant.MODMAIL, Grant.REPORTS])
 async def test_reply_needs_both_grants(
-    service: ModmailService, session: MagicMock, calls: Calls, actor: Viewer
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    grant: Grant,
+    operation: Operation,
 ) -> None:
     with pytest.raises(NotAllowed):
-        await service.report_reply_target(actor, "rep12345")
-    with pytest.raises(NotAllowed):
-        await _reply_to_report(service, actor=actor)
+        await operation(service, make_viewer(grant, id=HOLDER_ID))
 
     calls.get_report.assert_not_called()
     session.commit.assert_not_called()
 
 
-async def test_reply_deleted_reporter(
-    service: ModmailService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize(
+    "reporter",
+    [{"id": 21, "username": None, "deleted_at": AT}, {"id": HOLDER_ID}],
+    ids=["deleted", "self"],
+)
+async def test_reply_reporter_refused(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, reporter: UserFields
 ) -> None:
-    calls.get_report.return_value = _report(reporter=DELETED)
+    calls.get_report.return_value = _report(post=_post(), reporter=make_user(**reporter))
 
     with pytest.raises(NotAllowed):
         await _reply_to_report(service)
 
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_reply_own_report(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    calls.get_report.return_value = _report(reporter=User(id=REPORT_HOLDER.id, username="Mod"))
-
-    with pytest.raises(NotAllowed):
-        await _reply_to_report(service)
-
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
-
-
-async def test_reply_own_item_allowed(service: ModmailService, calls: Calls) -> None:
-    report = _report(post=_reported_post(user_id=REPORT_HOLDER.id))
+async def test_reply_own_item_allowed(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    report = _report(post=_post(user=make_user(id=HOLDER_ID)))
     calls.get_report.return_value = report
 
     assert await service.report_reply_target(REPORT_HOLDER, "rep12345") is report
-    calls.get_report.assert_awaited_once_with(ANY, "rep12345", lock=False)
+
+    calls.get_report.assert_awaited_once_with(session, "rep12345", lock=False)
 
 
-@pytest.mark.parametrize(
-    "report",
-    [
-        None,
-        _report(post=_reported_post(removed_at=AT)),
-        _report(comment=_reported_comment(removed_at=AT)),
-        _report(post=_reported_post(deleted_at=AT)),
-    ],
-)
-async def test_reply_unseen_item(
-    service: ModmailService, session: MagicMock, calls: Calls, report: Report | None
+@pytest.mark.parametrize("operation", REPORT_OPERATIONS.values(), ids=REPORT_OPERATIONS)
+async def test_reply_unknown_report(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, operation: Operation
 ) -> None:
-    calls.get_report.return_value = report
+    calls.get_report.return_value = None
 
     with pytest.raises(ReportNotFound):
-        await service.report_reply_target(REPORT_HOLDER, "rep12345")
+        await operation(service, REPORT_HOLDER)
+
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("operation", REPORT_OPERATIONS.values(), ids=REPORT_OPERATIONS)
+@pytest.mark.parametrize("hidden", ["removed_at", "deleted_at"])
+async def test_reply_unseen_post(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    hidden: str,
+    operation: Operation,
+) -> None:
+    calls.get_report.return_value = _report(post=_post(**{hidden: AT}))
+
     with pytest.raises(ReportNotFound):
-        await _reply_to_report(service)
+        await operation(service, REPORT_HOLDER)
 
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_reply_removed_item_seen_with_grant(service: ModmailService, calls: Calls) -> None:
-    report = _report(comment=_reported_comment(removed_at=AT))
+@pytest.mark.parametrize("operation", REPORT_OPERATIONS.values(), ids=REPORT_OPERATIONS)
+async def test_reply_unseen_comment(
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace, operation: Operation
+) -> None:
+    # on a visible post
+    calls.get_report.return_value = _report(comment=_comment(removed_at=AT))
+
+    with pytest.raises(ReportNotFound):
+        await operation(service, REPORT_HOLDER)
+
+    _nothing_written(session, calls)
+
+
+async def test_reply_removed_item_seen_with_grant(
+    service: ModmailService, calls: SimpleNamespace
+) -> None:
+    report = _report(comment=_comment(removed_at=AT))
     calls.get_report.return_value = report
-    actor = _holder(Grant.MODMAIL, Grant.REPORTS, Grant.COMMENT_REMOVE)
+    actor = make_viewer(Grant.MODMAIL, Grant.REPORTS, Grant.COMMENT_REMOVE, id=HOLDER_ID)
 
     assert await service.report_reply_target(actor, "rep12345") is report
 
 
 async def test_reply_note_kind_refused(
-    service: ModmailService, session: MagicMock, calls: Calls
+    service: ModmailService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(ValueError, match="private_note"):
         await _reply_to_report(service, kind=TeamKind.PRIVATE_NOTE)
 
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)
 
 
-async def test_reply_blank(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    report = _report()
-    calls.get_report.return_value = report
+@pytest.mark.parametrize(
+    ("text", "kind", "values", "error"),
+    [
+        (" \n ", TeamKind.TEAM_NAMED, {"text": "", "kind": "team_named"}, BLANK_TEXT),
+        # the lead-in counts toward the limit
+        (
+            "x" * (TEXT_MAX_LENGTH - 10),
+            TeamKind.TEAM,
+            {"text": "x" * (TEXT_MAX_LENGTH - 10), "kind": "team"},
+            TOO_LONG,
+        ),
+    ],
+    ids=["blank", "too_long"],
+)
+async def test_reply_to_report_invalid(
+    service: ModmailService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    text: str,
+    kind: TeamKind,
+    values: dict[str, str],
+    error: str,
+) -> None:
+    report = calls.get_report.return_value
 
     with pytest.raises(TeamMessageInvalid) as info:
-        await _reply_to_report(service, text=" \n ", kind=TeamKind.TEAM_NAMED)
+        await _reply_to_report(service, text=text, kind=kind)
 
-    assert info.value.values == {"text": "", "kind": "team_named"}
-    assert info.value.errors == {"text": BLANK_TEXT}
+    assert info.value.values == values
+    assert info.value.errors == {"text": error}
     assert report.reporter_revealed_at is None
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
-
-
-async def test_reply_too_long(service: ModmailService, session: MagicMock, calls: Calls) -> None:
-    # the lead-in counts toward the limit
-    text = "x" * (TEXT_MAX_LENGTH - 10)
-
-    with pytest.raises(TeamMessageInvalid) as info:
-        await _reply_to_report(service, text=text)
-
-    assert info.value.values == {"text": text, "kind": "team"}
-    assert "text" in info.value.errors
-    calls.create_team_conversation.assert_not_called()
-    session.commit.assert_not_called()
+    _nothing_written(session, calls)

@@ -13,20 +13,14 @@ from endless_moe.preferences.page_width import (
     resolve_page_width,
     set_page_width_cookie,
 )
+from tests.unit.builders import make_viewer
 
 
-def _request(cookie: str | None = None, viewer_page_width: PageWidth | None = None) -> Request:
+def _request(cookie: str | None = None, viewer: Viewer | None = None) -> Request:
     headers = [(b"cookie", cookie.encode())] if cookie is not None else []
     request = Request({"type": "http", "headers": headers})
-    if viewer_page_width is not None:
-        request.state.viewer = Viewer(
-            id=7,
-            username="MyUser",
-            is_admin=False,
-            grants=frozenset(),
-            ban=None,
-            preferences=Preferences(page_width=viewer_page_width),
-        )
+    if viewer is not None:
+        request.state.viewer = viewer
     return request
 
 
@@ -46,17 +40,23 @@ def test_device_page_width_invalid_ignored(cookie: str) -> None:
     assert device_page_width(_request(cookie)) is None
 
 
-def test_resolve_cookie_beats_account() -> None:
-    request = _request("page_width=narrow", viewer_page_width=PageWidth.FULL)
-    assert resolve_page_width(request) == PageWidth.NARROW
-
-
-def test_resolve_account_without_cookie() -> None:
-    assert resolve_page_width(_request(viewer_page_width=PageWidth.WIDE)) == PageWidth.WIDE
-
-
-def test_resolve_no_viewer_attr() -> None:
-    assert resolve_page_width(_request()) == PageWidth.NARROW
+@pytest.mark.parametrize(
+    ("cookie", "viewer", "page_width"),
+    [
+        (
+            "page_width=narrow",
+            make_viewer(preferences=Preferences(page_width=PageWidth.FULL)),
+            PageWidth.NARROW,
+        ),
+        (None, make_viewer(preferences=Preferences(page_width=PageWidth.WIDE)), PageWidth.WIDE),
+        (None, None, PageWidth.NARROW),
+    ],
+    ids=["cookie beats account", "account without cookie", "viewer not set"],
+)
+def test_resolve_page_width(
+    cookie: str | None, viewer: Viewer | None, page_width: PageWidth
+) -> None:
+    assert resolve_page_width(_request(cookie, viewer)) == page_width
 
 
 @pytest.mark.parametrize("environment", ["production", "local"])

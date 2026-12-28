@@ -1,12 +1,12 @@
+from collections.abc import Callable
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import create_autospec
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import Request
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.connectors.mail import Mailer
@@ -38,16 +38,33 @@ from endless_moe.deps import (
 )
 from endless_moe.login_cookie import cookie_name
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
 from endless_moe.services.bookmarks import BookmarkService
+from endless_moe.services.comments import CommentService
 from endless_moe.services.conversations import ConversationService
+from endless_moe.services.grants import GrantService
 from endless_moe.services.groups import GroupService
 from endless_moe.services.ignores import IgnoreService
+from endless_moe.services.invites import InviteService
+from endless_moe.services.mod_log import ModLogService
+from endless_moe.services.mod_notes import ModNoteService
+from endless_moe.services.moderation import ModerationService
 from endless_moe.services.modmail import ModmailService
 from endless_moe.services.notifications import NotificationService
+from endless_moe.services.posts import PostService
+from endless_moe.services.preferences import PreferenceService
+from endless_moe.services.previews import PreviewService
+from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.reports import ReportService
+from endless_moe.services.users import UserService
+from tests.unit.builders import make_viewer
+from tests.unit.mocks import reused_autospec
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(database_url="", redis_url="")
 
 
 class FakeSession:
@@ -92,388 +109,231 @@ def test_get_mailer_returns_app_mailer() -> None:
     assert get_mailer(request) is mailer
 
 
-def test_get_auth_wraps_session_redis_settings_and_mailer() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
+@pytest.mark.parametrize(
+    ("getter", "service_class"),
+    [
+        (get_ban_service, BanService),
+        (get_bookmark_service, BookmarkService),
+        (get_grant_service, GrantService),
+        (get_group_service, GroupService),
+        (get_ignore_service, IgnoreService),
+        (get_mod_log_service, ModLogService),
+        (get_mod_note_service, ModNoteService),
+        (get_moderation_service, ModerationService),
+        (get_modmail_service, ModmailService),
+        (get_notification_service, NotificationService),
+        (get_preference_service, PreferenceService),
+    ],
+)
+def test_get_service_with_session(
+    getter: Callable[..., Any], service_class: type[Any], session: MagicMock
+) -> None:
+    service = getter(session)
+
+    assert isinstance(service, service_class)
+    assert service.session is session
+
+
+@pytest.mark.parametrize(
+    ("getter", "service_class"),
+    [
+        (get_conversation_service, ConversationService),
+        (get_post_service, PostService),
+        (get_preview_service, PreviewService),
+        (get_report_service, ReportService),
+        (get_user_service, UserService),
+    ],
+)
+def test_get_service_with_redis(
+    getter: Callable[..., Any],
+    service_class: type[Any],
+    session: MagicMock,
+    redis: Redis,
+    settings: Settings,
+) -> None:
+    service = getter(session, redis, settings)
+
+    assert isinstance(service, service_class)
+    assert service.session is session
+    assert service.redis is redis
+    assert service.settings is settings
+
+
+@pytest.mark.parametrize(
+    ("getter", "service_class"), [(get_auth, AuthService), (get_recovery_service, RecoveryService)]
+)
+def test_get_service_with_mailer(
+    getter: Callable[..., Any],
+    service_class: type[Any],
+    session: MagicMock,
+    redis: Redis,
+    settings: Settings,
+) -> None:
     mailer = cast(Mailer, object())
 
-    auth = get_auth(session, redis, settings, mailer)
+    service = getter(session, redis, settings, mailer)
 
-    assert auth.session is session
-    assert auth.redis is redis
-    assert auth.settings is settings
-    assert auth.mailer is mailer
-
-
-def test_get_user_service_wraps_session_redis_and_settings() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
-
-    user_service = get_user_service(session, redis, settings)
-
-    assert user_service.session is session
-    assert user_service.redis is redis
-    assert user_service.settings is settings
+    assert isinstance(service, service_class)
+    assert service.session is session
+    assert service.redis is redis
+    assert service.settings is settings
+    assert service.mailer is mailer
 
 
-def test_get_post_service_wraps_session_redis_and_settings() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
+def test_get_comment_service(session: MagicMock, settings: Settings) -> None:
+    service = get_comment_service(session, settings)
 
-    post_service = get_post_service(session, redis, settings)
-
-    assert post_service.session is session
-    assert post_service.redis is redis
-    assert post_service.settings is settings
+    assert isinstance(service, CommentService)
+    assert service.session is session
+    assert service.settings is settings
 
 
-def test_get_preview_service_wraps_session_redis_and_settings() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
-
-    preview_service = get_preview_service(session, redis, settings)
-
-    assert preview_service.session is session
-    assert preview_service.redis is redis
-    assert preview_service.settings is settings
-
-
-def test_get_comment_service_wraps_session_and_settings() -> None:
-    session = cast(AsyncSession, object())
-    settings = Settings(database_url="", redis_url="")
-
-    comment_service = get_comment_service(session, settings)
-
-    assert comment_service.session is session
-    assert comment_service.settings is settings
-
-
-def test_get_invite_service_wraps_session_and_expiry() -> None:
-    session = cast(AsyncSession, object())
+def test_get_invite_service(session: MagicMock) -> None:
     settings = Settings(database_url="", redis_url="", invite_expiry_days=3)
 
-    invite_service = get_invite_service(session, settings)
+    service = get_invite_service(session, settings)
 
-    assert invite_service.session is session
-    assert invite_service.expiry == timedelta(days=3)
-
-
-def test_get_grant_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_grant_service(session).session is session
-
-
-def test_get_mod_log_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_mod_log_service(session).session is session
-
-
-def test_get_moderation_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_moderation_service(session).session is session
-
-
-def test_get_ban_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_ban_service(session).session is session
-
-
-def test_get_bookmark_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    service = get_bookmark_service(session)
-
-    assert isinstance(service, BookmarkService)
+    assert isinstance(service, InviteService)
     assert service.session is session
+    assert service.expiry == timedelta(days=3)
 
 
-def test_get_ignore_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    service = get_ignore_service(session)
-
-    assert isinstance(service, IgnoreService)
-    assert service.session is session
-
-
-def test_get_group_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    service = get_group_service(session)
-
-    assert isinstance(service, GroupService)
-    assert service.session is session
-
-
-def test_get_mod_note_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_mod_note_service(session).session is session
-
-
-def test_get_preference_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_preference_service(session).session is session
-
-
-def test_get_modmail_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_modmail_service(session).session is session
-
-
-def test_get_conversation_service_wraps_session_redis_and_settings() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
-
-    conversation_service = get_conversation_service(session, redis, settings)
-
-    assert conversation_service.session is session
-    assert conversation_service.redis is redis
-    assert conversation_service.settings is settings
-
-
-def test_get_notification_service_wraps_session() -> None:
-    session = cast(AsyncSession, object())
-
-    assert get_notification_service(session).session is session
-
-
-def test_get_report_service_wraps_session_redis_and_settings() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
-
-    report_service = get_report_service(session, redis, settings)
-
-    assert report_service.session is session
-    assert report_service.redis is redis
-    assert report_service.settings is settings
-
-
-def test_get_recovery_service_wraps_session_redis_settings_and_mailer() -> None:
-    session = cast(AsyncSession, object())
-    redis = cast(Redis, object())
-    settings = Settings(database_url="", redis_url="")
-    mailer = cast(Mailer, object())
-
-    recovery_service = get_recovery_service(session, redis, settings, mailer)
-
-    assert recovery_service.session is session
-    assert recovery_service.redis is redis
-    assert recovery_service.settings is settings
-    assert recovery_service.mailer is mailer
-
-
-def _current_viewer_request(settings: Settings) -> Request:
+@pytest.fixture
+def viewer_request(settings: Settings) -> Request:
     return cast(
         Request,
         SimpleNamespace(cookies={cookie_name(settings): "token"}, state=SimpleNamespace()),
     )
 
 
-def _viewer(grants: frozenset[str] = frozenset(), ban: ViewerBan | None = None) -> Viewer:
-    return Viewer(id=7, username="MyUser", is_admin=False, grants=grants, ban=ban)
-
-
-async def test_current_viewer_sets_unread_count() -> None:
-    settings = Settings(database_url="", redis_url="")
-    user = _viewer()
-    auth = create_autospec(AuthService, instance=True)
-    auth.current_user.return_value = user
-    conversations = create_autospec(ConversationService, instance=True)
-    conversations.unread_count.return_value = 3
-    modmail = create_autospec(ModmailService, instance=True)
-    reports = create_autospec(ReportService, instance=True)
-    bans = create_autospec(BanService, instance=True)
-    notifications = create_autospec(NotificationService, instance=True)
-    groups = create_autospec(GroupService, instance=True)
-    notifications.unread_count.return_value = 4
-    groups.subscribed_paths.return_value = frozenset({"anime"})
-    request = _current_viewer_request(settings)
-
-    assert (
-        await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
-        )
-        is user
+@pytest.fixture
+def services() -> SimpleNamespace:
+    """Return mocks of the services `current_viewer` takes, named as its parameters."""
+    services = SimpleNamespace(
+        auth=reused_autospec(AuthService),
+        conversations=reused_autospec(ConversationService),
+        modmail=reused_autospec(ModmailService),
+        reports=reused_autospec(ReportService),
+        bans=reused_autospec(BanService),
+        notifications=reused_autospec(NotificationService),
+        groups=reused_autospec(GroupService),
     )
+    services.conversations.unread_count.return_value = 3
+    services.notifications.unread_count.return_value = 4
+    services.modmail.unread_count.return_value = 2
+    services.reports.open_count.return_value = 5
+    services.bans.conversation_slug.return_value = "convaaaa"
+    services.groups.subscribed_paths.return_value = frozenset({"anime"})
+    services.groups.move_targets.return_value = ["anime", "manga"]
+    return services
 
-    auth.current_user.assert_awaited_once_with("token")
-    conversations.unread_count.assert_awaited_once_with(user)
-    assert request.state.viewer is user
-    assert request.state.unread_messages == 3
-    notifications.unread_count.assert_awaited_once_with(user)
-    assert request.state.unread_notifications == 4
-    groups.subscribed_paths.assert_awaited_once_with(user)
-    assert request.state.subscribed_groups == frozenset({"anime"})
+
+async def test_current_viewer_member(
+    viewer_request: Request, settings: Settings, services: SimpleNamespace
+) -> None:
+    viewer = make_viewer()
+    services.auth.current_user.return_value = viewer
+
+    result = await current_viewer(viewer_request, settings=settings, **vars(services))
+
+    assert result is viewer
+    services.auth.current_user.assert_awaited_once_with("token")
+    assert viewer_request.state.viewer is viewer
+    services.conversations.unread_count.assert_awaited_once_with(viewer)
+    assert viewer_request.state.unread_messages == 3
+    services.notifications.unread_count.assert_awaited_once_with(viewer)
+    assert viewer_request.state.unread_notifications == 4
+    services.groups.subscribed_paths.assert_awaited_once_with(viewer)
+    assert viewer_request.state.subscribed_groups == frozenset({"anime"})
     # a member without the modmail grant
-    modmail.unread_count.assert_not_called()
-    assert request.state.unread_modmail == 0
+    services.modmail.unread_count.assert_not_called()
+    assert viewer_request.state.unread_modmail == 0
     # nor the reports grant
-    reports.open_count.assert_not_called()
-    assert request.state.open_reports == 0
+    services.reports.open_count.assert_not_called()
+    assert viewer_request.state.open_reports == 0
+    # nor the post move grant
+    services.groups.move_targets.assert_not_called()
+    assert viewer_request.state.move_targets == []
     # nor banned
-    bans.conversation_slug.assert_not_called()
-    assert request.state.ban_conversation_slug is None
+    services.bans.conversation_slug.assert_not_called()
+    assert viewer_request.state.ban_conversation_slug is None
 
 
-async def test_current_viewer_sets_modmail_count_for_holder() -> None:
-    settings = Settings(database_url="", redis_url="")
-    user = _viewer(frozenset({Grant.MODMAIL}))
-    auth = create_autospec(AuthService, instance=True)
-    auth.current_user.return_value = user
-    conversations = create_autospec(ConversationService, instance=True)
-    conversations.unread_count.return_value = 0
-    modmail = create_autospec(ModmailService, instance=True)
-    reports = create_autospec(ReportService, instance=True)
-    bans = create_autospec(BanService, instance=True)
-    notifications = create_autospec(NotificationService, instance=True)
-    groups = create_autospec(GroupService, instance=True)
-    notifications.unread_count.return_value = 0
-    modmail.unread_count.return_value = 2
-    request = _current_viewer_request(settings)
+async def test_current_viewer_logged_out(
+    viewer_request: Request, settings: Settings, services: SimpleNamespace
+) -> None:
+    services.auth.current_user.return_value = None
 
-    assert (
-        await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
-        )
-        is user
-    )
+    result = await current_viewer(viewer_request, settings=settings, **vars(services))
 
-    modmail.unread_count.assert_awaited_once_with(user)
-    assert request.state.unread_modmail == 2
+    assert result is None
+    assert viewer_request.state.viewer is None
+    services.conversations.unread_count.assert_not_called()
+    assert viewer_request.state.unread_messages == 0
+    services.notifications.unread_count.assert_not_called()
+    assert viewer_request.state.unread_notifications == 0
+    services.groups.subscribed_paths.assert_not_called()
+    assert viewer_request.state.subscribed_groups == frozenset()
+    services.modmail.unread_count.assert_not_called()
+    assert viewer_request.state.unread_modmail == 0
+    services.reports.open_count.assert_not_called()
+    assert viewer_request.state.open_reports == 0
+    services.groups.move_targets.assert_not_called()
+    assert viewer_request.state.move_targets == []
+    services.bans.conversation_slug.assert_not_called()
+    assert viewer_request.state.ban_conversation_slug is None
 
 
-async def test_current_viewer_logged_out_count_zero() -> None:
-    settings = Settings(database_url="", redis_url="")
-    auth = create_autospec(AuthService, instance=True)
-    auth.current_user.return_value = None
-    conversations = create_autospec(ConversationService, instance=True)
-    modmail = create_autospec(ModmailService, instance=True)
-    reports = create_autospec(ReportService, instance=True)
-    bans = create_autospec(BanService, instance=True)
-    notifications = create_autospec(NotificationService, instance=True)
-    groups = create_autospec(GroupService, instance=True)
-    notifications.unread_count.return_value = 0
-    request = _current_viewer_request(settings)
+async def test_current_viewer_modmail_holder(
+    viewer_request: Request, settings: Settings, services: SimpleNamespace
+) -> None:
+    viewer = make_viewer(Grant.MODMAIL)
+    services.auth.current_user.return_value = viewer
 
-    assert (
-        await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
-        )
-        is None
-    )
+    result = await current_viewer(viewer_request, settings=settings, **vars(services))
 
-    conversations.unread_count.assert_not_called()
-    notifications.unread_count.assert_not_called()
-    assert request.state.unread_notifications == 0
-    groups.subscribed_paths.assert_not_called()
-    assert request.state.subscribed_groups == frozenset()
-    modmail.unread_count.assert_not_called()
-    assert request.state.viewer is None
-    assert request.state.unread_messages == 0
-    assert request.state.unread_modmail == 0
-    reports.open_count.assert_not_called()
-    assert request.state.open_reports == 0
-    bans.conversation_slug.assert_not_called()
-    assert request.state.ban_conversation_slug is None
+    assert result is viewer
+    services.modmail.unread_count.assert_awaited_once_with(viewer)
+    assert viewer_request.state.unread_modmail == 2
 
 
-async def test_nav_count_excludes_unseen() -> None:
+async def test_current_viewer_reports_holder(
+    viewer_request: Request, settings: Settings, services: SimpleNamespace
+) -> None:
+    viewer = make_viewer(Grant.REPORTS)
+    services.auth.current_user.return_value = viewer
+
+    result = await current_viewer(viewer_request, settings=settings, **vars(services))
+
+    assert result is viewer
     # the count is the service's, which applies the user's remove grants
-    settings = Settings(database_url="", redis_url="")
-    user = _viewer(frozenset({Grant.REPORTS}))
-    auth = create_autospec(AuthService, instance=True)
-    auth.current_user.return_value = user
-    conversations = create_autospec(ConversationService, instance=True)
-    conversations.unread_count.return_value = 0
-    modmail = create_autospec(ModmailService, instance=True)
-    reports = create_autospec(ReportService, instance=True)
-    bans = create_autospec(BanService, instance=True)
-    notifications = create_autospec(NotificationService, instance=True)
-    groups = create_autospec(GroupService, instance=True)
-    notifications.unread_count.return_value = 0
-    reports.open_count.return_value = 5
-    request = _current_viewer_request(settings)
-
-    assert (
-        await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
-        )
-        is user
-    )
-
-    reports.open_count.assert_awaited_once_with(user)
-    assert request.state.open_reports == 5
+    services.reports.open_count.assert_awaited_once_with(viewer)
+    assert viewer_request.state.open_reports == 5
 
 
-async def test_current_viewer_sets_ban_conversation_slug() -> None:
-    settings = Settings(database_url="", redis_url="")
-    user = _viewer(ban=ViewerBan(id=51, expires_at=None))
-    auth = create_autospec(AuthService, instance=True)
-    auth.current_user.return_value = user
-    conversations = create_autospec(ConversationService, instance=True)
-    conversations.unread_count.return_value = 0
-    modmail = create_autospec(ModmailService, instance=True)
-    reports = create_autospec(ReportService, instance=True)
-    bans = create_autospec(BanService, instance=True)
-    notifications = create_autospec(NotificationService, instance=True)
-    groups = create_autospec(GroupService, instance=True)
-    notifications.unread_count.return_value = 0
-    bans.conversation_slug.return_value = "convaaaa"
-    request = _current_viewer_request(settings)
+async def test_current_viewer_post_move_holder(
+    viewer_request: Request, settings: Settings, services: SimpleNamespace
+) -> None:
+    viewer = make_viewer(Grant.POST_MOVE)
+    services.auth.current_user.return_value = viewer
 
-    assert (
-        await current_viewer(
-            request, auth, settings, conversations, modmail, reports, bans, notifications, groups
-        )
-        is user
-    )
+    await current_viewer(viewer_request, settings=settings, **vars(services))
 
-    bans.conversation_slug.assert_awaited_once_with(user)
-    assert request.state.ban_conversation_slug == "convaaaa"
+    services.groups.move_targets.assert_awaited_once_with(viewer)
+    assert viewer_request.state.move_targets == ["anime", "manga"]
 
 
-@pytest.mark.parametrize(
-    ("viewer", "expected"),
-    [
-        (_viewer(frozenset({Grant.POST_MOVE})), ["anime", "manga"]),
-        (_viewer(), []),
-        (_viewer(frozenset({Grant.POST_MOVE}), ViewerBan(id=51, expires_at=None)), []),
-        (None, []),
-    ],
-    ids=["holder", "member", "banned holder", "logged out"],
-)
-async def test_current_viewer_move_targets(viewer: Viewer | None, expected: list[str]) -> None:
-    settings = Settings(database_url="", redis_url="")
-    auth = create_autospec(AuthService, instance=True)
-    auth.current_user.return_value = viewer
-    conversations = create_autospec(ConversationService, instance=True)
-    modmail = create_autospec(ModmailService, instance=True)
-    reports = create_autospec(ReportService, instance=True)
-    bans = create_autospec(BanService, instance=True)
-    notifications = create_autospec(NotificationService, instance=True)
-    groups = create_autospec(GroupService, instance=True)
-    groups.move_targets.return_value = ["anime", "manga"]
-    request = _current_viewer_request(settings)
+async def test_current_viewer_banned(
+    viewer_request: Request, settings: Settings, services: SimpleNamespace
+) -> None:
+    viewer = make_viewer(Grant.POST_MOVE, banned=True)
+    services.auth.current_user.return_value = viewer
 
-    await current_viewer(
-        request, auth, settings, conversations, modmail, reports, bans, notifications, groups
-    )
+    result = await current_viewer(viewer_request, settings=settings, **vars(services))
 
-    assert request.state.move_targets == expected
-    if expected:
-        groups.move_targets.assert_awaited_once_with(viewer)
-    else:
-        groups.move_targets.assert_not_called()
+    assert result is viewer
+    services.bans.conversation_slug.assert_awaited_once_with(viewer)
+    assert viewer_request.state.ban_conversation_slug == "convaaaa"
+    # the ban refuses the post move grant
+    services.groups.move_targets.assert_not_called()
+    assert viewer_request.state.move_targets == []

@@ -1,21 +1,17 @@
-from dataclasses import replace
 from datetime import UTC, datetime
-from typing import cast
-from unittest.mock import ANY, MagicMock, call, create_autospec
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe.data import audit_events as audit_events_module
-from endless_moe.data import conversations as conversations_module
-from endless_moe.data import mod_actions as mod_actions_module
-from endless_moe.data import post_log as post_log_module
+from endless_moe.data.mod_actions import ModActionNotFound
+from endless_moe.data.post_log import PostLogEntryNotFound
 from endless_moe.errors import NotAllowed
 from endless_moe.models import Comment, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Viewer
 from endless_moe.services import mod_log as mod_log_module
 from endless_moe.services.mod_log import (
     MOD_LOG_PER_PAGE,
@@ -24,40 +20,53 @@ from endless_moe.services.mod_log import (
     ModLogService,
     describe,
 )
+from tests.unit.builders import CommentFields, make_comment, make_post, make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
 AT = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
 ORIGIN = Origin("203.0.113.5", "UA")
-AUTHOR = User(id=7, username="Author")
-HOLDER = User(id=8, username="Holder")
-ADMIN = Viewer(id=1, username="Admin", is_admin=True, grants=frozenset(), ban=None)
-ADMIN_USER = User(id=1, username="Admin", is_admin=True)
-AUTHOR_VIEWER = Viewer(id=7, username="Author", is_admin=False, grants=frozenset(), ban=None)
+ADMIN = make_viewer(id=1, username="Admin", is_admin=True)
+# wrote the builders' default post and comment
+AUTHOR = make_viewer(id=3, username="SomeOne")
+MOVE_DETAILS: dict[str, object] = {"old": "anime", "new": "manga"}
 
 
-def _user(*grants: Grant) -> Viewer:
-    user = Viewer(id=9, username="Viewer", is_admin=False, grants=frozenset(grants), ban=None)
-    return user
-
-
-def _post(*, deleted: bool = False, purged: bool = False) -> Post:
-    return Post(
-        id=1,
-        slug="abc123",
-        title=None if purged else "A post",
-        user_id=AUTHOR.id,
-        deleted_at=AT if deleted or purged else None,
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        mod_log_module,
+        "list_post_log",
+        "list_mod_actions",
+        "team_conversation_slugs_for_bans",
+        "lock_post_log_entry",
+        "record_mod_action",
+        "record_audit_event",
     )
+    calls.list_post_log.return_value = []
+    calls.list_mod_actions.return_value = ([], None, None)
+    calls.team_conversation_slugs_for_bans.return_value = {}
+    calls.record_mod_action.return_value = ModActionEntry(id=31)
+    calls.record_audit_event.return_value = None
+    return calls
+
+
+@pytest.fixture
+def service(session: MagicMock) -> ModLogService:
+    return ModLogService(session)
 
 
 def _log_row(
     *,
     slug: str = "ent111",
     action: str = "post_tags_edited",
-    actor: User = HOLDER,
+    actor: User | None = None,
     details: dict[str, object] | None = None,
     redacted: bool = False,
     comment: Comment | None = None,
 ) -> PostLogEntry:
+    """Return a post log row for post 1, by Helper unless `actor` is given."""
+    actor = actor or make_user(id=8, username="Helper")
     return PostLogEntry(
         slug=slug,
         created_at=AT,
@@ -67,7 +76,7 @@ def _log_row(
         post_id=1,
         comment_id=None if comment is None else comment.id,
         comment=comment,
-        details={} if details is None else details,
+        details=details or {},
         redacted_at=AT if redacted else None,
     )
 
@@ -76,6 +85,7 @@ def _mod_row(
     *,
     slug: str = "mod111",
     action: str = "post_tags_edited",
+    actor: User | None = None,
     reason: str | None = None,
     details: dict[str, object] | None = None,
     post: Post | None = None,
@@ -83,13 +93,14 @@ def _mod_row(
     entry: PostLogEntry | None = None,
     comment: Comment | None = None,
 ) -> ModActionEntry:
+    """Return a moderation log row, by Helper unless `actor` is given."""
     return ModActionEntry(
         slug=slug,
         created_at=AT,
         action=action,
-        actor=HOLDER,
+        actor=actor or make_user(id=8, username="Helper"),
         reason=reason,
-        details={} if details is None else details,
+        details=details or {},
         post=post,
         target_user=target_user,
         post_log_entry=entry,
@@ -97,225 +108,286 @@ def _mod_row(
     )
 
 
-@pytest.fixture
-def list_post_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(post_log_module.list_post_log, return_value=[])
-    monkeypatch.setattr(mod_log_module, "list_post_log", mock)
-    return mock
+def _actors(entries: list[LogEntry]) -> list[str | None]:
+    """Return the actors' usernames, `None` for an entry without an actor."""
+    return [entry.actor.username if entry.actor else None for entry in entries]
 
 
-@pytest.fixture
-def list_mod_actions(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(
-        mod_actions_module.list_mod_actions, return_value=([], None, None)
-    )
-    monkeypatch.setattr(mod_log_module, "list_mod_actions", mock)
-    return mock
-
-
-@pytest.fixture
-def slugs_for_bans(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(
-        conversations_module.team_conversation_slugs_for_bans, return_value={}
-    )
-    monkeypatch.setattr(mod_log_module, "team_conversation_slugs_for_bans", mock)
-    return mock
-
-
-@pytest.fixture
-def service(session: MagicMock) -> ModLogService:
-    return ModLogService(cast(AsyncSession, session))
-
-
-def test_describe_tag_added() -> None:
-    details: dict[str, object] = {"old": ["news"], "new": ["news", "spoilers"]}
-    assert describe("post_tags_edited", details, redacted=False) == "added tag 'spoilers'"
-
-
-def test_describe_tags_added() -> None:
-    details: dict[str, object] = {"old": [], "new": ["a", "b"]}
-    assert describe("post_tags_edited", details, redacted=False) == "added tags 'a', 'b'"
-
-
-def test_describe_tag_removed() -> None:
-    details: dict[str, object] = {"old": ["a", "news"], "new": ["a"]}
-    assert describe("post_tags_edited", details, redacted=False) == "removed tag 'news'"
-
-
-def test_describe_tag_added_and_two_removed() -> None:
-    details: dict[str, object] = {"old": ["a", "b", "c"], "new": ["c", "d"]}
-    assert (
-        describe("post_tags_edited", details, redacted=False)
-        == "added tag 'd' and removed tags 'a', 'b'"
-    )
-
-
-def test_describe_title() -> None:
-    details: dict[str, object] = {"old": "Old words", "new": "New words"}
-    assert (
-        describe("post_title_edited", details, redacted=False)
-        == 'changed the title from "Old words" to "New words"'
-    )
-
-
-@pytest.mark.parametrize(
-    ("action", "what"), [("post_tags_edited", "tags"), ("post_title_edited", "title")]
-)
-def test_describe_redacted(action: str, what: str) -> None:
-    assert (
-        describe(action, {}, redacted=True) == f"changed the {what} (details removed by an admin)"
-    )
-
-
-@pytest.mark.parametrize(
-    ("action", "what"), [("post_tags_edited", "tags"), ("post_title_edited", "title")]
-)
-def test_describe_purged(action: str, what: str) -> None:
-    assert describe(action, {}, redacted=False) == f"changed the {what}"
-
-
-def test_describe_grant_added() -> None:
-    details: dict[str, object] = {"grant": "post.edit_tags"}
-    assert describe("grant_added", details, redacted=False) == 'gave the grant "Edit tags"'
-
-
-def test_describe_grant_removed() -> None:
-    details: dict[str, object] = {"grant": "all"}
-    assert describe("grant_removed", details, redacted=False) == 'took away the grant "Everything"'
-
-
-def test_describe_unknown_grant_value() -> None:
-    details: dict[str, object] = {"grant": "post.retired"}
-    assert describe("grant_added", details, redacted=False) == 'gave the grant "post.retired"'
-
-
-def test_describe_mod_note_added() -> None:
-    details: dict[str, object] = {"type": "spam_warning", "note_id": 5}
-    assert describe("mod_note_added", details, redacted=False) == "added a mod note (Spam warning)"
-
-
-def test_describe_mod_note_deleted() -> None:
-    details: dict[str, object] = {"type": "general"}
-    assert describe("mod_note_deleted", details, redacted=False) == "deleted a mod note (General)"
-
-
-def test_describe_unknown_note_type() -> None:
-    details: dict[str, object] = {"type": "retired_type"}
-    assert (
-        describe("mod_note_deleted", details, redacted=False) == "deleted a mod note (retired_type)"
-    )
+# describing
 
 
 @pytest.mark.parametrize(
     ("action", "details", "description"),
     [
-        (
+        pytest.param(
+            "post_tags_edited",
+            {"old": ["news"], "new": ["news", "spoilers"]},
+            "added tag 'spoilers'",
+            id="tag-added",
+        ),
+        pytest.param(
+            "post_tags_edited",
+            {"old": [], "new": ["a", "b"]},
+            "added tags 'a', 'b'",
+            id="tags-added",
+        ),
+        pytest.param(
+            "post_tags_edited",
+            {"old": ["a", "news"], "new": ["a"]},
+            "removed tag 'news'",
+            id="tag-removed",
+        ),
+        pytest.param(
+            "post_tags_edited",
+            {"old": ["a", "b", "c"], "new": ["c", "d"]},
+            "added tag 'd' and removed tags 'a', 'b'",
+            id="tag-added-and-two-removed",
+        ),
+        pytest.param("post_tags_edited", {}, "changed the tags", id="tags-purged"),
+        pytest.param(
+            "post_title_edited",
+            {"old": "Old words", "new": "New words"},
+            'changed the title from "Old words" to "New words"',
+            id="title",
+        ),
+        pytest.param("post_title_edited", {}, "changed the title", id="title-purged"),
+        pytest.param(
+            "grant_added",
+            {"grant": "post.edit_tags"},
+            'gave the grant "Edit tags"',
+            id="grant-added",
+        ),
+        pytest.param(
+            "grant_removed",
+            {"grant": "all"},
+            'took away the grant "Everything"',
+            id="grant-removed",
+        ),
+        pytest.param(
+            "grant_added",
+            {"grant": "post.retired"},
+            'gave the grant "post.retired"',
+            id="unknown-grant-value",
+        ),
+        pytest.param(
+            "mod_note_added",
+            {"type": "spam_warning", "note_id": 5},
+            "added a mod note (Spam warning)",
+            id="mod-note-added",
+        ),
+        pytest.param(
+            "mod_note_deleted",
+            {"type": "general"},
+            "deleted a mod note (General)",
+            id="mod-note-deleted",
+        ),
+        pytest.param(
+            "mod_note_deleted",
+            {"type": "retired_type"},
+            "deleted a mod note (retired_type)",
+            id="unknown-note-type",
+        ),
+        pytest.param(
             "user_banned",
             {"days": 7, "replaced": False, "ban_id": 5},
             "banned the user for 7 days",
+            id="ban-days",
         ),
-        ("user_banned", {"days": 1, "replaced": False, "ban_id": 5}, "banned the user for 1 day"),
-        (
+        pytest.param(
+            "user_banned",
+            {"days": 1, "replaced": False, "ban_id": 5},
+            "banned the user for 1 day",
+            id="ban-one-day",
+        ),
+        pytest.param(
             "user_banned",
             {"days": None, "replaced": False, "ban_id": 5},
             "banned the user permanently",
+            id="ban-permanent",
         ),
-        (
+        pytest.param(
             "user_banned",
             {"days": 30, "replaced": True, "ban_id": 5},
             "banned the user for 30 days (replacing an earlier ban)",
+            id="ban-days-replacing",
         ),
-        (
+        pytest.param(
             "user_banned",
             {"days": None, "replaced": True, "ban_id": 5},
             "banned the user permanently (replacing an earlier ban)",
+            id="ban-permanent-replacing",
         ),
-        ("user_unbanned", {}, "unbanned the user"),
-    ],
-)
-def test_describe_bans(action: str, details: dict[str, object], description: str) -> None:
-    assert describe(action, details, redacted=False) == description
-
-
-@pytest.mark.parametrize(
-    ("count", "description"),
-    [(3, "approved; 3 reports closed"), (1, "approved; 1 report closed")],
-)
-def test_describe_reports_approved(count: int, description: str) -> None:
-    assert describe("reports_approved", {"count": count}, redacted=False) == description
-
-
-@pytest.mark.parametrize(
-    ("action", "details", "description"),
-    [
-        ("report_reason_added", {"label": "Spam"}, 'added the report reason "Spam"'),
-        ("report_reason_edited", {"label": "Spam"}, 'edited the report reason "Spam"'),
-        (
+        pytest.param("user_unbanned", {}, "unbanned the user", id="unbanned"),
+        pytest.param(
+            "reports_approved", {"count": 3}, "approved; 3 reports closed", id="reports-approved"
+        ),
+        pytest.param(
+            "reports_approved", {"count": 1}, "approved; 1 report closed", id="one-report-approved"
+        ),
+        pytest.param(
+            "report_reason_added",
+            {"label": "Spam"},
+            'added the report reason "Spam"',
+            id="report-reason-added",
+        ),
+        pytest.param(
+            "report_reason_edited",
+            {"label": "Spam"},
+            'edited the report reason "Spam"',
+            id="report-reason-edited",
+        ),
+        pytest.param(
             "report_reason_edited",
             {"label": "Spam", "moved": "up"},
             'moved the report reason "Spam" up',
+            id="report-reason-moved-up",
         ),
-        (
+        pytest.param(
             "report_reason_edited",
             {"label": "Spam", "moved": "down"},
             'moved the report reason "Spam" down',
+            id="report-reason-moved-down",
         ),
-        ("report_reason_retired", {"label": "Spam"}, 'retired the report reason "Spam"'),
-        ("report_reason_restored", {"label": "Spam"}, 'restored the report reason "Spam"'),
+        pytest.param(
+            "report_reason_retired",
+            {"label": "Spam"},
+            'retired the report reason "Spam"',
+            id="report-reason-retired",
+        ),
+        pytest.param(
+            "report_reason_restored",
+            {"label": "Spam"},
+            'restored the report reason "Spam"',
+            id="report-reason-restored",
+        ),
+        pytest.param("log_redacted", {}, "removed the details of a log entry", id="log-redacted"),
+        pytest.param("post_removed", {}, "removed the post", id="post-removed"),
+        pytest.param("post_unremoved", {}, "restored the post", id="post-unremoved"),
+        pytest.param("post_locked", {}, "locked the post", id="post-locked"),
+        pytest.param("post_unlocked", {}, "unlocked the post", id="post-unlocked"),
+        pytest.param("post_deleted", {}, "deleted the post", id="post-deleted"),
+        pytest.param("comment_removed", {}, "removed a comment", id="comment-removed"),
+        pytest.param("comment_unremoved", {}, "restored a comment", id="comment-unremoved"),
+        pytest.param("comment_locked", {}, "locked a comment", id="comment-locked"),
+        pytest.param("comment_unlocked", {}, "unlocked a comment", id="comment-unlocked"),
+        pytest.param("comment_deleted", {}, "deleted a comment", id="comment-deleted"),
+        pytest.param(
+            "post_distinguished",
+            {"as": "moderator"},
+            "marked the post as official (Moderator)",
+            id="post-distinguished-moderator",
+        ),
+        pytest.param(
+            "post_distinguished",
+            {"as": "admin"},
+            "marked the post as official (Admin)",
+            id="post-distinguished-admin",
+        ),
+        pytest.param(
+            "post_distinguished", {}, "marked the post as official", id="post-distinguished-purged"
+        ),
+        pytest.param(
+            "post_undistinguished",
+            {"as": "admin"},
+            "removed the official mark from the post",
+            id="post-undistinguished",
+        ),
+        pytest.param(
+            "comment_distinguished",
+            {"as": "admin"},
+            "marked a comment as official (Admin)",
+            id="comment-distinguished",
+        ),
+        pytest.param(
+            "comment_distinguished",
+            {"as": "retired"},
+            "marked a comment as official (retired)",
+            id="comment-distinguished-unknown-value",
+        ),
+        pytest.param(
+            "comment_distinguished",
+            {},
+            "marked a comment as official",
+            id="comment-distinguished-no-details",
+        ),
+        pytest.param(
+            "comment_undistinguished",
+            {},
+            "removed the official mark from a comment",
+            id="comment-undistinguished",
+        ),
+        pytest.param(
+            "post_moved",
+            {"old": "anime", "new": "manga"},
+            "moved the post from ~anime to ~manga",
+            id="move",
+        ),
+        pytest.param("post_moved", {}, "moved the post", id="move-purged"),
+        pytest.param("post_retired", {}, "post_retired", id="unknown-action"),
     ],
 )
-def test_describe_report_reasons(action: str, details: dict[str, object], description: str) -> None:
+def test_describe(action: str, details: dict[str, object], description: str) -> None:
     assert describe(action, details, redacted=False) == description
-
-
-def test_describe_log_redacted() -> None:
-    assert describe("log_redacted", {}, redacted=False) == "removed the details of a log entry"
 
 
 @pytest.mark.parametrize(
     ("action", "description"),
     [
-        ("post_removed", "removed the post"),
-        ("post_unremoved", "restored the post"),
-        ("post_locked", "locked the post"),
-        ("post_unlocked", "unlocked the post"),
-        ("comment_removed", "removed a comment"),
-        ("comment_unremoved", "restored a comment"),
-        ("comment_locked", "locked a comment"),
-        ("comment_unlocked", "unlocked a comment"),
-        ("post_deleted", "deleted the post"),
-        ("comment_deleted", "deleted a comment"),
+        ("post_tags_edited", "changed the tags (details removed by an admin)"),
+        ("post_title_edited", "changed the title (details removed by an admin)"),
     ],
 )
-def test_describe_moderation(action: str, description: str) -> None:
-    assert describe(action, {}, redacted=False) == description
+def test_describe_redacted(action: str, description: str) -> None:
+    assert describe(action, {}, redacted=True) == description
 
 
-def test_describe_unknown_action() -> None:
-    assert describe("post_retired", {}, redacted=False) == "post_retired"
+# the post log
 
 
-async def test_post_log_marks_op(service: ModLogService, list_post_log: MagicMock) -> None:
-    details: dict[str, object] = {"old": "A", "new": "B"}
-    list_post_log.return_value = [
-        _log_row(slug="ent222", action="post_title_edited", actor=AUTHOR, details=details),
-        _log_row(slug="ent111", details={"old": [], "new": ["spoilers"]}),
+async def test_post_log(service: ModLogService, session: MagicMock, calls: SimpleNamespace) -> None:
+    author = make_user(id=3, username="SomeOne")
+    helper = make_user(id=8, username="Helper")
+    calls.list_post_log.return_value = [
+        _log_row(
+            slug="ent333",
+            action="post_title_edited",
+            actor=author,
+            details={"old": "A", "new": "B"},
+        ),
+        _log_row(slug="ent222", action="post_title_edited", actor=helper, redacted=True),
+        _log_row(
+            slug="ent111",
+            action="post_tags_edited",
+            actor=helper,
+            details={"old": [], "new": ["spoilers"]},
+        ),
     ]
-    post = _post()
 
-    entries = await service.post_log(post, None)
+    entries = await service.post_log(make_post(id=1, user=author), None)
 
-    list_post_log.assert_awaited_once_with(service.session, 1)
+    calls.list_post_log.assert_awaited_once_with(session, 1)
     assert entries == [
+        LogEntry(
+            slug="ent333",
+            created_at=AT,
+            action="post_title_edited",
+            actor=author,
+            is_op=True,
+            description='changed the title from "A" to "B"',
+            reason=None,
+            redact_slug="ent333",
+            post=None,
+            target_user=None,
+        ),
         LogEntry(
             slug="ent222",
             created_at=AT,
             action="post_title_edited",
-            actor=AUTHOR,
-            is_op=True,
-            description='changed the title from "A" to "B"',
+            actor=helper,
+            is_op=False,
+            description="changed the title (details removed by an admin)",
             reason=None,
-            redact_slug="ent222",
+            redact_slug=None,
             post=None,
             target_user=None,
         ),
@@ -323,7 +395,7 @@ async def test_post_log_marks_op(service: ModLogService, list_post_log: MagicMoc
             slug="ent111",
             created_at=AT,
             action="post_tags_edited",
-            actor=HOLDER,
+            actor=helper,
             is_op=False,
             description="added tag 'spoilers'",
             reason=None,
@@ -334,63 +406,345 @@ async def test_post_log_marks_op(service: ModLogService, list_post_log: MagicMoc
     ]
 
 
-@pytest.mark.parametrize("viewer", [None, AUTHOR_VIEWER, _user(Grant.ALL)])
-async def test_post_log_hidden_for_deleted_post(
-    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
+async def test_post_log_deleted_actor(
+    service: ModLogService, calls: SimpleNamespace, post: Post
 ) -> None:
-    assert await service.post_log(_post(deleted=True), viewer) == []
-    list_post_log.assert_not_awaited()
+    gone = make_user(id=5, username=None, deleted_at=AT)
+    calls.list_post_log.return_value = [_log_row(actor=gone)]
 
-
-async def test_post_log_admin_sees_deleted(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    list_post_log.return_value = [_log_row()]
-
-    entries = await service.post_log(_post(deleted=True), ADMIN)
-
-    assert [entry.slug for entry in entries] == ["ent111"]
-
-
-async def test_post_log_purged_post(service: ModLogService, list_post_log: MagicMock) -> None:
-    assert await service.post_log(_post(purged=True), ADMIN) == []
-    list_post_log.assert_not_awaited()
-
-
-async def test_post_log_deleted_actor(service: ModLogService, list_post_log: MagicMock) -> None:
-    gone = User(id=5, username=None, deleted_at=AT)
-    list_post_log.return_value = [_log_row(actor=gone)]
-
-    entries = await service.post_log(_post(), None)
+    entries = await service.post_log(post, None)
 
     assert entries[0].actor is gone
 
 
-async def test_post_log_redact_slug(service: ModLogService, list_post_log: MagicMock) -> None:
-    list_post_log.return_value = [
-        _log_row(slug="ent222", redacted=True),
-        _log_row(slug="ent111", details={"old": [], "new": ["a"]}),
+@pytest.mark.parametrize(
+    "viewer", [None, AUTHOR, make_viewer(Grant.ALL)], ids=["logged-out", "author", "all"]
+)
+async def test_post_log_hidden_for_deleted_post(
+    service: ModLogService, calls: SimpleNamespace, viewer: Viewer | None
+) -> None:
+    assert await service.post_log(make_post(deleted_at=AT), viewer) == []
+    calls.list_post_log.assert_not_awaited()
+
+
+async def test_post_log_admin_sees_deleted(service: ModLogService, calls: SimpleNamespace) -> None:
+    calls.list_post_log.return_value = [_log_row(slug="ent111")]
+
+    entries = await service.post_log(make_post(deleted_at=AT), ADMIN)
+
+    assert [entry.slug for entry in entries] == ["ent111"]
+
+
+async def test_post_log_purged_post(service: ModLogService, calls: SimpleNamespace) -> None:
+    assert await service.post_log(make_post(title=None, deleted_at=AT), ADMIN) == []
+    calls.list_post_log.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("viewer", "actors"),
+    [
+        (None, [None, None, "Helper"]),
+        (make_viewer(), [None, None, "Helper"]),
+        (AUTHOR, [None, None, "Helper"]),
+        # each action is named only for its own grant
+        (make_viewer(Grant.POST_REMOVE), ["Helper", None, "Helper"]),
+        (make_viewer(Grant.ALL), ["Helper", "Helper", "Helper"]),
+        (ADMIN, ["Helper", "Helper", "Helper"]),
+    ],
+    ids=["logged-out", "member", "author", "remove-holder", "all", "admin"],
+)
+async def test_post_log_actor(
+    service: ModLogService,
+    calls: SimpleNamespace,
+    post: Post,
+    viewer: Viewer | None,
+    actors: list[str | None],
+) -> None:
+    calls.list_post_log.return_value = [
+        _log_row(action="post_removed"),
+        _log_row(action="post_locked"),
+        _log_row(action="post_tags_edited", details={"old": [], "new": ["spoilers"]}),
     ]
 
-    entries = await service.post_log(_post(), None)
+    entries = await service.post_log(post, viewer)
 
-    assert [entry.redact_slug for entry in entries] == [None, "ent111"]
-    assert entries[0].description == "changed the tags (details removed by an admin)"
+    assert _actors(entries) == actors
+    assert [entry.description for entry in entries] == [
+        "removed the post",
+        "locked the post",
+        "added tag 'spoilers'",
+    ]
+    # the reason is on the linked mod_actions row, which the post log doesn't read
+    assert [entry.reason for entry in entries] == [None, None, None]
+    assert [entry.comment for entry in entries] == [None, None, None]
 
 
-async def test_mod_log_admin(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    page = await service.mod_log(ADMIN, None, None)
+@pytest.mark.parametrize(
+    ("viewer", "actor", "is_op"),
+    [(make_viewer(), None, False), (ADMIN, "SomeOne", True)],
+    ids=["member", "admin"],
+)
+async def test_post_log_op_mark_needs_actor(
+    service: ModLogService,
+    calls: SimpleNamespace,
+    post: Post,
+    viewer: Viewer,
+    actor: str | None,
+    is_op: bool,
+) -> None:
+    # the moderator removed their own post
+    calls.list_post_log.return_value = [_log_row(action="post_removed", actor=post.user)]
+
+    entries = await service.post_log(post, viewer)
+
+    assert _actors(entries) == [actor]
+    assert entries[0].is_op is is_op
+
+
+@pytest.mark.parametrize(
+    ("viewer", "actor"),
+    [(make_viewer(Grant.ALL), None), (ADMIN, "Helper")],
+    ids=["all", "admin"],
+)
+async def test_post_log_unknown_action(
+    service: ModLogService, calls: SimpleNamespace, post: Post, viewer: Viewer, actor: str | None
+) -> None:
+    # an action outside the named set, and with no grant, is named for admins only
+    calls.list_post_log.return_value = [_log_row(action="retired_action")]
+
+    assert _actors(await service.post_log(post, viewer)) == [actor]
+
+
+@pytest.mark.parametrize("viewer", [None, make_viewer()], ids=["logged-out", "member"])
+async def test_post_log_distinguish_names_author(
+    service: ModLogService, calls: SimpleNamespace, post: Post, viewer: Viewer | None
+) -> None:
+    # Helper wrote the comment, SomeOne the post
+    helper = make_user(id=8, username="Helper")
+    comment = make_comment(post=post, user=helper)
+    calls.list_post_log.return_value = [
+        _log_row(
+            action="comment_distinguished",
+            actor=helper,
+            details={"as": "moderator"},
+            comment=comment,
+        ),
+        _log_row(action="post_undistinguished", actor=post.user, details={"as": "admin"}),
+    ]
+
+    entries = await service.post_log(post, viewer)
+
+    assert _actors(entries) == ["Helper", "SomeOne"]
+    assert [entry.is_op for entry in entries] == [False, True]
+    assert [entry.description for entry in entries] == [
+        "marked a comment as official (Moderator)",
+        "removed the official mark from the post",
+    ]
+    assert [entry.redact_slug for entry in entries] == [None, None]
+    assert [entry.comment for entry in entries] == [comment, None]
+    assert [entry.post for entry in entries] == [None, None]
+
+
+@pytest.mark.parametrize(
+    ("viewer", "actor"),
+    [
+        (None, None),
+        (AUTHOR, None),
+        (make_viewer(Grant.DISTINGUISH), "Admin"),
+        (ADMIN, "Admin"),
+    ],
+    ids=["logged-out", "author", "distinguish-holder", "admin"],
+)
+async def test_post_log_undistinguish_by_admin(
+    service: ModLogService,
+    calls: SimpleNamespace,
+    post: Post,
+    viewer: Viewer | None,
+    actor: str | None,
+) -> None:
+    admin = make_user(id=1, username="Admin", is_admin=True)
+    calls.list_post_log.return_value = [
+        _log_row(action="post_undistinguished", actor=admin, details={"as": "moderator"}),
+        _log_row(
+            action="comment_undistinguished",
+            actor=admin,
+            details={"as": "moderator"},
+            comment=make_comment(post=post),
+        ),
+    ]
+
+    assert _actors(await service.post_log(post, viewer)) == [actor, actor]
+
+
+@pytest.mark.parametrize(
+    ("viewer", "actor"),
+    [
+        (None, None),
+        (AUTHOR, None),
+        (
+            make_viewer(*(grant for grant in Grant if grant not in (Grant.ALL, Grant.POST_MOVE))),
+            None,
+        ),
+        (make_viewer(Grant.POST_MOVE), "Helper"),
+        (ADMIN, "Helper"),
+    ],
+    ids=["logged-out", "author", "other-grants", "move-holder", "admin"],
+)
+async def test_post_log_move_by_moderator(
+    service: ModLogService,
+    calls: SimpleNamespace,
+    post: Post,
+    viewer: Viewer | None,
+    actor: str | None,
+) -> None:
+    calls.list_post_log.return_value = [_log_row(action="post_moved", details=MOVE_DETAILS)]
+
+    entries = await service.post_log(post, viewer)
+
+    assert _actors(entries) == [actor]
+    assert not entries[0].is_op
+    assert entries[0].description == "moved the post from ~anime to ~manga"
+    assert entries[0].redact_slug is None
+
+
+@pytest.mark.parametrize("viewer", [None, make_viewer()], ids=["logged-out", "member"])
+async def test_post_log_move_by_author(
+    service: ModLogService, calls: SimpleNamespace, post: Post, viewer: Viewer | None
+) -> None:
+    calls.list_post_log.return_value = [
+        _log_row(action="post_moved", actor=post.user, details=MOVE_DETAILS)
+    ]
+
+    (entry,) = await service.post_log(post, viewer)
+
+    assert entry.actor is post.user
+    assert entry.is_op
+
+
+@pytest.mark.parametrize(
+    ("viewer", "actions"),
+    [
+        (None, ["post_removed", "post_locked", "comment_distinguished"]),
+        (
+            make_viewer(Grant.COMMENT_REMOVE),
+            ["post_removed", "post_locked", "comment_distinguished"],
+        ),
+        (make_viewer(Grant.POST_MOVE), ["post_removed", "post_locked", "comment_distinguished"]),
+        (
+            AUTHOR,
+            [
+                "post_removed",
+                "post_locked",
+                "comment_distinguished",
+                "post_tags_edited",
+                "post_title_edited",
+                "post_distinguished",
+                "post_undistinguished",
+                "post_moved",
+            ],
+        ),
+    ],
+    ids=["logged-out", "comment-holder", "move-holder", "author"],
+)
+async def test_post_log_removed_post(
+    service: ModLogService, calls: SimpleNamespace, viewer: Viewer | None, actions: list[str]
+) -> None:
+    post = make_post(removed_at=AT)
+    helper = make_user(id=8, username="Helper")
+    calls.list_post_log.return_value = [
+        _log_row(action="post_removed"),
+        _log_row(action="post_locked"),
+        _log_row(
+            action="comment_distinguished",
+            actor=helper,
+            comment=make_comment(post=post, user=helper),
+        ),
+        _log_row(action="post_tags_edited", details={"old": [], "new": ["spoilers"]}),
+        _log_row(action="post_title_edited", details={"old": "A", "new": "B"}),
+        _log_row(action="post_distinguished", actor=post.user),
+        _log_row(action="post_undistinguished", actor=post.user),
+        _log_row(action="post_moved", details=MOVE_DETAILS),
+    ]
+
+    entries = await service.post_log(post, viewer)
+
+    assert [entry.action for entry in entries] == actions
+
+
+@pytest.mark.parametrize(
+    ("viewer", "is_op"),
+    [(None, False), (make_viewer(Grant.COMMENT_REMOVE), False), (AUTHOR, True)],
+    ids=["logged-out", "comment-holder", "author"],
+)
+async def test_post_log_op_mark_on_removed_post(
+    service: ModLogService, calls: SimpleNamespace, viewer: Viewer | None, is_op: bool
+) -> None:
+    # the post's author distinguished their own comment: "(OP)" would name the post's author
+    post = make_post(removed_at=AT)
+    calls.list_post_log.return_value = [
+        _log_row(
+            action="comment_distinguished",
+            actor=post.user,
+            comment=make_comment(post=post, user=post.user),
+        )
+    ]
+
+    (entry,) = await service.post_log(post, viewer)
+
+    assert entry.actor is post.user
+    assert entry.is_op is is_op
+
+
+@pytest.mark.parametrize(
+    ("values", "viewer", "slugs"),
+    [
+        pytest.param({"removed_at": AT}, None, ["ent111"], id="removed-logged-out"),
+        pytest.param({"removed_at": AT}, make_viewer(), ["ent111"], id="removed-member"),
+        pytest.param({"removed_at": AT}, AUTHOR, ["ent222", "ent111"], id="removed-author"),
+        pytest.param(
+            {"removed_at": AT},
+            make_viewer(Grant.COMMENT_REMOVE),
+            ["ent222", "ent111"],
+            id="removed-holder",
+        ),
+        pytest.param({"deleted_at": AT}, None, ["ent111"], id="deleted-logged-out"),
+        pytest.param({"deleted_at": AT}, AUTHOR, ["ent111"], id="deleted-author"),
+        pytest.param({"deleted_at": AT}, make_viewer(Grant.ALL), ["ent111"], id="deleted-all"),
+        pytest.param({"deleted_at": AT}, ADMIN, ["ent222", "ent111"], id="deleted-admin"),
+        pytest.param({"deleted_at": AT, "text": None}, ADMIN, ["ent111"], id="purged-admin"),
+    ],
+)
+async def test_post_log_distinguish_hidden_comment(
+    service: ModLogService,
+    calls: SimpleNamespace,
+    post: Post,
+    values: CommentFields,
+    viewer: Viewer | None,
+    slugs: list[str],
+) -> None:
+    calls.list_post_log.return_value = [
+        _log_row(slug="ent222", action="comment_distinguished", comment=make_comment(**values)),
+        _log_row(slug="ent111", action="post_locked"),
+    ]
+
+    entries = await service.post_log(post, viewer)
+
+    assert [entry.slug for entry in entries] == slugs
+
+
+# the moderation log
+
+
+@pytest.mark.parametrize("viewer", [ADMIN, make_viewer(Grant.ALL)], ids=["admin", "all"])
+async def test_mod_log_every_action(
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace, viewer: Viewer
+) -> None:
+    page = await service.mod_log(viewer, None, None)
 
     assert page == ModLogPage([], None, None)
-    list_mod_actions.assert_awaited_once_with(
-        service.session, limit=MOD_LOG_PER_PAGE, actions=None, after=None, before=None
+    calls.list_mod_actions.assert_awaited_once_with(
+        session, limit=MOD_LOG_PER_PAGE, actions=None, after=None, before=None
     )
-
-
-async def test_mod_log_all_grant(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    await service.mod_log(_user(Grant.ALL), None, None)
-
-    assert list_mod_actions.await_args.kwargs["actions"] is None
 
 
 @pytest.mark.parametrize(
@@ -407,54 +761,62 @@ async def test_mod_log_all_grant(service: ModLogService, list_mod_actions: Magic
 )
 async def test_mod_log_filters_by_grant(
     service: ModLogService,
-    list_mod_actions: MagicMock,
+    calls: SimpleNamespace,
     grants: tuple[Grant, ...],
     actions: set[ModAction],
 ) -> None:
-    await service.mod_log(_user(*grants), None, None)
+    await service.mod_log(make_viewer(*grants), None, None)
 
-    assert list_mod_actions.await_args.kwargs["actions"] == frozenset(actions)
+    assert calls.list_mod_actions.await_args.kwargs["actions"] == frozenset(actions)
 
 
 async def test_mod_log_admin_deletions_need_all(
-    service: ModLogService, list_mod_actions: MagicMock
+    service: ModLogService, calls: SimpleNamespace
 ) -> None:
-    await service.mod_log(_user(*(grant for grant in Grant if grant != Grant.ALL)), None, None)
+    viewer = make_viewer(*(grant for grant in Grant if grant != Grant.ALL))
 
-    actions = list_mod_actions.await_args.kwargs["actions"]
+    await service.mod_log(viewer, None, None)
+
+    actions = calls.list_mod_actions.await_args.kwargs["actions"]
     assert ModAction.POST_REMOVED in actions
     assert ModAction.POST_DELETED not in actions
     assert ModAction.COMMENT_DELETED not in actions
 
 
-async def test_mod_log_no_grants(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    with pytest.raises(NotAllowed):
-        await service.mod_log(_user(), None, None)
-    list_mod_actions.assert_not_awaited()
-
-
-@pytest.mark.parametrize("is_admin", [False, True])
-async def test_mod_log_banned_holder(
-    service: ModLogService, list_mod_actions: MagicMock, is_admin: bool
+@pytest.mark.parametrize(
+    "viewer",
+    [
+        make_viewer(),
+        make_viewer(Grant.ALL, Grant.EDIT_TAGS, banned=True),
+        make_viewer(Grant.ALL, Grant.EDIT_TAGS, is_admin=True, banned=True),
+    ],
+    ids=["no-grants", "banned-holder", "banned-admin"],
+)
+async def test_mod_log_refused(
+    service: ModLogService, calls: SimpleNamespace, viewer: Viewer
 ) -> None:
-    viewer = replace(
-        _user(Grant.ALL, Grant.EDIT_TAGS), is_admin=is_admin, ban=ViewerBan(id=1, expires_at=None)
-    )
-
     with pytest.raises(NotAllowed):
         await service.mod_log(viewer, None, None)
-    list_mod_actions.assert_not_awaited()
+    calls.list_mod_actions.assert_not_awaited()
 
 
 async def test_mod_log_reads_entry_values(
-    service: ModLogService, list_mod_actions: MagicMock
+    service: ModLogService, calls: SimpleNamespace, post: Post
 ) -> None:
-    post = _post()
+    helper = make_user(id=8, username="Helper")
     entry = _log_row(slug="ent111", details={"old": ["news"], "new": []})
     redacted = _log_row(slug="ent222", action="post_title_edited", redacted=True)
-    list_mod_actions.return_value = (
+    calls.list_mod_actions.return_value = (
         [
-            _mod_row(slug="mod111", reason="Spoilers", post=post, entry=entry, target_user=AUTHOR),
+            _mod_row(
+                slug="mod111",
+                action="post_tags_edited",
+                actor=helper,
+                reason="Spoilers",
+                post=post,
+                entry=entry,
+                target_user=post.user,
+            ),
             _mod_row(
                 slug="mod222",
                 action="post_title_edited",
@@ -475,13 +837,13 @@ async def test_mod_log_reads_entry_values(
         slug="mod111",
         created_at=AT,
         action="post_tags_edited",
-        actor=HOLDER,
+        actor=helper,
         is_op=False,
         description="removed tag 'news'",
         reason="Spoilers",
         redact_slug="ent111",
         post=post,
-        target_user=AUTHOR,
+        target_user=post.user,
     )
     # the reason is the moderator's, on the row itself, and stays after redaction
     assert second.description == "changed the title (details removed by an admin)"
@@ -489,84 +851,66 @@ async def test_mod_log_reads_entry_values(
     assert second.redact_slug is None
 
 
-async def test_mod_log_grant_row(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    list_mod_actions.return_value = (
-        [_mod_row(action="grant_added", details={"grant": "all"}, target_user=AUTHOR)],
+@pytest.mark.parametrize("viewer", [ADMIN, make_viewer(Grant.ALL)], ids=["admin", "all"])
+async def test_mod_log_grant_row(
+    service: ModLogService, calls: SimpleNamespace, viewer: Viewer
+) -> None:
+    target = make_user()
+    calls.list_mod_actions.return_value = (
+        [_mod_row(action="grant_added", details={"grant": "all"}, target_user=target)],
         None,
         None,
     )
 
-    page = await service.mod_log(ADMIN, None, None)
+    page = await service.mod_log(viewer, None, None)
 
-    assert page.entries[0].description == 'gave the grant "Everything"'
-    assert page.entries[0].target_user is AUTHOR
-    assert page.entries[0].redact_slug is None
+    (entry,) = page.entries
+    assert entry.description == 'gave the grant "Everything"'
+    assert entry.target_user is target
+    assert entry.redact_slug is None
+    assert entry.conversation_slug is None
+    calls.team_conversation_slugs_for_bans.assert_not_awaited()
 
 
 def _ban_rows() -> list[ModActionEntry]:
     return [
-        _mod_row(slug="mod333", action="user_unbanned", target_user=AUTHOR),
-        _mod_row(
-            slug="mod222",
-            action="user_banned",
-            details={"days": 7, "replaced": True, "ban_id": 52},
-            target_user=AUTHOR,
-        ),
-        _mod_row(
-            slug="mod111",
-            action="user_banned",
-            details={"days": None, "replaced": False, "ban_id": 51},
-            target_user=AUTHOR,
-        ),
+        _mod_row(action="user_unbanned"),
+        _mod_row(action="user_banned", details={"days": 7, "replaced": True, "ban_id": 52}),
+        _mod_row(action="user_banned", details={"days": None, "replaced": False, "ban_id": 51}),
     ]
 
 
 async def test_mod_log_ban_conversation_slug(
-    service: ModLogService,
-    session: MagicMock,
-    list_mod_actions: MagicMock,
-    slugs_for_bans: MagicMock,
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    list_mod_actions.return_value = (_ban_rows(), None, None)
+    calls.list_mod_actions.return_value = (_ban_rows(), None, None)
     # ban 51 has no conversation
-    slugs_for_bans.return_value = {52: "convaaaa"}
+    calls.team_conversation_slugs_for_bans.return_value = {52: "convaaaa"}
 
-    page = await service.mod_log(_user(Grant.USER_BAN, Grant.MODMAIL), None, None)
+    page = await service.mod_log(make_viewer(Grant.USER_BAN, Grant.MODMAIL), None, None)
 
-    slugs_for_bans.assert_awaited_once_with(session, {51, 52})
+    calls.team_conversation_slugs_for_bans.assert_awaited_once_with(session, {51, 52})
     assert [entry.conversation_slug for entry in page.entries] == [None, "convaaaa", None]
 
 
 async def test_mod_log_ban_link_needs_modmail(
-    service: ModLogService, list_mod_actions: MagicMock, slugs_for_bans: MagicMock
+    service: ModLogService, calls: SimpleNamespace
 ) -> None:
-    list_mod_actions.return_value = (_ban_rows(), None, None)
+    calls.list_mod_actions.return_value = (_ban_rows(), None, None)
+    calls.team_conversation_slugs_for_bans.return_value = {52: "convaaaa"}
 
-    page = await service.mod_log(_user(Grant.USER_BAN), None, None)
+    page = await service.mod_log(make_viewer(Grant.USER_BAN), None, None)
 
-    slugs_for_bans.assert_not_awaited()
+    calls.team_conversation_slugs_for_bans.assert_not_awaited()
     assert [entry.conversation_slug for entry in page.entries] == [None, None, None]
 
 
-async def test_mod_log_no_bans_no_lookup(
-    service: ModLogService, list_mod_actions: MagicMock, slugs_for_bans: MagicMock
+async def test_mod_log_redaction_row(
+    service: ModLogService, calls: SimpleNamespace, post: Post
 ) -> None:
-    list_mod_actions.return_value = (
-        [_mod_row(action="grant_added", details={"grant": "all"}, target_user=AUTHOR)],
-        None,
-        None,
-    )
-
-    page = await service.mod_log(_user(Grant.ALL), None, None)
-
-    slugs_for_bans.assert_not_awaited()
-    assert page.entries[0].conversation_slug is None
-
-
-async def test_mod_log_redaction_row(service: ModLogService, list_mod_actions: MagicMock) -> None:
     blanked = _log_row(redacted=True)
-    list_mod_actions.return_value = (
-        [_mod_row(action="log_redacted", reason="Doxxing", post=_post(), entry=blanked)],
+    calls.list_mod_actions.return_value = (
+        [_mod_row(action="log_redacted", reason="Doxxing", post=post, entry=blanked)],
         None,
         None,
     )
@@ -578,24 +922,30 @@ async def test_mod_log_redaction_row(service: ModLogService, list_mod_actions: M
     assert page.entries[0].redact_slug is None
 
 
-async def test_mod_log_hides_deleted_post_from_non_admin(
-    service: ModLogService, list_mod_actions: MagicMock
+async def test_mod_log_deleted_post_hidden(service: ModLogService, calls: SimpleNamespace) -> None:
+    post = make_post(deleted_at=AT)
+    calls.list_mod_actions.return_value = ([_mod_row(post=post, entry=_log_row())], None, None)
+
+    page = await service.mod_log(make_viewer(Grant.ALL), None, None)
+
+    assert page.entries[0].post is None
+
+
+async def test_mod_log_deleted_post_for_admin(
+    service: ModLogService, calls: SimpleNamespace
 ) -> None:
-    post = _post(deleted=True)
-    list_mod_actions.return_value = ([_mod_row(post=post, entry=_log_row())], None, None)
+    post = make_post(deleted_at=AT)
+    calls.list_mod_actions.return_value = ([_mod_row(post=post, entry=_log_row())], None, None)
 
-    hidden = await service.mod_log(_user(Grant.ALL), None, None)
-    shown = await service.mod_log(ADMIN, None, None)
+    page = await service.mod_log(ADMIN, None, None)
 
-    assert hidden.entries[0].post is None
-    assert shown.entries[0].post is post
+    assert page.entries[0].post is post
 
 
-async def test_mod_log_hides_purged_post(
-    service: ModLogService, list_mod_actions: MagicMock
-) -> None:
-    list_mod_actions.return_value = (
-        [_mod_row(post=_post(purged=True), entry=_log_row())],
+async def test_mod_log_hides_purged_post(service: ModLogService, calls: SimpleNamespace) -> None:
+    post = make_post(title=None, deleted_at=AT)
+    calls.list_mod_actions.return_value = (
+        [_mod_row(action="post_tags_edited", post=post, entry=_log_row(details={}))],
         None,
         None,
     )
@@ -606,307 +956,54 @@ async def test_mod_log_hides_purged_post(
     assert page.entries[0].description == "changed the tags"
 
 
-async def test_mod_log_cursor_passthrough(
-    service: ModLogService, list_mod_actions: MagicMock
-) -> None:
-    list_mod_actions.side_effect = mod_actions_module.ModActionNotFound("nope00")
+async def test_mod_log_unknown_cursor(service: ModLogService, calls: SimpleNamespace) -> None:
+    calls.list_mod_actions.side_effect = ModActionNotFound("nope00")
 
-    with pytest.raises(mod_actions_module.ModActionNotFound):
+    with pytest.raises(ModActionNotFound):
         await service.mod_log(ADMIN, "nope00", None)
-    assert list_mod_actions.await_args.kwargs["after"] == "nope00"
+    assert calls.list_mod_actions.await_args.kwargs["after"] == "nope00"
 
 
-async def test_mod_log_before(service: ModLogService, list_mod_actions: MagicMock) -> None:
-    list_mod_actions.return_value = ([_mod_row(slug="mod111")], "mod111", "mod111")
+async def test_mod_log_before(
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    calls.list_mod_actions.return_value = ([_mod_row(slug="mod111")], "mod111", "mod111")
 
     page = await service.mod_log(ADMIN, None, "mod000")
 
     assert (page.next_after, page.prev_before) == ("mod111", "mod111")
-    list_mod_actions.assert_awaited_once_with(
-        service.session, limit=MOD_LOG_PER_PAGE, actions=None, after=None, before="mod000"
+    calls.list_mod_actions.assert_awaited_once_with(
+        session, limit=MOD_LOG_PER_PAGE, actions=None, after=None, before="mod000"
     )
-
-
-@pytest.fixture
-def lock_post_log_entry(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(post_log_module.lock_post_log_entry)
-    monkeypatch.setattr(mod_log_module, "lock_post_log_entry", mock)
-    return mock
-
-
-@pytest.fixture
-def record_mod_action(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(
-        mod_actions_module.record_mod_action, return_value=ModActionEntry(id=31)
-    )
-    monkeypatch.setattr(mod_log_module, "record_mod_action", mock)
-    return mock
-
-
-@pytest.fixture
-def record_audit_event(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(audit_events_module.record_audit_event, return_value=None)
-    monkeypatch.setattr(mod_log_module, "record_audit_event", mock)
-    return mock
-
-
-def _locked_entry(*, action: str = "post_title_edited", redacted: bool = False) -> PostLogEntry:
-    entry = _log_row(
-        action=action, details={"old": "Old words", "new": "New words"}, redacted=redacted
-    )
-    entry.id = 21
-    entry.post = _post()
-    return entry
-
-
-async def _redact(service: ModLogService, reason: str = "") -> PostLogEntry:
-    return await service.redact(actor=ADMIN, slug="ent111", reason=reason, origin=ORIGIN)
-
-
-async def test_redact(
-    service: ModLogService,
-    session: MagicMock,
-    lock_post_log_entry: MagicMock,
-    record_mod_action: MagicMock,
-    record_audit_event: MagicMock,
-) -> None:
-    entry = _locked_entry()
-    lock_post_log_entry.return_value = entry
-    order = MagicMock()
-    order.attach_mock(record_mod_action, "record_mod_action")
-    order.attach_mock(record_audit_event, "record_audit_event")
-    order.attach_mock(session.commit, "commit")
-
-    assert await _redact(service) is entry
-
-    lock_post_log_entry.assert_awaited_once_with(session, "ent111")
-    assert entry.details == {}
-    assert entry.redacted_at is not None
-    assert entry.redacted_by_id == ADMIN.id
-    assert order.mock_calls == [
-        call.record_mod_action(
-            session,
-            action=ModAction.LOG_REDACTED,
-            actor_id=ADMIN.id,
-            post_id=1,
-            post_log_entry_id=21,
-            reason=None,
-        ),
-        call.record_audit_event(
-            session,
-            action=AuditAction.LOG_REDACTED,
-            origin=ORIGIN,
-            actor_id=ADMIN.id,
-            target_user_id=AUTHOR.id,
-            details={"mod_action_id": 31},
-        ),
-        call.commit(),
-    ]
-
-
-async def test_redact_stores_redaction_reason(
-    service: ModLogService,
-    lock_post_log_entry: MagicMock,
-    record_mod_action: MagicMock,
-    record_audit_event: MagicMock,
-) -> None:
-    lock_post_log_entry.return_value = _locked_entry()
-
-    await _redact(service, "  Doxxing  ")
-
-    record_mod_action.assert_awaited_once_with(
-        ANY,
-        action=ModAction.LOG_REDACTED,
-        actor_id=ADMIN.id,
-        post_id=1,
-        post_log_entry_id=21,
-        reason="Doxxing",
-    )
-
-
-async def test_redact_already_redacted(
-    service: ModLogService,
-    session: MagicMock,
-    lock_post_log_entry: MagicMock,
-    record_mod_action: MagicMock,
-    record_audit_event: MagicMock,
-) -> None:
-    entry = _locked_entry(redacted=True)
-    lock_post_log_entry.return_value = entry
-
-    assert await _redact(service) is entry
-
-    assert entry.redacted_at == AT
-    record_mod_action.assert_not_awaited()
-    record_audit_event.assert_not_called()
-    session.commit.assert_not_awaited()
-
-
-@pytest.mark.parametrize("found", [False, True])
-async def test_redact_unknown(
-    service: ModLogService,
-    session: MagicMock,
-    lock_post_log_entry: MagicMock,
-    record_mod_action: MagicMock,
-    found: bool,
-) -> None:
-    # found: the entry exists but its action isn't redactable
-    lock_post_log_entry.return_value = _locked_entry(action="post_removed") if found else None
-
-    with pytest.raises(post_log_module.PostLogEntryNotFound):
-        await _redact(service)
-    record_mod_action.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-async def test_redact_reason_too_long(
-    service: ModLogService,
-    session: MagicMock,
-    lock_post_log_entry: MagicMock,
-    record_mod_action: MagicMock,
-) -> None:
-    with pytest.raises(ValueError, match="at most 500"):
-        await _redact(service, "x" * 501)
-    lock_post_log_entry.assert_not_awaited()
-    record_mod_action.assert_not_awaited()
-    session.commit.assert_not_awaited()
-
-
-def _removed_post() -> Post:
-    post = _post()
-    post.removed_at = AT
-    post.removed_by_id = HOLDER.id
-    return post
-
-
-def _moderation_rows() -> list[PostLogEntry]:
-    return [
-        _log_row(slug="ent333", action="post_removed"),
-        _log_row(slug="ent222", action="post_locked"),
-        _log_row(slug="ent111", details={"old": [], "new": ["spoilers"]}),
-    ]
-
-
-@pytest.mark.parametrize(
-    "viewer", [None, _user(), AUTHOR_VIEWER], ids=["logged-out", "member", "author"]
-)
-async def test_post_log_anonymous_actor(
-    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
-) -> None:
-    list_post_log.return_value = _moderation_rows()
-
-    entries = await service.post_log(_post(), viewer)
-
-    assert [entry.actor for entry in entries] == [None, None, HOLDER]
-    assert [entry.description for entry in entries] == [
-        "removed the post",
-        "locked the post",
-        "added tag 'spoilers'",
-    ]
-
-
-async def test_post_log_names_actor_for_holder(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    list_post_log.return_value = _moderation_rows()
-
-    # each action is named only for its own grant
-    entries = await service.post_log(_post(), _user(Grant.POST_REMOVE))
-
-    assert [entry.actor for entry in entries] == [HOLDER, None, HOLDER]
-
-
-@pytest.mark.parametrize("viewer", [ADMIN, _user(Grant.ALL)], ids=["admin", "all"])
-async def test_post_log_names_actor_for_admin(
-    service: ModLogService, list_post_log: MagicMock, viewer: Viewer
-) -> None:
-    list_post_log.return_value = _moderation_rows()
-
-    entries = await service.post_log(_post(), viewer)
-
-    assert [entry.actor for entry in entries] == [HOLDER, HOLDER, HOLDER]
-
-
-async def test_post_log_no_op_mark_when_anonymous(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    # the moderator removed their own post
-    list_post_log.return_value = [_log_row(action="post_removed", actor=AUTHOR)]
-
-    anonymous = await service.post_log(_post(), _user())
-    named = await service.post_log(_post(), ADMIN)
-
-    assert (anonymous[0].actor, anonymous[0].is_op) == (None, False)
-    assert (named[0].actor, named[0].is_op) == (AUTHOR, True)
-
-
-async def test_post_log_unknown_action_anonymous(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    # an action outside the named set, and with no grant, is named for admins only
-    list_post_log.return_value = [_log_row(action="retired_action")]
-
-    member = await service.post_log(_post(), _user(Grant.ALL))
-    admin = await service.post_log(_post(), ADMIN)
-
-    assert member[0].actor is None
-    assert admin[0].actor is HOLDER
-
-
-async def test_post_log_tag_entries_keep_names(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    list_post_log.return_value = [
-        _log_row(slug="ent222", action="post_title_edited", details={"old": "A", "new": "B"}),
-        _log_row(slug="ent111", details={"old": [], "new": ["a"]}),
-    ]
-
-    entries = await service.post_log(_post(), None)
-
-    assert [entry.actor for entry in entries] == [HOLDER, HOLDER]
-
-
-async def test_post_log_removed_post_hides_tag_and_title_entries(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    list_post_log.return_value = _moderation_rows()
-
-    hidden = await service.post_log(_removed_post(), _user(Grant.COMMENT_REMOVE))
-    author = await service.post_log(_removed_post(), AUTHOR_VIEWER)
-
-    assert [entry.slug for entry in hidden] == ["ent333", "ent222"]
-    assert [entry.slug for entry in author] == ["ent333", "ent222", "ent111"]
-
-
-async def test_post_log_reason_none(service: ModLogService, list_post_log: MagicMock) -> None:
-    # the reason is on the linked mod_actions row, which the post log doesn't read
-    list_post_log.return_value = [_log_row(action="post_removed")]
-
-    entries = await service.post_log(_post(), ADMIN)
-
-    assert entries[0].reason is None
-    assert entries[0].comment is None
 
 
 async def test_mod_log_comment_entry_carries_comment(
-    service: ModLogService, list_mod_actions: MagicMock
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace, comment: Comment
 ) -> None:
-    comment = Comment(id=11, slug="k3x9qa")
-    list_mod_actions.return_value = (
-        [_mod_row(action="comment_removed", reason="off topic", post=_post(), comment=comment)],
+    helper = make_user(id=8, username="Helper")
+    calls.list_mod_actions.return_value = (
+        [
+            _mod_row(
+                action="comment_removed",
+                actor=helper,
+                reason="off topic",
+                post=comment.post,
+                comment=comment,
+            )
+        ],
         None,
         None,
     )
 
-    page = await service.mod_log(_user(Grant.COMMENT_REMOVE), None, None)
+    page = await service.mod_log(make_viewer(Grant.COMMENT_REMOVE), None, None)
 
     (entry,) = page.entries
     assert entry.comment is comment
-    assert entry.actor is HOLDER
+    assert entry.actor is helper
     assert entry.description == "removed a comment"
     assert entry.reason == "off topic"
-    list_mod_actions.assert_awaited_once_with(
-        service.session,
+    calls.list_mod_actions.assert_awaited_once_with(
+        session,
         limit=MOD_LOG_PER_PAGE,
         actions=frozenset({ModAction.COMMENT_REMOVED, ModAction.COMMENT_UNREMOVED}),
         after=None,
@@ -914,174 +1011,24 @@ async def test_mod_log_comment_entry_carries_comment(
     )
 
 
-@pytest.mark.parametrize(
-    ("action", "details", "description"),
-    [
-        ("post_distinguished", {"as": "moderator"}, "marked the post as official (Moderator)"),
-        ("post_distinguished", {"as": "admin"}, "marked the post as official (Admin)"),
-        ("comment_distinguished", {"as": "admin"}, "marked a comment as official (Admin)"),
-        ("comment_distinguished", {"as": "retired"}, "marked a comment as official (retired)"),
-        ("post_distinguished", {}, "marked the post as official"),
-        ("comment_distinguished", {}, "marked a comment as official"),
-        ("post_undistinguished", {"as": "admin"}, "removed the official mark from the post"),
-        ("comment_undistinguished", {}, "removed the official mark from a comment"),
-    ],
-)
-def test_describe_distinguish(action: str, details: dict[str, object], description: str) -> None:
-    assert describe(action, details, redacted=False) == description
-
-
-def _comment(*, user: User = AUTHOR, values: dict[str, object] | None = None) -> Comment:
-    comment = Comment(id=11, slug="k3x9qa", post_id=1, user_id=user.id, text="x")
-    for name, value in (values or {}).items():
-        setattr(comment, name, value)
-    return comment
-
-
-@pytest.mark.parametrize("viewer", [None, _user()], ids=["logged-out", "member"])
-async def test_post_log_distinguish_names_author(
-    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
-) -> None:
-    # HOLDER wrote the comment, AUTHOR the post
-    comment = _comment(user=HOLDER)
-    list_post_log.return_value = [
-        _log_row(
-            slug="ent222",
-            action="comment_distinguished",
-            details={"as": "moderator"},
-            comment=comment,
-        ),
-        _log_row(
-            slug="ent111", action="post_undistinguished", actor=AUTHOR, details={"as": "admin"}
-        ),
-    ]
-
-    entries = await service.post_log(_post(), viewer)
-
-    assert [(entry.actor, entry.is_op) for entry in entries] == [(HOLDER, False), (AUTHOR, True)]
-    assert [entry.description for entry in entries] == [
-        "marked a comment as official (Moderator)",
-        "removed the official mark from the post",
-    ]
-    assert [entry.redact_slug for entry in entries] == [None, None]
-
-
-@pytest.mark.parametrize("action", ["post_undistinguished", "comment_undistinguished"])
-async def test_post_log_undistinguish_by_admin_unnamed(
-    service: ModLogService, list_post_log: MagicMock, action: str
-) -> None:
-    comment = _comment() if action.startswith("comment") else None
-    list_post_log.return_value = [
-        _log_row(action=action, actor=ADMIN_USER, details={"as": "moderator"}, comment=comment)
-    ]
-
-    logged_out = await service.post_log(_post(), None)
-    author = await service.post_log(_post(), AUTHOR_VIEWER)
-    holder = await service.post_log(_post(), _user(Grant.DISTINGUISH))
-    admin = await service.post_log(_post(), ADMIN)
-
-    assert [logged_out[0].actor, author[0].actor] == [None, None]
-    assert [holder[0].actor, admin[0].actor] == [ADMIN_USER, ADMIN_USER]
-
-
-async def test_post_log_distinguish_on_removed_post(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    list_post_log.return_value = [
-        _log_row(slug="ent333", action="post_distinguished", actor=AUTHOR),
-        _log_row(slug="ent222", action="comment_distinguished", comment=_comment(user=HOLDER)),
-        _log_row(slug="ent111", action="post_undistinguished", actor=AUTHOR),
-    ]
-
-    hidden = await service.post_log(_removed_post(), _user(Grant.COMMENT_REMOVE))
-    author = await service.post_log(_removed_post(), AUTHOR_VIEWER)
-
-    assert [entry.slug for entry in hidden] == ["ent222"]
-    assert [entry.slug for entry in author] == ["ent333", "ent222", "ent111"]
-
-
-async def test_post_log_no_op_marker_on_hidden_post(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    # the post's author distinguished their own comment: "(OP)" would name the post's author
-    list_post_log.return_value = [
-        _log_row(slug="ent222", action="comment_distinguished", actor=AUTHOR, comment=_comment())
-    ]
-
-    for viewer in (None, _user(Grant.COMMENT_REMOVE)):
-        (entry,) = await service.post_log(_removed_post(), viewer)
-        assert entry.actor is AUTHOR
-        assert not entry.is_op
-    (entry,) = await service.post_log(_removed_post(), AUTHOR_VIEWER)
-    assert entry.is_op
-
-
-@pytest.mark.parametrize(
-    ("values", "absent_for", "present_for"),
-    [
-        (
-            {"removed_at": AT, "removed_by_id": 8},
-            [None, _user()],
-            [AUTHOR_VIEWER, _user(Grant.COMMENT_REMOVE)],
-        ),
-        ({"deleted_at": AT}, [None, AUTHOR_VIEWER, _user(Grant.ALL)], [ADMIN]),
-        ({"deleted_at": AT, "text": None}, [ADMIN], []),
-    ],
-    ids=["removed", "deleted", "purged"],
-)
-async def test_post_log_distinguish_hidden_comment(
-    service: ModLogService,
-    list_post_log: MagicMock,
-    values: dict[str, object],
-    absent_for: list[Viewer | None],
-    present_for: list[Viewer],
-) -> None:
-    list_post_log.return_value = [
-        _log_row(slug="ent222", action="comment_distinguished", comment=_comment(values=values)),
-        _log_row(slug="ent111", action="post_locked"),
-    ]
-
-    for viewer in absent_for:
-        entries = await service.post_log(_post(), viewer)
-        assert [entry.slug for entry in entries] == ["ent111"]
-    for viewer in present_for:
-        entries = await service.post_log(_post(), viewer)
-        assert [entry.slug for entry in entries] == ["ent222", "ent111"]
-
-
-async def test_post_log_comment_entry_carries_comment(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    comment = _comment()
-    list_post_log.return_value = [
-        _log_row(action="comment_distinguished", details={"as": "admin"}, comment=comment)
-    ]
-
-    (entry,) = await service.post_log(_post(), None)
-
-    assert entry.comment is comment
-    assert entry.post is None
-
-
 async def test_mod_log_describes_distinguish_from_entry(
-    service: ModLogService, list_mod_actions: MagicMock
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace, comment: Comment
 ) -> None:
-    comment = _comment()
     entry = _log_row(action="comment_distinguished", details={"as": "admin"}, comment=comment)
-    list_mod_actions.return_value = (
-        [_mod_row(action="comment_distinguished", post=_post(), entry=entry, comment=comment)],
+    calls.list_mod_actions.return_value = (
+        [_mod_row(action="comment_distinguished", post=comment.post, entry=entry, comment=comment)],
         None,
         None,
     )
 
-    page = await service.mod_log(_user(Grant.DISTINGUISH), None, None)
+    page = await service.mod_log(make_viewer(Grant.DISTINGUISH), None, None)
 
     (line,) = page.entries
     assert line.description == "marked a comment as official (Admin)"
     assert line.comment is comment
     assert line.redact_slug is None
-    list_mod_actions.assert_awaited_once_with(
-        service.session,
+    calls.list_mod_actions.assert_awaited_once_with(
+        session,
         limit=MOD_LOG_PER_PAGE,
         actions=frozenset(
             {
@@ -1096,82 +1043,125 @@ async def test_mod_log_describes_distinguish_from_entry(
     )
 
 
-# moving
-
-MOVE_DETAILS: dict[str, object] = {"old": "anime", "new": "manga"}
-
-
-@pytest.mark.parametrize(
-    ("details", "description"),
-    [(MOVE_DETAILS, "moved the post from ~anime to ~manga"), ({}, "moved the post")],
-    ids=["paths", "purged"],
-)
-def test_describe_move(details: dict[str, object], description: str) -> None:
-    assert describe("post_moved", details, redacted=False) == description
-
-
-@pytest.mark.parametrize(
-    ("viewer", "actor"),
-    [
-        (None, None),
-        (AUTHOR_VIEWER, None),
-        (_user(*(grant for grant in Grant if grant not in (Grant.ALL, Grant.POST_MOVE))), None),
-        (_user(Grant.POST_MOVE), HOLDER),
-        (ADMIN, HOLDER),
-    ],
-    ids=["logged-out", "author", "other-grants", "move-holder", "admin"],
-)
-async def test_post_log_move_by_moderator(
-    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None, actor: User | None
-) -> None:
-    list_post_log.return_value = [_log_row(action="post_moved", details=MOVE_DETAILS)]
-
-    (entry,) = await service.post_log(_post(), viewer)
-
-    assert entry.actor is actor
-    assert not entry.is_op
-    assert entry.description == "moved the post from ~anime to ~manga"
-    assert entry.redact_slug is None
-
-
-@pytest.mark.parametrize("viewer", [None, _user()], ids=["logged-out", "member"])
-async def test_post_log_move_by_author_named(
-    service: ModLogService, list_post_log: MagicMock, viewer: Viewer | None
-) -> None:
-    list_post_log.return_value = [_log_row(action="post_moved", actor=AUTHOR, details=MOVE_DETAILS)]
-
-    (entry,) = await service.post_log(_post(), viewer)
-
-    assert entry.actor is AUTHOR
-    assert entry.is_op
-
-
-async def test_post_log_move_on_removed_post(
-    service: ModLogService, list_post_log: MagicMock
-) -> None:
-    list_post_log.return_value = [
-        _log_row(slug="ent222", action="post_moved", details=MOVE_DETAILS),
-        _log_row(slug="ent111", action="post_removed"),
-    ]
-
-    hidden = await service.post_log(_removed_post(), _user(Grant.POST_MOVE))
-    author = await service.post_log(_removed_post(), AUTHOR_VIEWER)
-
-    assert [entry.slug for entry in hidden] == ["ent111"]
-    assert [entry.slug for entry in author] == ["ent222", "ent111"]
-
-
-async def test_mod_log_move(service: ModLogService, list_mod_actions: MagicMock) -> None:
+async def test_mod_log_move(service: ModLogService, calls: SimpleNamespace, post: Post) -> None:
     entry = _log_row(action="post_moved", details=MOVE_DETAILS)
-    list_mod_actions.return_value = (
-        [_mod_row(action="post_moved", reason="wrong group", post=_post(), entry=entry)],
+    calls.list_mod_actions.return_value = (
+        [_mod_row(action="post_moved", reason="wrong group", post=post, entry=entry)],
         None,
         None,
     )
 
-    page = await service.mod_log(_user(Grant.POST_MOVE), None, None)
+    page = await service.mod_log(make_viewer(Grant.POST_MOVE), None, None)
 
     (line,) = page.entries
     assert line.description == "moved the post from ~anime to ~manga"
     assert line.reason == "wrong group"
     assert line.redact_slug is None
+
+
+# redaction
+
+
+def _locked_entry(*, action: str = "post_title_edited", redacted: bool = False) -> PostLogEntry:
+    """Return entry 21, about SomeOne's post 1."""
+    entry = _log_row(
+        action=action, details={"old": "Old words", "new": "New words"}, redacted=redacted
+    )
+    entry.id = 21
+    entry.post = make_post(id=1, user=make_user(id=3))
+    return entry
+
+
+async def _redact(service: ModLogService, reason: str = "") -> PostLogEntry:
+    return await service.redact(actor=ADMIN, slug="ent111", reason=reason, origin=ORIGIN)
+
+
+def _nothing_written(session: MagicMock, calls: SimpleNamespace) -> None:
+    calls.record_mod_action.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("reason", "stored"), [("", None), ("  Doxxing  ", "Doxxing")], ids=["no-reason", "reason"]
+)
+async def test_redact(
+    service: ModLogService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    reason: str,
+    stored: str | None,
+) -> None:
+    entry = _locked_entry()
+    calls.lock_post_log_entry.return_value = entry
+    order = MagicMock()
+    order.attach_mock(calls.record_mod_action, "record_mod_action")
+    order.attach_mock(calls.record_audit_event, "record_audit_event")
+    order.attach_mock(session.commit, "commit")
+
+    assert await _redact(service, reason) is entry
+
+    calls.lock_post_log_entry.assert_awaited_once_with(session, "ent111")
+    assert entry.details == {}
+    assert entry.redacted_at is not None
+    assert entry.redacted_by_id == 1
+    assert order.mock_calls == [
+        call.record_mod_action(
+            session,
+            action=ModAction.LOG_REDACTED,
+            actor_id=1,
+            post_id=1,
+            post_log_entry_id=21,
+            reason=stored,
+        ),
+        call.record_audit_event(
+            session,
+            action=AuditAction.LOG_REDACTED,
+            origin=ORIGIN,
+            actor_id=1,
+            target_user_id=3,
+            details={"mod_action_id": 31},
+        ),
+        call.commit(),
+    ]
+
+
+async def test_redact_already_redacted(
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    entry = _locked_entry(redacted=True)
+    calls.lock_post_log_entry.return_value = entry
+
+    assert await _redact(service) is entry
+
+    assert entry.redacted_at == AT
+    _nothing_written(session, calls)
+
+
+async def test_redact_unknown(
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    calls.lock_post_log_entry.return_value = None
+
+    with pytest.raises(PostLogEntryNotFound):
+        await _redact(service)
+    _nothing_written(session, calls)
+
+
+async def test_redact_action_not_redactable(
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    calls.lock_post_log_entry.return_value = _locked_entry(action="post_removed")
+
+    with pytest.raises(PostLogEntryNotFound):
+        await _redact(service)
+    _nothing_written(session, calls)
+
+
+async def test_redact_reason_too_long(
+    service: ModLogService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    with pytest.raises(ValueError, match="at most 500"):
+        await _redact(service, "x" * 501)
+    calls.lock_post_log_entry.assert_not_awaited()
+    _nothing_written(session, calls)

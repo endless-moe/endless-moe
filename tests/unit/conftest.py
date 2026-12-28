@@ -2,11 +2,15 @@ import builtins
 import os
 from datetime import timedelta
 from typing import cast
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import MagicMock
 
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from endless_moe.models import Comment, Post
+from tests.unit.builders import make_comment, make_post
+from tests.unit.mocks import reused_autospec
 
 # the app reads settings per request in middleware; unit tests never connect to these
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://unit-tests/unused")
@@ -127,5 +131,16 @@ def redis() -> Redis:
 @pytest.fixture
 def session() -> MagicMock:
     """Return a mock `AsyncSession`, autospecced so unknown methods and bad calls fail."""
-    mock: MagicMock = create_autospec(AsyncSession, instance=True)
-    return mock
+    return reused_autospec(AsyncSession)
+
+
+@pytest.fixture
+def post() -> Post:
+    """Return `make_post`'s post with every default."""
+    return make_post()
+
+
+@pytest.fixture
+def comment() -> Comment:
+    """Return `make_comment`'s comment with every default."""
+    return make_comment()

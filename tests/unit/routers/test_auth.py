@@ -1,6 +1,7 @@
-from collections.abc import Iterator
+from collections.abc import Callable
 from datetime import timedelta
-from unittest.mock import MagicMock, create_autospec
+from typing import Any
+from unittest.mock import MagicMock, call
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,64 +9,37 @@ from httpx2 import Response
 
 from endless_moe.config import Settings, get_settings
 from endless_moe.data.login_sessions import LOGIN_SESSION_TTL
-from endless_moe.data.posts import PostPage
 from endless_moe.data.rate_limits import RateLimited
 from endless_moe.data.users import PASSWORD_MIN_LENGTH
-from endless_moe.deps import (
-    get_auth,
-    get_ban_service,
-    get_bookmark_service,
-    get_conversation_service,
-    get_group_service,
-    get_ignore_service,
-    get_mod_note_service,
-    get_modmail_service,
-    get_notification_service,
-    get_post_service,
-    get_recovery_service,
-    get_report_service,
-)
+from endless_moe.deps import get_recovery_service
 from endless_moe.main import app
 from endless_moe.models import User
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.viewer import Viewer
 from endless_moe.routers.auth import LOGIN_FAILED
-from endless_moe.services.auth import (
-    INVITE_CODE_INVALID,
-    AuthService,
-    Registration,
-    RegistrationInvalid,
-)
-from endless_moe.services.conversations import ConversationService
-from endless_moe.services.mod_notes import ModNoteService
-from endless_moe.services.modmail import ModmailService
-from endless_moe.services.posts import PostService
+from endless_moe.services.auth import INVITE_CODE_INVALID, Registration, RegistrationInvalid
 from endless_moe.services.recovery import (
     OutgoingMail,
     PasswordResetExpired,
     PasswordResetInvalid,
-    RecoveryService,
 )
+from tests.unit.builders import make_viewer
+from tests.unit.routers.pages import HTMX, ORIGIN
 
 INVITE_CODE = "ABCDE-FGHJK-MNPQR"
 PASSWORD = "mai waifu"
 EMAIL = "me@example.com"
 NEW_PASSWORD = "new waifu"
-# TestClient's request.client.host and default User-Agent
-ORIGIN = Origin("testclient", "testclient")
 
 
 @pytest.fixture
-def auth() -> MagicMock:
-    """Return a mock `AuthService`; by default registration succeeds and nobody is logged in."""
-    mock: MagicMock = create_autospec(AuthService, instance=True)
-    mock.register.return_value = Registration(
+def auth(auth: MagicMock) -> MagicMock:
+    """Return the mock `AuthService`; by default registration succeeds and login fails."""
+    auth.register.return_value = Registration(
         User(id=7, username="MyUser", password_hash="x"), None
     )
-    mock.log_in.return_value = None
-    mock.log_out.return_value = None
-    mock.current_user.return_value = None
-    return mock
+    auth.log_in.return_value = None
+    return auth
 
 
 @pytest.fixture
@@ -75,88 +49,10 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def post_service() -> MagicMock:
-    """Return a mock `PostService` with an empty front page."""
-    mock: MagicMock = create_autospec(PostService, instance=True)
-    mock.front_page.return_value = PostPage([], None)
-    return mock
-
-
-@pytest.fixture
-def recovery() -> MagicMock:
-    """Return a mock `RecoveryService`; by default no reset matches and links are live."""
-    mock: MagicMock = create_autospec(RecoveryService, instance=True)
-    mock.request_password_reset.return_value = None
-    mock.send_reset_mail.return_value = None
-    mock.reset_token_live.return_value = True
-    mock.reset_password.return_value = "new-session"
-    return mock
-
-
-@pytest.fixture
-def mod_note_service() -> MagicMock:
-    """Return a mock `ModNoteService` with no summaries, for the front page."""
-    mock: MagicMock = create_autospec(ModNoteService, instance=True)
-    mock.summaries.return_value = {}
-    return mock
-
-
-@pytest.fixture
-def conversation_service() -> MagicMock:
-    mock: MagicMock = create_autospec(ConversationService, instance=True)
-    # current_viewer renders the count in the header; the autospec default is a truthy mock
-    mock.unread_count.return_value = 0
-    return mock
-
-
-@pytest.fixture
-def modmail_service() -> MagicMock:
-    mock: MagicMock = create_autospec(ModmailService, instance=True)
-    # current_viewer renders the count in the header for holders
-    mock.unread_count.return_value = 0
-    return mock
-
-
-@pytest.fixture
-def client(
-    auth: MagicMock,
-    post_service: MagicMock,
-    recovery: MagicMock,
-    mod_note_service: MagicMock,
-    settings: Settings,
-    conversation_service: MagicMock,
-    modmail_service: MagicMock,
-    ban_service: MagicMock,
-    notification_service: MagicMock,
-    report_service: MagicMock,
-    bookmark_service: MagicMock,
-    ignore_service: MagicMock,
-    group_service: MagicMock,
-) -> Iterator[TestClient]:
-    app.dependency_overrides[get_auth] = lambda: auth
-    app.dependency_overrides[get_group_service] = lambda: group_service
-    app.dependency_overrides[get_notification_service] = lambda: notification_service
-    app.dependency_overrides[get_ban_service] = lambda: ban_service
-    app.dependency_overrides[get_modmail_service] = lambda: modmail_service
-    app.dependency_overrides[get_report_service] = lambda: report_service
-    app.dependency_overrides[get_conversation_service] = lambda: conversation_service
-    app.dependency_overrides[get_mod_note_service] = lambda: mod_note_service
-    app.dependency_overrides[get_post_service] = lambda: post_service
-    app.dependency_overrides[get_recovery_service] = lambda: recovery
+def client(client: TestClient, recovery_service: MagicMock, settings: Settings) -> TestClient:
+    app.dependency_overrides[get_recovery_service] = lambda: recovery_service
     app.dependency_overrides[get_settings] = lambda: settings
-    app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
-    app.dependency_overrides[get_ignore_service] = lambda: ignore_service
-    yield TestClient(app, follow_redirects=False)
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def account(client: TestClient, auth: MagicMock) -> Viewer:
-    """Log `client` in: it sends a session cookie that the service resolves to this user."""
-    user = Viewer(id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=None)
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+    return client
 
 
 def _register(
@@ -190,66 +86,58 @@ def _post_urlencoded(client: TestClient, body: bytes) -> Response:
 
 
 def _refuse(
-    auth: MagicMock,
-    username: str = "MyUser",
-    errors: dict[str, str] | None = None,
-    email_note: str = "",
+    auth: MagicMock, username: str = "MyUser", errors: dict[str, str] | None = None
 ) -> None:
     auth.register.side_effect = RegistrationInvalid(
-        username, INVITE_CODE, errors or {"username": "Refused."}, email_note
+        username, INVITE_CODE, errors or {"username": "Refused."}
     )
 
 
-def test_form_renders(client: TestClient) -> None:
+def test_register_form(client: TestClient) -> None:
     response = client.get("/register")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
-    for name in ("username", "password", "password_confirm"):
-        assert f'name="{name}"' in response.text
-    assert f"at least {PASSWORD_MIN_LENGTH} characters" in response.text
-    assert '<aside id="sidebar" popover>' in response.text
+    text = response.text
+    for name in ("username", "password", "password_confirm", "email_note"):
+        assert f'name="{name}"' in text
+    assert '<label class="form-label" for="invite_code">Invite code</label>' in text
+    assert f"at least {PASSWORD_MIN_LENGTH} characters" in text
+    assert "Recovery email (optional)" in text
+    assert 'name="email" type="email" autocomplete="email"' in text
+    assert "data-keep" in text
+    assert 'maxlength="100"' in text
+    assert text.index('name="invite_code"') < text.index('name="username"')
+    assert text.index('name="password_confirm"') < text.index('name="email"')
+    assert 'popovertarget="sidebar">Sidebar</button>' in text
+    assert '<aside id="sidebar" popover>' in text
 
 
-def test_register_page_has_invite_field_first(client: TestClient) -> None:
-    response = client.get("/register")
-
-    assert response.text.index('name="invite_code"') < response.text.index('name="username"')
-    assert '<label class="form-label" for="invite_code">Invite code</label>' in response.text
-
-
-def test_register_passes_invite_code(client: TestClient, auth: MagicMock) -> None:
-    _register(client, invite_code="ABCDE-FGHJK-MNPQR")
-
-    assert auth.register.await_args is not None
-    assert auth.register.await_args.kwargs["invite_code"] == "ABCDE-FGHJK-MNPQR"
-
-
-def test_register_invalid_code_rerenders(client: TestClient, auth: MagicMock) -> None:
-    auth.register.side_effect = RegistrationInvalid(
-        "MyUser", "bad", {"invite_code": INVITE_CODE_INVALID}
+@pytest.mark.parametrize(
+    ("confirmation_sent", "location"),
+    [
+        (None, "/register/complete"),
+        (True, "/register/complete?confirm=sent"),
+        (False, "/register/complete?confirm=failed"),
+    ],
+)
+def test_register(
+    client: TestClient, auth: MagicMock, confirmation_sent: bool | None, location: str
+) -> None:
+    auth.register.return_value = Registration(
+        User(id=7, username="MyUser", password_hash="x"), confirmation_sent
     )
 
-    response = _register(client, invite_code="bad")
-
-    assert response.status_code == 422
-    assert "That invite code isn&#39;t valid." in response.text
-    assert 'value="bad"' in response.text
-    assert 'aria-describedby="invite_code-error"' in response.text
-    assert 'value="MyUser"' in response.text
-
-
-def test_register_redirects(client: TestClient, auth: MagicMock) -> None:
-    response = _register(client)
+    response = _register(client, email=EMAIL)
 
     assert response.status_code == 303
-    assert response.headers["location"] == "/register/complete"
+    assert response.headers["location"] == location
     auth.register.assert_awaited_once_with(
         invite_code=INVITE_CODE,
         username="MyUser",
         password=PASSWORD,
         password_confirm=PASSWORD,
-        email="",
+        email=EMAIL,
         email_note="",
         origin=ORIGIN,
     )
@@ -263,6 +151,8 @@ def test_register_passes_fields_untouched(client: TestClient, auth: MagicMock) -
         password=f" {PASSWORD} ",
         password_confirm="x",
         invite_code=f" {INVITE_CODE} ",
+        email=f" {EMAIL} ",
+        email_note=" work gmail ",
     )
 
     auth.register.assert_awaited_once_with(
@@ -270,37 +160,45 @@ def test_register_passes_fields_untouched(client: TestClient, auth: MagicMock) -
         username="  MyUser ",
         password=f" {PASSWORD} ",
         password_confirm="x",
-        email="",
-        email_note="",
+        email=f" {EMAIL} ",
+        email_note=" work gmail ",
         origin=ORIGIN,
     )
 
 
-def test_refused_rerenders_every_error(client: TestClient, auth: MagicMock) -> None:
-    _refuse(
-        auth,
-        errors={
+def test_register_refused(client: TestClient, auth: MagicMock) -> None:
+    auth.register.side_effect = RegistrationInvalid(
+        "MyUser",
+        "bad",
+        {
+            "invite_code": INVITE_CODE_INVALID,
             "username": "Bad username.",
             "password": "Bad password.",
             "password_confirm": "Passwords don't match.",
+            "email": "Enter a valid email address.",
+            "email_note": "Notes may be at most 100 characters.",
         },
+        "work gmail",
     )
 
-    response = _register(client)
+    response = _register(client, invite_code="bad", email=EMAIL, email_note="work gmail")
 
     assert response.status_code == 422
-    assert "Bad username." in response.text
-    assert "Bad password." in response.text
-    assert "Passwords don&#39;t match." in response.text
-
-
-def test_rerender_keeps_username_not_password(client: TestClient, auth: MagicMock) -> None:
-    _refuse(auth, username="MyUser")
-
-    response = _register(client)
-
-    assert 'value="MyUser"' in response.text
-    assert PASSWORD not in response.text
+    text = response.text
+    assert "That invite code isn&#39;t valid." in text
+    assert "Bad username." in text
+    assert "Bad password." in text
+    assert "Passwords don&#39;t match." in text
+    assert "Enter a valid email address." in text
+    assert "Notes may be at most 100 characters." in text
+    assert 'aria-describedby="invite_code-error"' in text
+    assert 'aria-describedby="email-hint email-error"' in text
+    assert 'aria-describedby="email_note-hint email_note-error"' in text
+    assert 'value="bad"' in text
+    assert 'value="MyUser"' in text
+    assert 'value="work gmail"' in text
+    assert PASSWORD not in text
+    assert EMAIL not in text
 
 
 def test_username_escaped(client: TestClient, auth: MagicMock) -> None:
@@ -313,31 +211,20 @@ def test_username_escaped(client: TestClient, auth: MagicMock) -> None:
     assert "&lt;script&gt;x" in response.text
 
 
-def test_missing_fields_rerender(client: TestClient, auth: MagicMock) -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"data": {}},
+        {"json": {"username": "MyUser", "password": PASSWORD, "password_confirm": PASSWORD}},
+    ],
+    ids=["missing-fields", "json"],
+)
+def test_register_without_form_fields(
+    client: TestClient, auth: MagicMock, body: dict[str, Any]
+) -> None:
     _refuse(auth, username="")
 
-    response = client.post("/register", data={})
-
-    assert response.status_code == 422
-    assert response.headers["content-type"].startswith("text/html")
-    auth.register.assert_awaited_once_with(
-        invite_code="",
-        username="",
-        password="",
-        password_confirm="",
-        email="",
-        email_note="",
-        origin=ORIGIN,
-    )
-
-
-def test_json_body_rerenders_form(client: TestClient, auth: MagicMock) -> None:
-    _refuse(auth, username="")
-
-    response = client.post(
-        "/register",
-        json={"username": "MyUser", "password": PASSWORD, "password_confirm": PASSWORD},
-    )
+    response = client.post("/register", **body)
 
     assert response.status_code == 422
     assert response.headers["content-type"].startswith("text/html")
@@ -391,101 +278,18 @@ def test_invalid_utf8_replaced_in_urlencoded_password(client: TestClient, auth: 
     )
 
 
-def test_oversized_field_rejected_by_parser(client: TestClient, auth: MagicMock) -> None:
-    big = "a" * (1024 * 1024 + 1)
-
-    response = _register(client, password=big)
-
-    assert response.status_code == 400
-    auth.register.assert_not_awaited()
-
-
-def test_too_many_fields_rejected_by_parser(client: TestClient, auth: MagicMock) -> None:
-    extra = "&".join(f"f{i}=x" for i in range(1000))
-
+@pytest.mark.parametrize(
+    "extra",
+    ["email_note=" + "a" * (1024 * 1024 + 1), "&".join(f"f{i}=x" for i in range(1000))],
+    ids=["oversized-field", "too-many-fields"],
+)
+def test_register_rejected_by_parser(client: TestClient, auth: MagicMock, extra: str) -> None:
     response = _post_urlencoded(
         client, f"username=MyUser&password={PASSWORD}&password_confirm={PASSWORD}&{extra}".encode()
     )
 
     assert response.status_code == 400
     auth.register.assert_not_awaited()
-
-
-def test_register_passes_email_untouched(client: TestClient, auth: MagicMock) -> None:
-    _register(client, email=f" {EMAIL} ", email_note=" work gmail ")
-
-    assert auth.register.await_args is not None
-    assert auth.register.await_args.kwargs["email"] == f" {EMAIL} "
-    assert auth.register.await_args.kwargs["email_note"] == " work gmail "
-
-
-@pytest.mark.parametrize(
-    ("confirmation_sent", "location"),
-    [
-        (None, "/register/complete"),
-        (True, "/register/complete?confirm=sent"),
-        (False, "/register/complete?confirm=failed"),
-    ],
-)
-def test_register_redirect_per_confirmation(
-    client: TestClient, auth: MagicMock, confirmation_sent: bool | None, location: str
-) -> None:
-    auth.register.return_value = Registration(
-        User(id=7, username="MyUser", password_hash="x"), confirmation_sent
-    )
-
-    response = _register(client, email=EMAIL)
-
-    assert response.status_code == 303
-    assert response.headers["location"] == location
-
-
-def test_form_has_email_fields(client: TestClient) -> None:
-    response = client.get("/register")
-
-    assert 'name="email" type="email" autocomplete="email"' in response.text
-    assert "data-keep" in response.text
-    assert 'name="email_note"' in response.text
-    assert 'maxlength="100"' in response.text
-    assert "Recovery email (optional)" in response.text
-    assert response.text.index('name="password_confirm"') < response.text.index('name="email"')
-
-
-def test_rerender_keeps_note_not_email(client: TestClient, auth: MagicMock) -> None:
-    _refuse(
-        auth,
-        errors={"username": "Taken.", "email_note": "Notes may be at most 100 characters."},
-        email_note="work gmail",
-    )
-
-    response = _register(client, email=EMAIL, email_note="work gmail")
-
-    assert response.status_code == 422
-    assert 'value="work gmail"' in response.text
-    assert "Notes may be at most 100 characters." in response.text
-    assert 'aria-describedby="email_note-hint email_note-error"' in response.text
-    assert EMAIL not in response.text
-
-
-def test_rerender_email_error_not_email(client: TestClient, auth: MagicMock) -> None:
-    _refuse(auth, errors={"email": "Enter a valid email address."})
-
-    response = _register(client, email="me@bad")
-
-    assert response.status_code == 422
-    assert "Enter a valid email address." in response.text
-    assert 'aria-describedby="email-hint email-error"' in response.text
-    assert "me@bad" not in response.text
-
-
-def test_rate_limited_rerender_lacks_email(client: TestClient, auth: MagicMock) -> None:
-    auth.register.side_effect = RateLimited(timedelta(minutes=5))
-
-    response = _register(client, email=EMAIL, email_note=" work gmail ")
-
-    assert response.status_code == 429
-    assert 'value="work gmail"' in response.text
-    assert EMAIL not in response.text
 
 
 @pytest.mark.parametrize(
@@ -495,32 +299,30 @@ def test_rate_limited_rerender_lacks_email(client: TestClient, auth: MagicMock) 
         ("failed", "The confirm email couldn't be sent."),
     ],
 )
-def test_complete_page_confirm(client: TestClient, confirm: str, text: str) -> None:
+def test_register_complete_page_confirm(client: TestClient, confirm: str, text: str) -> None:
     response = client.get(f"/register/complete?confirm={confirm}")
 
     assert text in response.text
 
 
-def test_complete_page_no_confirm(client: TestClient) -> None:
-    response = client.get("/register/complete")
-
-    assert "confirm link" not in response.text
-    assert "confirm email" not in response.text
-
-
-def test_complete_page(client: TestClient) -> None:
+def test_register_complete_page(client: TestClient) -> None:
     response = client.get("/register/complete")
 
     assert response.status_code == 200
     assert "Account created" in response.text
+    assert "confirm link" not in response.text
+    assert "confirm email" not in response.text
     assert "<aside" not in response.text
 
 
-def test_home_page(client: TestClient) -> None:
+def test_home_page_logged_out(client: TestClient) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
     assert 'href="/register"' in response.text
+    assert 'href="/login"' in response.text
+    assert "logged-in-user" not in response.text
+    assert "cache-control" not in response.headers
 
 
 def test_stylesheet_served(client: TestClient) -> None:
@@ -534,16 +336,22 @@ def _login(client: TestClient, username: str = "MyUser", password: str = PASSWOR
     return client.post("/login", data={"username": username, "password": password})
 
 
-def test_login_form_renders(client: TestClient) -> None:
+def test_login_form(client: TestClient) -> None:
     response = client.get("/login")
 
     assert response.status_code == 200
+    text = response.text
+    assert 'id="login-form"' in text
+    assert 'hx-post="/login"' in text
     for name in ("username", "password"):
-        assert f'name="{name}"' in response.text
-    assert 'autocomplete="current-password"' in response.text
+        assert f'name="{name}"' in text
+    assert 'autocomplete="current-password"' in text
+    assert 'href="/password-reset"' in text
+    assert "Forgot password?" in text
+    assert "site-header-sidebar-button" not in text
 
 
-def test_login_sets_cookie(client: TestClient, auth: MagicMock) -> None:
+def test_login(client: TestClient, auth: MagicMock) -> None:
     auth.log_in.return_value = "new-token"
 
     response = _login(client)
@@ -551,6 +359,12 @@ def test_login_sets_cookie(client: TestClient, auth: MagicMock) -> None:
     assert response.status_code == 303
     assert response.headers["location"] == "/"
     assert response.cookies["session"] == "new-token"
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert "path=/" in cookie
+    assert f"max-age={int(LOGIN_SESSION_TTL.total_seconds())}" in cookie
+    assert "secure" not in cookie
     auth.log_in.assert_awaited_once_with(
         username="MyUser", password=PASSWORD, old_token=None, origin=ORIGIN
     )
@@ -567,18 +381,6 @@ def test_login_passes_existing_token(client: TestClient, auth: MagicMock) -> Non
     )
 
 
-def test_login_cookie_attributes(client: TestClient, auth: MagicMock) -> None:
-    auth.log_in.return_value = "new-token"
-
-    cookie = _login(client).headers["set-cookie"].lower()
-
-    assert "httponly" in cookie
-    assert "samesite=lax" in cookie
-    assert "path=/" in cookie
-    assert f"max-age={int(LOGIN_SESSION_TTL.total_seconds())}" in cookie
-    assert "secure" not in cookie
-
-
 def test_login_secure_cookie(client: TestClient, auth: MagicMock, settings: Settings) -> None:
     auth.log_in.return_value = "new-token"
     settings.environment = "production"
@@ -589,57 +391,60 @@ def test_login_secure_cookie(client: TestClient, auth: MagicMock, settings: Sett
     assert "Secure" in cookie
 
 
-def test_login_failure_rerenders(client: TestClient) -> None:
-    response = _login(client, password="wrong password")
+def test_login_failure(client: TestClient) -> None:
+    response = _login(client, username="  MyUser ", password="wrong password")
 
     assert response.status_code == 422
     assert LOGIN_FAILED in response.text
+    assert 'value="MyUser"' in response.text
+    assert "wrong password" not in response.text
     assert "set-cookie" not in response.headers
 
 
-def test_login_failure_keeps_stripped_username_not_password(client: TestClient) -> None:
-    response = _login(client, username="  MyUser ", password="wrong password")
-
-    assert 'value="MyUser"' in response.text
-    assert "wrong password" not in response.text
-
-
-def test_login_rate_limited(client: TestClient, auth: MagicMock) -> None:
-    auth.log_in.side_effect = RateLimited(timedelta(seconds=61))
+@pytest.mark.parametrize(
+    ("seconds", "message"),
+    [
+        (61, "Too many attempts. Try again in 2 minutes."),
+        (1, "Too many attempts. Try again in 1 minute."),
+    ],
+)
+def test_login_rate_limited(
+    client: TestClient, auth: MagicMock, seconds: int, message: str
+) -> None:
+    auth.log_in.side_effect = RateLimited(timedelta(seconds=seconds))
 
     response = _login(client, username="  MyUser ")
 
     assert response.status_code == 429
-    assert response.headers["retry-after"] == "61"
-    assert "Too many attempts. Try again in 2 minutes." in response.text
+    assert response.headers["retry-after"] == str(seconds)
+    assert message in response.text
     assert 'value="MyUser"' in response.text
     assert PASSWORD not in response.text
     assert "set-cookie" not in response.headers
 
 
-def test_login_rate_limited_one_minute(client: TestClient, auth: MagicMock) -> None:
-    auth.log_in.side_effect = RateLimited(timedelta(seconds=1))
-
-    response = _login(client)
-
-    assert response.headers["retry-after"] == "1"
-    assert "Try again in 1 minute." in response.text
-
-
 def test_register_rate_limited(client: TestClient, auth: MagicMock) -> None:
     auth.register.side_effect = RateLimited(timedelta(minutes=30))
 
-    response = _register(client, username="  MyUser ", invite_code=f" {INVITE_CODE} ")
+    response = _register(
+        client,
+        username="  MyUser ",
+        invite_code=f" {INVITE_CODE} ",
+        email=EMAIL,
+        email_note=" work gmail ",
+    )
 
     assert response.status_code == 429
     assert response.headers["retry-after"] == "1800"
     assert "Too many attempts. Try again in 30 minutes." in response.text
     assert 'value="MyUser"' in response.text
     assert f'value="{INVITE_CODE}"' in response.text
+    assert 'value="work gmail"' in response.text
     assert PASSWORD not in response.text
+    assert EMAIL not in response.text
 
 
-def test_logout_ends_session(client: TestClient, auth: MagicMock, account: Viewer) -> None:
+def test_logout_ends_session(client: TestClient, auth: MagicMock, logged_in: Viewer) -> None:
     response = client.post("/logout")
 
     assert response.status_code == 303
@@ -670,121 +475,85 @@ def test_logout_get_not_allowed(client: TestClient) -> None:
     assert client.get("/logout").status_code == 405
 
 
-def test_current_user_from_cookie(client: TestClient, auth: MagicMock, account: Viewer) -> None:
-    client.get("/")
-
-    auth.current_user.assert_awaited_once_with("token")
-
-
-def test_logged_in_sidebar(client: TestClient, account: Viewer) -> None:
+def test_home_page_logged_in(client: TestClient, auth: MagicMock, logged_in: Viewer) -> None:
     response = client.get("/")
 
-    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in response.text
-    assert '<a class="logged-in-user-notifications" href="/notifications">' in response.text
-    assert 'href="/register"' not in response.text
-    assert 'href="/login"' not in response.text
-
-
-def test_sidebar_button_logged_in_no_badge(client: TestClient, account: Viewer) -> None:
-    text = client.get("/").text
-
+    text = response.text
+    assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
+    assert '<a class="logged-in-user-notifications" href="/notifications">' in text
+    assert 'href="/register"' not in text
+    assert 'href="/login"' not in text
     assert (
         '<button class="btn-link site-header-sidebar-button" type="button"'
         ' popovertarget="sidebar">Sidebar</button>'
     ) in text
     assert '<aside id="sidebar" popover>' in text
     assert 'popovertarget="sidebar" popovertargetaction="hide">Close sidebar</button>' in text
+    assert response.headers["cache-control"] == "private, no-store"
+    auth.current_user.assert_awaited_once_with("token")
 
 
-def test_sidebar_button_badges_split_personal_and_mod(
+@pytest.mark.parametrize(
+    ("notifications", "messages", "modmail", "reports", "button"),
+    [
+        (
+            1,
+            2,
+            3,
+            4,
+            'popovertarget="sidebar" aria-label="Sidebar, 3 unread, 7 for moderators">Sidebar'
+            '<span class="unread-count">3</span>'
+            '<span class="unread-count unread-count-mod">7</span>'
+            "</button>",
+        ),
+        (
+            0,
+            0,
+            2,
+            0,
+            'popovertarget="sidebar" aria-label="Sidebar, 2 for moderators">Sidebar'
+            '<span class="unread-count unread-count-mod">2</span>'
+            "</button>",
+        ),
+    ],
+    ids=["personal-and-mod", "mod-only"],
+)
+def test_sidebar_button_badges(
     client: TestClient,
-    auth: MagicMock,
-    conversation_service: MagicMock,
     notification_service: MagicMock,
+    conversation_service: MagicMock,
     modmail_service: MagicMock,
     report_service: MagicMock,
+    admin: Viewer,
+    notifications: int,
+    messages: int,
+    modmail: int,
+    reports: int,
+    button: str,
 ) -> None:
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = Viewer(
-        id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None
-    )
-    notification_service.unread_count.return_value = 1
-    conversation_service.unread_count.return_value = 2
-    modmail_service.unread_count.return_value = 3
-    report_service.open_count.return_value = 4
+    notification_service.unread_count.return_value = notifications
+    conversation_service.unread_count.return_value = messages
+    modmail_service.unread_count.return_value = modmail
+    report_service.open_count.return_value = reports
 
-    text = client.get("/").text
-
-    assert (
-        'popovertarget="sidebar" aria-label="Sidebar, 3 unread, 7 for moderators">Sidebar'
-        '<span class="unread-count">3</span>'
-        '<span class="unread-count unread-count-mod">7</span>'
-        "</button>"
-    ) in text
+    assert button in client.get("/").text
 
 
-def test_sidebar_button_mod_badge_only(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
-) -> None:
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = Viewer(
-        id=7, username="MyUser", is_admin=True, grants=frozenset(), ban=None
-    )
-    modmail_service.unread_count.return_value = 2
+@pytest.mark.parametrize("path", ["/login", "/register"])
+def test_logged_in_redirected_from_forms(client: TestClient, logged_in: Viewer, path: str) -> None:
+    response = client.get(path)
 
-    text = client.get("/").text
-
-    assert (
-        'popovertarget="sidebar" aria-label="Sidebar, 2 for moderators">Sidebar'
-        '<span class="unread-count unread-count-mod">2</span>'
-        "</button>"
-    ) in text
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
 
 
-def test_sidebar_button_absent_without_sidebar(client: TestClient) -> None:
-    assert "site-header-sidebar-button" not in client.get("/login").text
-
-
-def test_sidebar_button_logged_out_page_with_sidebar(client: TestClient) -> None:
-    text = client.get("/register").text
-
-    assert 'popovertarget="sidebar">Sidebar</button>' in text
-
-
-def test_logged_in_page_private(client: TestClient, account: Viewer) -> None:
-    assert client.get("/").headers["cache-control"] == "private, no-store"
-
-
-def test_logged_out_page_cache_unset(client: TestClient) -> None:
-    assert "cache-control" not in client.get("/").headers
-
-
-def test_logged_out_header(client: TestClient) -> None:
-    response = client.get("/")
-
-    assert "logged-in-user" not in response.text
-    assert 'href="/login"' in response.text
-
-
-def test_logged_in_redirected_from_forms(client: TestClient, account: Viewer) -> None:
-    for path in ("/login", "/register"):
-        response = client.get(path)
-        assert response.status_code == 303
-        assert response.headers["location"] == "/"
-
-
-def test_sidebar_username_escaped(client: TestClient, auth: MagicMock, account: Viewer) -> None:
-    auth.current_user.return_value = Viewer(
-        id=8, username="<b>x</b>", is_admin=False, grants=frozenset(), ban=None
-    )
+def test_sidebar_username_escaped(client: TestClient, log_in: Callable[[Viewer], Viewer]) -> None:
+    log_in(make_viewer(id=8, username="<b>x</b>"))
 
     response = client.get("/")
 
     assert "<b>x</b>" not in response.text
     assert "&lt;b&gt;x&lt;/b&gt;" in response.text
-
-
-HTMX = {"HX-Request": "true"}
 
 
 def test_login_htmx_failure_returns_form(client: TestClient) -> None:
@@ -833,13 +602,6 @@ def test_htmx_get_gets_full_page(client: TestClient, path: str) -> None:
     assert client.get(path, headers=HTMX).text.startswith("<!doctype html>")
 
 
-def test_login_page_has_htmx_form(client: TestClient) -> None:
-    text = client.get("/login").text
-
-    assert 'hx-post="/login"' in text
-    assert 'id="login-form"' in text
-
-
 def test_register_htmx_invalid_returns_form(client: TestClient, auth: MagicMock) -> None:
     _refuse(auth, errors={"password": "Too short.", "password_confirm": "Doesn't match."})
 
@@ -882,16 +644,27 @@ def test_register_htmx_success(client: TestClient) -> None:
     assert "location" not in response.headers
 
 
-@pytest.mark.parametrize("headers", [{}, HTMX])
-@pytest.mark.parametrize("refusal", ["invalid", "rate_limited"])
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["page", "htmx"])
+@pytest.mark.parametrize(
+    ("refusal", "status_code"),
+    [
+        (
+            RegistrationInvalid("MyUser", INVITE_CODE, {"password_confirm": "Doesn't match."}),
+            422,
+        ),
+        (RateLimited(timedelta(minutes=30)), 429),
+    ],
+    ids=["invalid", "rate-limited"],
+)
 def test_register_never_echoes_password(
-    client: TestClient, auth: MagicMock, headers: dict[str, str], refusal: str
+    client: TestClient,
+    auth: MagicMock,
+    headers: dict[str, str],
+    refusal: Exception,
+    status_code: int,
 ) -> None:
     password = "hunter2-unique-9f3"
-    if refusal == "invalid":
-        _refuse(auth, errors={"password_confirm": "Doesn't match."})
-    else:
-        auth.register.side_effect = RateLimited(timedelta(minutes=30))
+    auth.register.side_effect = refusal
 
     response = client.post(
         "/register",
@@ -899,18 +672,11 @@ def test_register_never_echoes_password(
         headers=headers,
     )
 
-    assert response.status_code in (422, 429)
+    assert response.status_code == status_code
     assert password not in response.text
 
 
 RESET_MAIL = OutgoingMail(to=EMAIL, subject="Reset", body="Link")
-
-
-def test_login_form_links_reset(client: TestClient) -> None:
-    response = client.get("/login")
-
-    assert 'href="/password-reset"' in response.text
-    assert "Forgot password?" in response.text
 
 
 def test_reset_request_form(client: TestClient) -> None:
@@ -923,47 +689,48 @@ def test_reset_request_form(client: TestClient) -> None:
     assert "Password reset needs a recovery email set on the account." in response.text
 
 
-def test_reset_request_form_logged_in(client: TestClient, account: Viewer) -> None:
+def test_reset_request_form_logged_in(client: TestClient, logged_in: Viewer) -> None:
     assert client.get("/password-reset").status_code == 200
 
 
-@pytest.mark.parametrize("mail", [None, RESET_MAIL])
+@pytest.mark.parametrize(
+    ("mail", "sent"),
+    [(None, []), (RESET_MAIL, [call(RESET_MAIL)])],
+    ids=["no-match", "match"],
+)
 def test_reset_request_same_response(
-    client: TestClient, recovery: MagicMock, mail: OutgoingMail | None
+    client: TestClient, recovery_service: MagicMock, mail: OutgoingMail | None, sent: list[Any]
 ) -> None:
-    recovery.request_password_reset.return_value = mail
+    recovery_service.request_password_reset.return_value = mail
 
     response = client.post("/password-reset", data={"username": " MyUser ", "email": EMAIL})
 
     assert response.status_code == 303
     assert response.headers["location"] == "/password-reset/sent"
     assert response.text == ""
-    recovery.request_password_reset.assert_awaited_once_with(
+    recovery_service.request_password_reset.assert_awaited_once_with(
         username=" MyUser ", email=EMAIL, origin=ORIGIN
     )
-    if mail is None:
-        recovery.send_reset_mail.assert_not_awaited()
-    else:
-        # TestClient runs background tasks before returning
-        recovery.send_reset_mail.assert_awaited_once_with(mail)
+    # TestClient runs background tasks before returning
+    assert recovery_service.send_reset_mail.await_args_list == sent
 
 
-def test_reset_request_htmx_redirects(client: TestClient, recovery: MagicMock) -> None:
+def test_reset_request_htmx_redirects(client: TestClient, recovery_service: MagicMock) -> None:
     response = client.post(
         "/password-reset",
         data={"username": "MyUser", "email": EMAIL},
-        headers={"HX-Request": "true"},
+        headers=HTMX,
     )
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/password-reset/sent"
 
 
-@pytest.mark.parametrize("headers", [{}, {"HX-Request": "true"}])
+@pytest.mark.parametrize("headers", [{}, HTMX])
 def test_reset_request_rate_limited(
-    client: TestClient, recovery: MagicMock, headers: dict[str, str]
+    client: TestClient, recovery_service: MagicMock, headers: dict[str, str]
 ) -> None:
-    recovery.request_password_reset.side_effect = RateLimited(timedelta(minutes=5))
+    recovery_service.request_password_reset.side_effect = RateLimited(timedelta(minutes=5))
 
     response = client.post(
         "/password-reset", data={"username": " MyUser ", "email": EMAIL}, headers=headers
@@ -974,10 +741,10 @@ def test_reset_request_rate_limited(
     assert "Too many attempts. Try again in 5 minutes." in response.text
     assert 'value="MyUser"' in response.text
     assert EMAIL not in response.text
-    recovery.send_reset_mail.assert_not_awaited()
+    recovery_service.send_reset_mail.assert_not_awaited()
 
 
-def test_reset_sent_page(client: TestClient, recovery: MagicMock) -> None:
+def test_reset_sent_page(client: TestClient, recovery_service: MagicMock) -> None:
     response = client.get("/password-reset/sent")
 
     assert response.status_code == 200
@@ -985,10 +752,10 @@ def test_reset_sent_page(client: TestClient, recovery: MagicMock) -> None:
         "If that username has that recovery email, a reset link is on its way. "
         "It expires in 1 hour."
     ) in response.text
-    recovery.reset_token_live.assert_not_awaited()
+    recovery_service.reset_token_live.assert_not_awaited()
 
 
-def test_reset_form(client: TestClient, recovery: MagicMock) -> None:
+def test_reset_form(client: TestClient, recovery_service: MagicMock) -> None:
     response = client.get("/password-reset/reset-token")
 
     assert response.status_code == 200
@@ -997,12 +764,12 @@ def test_reset_form(client: TestClient, recovery: MagicMock) -> None:
     assert 'name="password_confirm"' in response.text
     assert 'name="end_other_sessions" type="checkbox" value="1" checked' in response.text
     assert "Log out other sessions" in response.text
-    recovery.reset_token_live.assert_awaited_once_with("reset-token")
-    recovery.reset_password.assert_not_awaited()
+    recovery_service.reset_token_live.assert_awaited_once_with("reset-token")
+    recovery_service.reset_password.assert_not_awaited()
 
 
-def test_reset_form_expired(client: TestClient, recovery: MagicMock) -> None:
-    recovery.reset_token_live.return_value = False
+def test_reset_form_expired(client: TestClient, recovery_service: MagicMock) -> None:
+    recovery_service.reset_token_live.return_value = False
 
     response = client.get("/password-reset/reset-token")
 
@@ -1011,42 +778,34 @@ def test_reset_form_expired(client: TestClient, recovery: MagicMock) -> None:
     assert 'href="/password-reset"' in response.text
 
 
+@pytest.mark.parametrize(
+    ("submitted", "end_other_sessions"), [({"end_other_sessions": "1"}, True), ({}, False)]
+)
 def test_reset_password_logs_in(
-    client: TestClient, recovery: MagicMock, settings: Settings
+    client: TestClient,
+    recovery_service: MagicMock,
+    submitted: dict[str, str],
+    end_other_sessions: bool,
 ) -> None:
     response = client.post(
         "/password-reset/reset-token",
-        data={
-            "password": NEW_PASSWORD,
-            "password_confirm": NEW_PASSWORD,
-            "end_other_sessions": "1",
-        },
+        data={"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD, **submitted},
     )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/"
     assert "session=new-session" in response.headers["set-cookie"]
-    recovery.reset_password.assert_awaited_once_with(
+    recovery_service.reset_password.assert_awaited_once_with(
         token="reset-token",
         password=NEW_PASSWORD,
         password_confirm=NEW_PASSWORD,
-        end_other_sessions=True,
+        end_other_sessions=end_other_sessions,
         old_login_token=None,
         origin=ORIGIN,
     )
 
 
-def test_reset_password_unchecked(client: TestClient, recovery: MagicMock) -> None:
-    client.post(
-        "/password-reset/reset-token",
-        data={"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD},
-    )
-
-    assert recovery.reset_password.await_args is not None
-    assert recovery.reset_password.await_args.kwargs["end_other_sessions"] is False
-
-
-def test_reset_password_ends_old_session(client: TestClient, recovery: MagicMock) -> None:
+def test_reset_password_ends_old_session(client: TestClient, recovery_service: MagicMock) -> None:
     client.cookies.set("session", "old-session")
 
     client.post(
@@ -1054,12 +813,12 @@ def test_reset_password_ends_old_session(client: TestClient, recovery: MagicMock
         data={"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD},
     )
 
-    assert recovery.reset_password.await_args is not None
-    assert recovery.reset_password.await_args.kwargs["old_login_token"] == "old-session"
+    assert recovery_service.reset_password.await_args is not None
+    assert recovery_service.reset_password.await_args.kwargs["old_login_token"] == "old-session"
 
 
-def test_reset_password_expired(client: TestClient, recovery: MagicMock) -> None:
-    recovery.reset_password.side_effect = PasswordResetExpired()
+def test_reset_password_expired(client: TestClient, recovery_service: MagicMock) -> None:
+    recovery_service.reset_password.side_effect = PasswordResetExpired()
 
     response = client.post(
         "/password-reset/reset-token",
@@ -1071,30 +830,38 @@ def test_reset_password_expired(client: TestClient, recovery: MagicMock) -> None
     assert "set-cookie" not in response.headers
 
 
-def test_reset_password_expired_htmx(client: TestClient, recovery: MagicMock) -> None:
-    recovery.reset_password.side_effect = PasswordResetExpired()
+def test_reset_password_expired_htmx(client: TestClient, recovery_service: MagicMock) -> None:
+    recovery_service.reset_password.side_effect = PasswordResetExpired()
 
     response = client.post(
         "/password-reset/reset-token",
         data={"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD},
-        headers={"HX-Request": "true"},
+        headers=HTMX,
     )
 
     assert response.status_code == 204
     assert response.headers["hx-redirect"] == "/password-reset/reset-token"
 
 
-@pytest.mark.parametrize(("headers", "full_page"), [({}, True), ({"HX-Request": "true"}, False)])
+@pytest.mark.parametrize(("headers", "full_page"), [({}, True), (HTMX, False)])
+@pytest.mark.parametrize(
+    ("submitted", "checked"), [({}, False), ({"end_other_sessions": "1"}, True)]
+)
 def test_reset_password_invalid(
-    client: TestClient, recovery: MagicMock, headers: dict[str, str], full_page: bool
+    client: TestClient,
+    recovery_service: MagicMock,
+    headers: dict[str, str],
+    full_page: bool,
+    submitted: dict[str, str],
+    checked: bool,
 ) -> None:
-    recovery.reset_password.side_effect = PasswordResetInvalid(
+    recovery_service.reset_password.side_effect = PasswordResetInvalid(
         {"password": "Too short.", "password_confirm": "Passwords don't match."}
     )
 
     response = client.post(
         "/password-reset/reset-token",
-        data={"password": "short", "password_confirm": "other"},
+        data={"password": "short", "password_confirm": "other", **submitted},
         headers=headers,
     )
 
@@ -1103,23 +870,7 @@ def test_reset_password_invalid(
     assert "Passwords don&#39;t match." in response.text
     assert 'action="/password-reset/reset-token"' in response.text
     assert "short" not in response.text.replace("Too short.", "")
-    assert ("<html" in response.text) is full_page
-    assert "set-cookie" not in response.headers
-
-
-@pytest.mark.parametrize(
-    ("submitted", "checked"), [({}, False), ({"end_other_sessions": "1"}, True)]
-)
-def test_reset_password_invalid_keeps_unchecked(
-    client: TestClient, recovery: MagicMock, submitted: dict[str, str], checked: bool
-) -> None:
-    recovery.reset_password.side_effect = PasswordResetInvalid({"password": "Too short."})
-
-    response = client.post(
-        "/password-reset/reset-token",
-        data={"password": "short", "password_confirm": "short", **submitted},
-    )
-
-    assert response.status_code == 422
     assert 'name="end_other_sessions" type="checkbox"' in response.text
     assert ('value="1" checked' in response.text) is checked
+    assert ("<html" in response.text) is full_page
+    assert "set-cookie" not in response.headers

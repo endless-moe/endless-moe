@@ -1,7 +1,7 @@
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,14 +14,12 @@ from endless_moe.models import (
     Ban,
     Comment,
     Conversation,
-    Group,
     Message,
     Post,
     Report,
     ReportReason,
     User,
 )
-from endless_moe.models.audit_event import Origin
 from endless_moe.models.conversation import TeamKind, TeamState
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
@@ -33,24 +31,19 @@ from endless_moe.services.modmail import (
     TeamMessageInvalid,
     TeamMessageView,
 )
+from tests.unit.builders import PostFields, make_comment, make_post, make_user, make_viewer
+from tests.unit.routers.pages import HTMX, ORIGIN, page_header
 
-# TestClient's request.client.host and default User-Agent
-ORIGIN = Origin("testclient", "testclient")
 AT = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
-HTMX = {"hx-request": "true"}
-MEMBER = User(id=3, username="SomeOne")
-MOD = User(id=8, username="ModOne")
-DELETED = User(id=9, username=None, deleted_at=AT)
+
+HOLDER = make_viewer(Grant.MODMAIL)
+POST_REMOVER = make_viewer(Grant.MODMAIL, Grant.POST_REMOVE)
 
 
 @pytest.fixture
-def holder(client: TestClient, auth: MagicMock) -> Viewer:
-    user = Viewer(
-        id=7, username="MyUser", is_admin=False, grants=frozenset({Grant.MODMAIL}), ban=None
-    )
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
+def holder(log_in: Callable[[Viewer], Viewer]) -> Viewer:
+    """Log in MyUser with only the modmail grant."""
+    return log_in(HOLDER)
 
 
 def _conversation(**values: object) -> Conversation:
@@ -78,17 +71,20 @@ def _message_view(slug: str, author: User, kind: str | None, **values: object) -
     return TeamMessageView(**(fields | values))  # type: ignore[arg-type]
 
 
-def _view(*, can_send: bool = True, **conversation: object) -> TeamConversationView:
+def _view(reference: Reference | None = None) -> TeamConversationView:
+    """Return SomeOne's conversation with the team, with a message of each kind."""
+    mod = make_user(id=8, username="ModOne")
     return TeamConversationView(
-        _conversation(**conversation),
-        MEMBER,
+        _conversation(),
+        make_user(),
         [
-            _message_view("ms1abcde", MEMBER, None),
-            _message_view("ms2abcde", MOD, TeamKind.TEAM),
-            _message_view("ms3abcde", MOD, TeamKind.TEAM_NAMED),
-            _message_view("ms4abcde", MOD, TeamKind.PRIVATE_NOTE),
+            _message_view("ms1abcde", make_user(), None),
+            _message_view("ms2abcde", mod, TeamKind.TEAM),
+            _message_view("ms3abcde", mod, TeamKind.TEAM_NAMED),
+            _message_view("ms4abcde", mod, TeamKind.PRIVATE_NOTE),
         ],
-        can_send,
+        can_send=True,
+        reference=reference,
     )
 
 
@@ -129,10 +125,10 @@ def test_team_routes_refused(
 def test_inbox(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
     modmail_service.inbox.return_value = TeamInboxPage(
         [
-            TeamInboxRow(_conversation(), MEMBER, True),
+            TeamInboxRow(_conversation(), make_user(), True),
             TeamInboxRow(
                 _conversation(id=6, slug="cv3abc34", subject=None, subject_deleted_at=AT),
-                DELETED,
+                make_user(id=9, username=None, deleted_at=AT),
                 False,
             ),
         ],
@@ -173,8 +169,11 @@ def test_inbox_before(client: TestClient, holder: Viewer, modmail_service: Magic
     modmail_service.inbox.assert_awaited_once_with(holder, TeamState.IN_PROGRESS, None, "cv1abc34")
 
 
-def test_inbox_both_cursors(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
-    response = client.get("/mod/mail?after=cv1abc34&before=cv2abc34")
+@pytest.mark.parametrize("query", ["after=cv1abc34&before=cv2abc34", "state=open"])
+def test_inbox_invalid_query(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, query: str
+) -> None:
+    response = client.get(f"/mod/mail?{query}")
 
     assert response.status_code == 404
     modmail_service.inbox.assert_not_called()
@@ -185,11 +184,11 @@ def test_inbox_reference_labels(
 ) -> None:
     modmail_service.inbox.return_value = TeamInboxPage(
         [
-            TeamInboxRow(_conversation(id=1, slug="cv1abc34", post_id=2), MEMBER, False),
-            TeamInboxRow(_conversation(id=2, slug="cv2abc34", comment_id=3), MEMBER, False),
-            TeamInboxRow(_conversation(id=3, slug="cv3abc34", ban_id=4), MEMBER, False),
-            TeamInboxRow(_conversation(id=4, slug="cv4abc34", report_id=5), MEMBER, False),
-            TeamInboxRow(_conversation(id=5, slug="cv5abc34"), MEMBER, False),
+            TeamInboxRow(_conversation(id=1, slug="cv1abc34", post_id=2), make_user(), False),
+            TeamInboxRow(_conversation(id=2, slug="cv2abc34", comment_id=3), make_user(), False),
+            TeamInboxRow(_conversation(id=3, slug="cv3abc34", ban_id=4), make_user(), False),
+            TeamInboxRow(_conversation(id=4, slug="cv4abc34", report_id=5), make_user(), False),
+            TeamInboxRow(_conversation(id=5, slug="cv5abc34"), make_user(), False),
         ],
         None,
     )
@@ -213,33 +212,18 @@ def test_inbox_defaults_to_new_and_empty(
     assert 'class="pagination"' not in text
 
 
-def test_inbox_unknown_state(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock
+@pytest.mark.parametrize(
+    ("count", "badge"), [(4, ' <span class="unread-count unread-count-mod">4</span>'), (0, "")]
+)
+def test_nav_link_for_holder(
+    client: TestClient, holder: Viewer, modmail_service: MagicMock, count: int, badge: str
 ) -> None:
-    response = client.get("/mod/mail?state=open")
-
-    assert response.status_code == 404
-    modmail_service.inbox.assert_not_called()
-
-
-def test_nav_link_and_count_for_holder(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock
-) -> None:
-    modmail_service.unread_count.return_value = 4
+    modmail_service.unread_count.return_value = count
 
     text = client.get("/").text
 
     modmail_service.unread_count.assert_awaited_once_with(holder)
-    assert (
-        '<li><a href="/mod/mail">Modmail</a>'
-        ' <span class="unread-count unread-count-mod">4</span></li>'
-    ) in text
-
-
-def test_nav_link_without_count(client: TestClient, holder: Viewer) -> None:
-    text = client.get("/").text
-
-    assert '<li><a href="/mod/mail">Modmail</a></li>' in text
+    assert f'<li><a href="/mod/mail">Modmail</a>{badge}</li>' in text
 
 
 def test_nav_link_absent_for_member(
@@ -290,51 +274,9 @@ def test_conversation_page(client: TestClient, holder: Viewer, modmail_service: 
     assert "delete-control" not in text
     assert '<span class="unread-count unread-count-mod">2</span>' in text
     assert "mail-reference" not in text
-
-
-def _login(client: TestClient, auth: MagicMock, *grants: Grant, is_admin: bool = False) -> Viewer:
-    user = Viewer(id=7, username="MyUser", is_admin=is_admin, grants=frozenset(grants), ban=None)
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = user
-    return user
-
-
-def _post(**values: object) -> Post:
-    fields: dict[str, object] = {
-        "id": 1,
-        "slug": "abc123",
-        "title": "NGNL season 2 announced",
-        "user_id": 3,
-        "created_at": AT,
-        "tags": [],
-        "group": Group(id=1, path="anime"),
-        "user": MEMBER,
-        "removed_by": None,
-    }
-    return Post(**(fields | values))
-
-
-def _removed() -> dict[str, Any]:
-    return {"removed_at": AT, "removed_by_id": 8, "removed_by": MOD, "removal_reason": "Spam"}
-
-
-def _comment(*, post: Post | None = None, **values: object) -> Comment:
-    fields: dict[str, object] = {
-        "id": 11,
-        "slug": "k3x9qa",
-        "post_id": 1,
-        "user_id": 3,
-        "text": "the comment",
-        "created_at": AT,
-        "post": post or _post(),
-        "user": MEMBER,
-        "removed_by": None,
-    }
-    return Comment(**(fields | values))
-
-
-def _referring(reference: Reference) -> TeamConversationView:
-    return replace(_view(), reference=reference)
+    assert '<a href="/mod/mail" aria-current="page">Modmail</a>' in text
+    assert '<div class="site-header-context"></div>' in page_header(text)
+    assert "Back to" in text
 
 
 REMOVE_POST_ACTION = 'action="/~anime/abc123/mod/remove"'
@@ -343,11 +285,16 @@ BACK = 'name="back"'
 
 
 def test_reference_post_with_remove_grant(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.POST_REMOVE)
-    post = _post(**_removed())
-    modmail_service.conversation.return_value = _referring(
+    log_in(POST_REMOVER)
+    post = make_post(
+        title="NGNL season 2 announced",
+        removed_at=AT,
+        removed_by=make_user(id=8, username="ModOne"),
+        removal_reason="Spam",
+    )
+    modmail_service.conversation.return_value = _view(
         Reference(
             "post", post=post, item_visible=True, post_visible=True, content_html="<p>body</p>"
         )
@@ -370,19 +317,24 @@ def test_reference_post_with_remove_grant(
 
 
 @pytest.mark.parametrize(
-    ("grants", "control"),
-    [((Grant.MODMAIL,), False), ((Grant.MODMAIL, Grant.POST_REMOVE), True)],
+    ("viewer", "control"),
+    [(HOLDER, False), (POST_REMOVER, True)],
 )
 def test_reference_controls_by_grant(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     modmail_service: MagicMock,
-    grants: tuple[Grant, ...],
+    viewer: Viewer,
     control: bool,
 ) -> None:
-    _login(client, auth, *grants)
-    modmail_service.conversation.return_value = _referring(
-        Reference("post", post=_post(), item_visible=True, post_visible=True)
+    log_in(viewer)
+    modmail_service.conversation.return_value = _view(
+        Reference(
+            "post",
+            post=make_post(title="NGNL season 2 announced"),
+            item_visible=True,
+            post_visible=True,
+        )
     )
 
     text = client.get("/mod/mail/cv2abc34").text
@@ -394,12 +346,21 @@ def test_reference_controls_by_grant(
 
 
 def test_reference_removed_by_author_holder(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     # a holder sees their own removed post without the remove grant, but not who removed it
-    _login(client, auth, Grant.MODMAIL)
-    modmail_service.conversation.return_value = _referring(
-        Reference("post", post=_post(**_removed()), item_visible=True, post_visible=True)
+    modmail_service.conversation.return_value = _view(
+        Reference(
+            "post",
+            post=make_post(
+                user=make_user(id=7, username="MyUser"),
+                removed_at=AT,
+                removed_by=make_user(id=8, username="ModOne"),
+                removal_reason="Spam",
+            ),
+            item_visible=True,
+            post_visible=True,
+        )
     )
 
     text = client.get("/mod/mail/cv2abc34").text
@@ -410,11 +371,18 @@ def test_reference_removed_by_author_holder(
 
 
 def test_reference_item_not_visible(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL)
-    modmail_service.conversation.return_value = _referring(
-        Reference("post", post=_post(**_removed()))
+    modmail_service.conversation.return_value = _view(
+        Reference(
+            "post",
+            post=make_post(
+                title="NGNL season 2 announced",
+                removed_at=AT,
+                removed_by=make_user(id=8, username="ModOne"),
+                removal_reason="Spam",
+            ),
+        )
     )
 
     text = client.get("/mod/mail/cv2abc34").text
@@ -425,19 +393,26 @@ def test_reference_item_not_visible(
 
 
 @pytest.mark.parametrize(
-    ("grants", "notice"),
-    [((Grant.MODMAIL,), False), ((Grant.MODMAIL, Grant.POST_REMOVE), True)],
+    ("viewer", "notice"),
+    [(HOLDER, False), (POST_REMOVER, True)],
 )
 def test_reference_item_deleted(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     modmail_service: MagicMock,
-    grants: tuple[Grant, ...],
+    viewer: Viewer,
     notice: bool,
 ) -> None:
-    _login(client, auth, *grants)
-    post = _post(deleted_at=AT, admin_deleted=True, **_removed())
-    modmail_service.conversation.return_value = _referring(Reference("post", post=post))
+    log_in(viewer)
+    post = make_post(
+        title="NGNL season 2 announced",
+        deleted_at=AT,
+        admin_deleted=True,
+        removed_at=AT,
+        removed_by=make_user(id=8, username="ModOne"),
+        removal_reason="Spam",
+    )
+    modmail_service.conversation.return_value = _view(Reference("post", post=post))
 
     text = client.get("/mod/mail/cv2abc34").text
 
@@ -448,11 +423,11 @@ def test_reference_item_deleted(
 
 
 def test_reference_item_author_deleted(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.POST_REMOVE)
-    modmail_service.conversation.return_value = _referring(
-        Reference("post", post=_post(deleted_at=AT))
+    log_in(POST_REMOVER)
+    modmail_service.conversation.return_value = _view(
+        Reference("post", post=make_post(deleted_at=AT))
     )
 
     text = client.get("/mod/mail/cv2abc34").text
@@ -466,14 +441,13 @@ def test_reference_item_author_deleted(
 )
 def test_reference_admin_sees_deleted(
     client: TestClient,
-    auth: MagicMock,
+    admin: Viewer,
     modmail_service: MagicMock,
     admin_deleted: bool,
     label: str,
 ) -> None:
-    _login(client, auth, is_admin=True)
-    post = _post(deleted_at=AT, admin_deleted=admin_deleted)
-    modmail_service.conversation.return_value = _referring(
+    post = make_post(deleted_at=AT, admin_deleted=admin_deleted)
+    modmail_service.conversation.return_value = _view(
         Reference(
             "post", post=post, item_visible=True, post_visible=True, content_html="<p>body</p>"
         )
@@ -486,10 +460,18 @@ def test_reference_admin_sees_deleted(
     assert BACK not in text
 
 
-def test_reference_comment(client: TestClient, auth: MagicMock, modmail_service: MagicMock) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.COMMENT_REMOVE)
-    comment = _comment(**_removed())
-    modmail_service.conversation.return_value = _referring(
+def test_reference_comment(
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
+) -> None:
+    log_in(make_viewer(Grant.MODMAIL, Grant.COMMENT_REMOVE))
+    comment = make_comment(
+        slug="k3x9qa",
+        post=make_post(title="NGNL season 2 announced"),
+        removed_at=AT,
+        removed_by=make_user(id=8, username="ModOne"),
+        removal_reason="Spam",
+    )
+    modmail_service.conversation.return_value = _view(
         Reference(
             "comment",
             post=comment.post,
@@ -519,18 +501,20 @@ def test_reference_comment(client: TestClient, auth: MagicMock, modmail_service:
 
 @pytest.mark.parametrize(
     ("values", "shown"),
-    [({"removed_at": AT, "removed_by_id": 8}, "[removed]"), ({"deleted_at": AT}, "[deleted]")],
+    [
+        ({"title": "NGNL season 2 announced", "removed_at": AT}, "[removed]"),
+        ({"title": "NGNL season 2 announced", "deleted_at": AT}, "[deleted]"),
+    ],
 )
 def test_reference_comment_on_hidden_post(
     client: TestClient,
-    auth: MagicMock,
+    holder: Viewer,
     modmail_service: MagicMock,
-    values: dict[str, object],
+    values: PostFields,
     shown: str,
 ) -> None:
-    _login(client, auth, Grant.MODMAIL)
-    comment = _comment(post=_post(**values))
-    modmail_service.conversation.return_value = _referring(
+    comment = make_comment(slug="k3x9qa", post=make_post(**values))
+    modmail_service.conversation.return_value = _view(
         Reference("comment", post=comment.post, comment=comment, item_visible=True)
     )
 
@@ -541,11 +525,17 @@ def test_reference_comment_on_hidden_post(
 
 
 def test_reference_comment_not_visible(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL)
-    comment = _comment(**_removed())
-    modmail_service.conversation.return_value = _referring(
+    comment = make_comment(
+        slug="k3x9qa",
+        text="the comment",
+        post=make_post(title="NGNL season 2 announced"),
+        removed_at=AT,
+        removed_by=make_user(id=8, username="ModOne"),
+        removal_reason="Spam",
+    )
+    modmail_service.conversation.return_value = _view(
         Reference("comment", post=comment.post, comment=comment, post_visible=True)
     )
 
@@ -574,12 +564,10 @@ BANS_LINK = '<a href="/mod/bans/SomeOne">Bans</a>'
 
 
 def test_reference_ban_active(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.USER_BAN)
-    modmail_service.conversation.return_value = _referring(
-        Reference("ban", ban=_ban(), ban_active=True)
-    )
+    log_in(make_viewer(Grant.MODMAIL, Grant.USER_BAN))
+    modmail_service.conversation.return_value = _view(Reference("ban", ban=_ban(), ban_active=True))
 
     text = client.get("/mod/mail/cv2abc34").text
 
@@ -595,12 +583,9 @@ def test_reference_ban_active(
 
 
 def test_reference_ban_without_grant(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL)
-    modmail_service.conversation.return_value = _referring(
-        Reference("ban", ban=_ban(), ban_active=True)
-    )
+    modmail_service.conversation.return_value = _view(Reference("ban", ban=_ban(), ban_active=True))
 
     text = client.get("/mod/mail/cv2abc34").text
 
@@ -630,14 +615,14 @@ LATER = datetime(2026, 11, 25, 9, 30, tzinfo=UTC)
 )
 def test_reference_ban_ended(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     modmail_service: MagicMock,
     values: dict[str, object],
     until: str,
     state: str,
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.USER_BAN)
-    modmail_service.conversation.return_value = _referring(Reference("ban", ban=_ban(**values)))
+    log_in(make_viewer(Grant.MODMAIL, Grant.USER_BAN))
+    modmail_service.conversation.return_value = _view(Reference("ban", ban=_ban(**values)))
 
     text = client.get("/mod/mail/cv2abc34").text
 
@@ -648,11 +633,13 @@ def test_reference_ban_ended(
 
 
 def test_reference_ban_deleted_user(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.USER_BAN)
-    view = _referring(Reference("ban", ban=_ban(), ban_active=True))
-    modmail_service.conversation.return_value = replace(view, user=DELETED)
+    log_in(make_viewer(Grant.MODMAIL, Grant.USER_BAN))
+    view = _view(Reference("ban", ban=_ban(), ban_active=True))
+    modmail_service.conversation.return_value = replace(
+        view, user=make_user(id=9, username=None, deleted_at=AT)
+    )
 
     text = client.get("/mod/mail/cv2abc34").text
 
@@ -678,11 +665,11 @@ APPROVE_POST_ACTION = 'action="/mod/reports/item/abc123/approve"'
 
 
 def test_reference_report_with_grants(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.REPORTS, Grant.POST_REMOVE)
-    post = _post()
-    modmail_service.conversation.return_value = _referring(
+    log_in(make_viewer(Grant.MODMAIL, Grant.REPORTS, Grant.POST_REMOVE))
+    post = make_post(title="NGNL season 2 announced")
+    modmail_service.conversation.return_value = _view(
         Reference("report", post=post, item_visible=True, post_visible=True, report=_report(post))
     )
 
@@ -701,11 +688,10 @@ def test_reference_report_with_grants(
 
 
 def test_reference_report_without_grants(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL)
-    post = _post()
-    modmail_service.conversation.return_value = _referring(
+    post = make_post(title="NGNL season 2 announced")
+    modmail_service.conversation.return_value = _view(
         Reference("report", post=post, item_visible=True, post_visible=True, report=_report(post))
     )
 
@@ -717,12 +703,17 @@ def test_reference_report_without_grants(
 
 
 def test_reference_report_closed_on_removed_comment(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.REPORTS, Grant.COMMENT_REMOVE)
-    comment = _comment(**_removed())
+    log_in(make_viewer(Grant.MODMAIL, Grant.REPORTS, Grant.COMMENT_REMOVE))
+    comment = make_comment(
+        slug="k3x9qa",
+        removed_at=AT,
+        removed_by=make_user(id=8, username="ModOne"),
+        removal_reason="Spam",
+    )
     report = _report(comment=comment, closed_at=AT, outcome="removed")
-    modmail_service.conversation.return_value = _referring(
+    modmail_service.conversation.return_value = _view(
         Reference(
             "report",
             post=comment.post,
@@ -744,11 +735,11 @@ def test_reference_report_closed_on_removed_comment(
 
 
 def test_reference_report_open_comment_approve(
-    client: TestClient, auth: MagicMock, modmail_service: MagicMock
+    client: TestClient, log_in: Callable[[Viewer], Viewer], modmail_service: MagicMock
 ) -> None:
-    _login(client, auth, Grant.MODMAIL, Grant.REPORTS)
-    comment = _comment()
-    modmail_service.conversation.return_value = _referring(
+    log_in(make_viewer(Grant.MODMAIL, Grant.REPORTS))
+    comment = make_comment(slug="k3x9qa")
+    modmail_service.conversation.return_value = _view(
         Reference(
             "report",
             post=comment.post,
@@ -770,14 +761,15 @@ def test_reference_report_open_comment_approve(
 def test_conversation_page_archived_deleted_user(
     client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
+    deleted = make_user(id=9, username=None, deleted_at=AT)
     view = TeamConversationView(
         _conversation(team_state=TeamState.ARCHIVED, subject=None, subject_deleted_at=AT),
-        DELETED,
+        deleted,
         [
-            _message_view("ms1abcde", DELETED, None, deleted=True, text_html=None),
-            _message_view("ms2abcde", DELETED, TeamKind.TEAM),
-            _message_view("ms3abcde", DELETED, TeamKind.TEAM_NAMED),
-            _message_view("ms4abcde", DELETED, TeamKind.PRIVATE_NOTE),
+            _message_view("ms1abcde", deleted, None, deleted=True, text_html=None),
+            _message_view("ms2abcde", deleted, TeamKind.TEAM),
+            _message_view("ms3abcde", deleted, TeamKind.TEAM_NAMED),
+            _message_view("ms4abcde", deleted, TeamKind.PRIVATE_NOTE),
         ],
         can_send=False,
     )
@@ -818,29 +810,31 @@ def test_team_reply_unknown_kind(
     modmail_service.reply.assert_not_called()
 
 
-@pytest.mark.parametrize("kind", list(TeamKind))
+@pytest.mark.parametrize(
+    ("fields", "kind"),
+    [
+        ({}, TeamKind.TEAM),
+        ({"kind": "team"}, TeamKind.TEAM),
+        ({"kind": "team_named"}, TeamKind.TEAM_NAMED),
+        ({"kind": "private_note"}, TeamKind.PRIVATE_NOTE),
+    ],
+)
 def test_team_reply(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock, kind: TeamKind
+    client: TestClient,
+    holder: Viewer,
+    modmail_service: MagicMock,
+    fields: dict[str, str],
+    kind: TeamKind,
 ) -> None:
     modmail_service.reply.return_value = Message(slug="ms5abcde")
 
-    response = client.post("/mod/mail/CV2ABC34/reply", data={"text": "Hello", "kind": kind})
+    response = client.post("/mod/mail/CV2ABC34/reply", data={"text": "Hello", **fields})
 
     assert response.status_code == 303
     assert response.headers["location"] == "/mod/mail/cv2abc34#message-ms5abcde"
     modmail_service.reply.assert_awaited_once_with(
         actor=holder, slug="CV2ABC34", text="Hello", kind=kind, origin=ORIGIN
     )
-
-
-def test_team_reply_default_kind(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock
-) -> None:
-    modmail_service.reply.return_value = Message(slug="ms5abcde")
-
-    client.post("/mod/mail/cv2abc34/reply", data={"text": "Hello"})
-
-    assert modmail_service.reply.call_args.kwargs["kind"] == TeamKind.TEAM
 
 
 def test_team_reply_htmx(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
@@ -907,7 +901,7 @@ def test_archive_routes(
 
 
 def test_compose_page(client: TestClient, holder: Viewer, modmail_service: MagicMock) -> None:
-    modmail_service.compose_target.return_value = MEMBER
+    modmail_service.compose_target.return_value = make_user()
 
     response = client.get("/mod/mail/to/someone")
 
@@ -919,6 +913,8 @@ def test_compose_page(client: TestClient, holder: Viewer, modmail_service: Magic
     assert 'id="kind-team" name="kind" type="radio" value="team" checked' in text
     assert 'value="team_named">' in text
     assert "private_note" not in text
+    assert '<a href="/user/SomeOne">SomeOne</a>' in page_header(text)
+    assert '<nav class="tabs" aria-label="Moderation">' not in text
 
 
 def test_compose_routes_before_slug_routes(
@@ -991,7 +987,7 @@ def test_team_start_invalid(
     client: TestClient, holder: Viewer, modmail_service: MagicMock, preview_service: MagicMock
 ) -> None:
     modmail_service.start.side_effect = TeamConversationInvalid(
-        MEMBER,
+        make_user(),
         {"subject": "", "text": "Hello", "kind": "team_named"},
         {"subject": "Write a subject."},
     )
@@ -1012,7 +1008,7 @@ def test_team_start_invalid_htmx(
     client: TestClient, holder: Viewer, modmail_service: MagicMock
 ) -> None:
     modmail_service.start.side_effect = TeamConversationInvalid(
-        MEMBER, {"subject": "Hi", "text": "", "kind": "team"}, {"text": "Write something."}
+        make_user(), {"subject": "Hi", "text": "", "kind": "team"}, {"text": "Write something."}
     )
 
     response = client.post("/mod/mail/to/SomeOne", data={"subject": "Hi"}, headers=HTMX)
@@ -1020,38 +1016,3 @@ def test_team_start_invalid_htmx(
     assert response.status_code == 422
     assert response.text.startswith('<form id="compose-form"')
     assert "Write something." in response.text
-
-
-def _header(html: str) -> str:
-    start = html.index('<header id="site-header">')
-    return html[start : html.index("</header>", start)]
-
-
-def test_compose_page_header_context(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock
-) -> None:
-    modmail_service.compose_target.return_value = MEMBER
-
-    header = _header(client.get("/mod/mail/to/someone").text)
-
-    assert '<a href="/user/SomeOne">SomeOne</a>' in header
-
-
-def test_compose_page_has_no_tabs(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock
-) -> None:
-    modmail_service.compose_target.return_value = MEMBER
-
-    assert '<nav class="tabs" aria-label="Moderation">' not in client.get("/mod/mail/to/x").text
-
-
-def test_conversation_page_modmail_tab(
-    client: TestClient, holder: Viewer, modmail_service: MagicMock
-) -> None:
-    modmail_service.conversation.return_value = _view()
-
-    text = client.get("/mod/mail/cv2abc34").text
-
-    assert '<a href="/mod/mail" aria-current="page">Modmail</a>' in text
-    assert '<div class="site-header-context"></div>' in _header(text)
-    assert "Back to" in text

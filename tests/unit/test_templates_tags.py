@@ -1,6 +1,10 @@
 from types import SimpleNamespace
 
+import pytest
+
+from endless_moe.models.viewer import Viewer
 from endless_moe.templating import templates
+from tests.unit.builders import make_viewer
 
 
 def _tag_list(tags: list[str]) -> str:
@@ -10,9 +14,8 @@ def _tag_list(tags: list[str]) -> str:
     return template.render(tags=tags)
 
 
-def _concealed(tags: list[str], user_id: int | None, author_id: int) -> str:
-    user = None if user_id is None else SimpleNamespace(id=user_id)
-    request = SimpleNamespace(state=SimpleNamespace(viewer=user))
+def _concealed(tags: list[str], viewer: Viewer | None, author_id: int) -> str:
+    request = SimpleNamespace(state=SimpleNamespace(viewer=viewer))
     template = templates.env.from_string(
         '{% from "macros/tags.html" import concealed with context %}'
         "{% call concealed(tags, author_id) %}<p>body</p>{% endcall %}"
@@ -44,7 +47,7 @@ def test_concealed_wraps_for_logged_out() -> None:
 
 
 def test_concealed_wraps_for_other_user() -> None:
-    html = _concealed(["nsfw"], 2, 1)
+    html = _concealed(["nsfw"], make_viewer(id=2), 1)
 
     assert '<details class="concealed concealed-nsfw">' in html
     assert '<span class="concealed-label">NSFW</span>' in html
@@ -58,15 +61,13 @@ def test_concealed_spoiler_and_nsfw_not_nsfw_class() -> None:
     assert '<span class="concealed-label">Spoiler: frieren · NSFW</span>' in html
 
 
-def test_concealed_bare_for_author() -> None:
-    html = _concealed(["spoiler.frieren"], 1, 1)
-
-    assert "<p>body</p>" in html
-    assert "<details" not in html
-
-
-def test_concealed_bare_without_concealing_tags() -> None:
-    html = _concealed(["frieren"], None, 1)
+@pytest.mark.parametrize(
+    ("tags", "viewer"),
+    [(["spoiler.frieren"], make_viewer(id=1)), (["frieren"], None)],
+    ids=["author", "no concealing tags"],
+)
+def test_concealed_bare(tags: list[str], viewer: Viewer | None) -> None:
+    html = _concealed(tags, viewer, 1)
 
     assert "<p>body</p>" in html
     assert "<details" not in html

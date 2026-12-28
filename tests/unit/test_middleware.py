@@ -91,6 +91,7 @@ def test_app_rejects_cross_site_post() -> None:
     )
 
     assert response.status_code == 403
+    assert response.headers["x-frame-options"] == "DENY"
 
 
 @pytest.mark.parametrize(
@@ -167,24 +168,22 @@ def test_security_headers_added(is_local: bool) -> None:
 
     for name, value in security_headers(is_local=is_local).items():
         assert response.headers[name] == value
+    # logged out
+    assert "cache-control" not in response.headers
 
 
-def test_csp_blocks_framing_and_third_party() -> None:
-    csp = security_headers(is_local=False)["content-security-policy"]
+def test_security_headers_production() -> None:
+    headers = security_headers(is_local=False)
 
+    csp = headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp
     assert "default-src 'self'" in csp
     assert "unsafe-inline" not in csp
-
-
-def test_https_headers_in_production() -> None:
-    headers = security_headers(is_local=False)
-
-    assert "upgrade-insecure-requests" in headers["content-security-policy"]
+    assert "upgrade-insecure-requests" in csp
     assert headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"
 
 
-def test_local_drops_https_headers() -> None:
+def test_security_headers_local() -> None:
     headers = security_headers(is_local=True)
 
     assert "upgrade-insecure-requests" not in headers["content-security-policy"]
@@ -209,26 +208,11 @@ def test_logged_in_private(headers_client: TestClient) -> None:
     assert headers_client.get("/logged-in").headers["cache-control"] == "private, no-store"
 
 
-def test_logged_out_cache_unset(headers_client: TestClient) -> None:
-    assert "cache-control" not in headers_client.get("/").headers
-
-
-def test_app_rejection_has_security_headers() -> None:
-    response = TestClient(app).post("/register", headers={"sec-fetch-site": "cross-site"})
-
-    assert response.status_code == 403
-    assert response.headers["x-frame-options"] == "DENY"
-
-
-def test_app_static_has_security_headers() -> None:
-    response = TestClient(app).get("/static/css/main.css")
-
-    assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["cross-origin-resource-policy"] == "same-origin"
-
-
-@pytest.mark.parametrize("path", ["js/htmx-4.0.0.min.js", "js/htmx-forms.js", "js/auto-submit.js"])
-def test_app_static_htmx_has_security_headers(path: str) -> None:
+@pytest.mark.parametrize(
+    "path",
+    ["css/main.css", "js/htmx-4.0.0.min.js", "js/htmx-forms.js", "js/auto-submit.js"],
+)
+def test_app_static_has_security_headers(path: str) -> None:
     response = TestClient(app).get(f"/static/{path}")
 
     assert response.status_code == 200

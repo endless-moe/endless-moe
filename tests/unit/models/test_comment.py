@@ -9,7 +9,8 @@ from endless_moe.models import Base, Comment
 from endless_moe.models.base import REASON_MAX_LENGTH
 from endless_moe.models.post import TEXT_MAX_LENGTH
 from endless_moe.models.tags import TAGS_MAX_COUNT
-from endless_moe.models.viewer import Viewer
+from endless_moe.models.user_grant import Grant
+from tests.unit.builders import make_comment, make_user, make_viewer
 
 AT = datetime(2026, 11, 18, tzinfo=UTC)
 
@@ -28,7 +29,7 @@ def test_slug_length() -> None:
 
 
 def test_markdown_id_prefix() -> None:
-    assert Comment(slug="k3x9qa").markdown_id_prefix == "comment-k3x9qa"
+    assert make_comment(slug="k3x9qa").markdown_id_prefix == "comment-k3x9qa"
 
 
 def test_relationships_never_lazy_load() -> None:
@@ -165,73 +166,42 @@ def test_distinguished_as_column() -> None:
 
 
 AUTHOR_ID = 7
-VIEWERS = [
-    "logged_out",
-    "member",
-    "author",
-    "matching_remove_grant",
-    "other_remove_grant",
-    "lock_grants",
-    "all_grant",
-    "admin",
-]
-_VIEWER_GRANTS = {
-    "matching_remove_grant": ["comment.remove"],
-    "other_remove_grant": ["post.remove"],
-    "lock_grants": ["post.lock", "comment.lock"],
-    "all_grant": ["all"],
+VIEWERS = {
+    "logged_out": None,
+    "member": make_viewer(id=8),
+    "author": make_viewer(id=AUTHOR_ID),
+    "matching_remove_grant": make_viewer(Grant.COMMENT_REMOVE, id=8),
+    "other_remove_grant": make_viewer(Grant.POST_REMOVE, id=8),
+    "lock_grants": make_viewer(Grant.POST_LOCK, Grant.COMMENT_LOCK, id=8),
+    "all_grant": make_viewer(Grant.ALL, id=8),
+    "admin": make_viewer(id=8, is_admin=True),
 }
 
 
-def _viewer(name: str) -> Viewer | None:
-    if name == "logged_out":
-        return None
-    return Viewer(
-        id=AUTHOR_ID if name == "author" else 8,
-        username="Viewer",
-        is_admin=name == "admin",
-        grants=frozenset(_VIEWER_GRANTS.get(name, [])),
-        ban=None,
+@pytest.mark.parametrize("viewer", VIEWERS)
+@pytest.mark.parametrize(
+    ("text", "removed_at", "deleted_at", "seen_by"),
+    [
+        ("x", None, None, set(VIEWERS)),
+        ("x", AT, None, {"author", "matching_remove_grant", "all_grant", "admin"}),
+        ("x", None, AT, {"admin"}),
+        ("x", AT, AT, {"admin"}),
+        (None, None, AT, set()),
+    ],
+    ids=["live", "removed", "deleted", "removed and deleted", "purged"],
+)
+def test_visible_to(
+    text: str | None,
+    removed_at: datetime | None,
+    deleted_at: datetime | None,
+    seen_by: set[str],
+    viewer: str,
+) -> None:
+    comment = make_comment(
+        user=make_user(id=AUTHOR_ID), text=text, removed_at=removed_at, deleted_at=deleted_at
     )
 
-
-def _comment(*, removed: bool = False, deleted: bool = False, purged: bool = False) -> Comment:
-    return Comment(
-        user_id=AUTHOR_ID,
-        text=None if purged else "x",
-        deleted_at=AT if deleted or purged else None,
-        removed_at=AT if removed else None,
-        removed_by_id=9 if removed else None,
-    )
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_live(viewer: str) -> None:
-    assert _comment().visible_to(_viewer(viewer))
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_removed(viewer: str) -> None:
-    expected = viewer in {"author", "matching_remove_grant", "all_grant", "admin"}
-
-    assert _comment(removed=True).visible_to(_viewer(viewer)) is expected
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_deleted(viewer: str) -> None:
-    assert _comment(deleted=True).visible_to(_viewer(viewer)) is (viewer == "admin")
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_removed_and_deleted(viewer: str) -> None:
-    comment = _comment(removed=True, deleted=True)
-
-    assert comment.visible_to(_viewer(viewer)) is (viewer == "admin")
-
-
-@pytest.mark.parametrize("viewer", VIEWERS)
-def test_visible_to_purged(viewer: str) -> None:
-    assert _comment(purged=True).visible_to(_viewer(viewer)) is False
+    assert comment.visible_to(VIEWERS[viewer]) is (viewer in seen_by)
 
 
 def test_depth_required() -> None:

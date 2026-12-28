@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from fastapi import FastAPI, Request
@@ -7,8 +8,9 @@ from fastapi.testclient import TestClient
 from endless_moe.error_pages import banned_page, not_allowed_page
 from endless_moe.errors import Banned, NotAllowed
 from endless_moe.main import app
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import ViewerBan
 from endless_moe.templating import STATIC_DIR
+from tests.unit.builders import make_viewer
 
 client = TestClient(app)
 
@@ -21,9 +23,7 @@ def _banned_client(ban: ViewerBan, conversation_slug: str | None = None) -> Test
     banned_app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     def as_banned_user(request: Request) -> None:
-        request.state.viewer = Viewer(
-            id=7, username="MyUser", is_admin=False, grants=frozenset(), ban=ban
-        )
+        request.state.viewer = replace(make_viewer(), ban=ban)
         if conversation_slug is not None:
             request.state.ban_conversation_slug = conversation_slug
 
@@ -74,6 +74,9 @@ def test_banned_page() -> None:
     assert 'class="ban-notice"' in response.text
     assert "Your account is banned until" in response.text
     assert "2026-12-01 09:30 UTC" in response.text
+    # without a conversation about the ban
+    assert '<a href="/messages/mods">Message the moderators</a>' in response.text
+    assert "Conversation with the moderators" not in response.text
 
 
 def test_not_allowed_page_carries_notice() -> None:
@@ -90,13 +93,6 @@ def test_notice_permanent() -> None:
 
     assert "Your account is banned permanently." in response.text
     assert "until" not in response.text
-
-
-def test_notice_links_to_moderators_without_conversation() -> None:
-    response = _banned_client(BAN).post("/banned")
-
-    assert '<a href="/messages/mods">Message the moderators</a>' in response.text
-    assert "Conversation with the moderators" not in response.text
 
 
 def test_notice_links_to_ban_conversation() -> None:

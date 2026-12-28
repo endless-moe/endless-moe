@@ -1,3 +1,5 @@
+"""The sidebar in base.html, with its user menu and Moderation section."""
+
 import re
 from collections.abc import Callable
 from unittest.mock import MagicMock
@@ -6,11 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from endless_moe.data.posts import PostPage
-from endless_moe.models import Group, Post
+from endless_moe.models import Group
 from endless_moe.models.user_grant import Grant
-from endless_moe.models.viewer import Viewer, ViewerBan
+from endless_moe.models.viewer import Viewer
 from endless_moe.services.posts import GroupListing
 from endless_moe.templating import templates
+from tests.unit.builders import make_post, make_viewer
+from tests.unit.routers.pages import page_part
 
 
 def _menus() -> object:
@@ -18,21 +22,7 @@ def _menus() -> object:
 
 
 def _nav(text: str, label: str) -> str:
-    start = text.index(f'<nav class="sidebar-menu" aria-label="{label}">')
-    return text[start : text.index("</nav>", start)]
-
-
-def _log_in(client: TestClient, auth: MagicMock, **fields: object) -> Viewer:
-    viewer = Viewer(
-        id=7,
-        username="MyUser",
-        is_admin=bool(fields.get("is_admin", False)),
-        grants=frozenset(fields.get("grants", ())),  # type: ignore[call-overload]
-        ban=fields.get("ban"),  # type: ignore[arg-type]
-    )
-    client.cookies.set("session", "token")
-    auth.current_user.return_value = viewer
-    return viewer
+    return page_part(text, f'<nav class="sidebar-menu" aria-label="{label}">', "</nav>")
 
 
 @pytest.mark.parametrize(
@@ -77,7 +67,7 @@ def test_user_menu_current_none(path: str) -> None:
     assert str(_menus().user_menu_current(path, "MyUser")) == ""  # type: ignore[attr-defined]
 
 
-def test_regular_sidebar_trimmed(client: TestClient, logged_in: Viewer) -> None:
+def test_regular_sidebar(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/").text
 
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
@@ -92,17 +82,19 @@ def test_regular_sidebar_trimmed(client: TestClient, logged_in: Viewer) -> None:
         'aria-label="Moderation"',
     ):
         assert gone not in text
+    assert '<a class="sidebar-moderators" href="/moderators">Moderators</a>' in text
+    assert text.index('class="sidebar-modmail"') < text.index('class="sidebar-moderators"')
+    assert '<div class="site-header-context"></div>' in text
 
 
 def test_regular_sidebar_counts(
     client: TestClient,
-    auth: MagicMock,
+    admin: Viewer,
     notification_service: MagicMock,
     conversation_service: MagicMock,
     modmail_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    _log_in(client, auth, is_admin=True)
     notification_service.unread_count.return_value = 1
     conversation_service.unread_count.return_value = 2
     modmail_service.unread_count.return_value = 3
@@ -168,15 +160,7 @@ def test_user_menu_on_personal_page(
     assert '<div class="site-header-context"><a href="/user/MyUser">MyUser</a></div>' in text
 
 
-def test_header_context_empty_off_user_menu(client: TestClient, logged_in: Viewer) -> None:
-    text = client.get("/").text
-
-    assert '<div class="site-header-context"></div>' in text
-
-
-def test_mod_section_on_mod_page(client: TestClient, auth: MagicMock) -> None:
-    _log_in(client, auth, is_admin=True)
-
+def test_mod_section_on_mod_page(client: TestClient, admin: Viewer) -> None:
     text = client.get("/mod/log").text
 
     moderation = _nav(text, "Moderation")
@@ -189,8 +173,10 @@ def test_mod_section_on_mod_page(client: TestClient, auth: MagicMock) -> None:
     assert 'aria-label="User menu"' not in text
 
 
-def test_mod_section_grant_holder_sees_mod_tools_only(client: TestClient, auth: MagicMock) -> None:
-    _log_in(client, auth, grants={Grant.POST_REMOVE})
+def test_mod_section_grant_holder_sees_mod_tools_only(
+    client: TestClient, log_in: Callable[[Viewer], Viewer]
+) -> None:
+    log_in(make_viewer(Grant.POST_REMOVE))
 
     moderation = _nav(client.get("/").text, "Moderation")
 
@@ -200,27 +186,13 @@ def test_mod_section_grant_holder_sees_mod_tools_only(client: TestClient, auth: 
     assert 'href="/mod/reports"' not in moderation
 
 
-def test_mod_section_hidden_when_banned(client: TestClient, auth: MagicMock) -> None:
-    _log_in(client, auth, grants={Grant.POST_REMOVE}, ban=ViewerBan(id=1, expires_at=None))
+def test_regular_sidebar_banned(client: TestClient, log_in: Callable[[Viewer], Viewer]) -> None:
+    log_in(make_viewer(Grant.POST_REMOVE, banned=True))
 
-    assert 'aria-label="Moderation"' not in client.get("/").text
-
-
-def test_mod_section_absent_for_member(client: TestClient, logged_in: Viewer) -> None:
-    assert 'aria-label="Moderation"' not in client.get("/").text
-
-
-def test_moderators_link_for_member(client: TestClient, logged_in: Viewer) -> None:
     text = client.get("/").text
 
-    assert '<a class="sidebar-moderators" href="/moderators">Moderators</a>' in text
-    assert text.index('class="sidebar-modmail"') < text.index('class="sidebar-moderators"')
-
-
-def test_moderators_link_for_banned(client: TestClient, auth: MagicMock) -> None:
-    _log_in(client, auth, ban=ViewerBan(id=1, expires_at=None))
-
-    assert 'class="sidebar-moderators"' in client.get("/").text
+    assert 'aria-label="Moderation"' not in text
+    assert 'class="sidebar-moderators"' in text
 
 
 def test_moderators_link_logged_out(client: TestClient) -> None:
@@ -228,8 +200,7 @@ def test_moderators_link_logged_out(client: TestClient) -> None:
 
 
 def _subscriptions(text: str) -> str:
-    start = text.index('<details class="sidebar-subscriptions" open>')
-    return text[start : text.index("</details>", start)]
+    return page_part(text, '<details class="sidebar-subscriptions" open>', "</details>")
 
 
 @pytest.mark.parametrize("path", ["/", "/notifications"])
@@ -280,7 +251,7 @@ RESTRICTED = "Only approved users can post in this group."
 
 @pytest.fixture(params=["group page", "post page"])
 def group_context_path(
-    request: pytest.FixtureRequest, post_service: MagicMock, make_post: Callable[..., Post]
+    request: pytest.FixtureRequest, post_service: MagicMock
 ) -> Callable[[bool], str]:
     """Return a function that sets whether ~anime is restricted and returns the page's path."""
 
@@ -291,8 +262,7 @@ def group_context_path(
                 group, PostPage([], None), has_subgroups=False
             )
             return "/~anime"
-        post = make_post()
-        post.group = group
+        post = make_post(group=group)
         post_service.post.return_value = post
         return post.url_path
 
@@ -300,16 +270,16 @@ def group_context_path(
 
 
 @pytest.mark.parametrize(
-    ("restricted", "grants"), [(False, frozenset()), (True, frozenset({Grant.POST_RESTRICTED}))]
+    ("restricted", "viewer"), [(False, make_viewer()), (True, make_viewer(Grant.POST_RESTRICTED))]
 )
 def test_submit_link(
     client: TestClient,
-    auth: MagicMock,
+    log_in: Callable[[Viewer], Viewer],
     group_context_path: Callable[[bool], str],
     restricted: bool,
-    grants: frozenset[Grant],
+    viewer: Viewer,
 ) -> None:
-    _log_in(client, auth, grants=grants)
+    log_in(viewer)
 
     text = client.get(group_context_path(restricted)).text
 

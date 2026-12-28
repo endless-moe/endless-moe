@@ -1,18 +1,17 @@
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import cast
-from unittest.mock import MagicMock, call, create_autospec
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock, call
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from endless_moe.data.comments import CommentNotFound
 from endless_moe.data.mod_notes import ModNoteNotFound, ModNoteSummaryRow
 from endless_moe.data.posts import PostNotFound
 from endless_moe.data.users import UserNotFound
 from endless_moe.errors import NotAllowed
-from endless_moe.models import Comment, Group, ModActionEntry, ModNote, Post, User
+from endless_moe.models import ModActionEntry, ModNote, User
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.mod_note import ModNoteType
@@ -25,53 +24,35 @@ from endless_moe.services.mod_notes import (
     ModNoteSummary,
     ModNoteView,
 )
+from tests.unit.builders import make_comment, make_post, make_user, make_viewer
+from tests.unit.mocks import patch_calls
 
 ORIGIN = Origin("203.0.113.5", "UA")
 AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 EARLIER = datetime(2026, 11, 19, tzinfo=UTC)
 SUBJECT_ID = 7
 
-_PATCHED = (
-    "get_user_by_username",
-    "get_post",
-    "get_comment",
-    "create_mod_note",
-    "list_mod_notes",
-    "lock_mod_note",
-    "delete_mod_note",
-    "summarize_mod_notes",
-    "record_mod_action",
-    "record_audit_event",
-)
-
-
-@dataclass
-class Calls:
-    """The functions `ModNoteService` calls, each replaced by an autospecced mock."""
-
-    get_user_by_username: MagicMock
-    get_post: MagicMock
-    get_comment: MagicMock
-    create_mod_note: MagicMock
-    list_mod_notes: MagicMock
-    lock_mod_note: MagicMock
-    delete_mod_note: MagicMock
-    summarize_mod_notes: MagicMock
-    record_mod_action: MagicMock
-    record_audit_event: MagicMock
-
-
-def _subject() -> User:
-    return User(id=SUBJECT_ID, username="Subject")
+HOLDER = make_viewer(Grant.USER_MOD_NOTES, id=9)
+ADMIN = make_viewer(id=1, is_admin=True)
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
-    mocks = {name: create_autospec(getattr(mod_notes_module, name)) for name in _PATCHED}
-    for name, mock in mocks.items():
-        monkeypatch.setattr(mod_notes_module, name, mock)
-    calls = Calls(**mocks)
-    calls.get_user_by_username.return_value = _subject()
+def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    calls = patch_calls(
+        monkeypatch,
+        mod_notes_module,
+        "get_user_by_username",
+        "get_post",
+        "get_comment",
+        "create_mod_note",
+        "list_mod_notes",
+        "lock_mod_note",
+        "delete_mod_note",
+        "summarize_mod_notes",
+        "record_mod_action",
+        "record_audit_event",
+    )
+    calls.get_user_by_username.return_value = make_user(id=SUBJECT_ID)
     calls.get_post.return_value = None
     calls.get_comment.return_value = None
     calls.create_mod_note.return_value = ModNote(id=41, slug="nt1234")
@@ -86,29 +67,34 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
 @pytest.fixture
 def service(session: MagicMock) -> ModNoteService:
-    return ModNoteService(cast(AsyncSession, session))
+    return ModNoteService(session)
 
 
-def _holder(*grants: Grant, user_id: int = 9, is_admin: bool = False) -> Viewer:
-    user = Viewer(id=user_id, username="Mod", is_admin=is_admin, grants=frozenset(grants), ban=None)
-    return user
+def _set_items(
+    calls: SimpleNamespace, post: dict[str, Any] | None, comment: dict[str, Any] | None
+) -> None:
+    """Have the service find post 3 and comment 11 by the subject; `None` leaves one unknown."""
+    subject = make_user(id=SUBJECT_ID)
+    if post is not None:
+        calls.get_post.return_value = make_post(**{"id": 3, "user": subject, **post})
+    if comment is not None:
+        calls.get_comment.return_value = make_comment(**{"id": 11, "user": subject, **comment})
 
 
-HOLDER = _holder(Grant.USER_MOD_NOTES)
-
-
-def _post(**values: object) -> Post:
-    post = Post(id=3, slug="abc12", user_id=SUBJECT_ID, title="Title", group=Group(path="anime"))
-    for name, value in values.items():
-        setattr(post, name, value)
-    return post
-
-
-def _comment(**values: object) -> Comment:
-    comment = Comment(id=11, slug="k3x9qa", post_id=3, user_id=SUBJECT_ID, text="x")
-    for name, value in values.items():
-        setattr(comment, name, value)
-    return comment
+def _note(**values: Any) -> ModNote:
+    defaults = {
+        "id": 41,
+        "slug": "nt1234",
+        "user_id": SUBJECT_ID,
+        "author_id": HOLDER.id,
+        "author": make_user(id=HOLDER.id),
+        "type": "spam_warning",
+        "text": "x",
+        "created_at": AT,
+        "post": None,
+        "comment": None,
+    }
+    return ModNote(**(defaults | values))
 
 
 async def _add(
@@ -131,7 +117,17 @@ async def _add(
     )
 
 
-def _nothing_written(session: MagicMock, calls: Calls) -> None:
+async def _history(
+    service: ModNoteService, viewer: Viewer = HOLDER
+) -> tuple[User, list[ModNoteView]]:
+    return await service.history(viewer, "subject")
+
+
+async def _delete(service: ModNoteService, actor: Viewer = HOLDER) -> User:
+    return await service.delete(actor=actor, username="subject", slug="NT1234", origin=ORIGIN)
+
+
+def _nothing_written(session: MagicMock, calls: SimpleNamespace) -> None:
     calls.create_mod_note.assert_not_awaited()
     calls.delete_mod_note.assert_not_awaited()
     calls.record_mod_action.assert_not_awaited()
@@ -139,11 +135,56 @@ def _nothing_written(session: MagicMock, calls: Calls) -> None:
     session.commit.assert_not_awaited()
 
 
+# several operations
+
+
+@pytest.mark.parametrize("operation", [_add, _history, _delete])
+@pytest.mark.parametrize(
+    "viewer",
+    [make_viewer(id=HOLDER.id), make_viewer(Grant.POST_REMOVE, id=HOLDER.id)],
+    ids=["no-grants", "other-grant"],
+)
+async def test_needs_grant(
+    service: ModNoteService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    operation: Callable[..., Awaitable[object]],
+    viewer: Viewer,
+) -> None:
+    # by the viewer, whose grant was taken away since
+    calls.lock_mod_note.return_value = _note()
+
+    with pytest.raises(NotAllowed):
+        await operation(service, viewer)
+
+    calls.get_user_by_username.assert_not_awaited()
+    calls.list_mod_notes.assert_not_awaited()
+    calls.lock_mod_note.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
+@pytest.mark.parametrize("operation", [_add, _history, _delete])
+async def test_unknown_user(
+    service: ModNoteService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    operation: Callable[..., Awaitable[object]],
+) -> None:
+    calls.get_user_by_username.return_value = None
+
+    with pytest.raises(UserNotFound):
+        await operation(service)
+
+    calls.list_mod_notes.assert_not_awaited()
+    calls.lock_mod_note.assert_not_awaited()
+    _nothing_written(session, calls)
+
+
 # adding
 
 
 async def test_add_from_user_page(
-    service: ModNoteService, session: MagicMock, calls: Calls
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.create_mod_note, "create_mod_note")
@@ -190,8 +231,10 @@ async def test_add_from_user_page(
     ]
 
 
-async def test_add_from_post(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    post = _post()
+async def test_add_from_post(
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    post = make_post(id=3, user=make_user(id=SUBJECT_ID))
     calls.get_post.return_value = post
     calls.create_mod_note.return_value = ModNote(id=41, slug="nt1234", post_id=3)
 
@@ -205,8 +248,12 @@ async def test_add_from_post(service: ModNoteService, session: MagicMock, calls:
     assert calls.record_mod_action.await_args.kwargs["post_id"] == 3
 
 
-async def test_add_from_comment(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    post, comment = _post(), _comment()
+async def test_add_from_comment(
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    # only the comment is by the subject
+    post = make_post(id=3, user=make_user(id=99))
+    comment = make_comment(id=11, user=make_user(id=SUBJECT_ID))
     calls.get_post.return_value = post
     calls.get_comment.return_value = comment
     calls.create_mod_note.return_value = ModNote(id=41, slug="nt1234", post_id=3, comment_id=11)
@@ -222,16 +269,7 @@ async def test_add_from_comment(service: ModNoteService, session: MagicMock, cal
     assert calls.record_mod_action.await_args.kwargs["comment_id"] == 11
 
 
-async def test_add_comment_on_other_users_post(service: ModNoteService, calls: Calls) -> None:
-    calls.get_post.return_value = _post(user_id=99)
-    calls.get_comment.return_value = _comment()
-
-    await _add(service, post_slug="abc12", comment_slug="k3x9qa")
-
-    calls.create_mod_note.assert_awaited_once()
-
-
-async def test_add_type_only(service: ModNoteService, calls: Calls) -> None:
+async def test_add_type_only(service: ModNoteService, calls: SimpleNamespace) -> None:
     await _add(service, note_type=ModNoteType.HELPFUL_USER, text="   ")
 
     assert calls.create_mod_note.await_args.kwargs["text"] is None
@@ -239,10 +277,9 @@ async def test_add_type_only(service: ModNoteService, calls: Calls) -> None:
 
 @pytest.mark.parametrize("text", ["", "   "])
 async def test_add_general_needs_text(
-    service: ModNoteService, session: MagicMock, calls: Calls, text: str
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace, text: str
 ) -> None:
-    calls.get_post.return_value = _post()
-    calls.get_comment.return_value = _comment()
+    _set_items(calls, {}, {})
 
     with pytest.raises(ModNoteInvalid) as caught:
         await _add(
@@ -264,104 +301,89 @@ async def test_add_general_needs_text(
     _nothing_written(session, calls)
 
 
-async def test_add_text_too_long(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("x" * 1001, "Notes may be at most 1000 characters."),
+        ("a\nb", "Notes can't contain line breaks or control characters."),
+    ],
+    ids=["too-long", "line-break"],
+)
+async def test_add_invalid_text(
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace, text: str, error: str
+) -> None:
     with pytest.raises(ModNoteInvalid) as caught:
-        await _add(service, text="x" * 1001)
+        await _add(service, text=text)
 
     assert caught.value.values == {
         "type": "spam_warning",
-        "text": "x" * 1001,
+        "text": text,
         "post": "",
         "comment": "",
     }
-    assert caught.value.errors == {"text": "Notes may be at most 1000 characters."}
+    assert caught.value.errors == {"text": error}
     _nothing_written(session, calls)
 
 
-async def test_add_line_break(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    with pytest.raises(ModNoteInvalid) as caught:
-        await _add(service, text="a\nb")
-
-    assert caught.value.errors == {"text": "Notes can't contain line breaks or control characters."}
-    _nothing_written(session, calls)
-
-
-async def test_add_needs_grant(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    with pytest.raises(NotAllowed):
-        await _add(service, _holder(Grant.POST_REMOVE))
-
-    calls.get_user_by_username.assert_not_awaited()
-    _nothing_written(session, calls)
-
-
-async def test_add_about_self_allowed(service: ModNoteService, calls: Calls) -> None:
-    actor = _holder(Grant.USER_MOD_NOTES, user_id=SUBJECT_ID)
+@pytest.mark.parametrize(
+    ("actor", "is_admin"),
+    [
+        (make_viewer(Grant.USER_MOD_NOTES, id=SUBJECT_ID), False),
+        (HOLDER, True),
+        (make_viewer(Grant.ALL, id=9), False),
+    ],
+    ids=["about-self", "about-admin", "holder-of-all"],
+)
+async def test_add_allowed(
+    service: ModNoteService, calls: SimpleNamespace, actor: Viewer, is_admin: bool
+) -> None:
+    calls.get_user_by_username.return_value = make_user(id=SUBJECT_ID, is_admin=is_admin)
 
     await _add(service, actor)
 
-    assert calls.create_mod_note.await_args.kwargs["author_id"] == SUBJECT_ID
-
-
-async def test_add_about_admin_allowed(service: ModNoteService, calls: Calls) -> None:
-    calls.get_user_by_username.return_value = User(id=SUBJECT_ID, username="Subject", is_admin=True)
-
-    await _add(service)
-
     calls.create_mod_note.assert_awaited_once()
+    assert calls.create_mod_note.await_args.kwargs["author_id"] == actor.id
 
 
-async def test_add_by_holder_of_all(service: ModNoteService, calls: Calls) -> None:
-    await _add(service, _holder(Grant.ALL))
-
-    calls.create_mod_note.assert_awaited_once()
-
-
-async def test_add_deleted_subject(
-    service: ModNoteService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize(
+    ("post", "comment", "comment_slug", "error"),
+    [
+        (None, None, None, PostNotFound),
+        ({"user_id": 99}, None, None, PostNotFound),
+        ({"removed_at": EARLIER}, None, None, PostNotFound),
+        ({}, None, "k3x9qa", CommentNotFound),
+        ({}, {"user_id": 99}, "k3x9qa", CommentNotFound),
+        ({}, {"deleted_at": EARLIER}, "k3x9qa", CommentNotFound),
+    ],
+    ids=[
+        "unknown-post",
+        "post-author",
+        "removed-post",
+        "unknown-comment",
+        "comment-author",
+        "deleted-comment",
+    ],
+)
+async def test_add_item_refused(
+    service: ModNoteService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    post: dict[str, Any] | None,
+    comment: dict[str, Any] | None,
+    comment_slug: str | None,
+    error: type[Exception],
 ) -> None:
-    calls.get_user_by_username.return_value = None
+    # a holder of "Mod notes" alone can't see removed or deleted items
+    _set_items(calls, post, comment)
 
-    with pytest.raises(UserNotFound):
-        await _add(service)
-
-    _nothing_written(session, calls)
-
-
-async def test_add_unknown_post(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    with pytest.raises(PostNotFound):
-        await _add(service, post_slug="nope00")
-
-    _nothing_written(session, calls)
-
-
-async def test_add_item_author_mismatch(
-    service: ModNoteService, session: MagicMock, calls: Calls
-) -> None:
-    calls.get_post.return_value = _post(user_id=99)
-    with pytest.raises(PostNotFound):
-        await _add(service, post_slug="abc12")
-
-    calls.get_post.return_value = _post()
-    calls.get_comment.return_value = _comment(user_id=99)
-    with pytest.raises(CommentNotFound):
-        await _add(service, post_slug="abc12", comment_slug="k3x9qa")
-
-    _nothing_written(session, calls)
-
-
-async def test_add_comment_wrong_post(
-    service: ModNoteService, session: MagicMock, calls: Calls
-) -> None:
-    calls.get_post.return_value = _post()
-
-    with pytest.raises(CommentNotFound):
-        await _add(service, post_slug="abc12", comment_slug="k3x9qa")
+    with pytest.raises(error):
+        await _add(service, post_slug="abc12", comment_slug=comment_slug)
 
     _nothing_written(session, calls)
 
 
 async def test_add_comment_without_post(
-    service: ModNoteService, session: MagicMock, calls: Calls
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(PostNotFound):
         await _add(service, comment_slug="k3x9qa")
@@ -371,34 +393,30 @@ async def test_add_comment_without_post(
     _nothing_written(session, calls)
 
 
-async def test_add_item_not_visible(
-    service: ModNoteService, session: MagicMock, calls: Calls
+@pytest.mark.parametrize(
+    ("actor", "post", "comment", "comment_slug"),
+    [
+        (
+            make_viewer(Grant.USER_MOD_NOTES, Grant.POST_REMOVE, id=9),
+            {"removed_at": EARLIER},
+            None,
+            None,
+        ),
+        (ADMIN, {}, {"deleted_at": EARLIER}, "k3x9qa"),
+    ],
+    ids=["removed-post-holder", "deleted-comment-admin"],
+)
+async def test_add_hidden_item_visible_to_actor(
+    service: ModNoteService,
+    calls: SimpleNamespace,
+    actor: Viewer,
+    post: dict[str, Any],
+    comment: dict[str, Any] | None,
+    comment_slug: str | None,
 ) -> None:
-    calls.get_post.return_value = _post(removed_at=EARLIER)
-    with pytest.raises(PostNotFound):
-        await _add(service, post_slug="abc12")
+    _set_items(calls, post, comment)
 
-    calls.get_post.return_value = _post()
-    calls.get_comment.return_value = _comment(deleted_at=EARLIER)
-    with pytest.raises(CommentNotFound):
-        await _add(service, post_slug="abc12", comment_slug="k3x9qa")
-
-    _nothing_written(session, calls)
-
-
-async def test_add_removed_item_holder(service: ModNoteService, calls: Calls) -> None:
-    calls.get_post.return_value = _post(removed_at=EARLIER)
-
-    await _add(service, _holder(Grant.USER_MOD_NOTES, Grant.POST_REMOVE), post_slug="abc12")
-
-    calls.create_mod_note.assert_awaited_once()
-
-
-async def test_add_deleted_item_admin(service: ModNoteService, calls: Calls) -> None:
-    calls.get_post.return_value = _post()
-    calls.get_comment.return_value = _comment(deleted_at=EARLIER)
-
-    await _add(service, _holder(is_admin=True), post_slug="abc12", comment_slug="k3x9qa")
+    await _add(service, actor, post_slug="abc12", comment_slug=comment_slug)
 
     calls.create_mod_note.assert_awaited_once()
 
@@ -406,30 +424,10 @@ async def test_add_deleted_item_admin(service: ModNoteService, calls: Calls) -> 
 # history
 
 
-def _note(**values: object) -> ModNote:
-    note = ModNote(
-        id=41,
-        slug="nt1234",
-        user_id=SUBJECT_ID,
-        author_id=HOLDER.id,
-        type="spam_warning",
-        text="x",
-        created_at=AT,
-        post_id=None,
-        comment_id=None,
-    )
-    set_committed_value(note, "author", HOLDER)
-    set_committed_value(note, "post", values.pop("post", None))
-    set_committed_value(note, "comment", values.pop("comment", None))
-    for name, value in values.items():
-        setattr(note, name, value)
-    return note
-
-
 async def test_history_order_and_links(
-    service: ModNoteService, session: MagicMock, calls: Calls
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    post, comment = _post(), _comment()
+    post, comment = make_post(), make_comment(slug="k3x9qa")
     on_comment = _note(slug="nt0003", post=post, comment=comment)
     on_post = _note(slug="nt0002", post=post)
     plain = _note(slug="nt0001")
@@ -447,17 +445,17 @@ async def test_history_order_and_links(
     ]
 
 
-async def test_history_hidden_item_link(service: ModNoteService, calls: Calls) -> None:
+async def test_history_hidden_item_link(service: ModNoteService, calls: SimpleNamespace) -> None:
     calls.list_mod_notes.return_value = [
-        _note(post=_post(deleted_at=EARLIER)),
-        _note(post=_post(deleted_at=EARLIER, title=None)),
-        _note(post=_post(removed_at=EARLIER)),
-        _note(post=_post(), comment=_comment(deleted_at=EARLIER)),
-        _note(post=_post(), comment=_comment(removed_at=EARLIER)),
-        _note(post=_post(removed_at=EARLIER), comment=_comment()),
+        _note(post=make_post(deleted_at=EARLIER)),
+        _note(post=make_post(deleted_at=EARLIER, title=None)),
+        _note(post=make_post(removed_at=EARLIER)),
+        _note(post=make_post(), comment=make_comment(deleted_at=EARLIER)),
+        _note(post=make_post(), comment=make_comment(removed_at=EARLIER)),
+        _note(post=make_post(removed_at=EARLIER), comment=make_comment()),
     ]
 
-    _, views = await service.history(HOLDER, "subject")
+    _, views = await _history(service)
 
     assert [(view.item_url, view.item_hidden) for view in views] == [
         (None, "[deleted]"),
@@ -469,63 +467,43 @@ async def test_history_hidden_item_link(service: ModNoteService, calls: Calls) -
     ]
 
 
-async def test_history_deleted_writer(service: ModNoteService, calls: Calls) -> None:
-    note = _note()
-    set_committed_value(note, "author", User(id=HOLDER.id, deleted_at=EARLIER))
-    calls.list_mod_notes.return_value = [note]
+async def test_history_deleted_writer(service: ModNoteService, calls: SimpleNamespace) -> None:
+    writer = make_user(id=HOLDER.id, username=None, deleted_at=EARLIER)
+    calls.list_mod_notes.return_value = [_note(author=writer)]
 
-    _, views = await service.history(HOLDER, "subject")
+    _, views = await _history(service)
 
     assert views[0].note.author.deleted_at == EARLIER
 
 
-async def test_history_about_self_allowed(service: ModNoteService, calls: Calls) -> None:
-    viewer = _holder(Grant.USER_MOD_NOTES, user_id=SUBJECT_ID)
-    calls.list_mod_notes.return_value = [_note()]
-
-    _, views = await service.history(viewer, "subject")
-
-    assert len(views) == 1
-
-
-async def test_history_needs_grant(service: ModNoteService, calls: Calls) -> None:
-    with pytest.raises(NotAllowed):
-        await service.history(_holder(Grant.POST_REMOVE), "subject")
-
-    calls.get_user_by_username.assert_not_awaited()
-    calls.list_mod_notes.assert_not_awaited()
-
-
-async def test_history_unknown_user(service: ModNoteService, calls: Calls) -> None:
-    calls.get_user_by_username.return_value = None
-
-    with pytest.raises(UserNotFound):
-        await service.history(HOLDER, "nobody")
-
-    calls.list_mod_notes.assert_not_awaited()
-
-
-async def test_history_deletable_flags(service: ModNoteService, calls: Calls) -> None:
-    calls.list_mod_notes.return_value = [_note()]
-
-    for viewer, deletable in [
+@pytest.mark.parametrize(
+    ("viewer", "deletable"),
+    [
         (HOLDER, True),
-        (_holder(is_admin=True, user_id=1), True),
-        (_holder(Grant.USER_MOD_NOTES, user_id=5), False),
-    ]:
-        _, views = await service.history(viewer, "subject")
-        assert views[0].deletable is deletable
+        (ADMIN, True),
+        (make_viewer(Grant.USER_MOD_NOTES, id=5), False),
+        (make_viewer(Grant.USER_MOD_NOTES, id=SUBJECT_ID), False),
+    ],
+    ids=["writer", "admin", "other-holder", "subject"],
+)
+async def test_history_deletable(
+    service: ModNoteService, calls: SimpleNamespace, viewer: Viewer, deletable: bool
+) -> None:
+    calls.list_mod_notes.return_value = [_note()]
+
+    _, views = await _history(service, viewer)
+
+    assert [view.deletable for view in views] == [deletable]
 
 
 # deleting
 
 
-async def _delete(service: ModNoteService, actor: Viewer) -> User:
-    return await service.delete(actor=actor, username="subject", slug="NT1234", origin=ORIGIN)
-
-
-async def test_delete_writer(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    note = _note()
+@pytest.mark.parametrize("actor", [HOLDER, ADMIN], ids=["writer", "admin"])
+async def test_delete(
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace, actor: Viewer
+) -> None:
+    note = _note(text="secret words")
     calls.lock_mod_note.return_value = note
     order = MagicMock()
     order.attach_mock(calls.delete_mod_note, "delete_mod_note")
@@ -533,7 +511,7 @@ async def test_delete_writer(service: ModNoteService, session: MagicMock, calls:
     order.attach_mock(calls.record_audit_event, "record_audit_event")
     order.attach_mock(session.commit, "commit")
 
-    assert await _delete(service, HOLDER) is calls.get_user_by_username.return_value
+    assert await _delete(service, actor) is calls.get_user_by_username.return_value
 
     calls.lock_mod_note.assert_awaited_once_with(session, user_id=SUBJECT_ID, slug="NT1234")
     assert order.mock_calls == [
@@ -541,7 +519,7 @@ async def test_delete_writer(service: ModNoteService, session: MagicMock, calls:
         call.record_mod_action(
             session,
             action=ModAction.MOD_NOTE_DELETED,
-            actor_id=HOLDER.id,
+            actor_id=actor.id,
             target_user_id=SUBJECT_ID,
             details={"type": "spam_warning"},
         ),
@@ -549,61 +527,29 @@ async def test_delete_writer(service: ModNoteService, session: MagicMock, calls:
             session,
             action=AuditAction.MOD_NOTE_DELETED,
             origin=ORIGIN,
-            actor_id=HOLDER.id,
+            actor_id=actor.id,
             target_user_id=SUBJECT_ID,
             details={"mod_action_id": 31},
         ),
         call.commit(),
     ]
-
-
-async def test_delete_admin(service: ModNoteService, calls: Calls) -> None:
-    note = _note()
-    calls.lock_mod_note.return_value = note
-
-    await _delete(service, _holder(is_admin=True, user_id=1))
-
-    calls.delete_mod_note.assert_awaited_once()
-    assert calls.record_mod_action.await_args.kwargs["actor_id"] == 1
+    assert "secret words" not in repr(calls.record_mod_action.await_args)
+    assert "secret words" not in repr(calls.record_audit_event.call_args)
 
 
 async def test_delete_other_holder(
-    service: ModNoteService, session: MagicMock, calls: Calls
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     calls.lock_mod_note.return_value = _note()
 
     with pytest.raises(NotAllowed):
-        await _delete(service, _holder(Grant.USER_MOD_NOTES, user_id=5))
+        await _delete(service, make_viewer(Grant.USER_MOD_NOTES, id=5))
 
-    _nothing_written(session, calls)
-
-
-async def test_delete_writer_without_grant(
-    service: ModNoteService, session: MagicMock, calls: Calls
-) -> None:
-    calls.lock_mod_note.return_value = _note()
-
-    with pytest.raises(NotAllowed):
-        await _delete(service, _holder(user_id=HOLDER.id))
-
-    calls.lock_mod_note.assert_not_awaited()
-    _nothing_written(session, calls)
-
-
-async def test_delete_unknown_user(
-    service: ModNoteService, session: MagicMock, calls: Calls
-) -> None:
-    calls.get_user_by_username.return_value = None
-
-    with pytest.raises(UserNotFound):
-        await _delete(service, HOLDER)
-
-    calls.lock_mod_note.assert_not_awaited()
     _nothing_written(session, calls)
 
 
 async def test_delete_unknown_note(
-    service: ModNoteService, session: MagicMock, calls: Calls
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     with pytest.raises(ModNoteNotFound):
         await _delete(service, HOLDER)
@@ -611,19 +557,12 @@ async def test_delete_unknown_note(
     _nothing_written(session, calls)
 
 
-async def test_delete_log_has_no_text(service: ModNoteService, calls: Calls) -> None:
-    calls.lock_mod_note.return_value = _note(text="secret words")
-
-    await _delete(service, HOLDER)
-
-    assert "secret words" not in repr(calls.record_mod_action.await_args)
-    assert "secret words" not in repr(calls.record_audit_event.call_args)
-
-
 # summaries
 
 
-async def test_summaries(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
+async def test_summaries(
+    service: ModNoteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
     calls.summarize_mod_notes.return_value = {
         7: ModNoteSummaryRow(3, "spam_warning", "x", AT),
         8: ModNoteSummaryRow(1, "retired_type", None, EARLIER),
@@ -636,17 +575,32 @@ async def test_summaries(service: ModNoteService, session: MagicMock, calls: Cal
     calls.summarize_mod_notes.assert_awaited_once_with(session, {7, 8, 9})
 
 
-async def test_summaries_empty_without_grant(service: ModNoteService, calls: Calls) -> None:
-    assert await service.summaries(None, {7}) == {}
-    assert await service.summaries(_holder(Grant.POST_REMOVE), {7}) == {}
+@pytest.mark.parametrize(
+    "viewer", [None, make_viewer(Grant.POST_REMOVE)], ids=["logged-out", "other-grant"]
+)
+async def test_summaries_without_grant(
+    service: ModNoteService, calls: SimpleNamespace, viewer: Viewer | None
+) -> None:
+    assert await service.summaries(viewer, {7}) == {}
     calls.summarize_mod_notes.assert_not_awaited()
 
 
-async def test_summary_one_user(service: ModNoteService, session: MagicMock, calls: Calls) -> None:
-    calls.summarize_mod_notes.return_value = {7: ModNoteSummaryRow(2, "ban", None, AT)}
+@pytest.mark.parametrize(
+    ("rows", "summary"),
+    [
+        ({7: ModNoteSummaryRow(2, "ban", None, AT)}, ModNoteSummary(2, "ban", "Ban", None, AT)),
+        ({}, None),
+    ],
+    ids=["notes", "without-notes"],
+)
+async def test_summary_one_user(
+    service: ModNoteService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    rows: dict[int, ModNoteSummaryRow],
+    summary: ModNoteSummary | None,
+) -> None:
+    calls.summarize_mod_notes.return_value = rows
 
-    assert await service.summary(HOLDER, 7) == ModNoteSummary(2, "ban", "Ban", None, AT)
+    assert await service.summary(HOLDER, 7) == summary
     calls.summarize_mod_notes.assert_awaited_once_with(session, {7})
-
-    calls.summarize_mod_notes.return_value = {}
-    assert await service.summary(HOLDER, 7) is None

@@ -1,12 +1,8 @@
-from typing import Any, cast
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from endless_moe import db
 from endless_moe.data import post_log
 from endless_moe.data.post_log import (
     PostLogEntryNotFound,
@@ -18,25 +14,14 @@ from endless_moe.data.post_log import (
 from endless_moe.errors import NotFound
 from endless_moe.models import PostLogEntry
 from endless_moe.models.post_log import PostLogAction
-
-
-def _sql(statement: Any) -> str:
-    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
-    return str(statement.compile(dialect=dialect))
-
-
-def _params(statement: Any) -> dict[str, Any]:
-    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
-    params: dict[str, Any] = statement.compile(dialect=dialect).params
-    return params
+from tests.unit.data.statements import executed, params, sql
+from tests.unit.mocks import patch_calls
 
 
 @pytest.fixture
 def insert_with_slug(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    mock: MagicMock = create_autospec(
-        db.insert_with_slug, return_value=PostLogEntry(id=4, slug="abc123")
-    )
-    monkeypatch.setattr(post_log, "insert_with_slug", mock)
+    mock: MagicMock = patch_calls(monkeypatch, post_log, "insert_with_slug").insert_with_slug
+    mock.return_value = PostLogEntry(id=4, slug="abc123")
     return mock
 
 
@@ -49,7 +34,7 @@ def test_not_found_is_not_found() -> None:
 
 async def test_record_inserts_with_slug(session: MagicMock, insert_with_slug: MagicMock) -> None:
     entry = await record_post_log_entry(
-        cast(AsyncSession, session),
+        session,
         action=PostLogAction.POST_TITLE_EDITED,
         actor_id=7,
         post_id=3,
@@ -71,7 +56,7 @@ async def test_record_inserts_with_slug(session: MagicMock, insert_with_slug: Ma
 
 async def test_record_comment_entry(session: MagicMock, insert_with_slug: MagicMock) -> None:
     await record_post_log_entry(
-        cast(AsyncSession, session),
+        session,
         action=PostLogAction.COMMENT_DISTINGUISHED,
         actor_id=7,
         post_id=3,
@@ -85,7 +70,7 @@ async def test_record_comment_entry(session: MagicMock, insert_with_slug: MagicM
 
 async def test_record_defaults(session: MagicMock, insert_with_slug: MagicMock) -> None:
     await record_post_log_entry(
-        cast(AsyncSession, session), action=PostLogAction.POST_TAGS_EDITED, actor_id=7, post_id=3
+        session, action=PostLogAction.POST_TAGS_EDITED, actor_id=7, post_id=3
     )
 
     assert insert_with_slug.await_args is not None
@@ -97,64 +82,59 @@ async def test_list_post_log_orders(session: MagicMock) -> None:
     rows = [PostLogEntry(id=2), PostLogEntry(id=1)]
     session.scalars.return_value = rows
 
-    assert await list_post_log(cast(AsyncSession, session), 3) == rows
+    assert await list_post_log(session, 3) == rows
 
-    assert session.scalars.await_args is not None
     statement = session.scalars.await_args.args[0]
-    sql = _sql(statement)
-    assert "WHERE post_log_entries.post_id = " in sql
-    assert "JOIN users" in sql
+    compiled = sql(statement)
+    assert "WHERE post_log_entries.post_id = " in compiled
+    assert "JOIN users" in compiled
     # the comment, for comment entries; other entries have none
-    assert "LEFT OUTER JOIN comments" in sql
-    assert "LEFT OUTER JOIN users" not in sql
-    assert sql.endswith("ORDER BY post_log_entries.created_at DESC, post_log_entries.id DESC")
-    assert 3 in _params(statement).values()
+    assert "LEFT OUTER JOIN comments" in compiled
+    assert "LEFT OUTER JOIN users" not in compiled
+    assert compiled.endswith("ORDER BY post_log_entries.created_at DESC, post_log_entries.id DESC")
+    assert 3 in params(statement).values()
 
 
 async def test_lock_post_log_entry(session: MagicMock) -> None:
     found = PostLogEntry(id=4, slug="abc123")
     session.scalar.return_value = found
 
-    assert await lock_post_log_entry(cast(AsyncSession, session), "ABC123") is found
+    assert await lock_post_log_entry(session, "ABC123") is found
 
-    assert session.scalar.await_args is not None
     statement = session.scalar.await_args.args[0]
-    sql = _sql(statement)
-    assert "WHERE post_log_entries.slug = " in sql
-    assert "abc123" in _params(statement).values()
-    assert "JOIN posts" in sql
-    assert "JOIN groups" in sql
-    assert "JOIN users" in sql
-    assert "LEFT OUTER" not in sql
-    assert sql.endswith("FOR UPDATE OF post_log_entries")
+    compiled = sql(statement)
+    assert "WHERE post_log_entries.slug = " in compiled
+    assert "abc123" in params(statement).values()
+    assert "JOIN posts" in compiled
+    assert "JOIN groups" in compiled
+    assert "JOIN users" in compiled
+    assert "LEFT OUTER" not in compiled
+    assert compiled.endswith("FOR UPDATE OF post_log_entries")
     assert statement.get_execution_options()["populate_existing"] is True
 
 
 @pytest.mark.parametrize("slug", ["", "ab\x00c", "o0"])
 async def test_lock_post_log_entry_not_slug(session: MagicMock, slug: str) -> None:
-    assert await lock_post_log_entry(cast(AsyncSession, session), slug) is None
+    assert await lock_post_log_entry(session, slug) is None
     session.scalar.assert_not_awaited()
 
 
 async def test_blank_purged_post_log(session: MagicMock) -> None:
-    result = create_autospec(CursorResult, instance=True)
-    result.rowcount = 3
-    session.execute.return_value = result
+    session.execute.return_value = create_autospec(CursorResult, instance=True, rowcount=3)
 
-    assert await blank_purged_post_log(cast(AsyncSession, session)) == 3
+    assert await blank_purged_post_log(session) == 3
 
-    assert session.execute.await_args is not None
-    statement = session.execute.await_args.args[0]
-    sql = " ".join(_sql(statement).split())
-    assert sql.startswith("UPDATE post_log_entries SET ")
+    statement = executed(session)
+    compiled = sql(statement)
+    assert compiled.startswith("UPDATE post_log_entries SET ")
     assert (
         "WHERE post_log_entries.post_id IN (SELECT posts.id FROM posts WHERE posts.title IS NULL)"
-        in sql
+        in compiled
     )
     # rows already blank aren't rewritten or counted
-    assert "AND post_log_entries.details != %(details_1)s::JSONB" in sql
-    assert "reason" not in sql
-    params = _params(statement)
-    assert params["details_1"] == {}
-    assert params["details"] == {}
+    assert "AND post_log_entries.details != %(details_1)s::JSONB" in compiled
+    assert "reason" not in compiled
+    bound = params(statement)
+    assert bound["details_1"] == {}
+    assert bound["details"] == {}
     session.commit.assert_not_awaited()
