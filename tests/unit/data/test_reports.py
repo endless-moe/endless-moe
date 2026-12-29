@@ -120,6 +120,7 @@ async def test_get_reason(session: MagicMock, lock: bool) -> None:
     assert "retired_at IS" not in compiled
     assert params(statement) == {"slug_1": "ab12"}
     assert compiled.endswith("FOR UPDATE") is lock
+    assert statement.get_execution_options().get("populate_existing", False) is lock
 
 
 @pytest.mark.parametrize("lookup", [get_reason, get_report, report_id_for_cursor])

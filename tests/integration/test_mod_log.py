@@ -136,7 +136,7 @@ def test_mod_log_partial_grant(admin_client: httpx2.Client, register: Callable[[
     assert member.client.get("/mod/log").status_code == 403
 
 
-def test_holder_pages_after_user_reload(
+def test_invite_pages_show_mod_tools_link(
     admin_client: httpx2.Client, register: Callable[[], Member]
 ) -> None:
     holder = register()

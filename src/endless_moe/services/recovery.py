@@ -86,14 +86,19 @@ class PasswordResetExpired(Exception):
 
 @dataclass(frozen=True)
 class OutgoingMail:
-    """A mail to send after the response. The repr hides the address to keep it out of logs."""
+    """
+    A mail to send after the response.
+
+    The repr hides the address and the body to keep them out of logs. The body can have a live
+    password reset link.
+    """
 
     to: str
     subject: str
     body: str
 
     def __repr__(self) -> str:
-        return f"OutgoingMail(to=<redacted>, subject={self.subject!r}, body={self.body!r})"
+        return f"OutgoingMail(to=<redacted>, subject={self.subject!r}, body=<redacted>)"
 
 
 @dataclass(frozen=True)

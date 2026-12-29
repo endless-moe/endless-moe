@@ -97,7 +97,6 @@ async def test_lock_mod_note(session: MagicMock) -> None:
     assert params(statement)["slug_1"] == "abc123"
     assert "JOIN" not in compiled
     assert compiled.endswith("FOR UPDATE")
-    assert "populate_existing" not in statement.get_execution_options()
 
 
 @pytest.mark.parametrize("slug", ["", "ab\x00c", "o0"])

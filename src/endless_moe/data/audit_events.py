@@ -94,15 +94,16 @@ async def scrub_email_hashes(session: AsyncSession, *, before: datetime) -> int:
     """
     Remove the hash of the replaced email from `email_set` events created before `before`.
 
-    Returns how many events changed. Those that set an email when there was none before count too
-    because their `old_hash` is a JSON null.
+    Returns how many events had one.
     """
     result = await session.execute(
         update(AuditEvent)
         .where(
             AuditEvent.action == AuditAction.EMAIL_SET,
             AuditEvent.created_at < before,
-            AuditEvent.details.has_key("old_hash"),
+            # NULL if the key is missing or if its value is a JSON null, which means the user had
+            # no email before
+            AuditEvent.details["old_hash"].astext.is_not(None),
         )
         .values(details=AuditEvent.details.op("-")("old_hash"))
         .execution_options(synchronize_session=False)

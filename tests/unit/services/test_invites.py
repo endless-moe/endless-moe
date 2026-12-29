@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call
+from unittest.mock import ANY, MagicMock, call
 
 import pytest
 
@@ -37,6 +37,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     calls = patch_calls(
         monkeypatch,
         invites_module,
+        "banned_user_ids",
         "get_user",
         "get_user_by_username",
         "lock_user",
@@ -50,6 +51,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         "list_invitees",
         "count_invitees",
     )
+    calls.banned_user_ids.return_value = set()
     calls.get_user_by_username.return_value = make_user(id=3)
     calls.get_user.return_value = _member(1)
     calls.lock_user.return_value = _member(1)
@@ -134,6 +136,29 @@ async def test_generate_banned(
 
     calls.lock_user.assert_not_awaited()
     calls.create_invite_code.assert_not_awaited()
+
+
+async def test_generate_banned_while_waiting_for_lock(
+    service: InviteService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    calls.banned_user_ids.return_value = {7}
+    order = MagicMock()
+    order.attach_mock(calls.lock_user, "lock_user")
+    order.attach_mock(calls.banned_user_ids, "banned")
+    order.attach_mock(session.rollback, "rollback")
+
+    with pytest.raises(Banned):
+        await service.generate(make_viewer(id=7), ORIGIN)
+
+    assert order.mock_calls == [
+        call.lock_user(session, 7),
+        call.banned(session, {7}, now=ANY),
+        # releases the lock on the user row
+        call.rollback(),
+    ]
+    calls.create_invite_code.assert_not_awaited()
+    calls.record_audit_event.assert_not_called()
+    session.commit.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("available", "live"), [(0, 0), (1, 1)])
