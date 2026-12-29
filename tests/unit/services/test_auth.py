@@ -61,7 +61,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         "cancel_password_reset",
         "cancel_email_confirmation",
     )
-    # autospec returns a MagicMock by default; each test sees a plain "nothing found" world
+    # plain defaults because an autospec returns mocks, which are truthy
     calls.username_is_taken.return_value = False
     calls.hash_secret.return_value = "hashed"
     calls.create_user.return_value = make_user(id=7, username="MyUser", password_hash="hashed")
@@ -91,7 +91,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 @pytest.fixture
 def redis() -> MagicMock:
-    # only passed through to the mocked session functions; autospec on Redis costs ~0.1s
+    # only passed through to the mocked session functions. an autospec of Redis takes about 0.1s
     return MagicMock(spec=Redis)
 
 
@@ -216,8 +216,8 @@ async def test_register_strips_username_not_password(
     calls.hash_secret.assert_awaited_once_with(f" {PASSWORD} ")
 
 
-# decomposed accent + fullwidth vs plain: look identical, so must match; both directions so
-# each field's normalization is exercised
+# has a decomposed accent and fullwidth letters. it looks the same as the normalized password, so
+# the two have to match
 _UNNORMALIZED = "cafe\u0301 \uff50\uff41\uff53\uff53"
 _NORMALIZED = "caf\u00e9 pass"
 
@@ -328,7 +328,7 @@ async def test_register_taken_username(
 async def test_register_taken_username_race(
     auth: AuthService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    # pre-check passed, then the unique index refused the insert
+    # someone else took the name between the check and the insert
     calls.create_user.side_effect = UsernameTaken("MyUser")
 
     with pytest.raises(RegistrationInvalid) as raised:
@@ -552,7 +552,7 @@ async def test_log_in(
     calls.extend_window.assert_not_awaited()
     calls.create_login_session.assert_awaited_once_with(redis, 7)
     calls.delete_login_session.assert_not_awaited()
-    # the audit row, and any rehash from authenticate
+    # saves the audit event and any rehash by `authenticate`
     session.commit.assert_awaited_once()
 
 
@@ -804,7 +804,7 @@ async def _change_password(
 
 @pytest.fixture
 def changing(calls: SimpleNamespace) -> User:
-    """Set up a successful password change; return the user `lock_user` returns."""
+    """Set up a successful password change and return the user `lock_user` returns."""
     calls.authenticate.return_value = make_user(id=7, username="MyUser", password_hash="hashed")
     calls.hash_secret.return_value = "new-hash"
     locked = make_user(id=7, username="MyUser", password_hash="hashed")

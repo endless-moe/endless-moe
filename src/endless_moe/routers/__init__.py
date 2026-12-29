@@ -1,9 +1,8 @@
 """
-HTTP handling: parse requests, call services, build responses.
+HTTP handling. Routes parse requests, call services and build responses.
 
-Routes don't take database sessions or Valkey clients and never commit; services do, reached
-through dependencies like `Auth`. The healthcheck is the exception: it probes the engine and
-Valkey directly.
+Routes leave database sessions and Valkey clients to the services. The healthcheck is the exception
+because it probes both directly.
 """
 
 import math
@@ -33,10 +32,8 @@ class Router(APIRouter):
     """
     `APIRouter` that also answers HEAD on every GET route.
 
-    Starlette routes accept HEAD wherever they accept GET, but FastAPI's don't, so HEAD gets a
-    405. Each GET route gets a HEAD twin with the same endpoint, left out of the OpenAPI schema;
-    listing HEAD on the route itself would put a duplicate operation in the schema. Starlette
-    drops the body of a response to HEAD, so the handler runs as it does for GET.
+    FastAPI answers HEAD with a 405 by default. HEAD gets a separate route because adding it to the
+    GET route would put a duplicate operation in the OpenAPI schema. Starlette drops the body.
     """
 
     def add_api_route(self, path: str, endpoint: Callable[..., Any], **kwargs: Any) -> None:
@@ -49,7 +46,7 @@ class Router(APIRouter):
 
 
 def request_origin(request: Request) -> Origin:
-    # no client over a unix socket; those requests all share one rate limit
+    # no client over a unix socket. those requests all share one rate limit
     ip = request.client.host if request.client is not None else None
     return Origin(ip=ip, user_agent=request.headers.get("user-agent"))
 
@@ -66,11 +63,10 @@ def rate_limited(response: HTMLResponse, error: RateLimited) -> HTMLResponse:
 
 def is_htmx(request: Request) -> bool:
     """
-    Return whether `request` is an htmx form submission.
+    Check if `request` is an htmx form submission.
 
-    Only POST responses change shape for htmx here; a GET carrying the header gets the full
-    page. The Source GETs in `routers/posts.py` and `routers/comments.py` are the exception:
-    they check the header themselves and send `Vary: HX-Request`.
+    GET requests don't count and get the full page. The few GET routes with a fragment for htmx
+    check the header themselves and send `Vary: HX-Request`.
     """
     return request.method == "POST" and request.headers.get("hx-request") == "true"
 
@@ -83,7 +79,7 @@ def see_other(request: Request, url: str) -> Response:
 
 
 _LISTING_PATH = re.compile(rf"/(~{GROUP_PATH_PATTERN})?")
-# the query keys the front and group pages read, each with whether a value is one they accept
+# query keys that the home and group pages read, with a check for each value
 _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "sort": lambda value: value in PostSort,
     "period": lambda value: value in ListingPeriod,
@@ -94,7 +90,7 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "all_subgroups": lambda value: value == "1",
 }
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
-# the user and bookmarks pages read their tab and the page cursors, time cursors
+# query keys that the user and bookmarks pages read
 _TIME_LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "type": lambda value: value in ItemKind,
     "after": lambda value: TimeCursor.parse(value) is not None,
@@ -103,7 +99,7 @@ _TIME_LISTING_QUERY: dict[str, Callable[[str], bool]] = {
 
 
 class OriginKind(StrEnum):
-    """Which kind of allowlisted page a request came from; see `page_origin`."""
+    """Kinds of pages that actions can return to."""
 
     POST_LISTING = "post_listing"
     POST = "post"
@@ -117,30 +113,29 @@ class OriginKind(StrEnum):
     GROUPS = "groups"
 
 
-# pages whose post entries are listing items, swapped as one by an htmx action on them
+# on these pages an htmx action on a post swaps its whole listing item
 LISTING_KINDS = frozenset(
     {OriginKind.POST_LISTING, OriginKind.BOOKMARKS, OriginKind.USER, OriginKind.IGNORED}
 )
-# pages listing comments as entries, each headed by its post, without replies
+# these pages list comments on their own without their replies
 COMMENT_ENTRY_KINDS = frozenset({OriginKind.BOOKMARKS, OriginKind.USER})
 
 
 @dataclass(frozen=True)
 class PageOrigin:
-    """A page an action came from: its re-encoded path and query, and its kind."""
+    """A page that an action can return to. `url` is only the path and query."""
 
     url: str
     kind: OriginKind
 
 
-# a mod listing reads only its page cursors, slugs
 _MOD_LISTING_QUERY: dict[str, Callable[[str], bool]] = {"after": is_slug, "before": is_slug}
-# path, kind, and the query keys the page reads, each with whether a value is one it accepts.
-# A "slug" group must be a slug; a "page" group is the URL returned in place of the whole path.
+# path, kind and the query keys the page reads with a check for each value. a "slug" group has to be
+# a slug. a "page" group is used as the URL instead of the whole path
 _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str], bool]]]] = [
     (_LISTING_PATH, OriginKind.POST_LISTING, _LISTING_QUERY),
     (_USER_PATH, OriginKind.USER, _TIME_LISTING_QUERY),
-    # the title segment is optional and not checked: the post route redirects to its own
+    # the title is dropped because the post route redirects to the current one
     (
         re.compile(rf"(?P<page>/~{GROUP_PATH_PATTERN}/(?P<slug>[^/]+))(/[^/]+)?"),
         OriginKind.POST,
@@ -149,14 +144,12 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
     (re.compile("/mod/reports"), OriginKind.REPORTS, _MOD_LISTING_QUERY),
     (re.compile("/mod/mail/(?P<slug>[^/]+)"), OriginKind.MAIL, {}),
     (re.compile("/mod/log"), OriginKind.MOD_LOG, _MOD_LISTING_QUERY),
-    # the page cursor is a notification slug
     (
         re.compile("/notifications"),
         OriginKind.NOTIFICATIONS,
         {"after": is_slug, "before": is_slug},
     ),
     (re.compile("/bookmarks"), OriginKind.BOOKMARKS, _TIME_LISTING_QUERY),
-    # the ignored page reads only its page cursors
     (
         re.compile("/ignored"),
         OriginKind.IGNORED,
@@ -168,17 +161,17 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
 
 def page_origin(request: Request, back: str = "") -> PageOrigin | None:
     """
-    Return the allowlisted page `request` came from: `back` when non-empty, a path the server
-    wrote into a form or link, else the `Referer` header, else for an htmx submission the
-    `HX-Current-URL` header htmx sets from the page's address. `None` when that value is not on
-    this site, not an allowlisted page, or has a query value the page wouldn't accept. Query
-    keys the page doesn't read and the fragment are dropped.
+    Get the page `request` came from if it's in `_ORIGIN_PAGES`. The result is safe to redirect to.
+
+    `back` is a path from a form field and wins over the `Referer` header. `HX-Current-URL` is only
+    used for htmx submissions without a `Referer`. Returns None if the page is on another site or
+    has a query value it doesn't accept. Query keys the page doesn't read are dropped.
     """
     if back:
         source = back
     elif (referer := request.headers.get("referer")) is not None:
         source = referer
-    # a browser or extension can strip Referer; htmx sends the page's address itself
+    # browsers and extensions can strip Referer
     elif is_htmx(request) and (current_url := request.headers.get("hx-current-url")) is not None:
         source = current_url
     else:

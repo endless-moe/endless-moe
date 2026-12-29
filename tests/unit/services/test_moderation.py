@@ -26,7 +26,7 @@ from tests.unit.mocks import patch_calls
 
 ORIGIN = Origin("203.0.113.5", "UA")
 EARLIER = datetime(2026, 11, 17, tzinfo=UTC)
-# also `make_viewer`'s default id, so a viewer without an id wrote the item
+# `make_viewer` has the same default id, so a viewer made without one is the author
 AUTHOR_ID = 7
 ADMIN = make_viewer(id=1, is_admin=True)
 KINDS = ["post", "comment"]
@@ -67,7 +67,7 @@ def service(session: MagicMock) -> ModerationService:
 
 
 def _set_item(calls: SimpleNamespace, kind: str, **values: Any) -> Post | Comment:
-    """Return post 3 or comment 11 by `AUTHOR_ID`, which the service then finds."""
+    """Make the service find post 3 or comment 11 by `AUTHOR_ID` and return it."""
     user = make_user(id=AUTHOR_ID)
     if kind == "post":
         post = make_post(**{"id": 3, "user": user, **values})
@@ -221,7 +221,7 @@ async def test_unknown_item(
     _nothing_written(session, calls)
 
 
-# only the item's own id is given: reports on a post's comments stay open
+# only passes the item's own id because reports on a post's comments stay open
 @pytest.mark.parametrize(
     ("kind", "target"),
     [("post", {"post_id": 3}), ("comment", {"comment_id": 11})],
@@ -281,7 +281,7 @@ async def test_set_post_removed(
     assert post.removed_at is not None
     assert abs(datetime.now(UTC) - post.removed_at) < timedelta(minutes=1)
     assert (post.removed_by_id, post.removal_reason) == (9, "spam")
-    # the remover's row, for rendering "Removed by"
+    # loaded for rendering "Removed by"
     calls.get_user.assert_awaited_once_with(session, 9)
     assert post.removed_by is calls.get_user.return_value
     assert order.mock_calls == [
@@ -715,7 +715,7 @@ async def test_set_locked_allowed(
 async def test_lock_removed_allowed(
     service: ModerationService, session: MagicMock, calls: SimpleNamespace, kind: str
 ) -> None:
-    # the lock-holder can't see the removed item, and can still lock it
+    # the actor can't see the removed item but can still lock it
     item = _set_item(calls, kind, removed_at=EARLIER)
 
     await _lock(service, kind, make_viewer(Grant.POST_LOCK, Grant.COMMENT_LOCK, id=9))
@@ -928,7 +928,7 @@ async def test_admin_delete_already_deleted(
     assert await _delete(service, kind, ADMIN) is item
 
     assert item.deleted_at == EARLIER
-    # an author's deletion stays one
+    # it's still the author's own deletion
     assert not item.admin_deleted
     _nothing_written(session, calls)
 
@@ -1020,7 +1020,7 @@ async def test_distinguish_comment_moderator(
     calls.close_open_reports.assert_not_awaited()
 
 
-# an admin who also moderates picks the capacity
+# an admin who also moderates chooses which label to use
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize(
     ("distinguished_as", "value"),
@@ -1052,7 +1052,7 @@ async def test_distinguished_as_recorded_at_action(
     await _distinguish(service, kind, make_viewer(Grant.ALL))
     assert item.distinguished_as == "moderator"
 
-    # made an admin afterwards: the recorded capacity stays
+    # becoming an admin afterwards doesn't change what was recorded
     await _distinguish(service, kind, make_viewer(Grant.ALL, is_admin=True), DistinguishedAs.ADMIN)
 
     assert item.distinguished_as == "moderator"
@@ -1096,7 +1096,6 @@ async def test_distinguish_refused_before_read(
 async def test_distinguish_others_refused(
     service: ModerationService, session: MagicMock, calls: SimpleNamespace, kind: str, actor: Viewer
 ) -> None:
-    # someone else's item, even for an admin
     item = _set_item(calls, kind)
 
     with pytest.raises(NotAllowed):
@@ -1176,7 +1175,7 @@ async def test_distinguish_locked_allowed(
     session.commit.assert_awaited_once()
 
 
-# already distinguished as either value: undistinguish first
+# it has to be undistinguished first to change the label
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("distinguished_as", [DistinguishedAs.MODERATOR, DistinguishedAs.ADMIN])
 async def test_distinguish_twice(
@@ -1386,7 +1385,7 @@ async def test_move_post_unknown(
     _nothing_written(session, calls)
 
 
-# admins see deleted posts, and still can't move them
+# admins can see deleted posts but can't move them either
 @pytest.mark.parametrize(
     ("deleted_at", "removed_at", "actor"),
     [

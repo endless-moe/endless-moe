@@ -7,7 +7,7 @@ import httpx2
 import pytest
 
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
-# random per run: the accounts outlive the run, and may be on a deployed stack
+# random because the accounts outlive the run and can be on a deployed stack
 PASSWORD = secrets.token_urlsafe(18)
 NO_INVITES = "You have no invites to give out."
 _INVITE_CODE = re.compile(r'class="invite-code">([^<]+)<')
@@ -139,7 +139,7 @@ def test_generate_without_invites_refused(
 
     response = client.post("/invites")
 
-    # the page renders from fresh queries after the refusal rolls back
+    # the refusal rolls back, so this checks that the page can still render afterwards
     assert response.status_code == 422
     assert "You have no invites remaining." in response.text
     assert f'<a href="/user/{b}">Your posts</a>' in response.text
@@ -190,7 +190,7 @@ def test_invite_tree_shown_to_admin(
     admin_username: str,
     new_invite_code: Callable[[], str],
 ) -> None:
-    # a fresh inviter: the admin's own count grows with every test that registers a user
+    # not the admin because their count grows with every test that registers a user
     b = _register(client, new_invite_code())
     _log_in(client, b)
     admin_client.post(f"/user/{b}/invites", data={"invites_available": "1"})

@@ -60,7 +60,7 @@ def test_author_named_actions() -> None:
 
 
 def test_actions_share_mod_action_strings() -> None:
-    # the post log looks up an action's grant through MOD_LOG_GRANT by this string
+    # the post log finds an action's grant in MOD_LOG_GRANT by this value
     assert {action.value for action in PostLogAction} <= {action.value for action in ModAction}
 
 

@@ -1,15 +1,14 @@
-"""Tag input normalization, shared by posts and comments."""
+"""Tags on posts and comments."""
 
 import unicodedata
 
 
 def normalize_tags(raw: str) -> list[str]:
     """
-    Return the tags in `raw`, one per line, in first-seen order without duplicates.
+    Clean up tags entered one per line, dropping blanks and repeats.
 
-    Each is NFKC-normalized and lowercased, with `_` read as a space, whitespace runs in each
-    `.`-separated part collapsed to one space, and the parts trimmed. A first part `spoilers`
-    becomes `spoiler`. Blank lines are dropped.
+    The parts of a tag are separated by `.` and an underscore counts as a space. Extra spaces
+    around and inside each part are removed.
     """
     tags: list[str] = []
     for line in raw.splitlines():

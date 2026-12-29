@@ -52,7 +52,7 @@ async def test_count_attempt_keeps_window(redis: Redis) -> None:
 
 
 async def test_count_attempt_sets_missing_window(redis: Redis) -> None:
-    # as if a crash came between INCR and EXPIRE
+    # a crash between INCR and EXPIRE leaves a key without an expiry
     await redis.set(KEY, 3)
 
     await count_attempt(redis, KEY)

@@ -12,7 +12,7 @@ from endless_moe.models import Comment, Post
 from tests.unit.builders import make_comment, make_post
 from tests.unit.mocks import reused_autospec
 
-# the app reads settings per request in middleware; unit tests never connect to these
+# importing `endless_moe.main` reads the settings. unit tests never connect to these
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://unit-tests/unused")
 os.environ.setdefault("REDIS_URL", "redis://unit-tests/unused")
 os.environ.setdefault("SITE_URL", "http://testserver")  # TestClient's default Host
@@ -20,10 +20,9 @@ os.environ.setdefault("SITE_URL", "http://testserver")  # TestClient's default H
 
 class FakeRedis:
     """
-    Dict-backed stand-in for the Redis commands the app and tests use.
+    Stand-in for the Redis commands that the app and tests use, backed by dicts.
 
-    Records expiry for `ttl` but never applies it. Sets live in `_sets`, apart from string
-    values in `_data`; the key commands see both.
+    Keys never expire. The expiry is only stored so that `ttl` can return it.
     """
 
     def __init__(self) -> None:
@@ -48,7 +47,7 @@ class FakeRedis:
         return self._data.get(key)
 
     async def incr(self, key: str) -> int:
-        # keeps any expiry, as real Redis does
+        # real Redis also keeps the key's expiry
         value = int(self._data.get(key, b"0")) + 1
         self._data[key] = str(value).encode()
         return value
@@ -86,7 +85,7 @@ class FakeRedis:
         raise NotImplementedError(args)
 
     async def ttl(self, key: str) -> int:
-        # real Redis: -2 for a missing key, -1 for a key without expiry
+        # real Redis returns -2 for a missing key and -1 for a key without an expiry
         if not self._has(key):
             return -2
         expiry = self._expiry.get(key)
@@ -124,23 +123,21 @@ def anyio_backend() -> str:
 
 @pytest.fixture
 def redis() -> Redis:
-    """Return a `FakeRedis`, typed as `Redis`; tests check it through Redis commands."""
+    """Return a `FakeRedis` typed as `Redis`. Tests check its contents with Redis commands."""
     return cast(Redis, FakeRedis())
 
 
 @pytest.fixture
 def session() -> MagicMock:
-    """Return a mock `AsyncSession`, autospecced so unknown methods and bad calls fail."""
+    """Return a mock `AsyncSession`. Unknown methods and calls with wrong arguments fail."""
     return reused_autospec(AsyncSession)
 
 
 @pytest.fixture
 def post() -> Post:
-    """Return `make_post`'s post with every default."""
     return make_post()
 
 
 @pytest.fixture
 def comment() -> Comment:
-    """Return `make_comment`'s comment with every default."""
     return make_comment()

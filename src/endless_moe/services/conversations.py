@@ -1,13 +1,4 @@
-"""
-Starting conversations, replying, reading one, listing them and deleting a message: the
-operations the message routes perform.
-
-Starting is rate limited per user, conversations with the moderation team included; two
-concurrent starts can exceed the limit by one. Replies aren't limited.
-
-A team conversation reaches its user through these operations too: its team messages without
-their author, and without its private notes.
-"""
+"""Private messages and the user side of modmail."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,7 +55,6 @@ CONVERSATIONS_PER_PAGE = 25
 
 BLANK_TEXT = "Messages can't be blank."
 
-# the fixed subject of an appeal conversation, by the appealed item's kind and state
 APPEAL_SUBJECTS = {
     "post": "Appeal: removed post",
     "comment": "Appeal: removed comment",
@@ -74,7 +64,7 @@ APPEAL_SUBJECTS = {
 
 
 class AppealExists(Exception):
-    """Appeal text refused: the item's appeal conversation `slug` exists, and takes replies."""
+    """The item was already appealed."""
 
     def __init__(self, slug: str) -> None:
         super().__init__(f"appeal conversation {slug} exists")
@@ -83,10 +73,9 @@ class AppealExists(Exception):
 
 class ConversationInvalid(Exception):
     """
-    Start refused; `errors` maps form field names to messages.
+    `errors` maps form fields to messages. `values` refills the form.
 
-    `values` holds `subject` and `text` as normalized, for re-rendering the form to `recipient`,
-    `None` for a conversation with the moderation team.
+    `recipient` is None when writing to the mod team.
     """
 
     def __init__(
@@ -99,7 +88,7 @@ class ConversationInvalid(Exception):
 
 
 class MessageInvalid(Exception):
-    """Reply refused; `errors` maps `text` to its message, `values` holds `text` as normalized."""
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"message invalid: {', '.join(errors)}")
@@ -109,45 +98,37 @@ class MessageInvalid(Exception):
 
 @dataclass(frozen=True)
 class MessageView:
-    """One message as a participant sees it."""
-
     slug: str
     created_at: datetime
-    # None for a message sent for the moderation team
+    # None for mod team messages
     author: User | None
-    # the viewer wrote it as themself
+    # written by the viewer but not for the mod team
     own: bool
     deleted: bool
     # None when deleted
     text_html: str | None
-    # the sender's name as the user sees it, for a message sent for the moderation team
+    # name shown on mod team messages
     team_label: str | None = None
 
 
 @dataclass(frozen=True)
 class ConversationView:
-    """
-    A conversation as a participant sees it, oldest message first. `other` is `None` and `team`
-    True for a conversation with the moderation team.
-    """
+    """Messages are oldest first. `other` is None when talking to the mod team."""
 
     conversation: Conversation
     other: User | None
     messages: list[MessageView]
     can_reply: bool
     team: bool = False
-    # the appealed post or comment's page, for a conversation about one that isn't deleted
+    # link to the appealed item unless it was deleted
     item_url: str | None = None
-    # the conversation is about a post or comment that has been deleted
+    # the appealed item was deleted
     item_deleted: bool = False
 
 
 @dataclass(frozen=True)
 class AppealTarget:
-    """
-    A removed or admin-deleted post or comment its author may appeal; `existing_slug` names
-    the team conversation already about it, if any.
-    """
+    """A post or comment its author can appeal. `existing_slug` is set if they already did."""
 
     post: Post
     comment: Comment | None
@@ -155,14 +136,12 @@ class AppealTarget:
 
     @property
     def subject(self) -> str:
-        """The appeal conversation's fixed subject; an admin deletion outranks a removal."""
         item: Post | Comment = self.post if self.comment is None else self.comment
         kind = "post" if self.comment is None else "comment"
         return APPEAL_SUBJECTS[f"deleted_{kind}" if item.admin_deleted else kind]
 
     @property
     def item_url(self) -> str:
-        """The item's place on the post page."""
         if self.comment is None:
             return self.post.url_path
         return f"{self.post.url_path}#comment-{self.comment.slug}"
@@ -170,21 +149,13 @@ class AppealTarget:
 
 @dataclass(frozen=True)
 class ConversationPage:
-    """
-    A page of a user's conversations; `next_after` is `None` on the last page, `prev_before` on
-    the first.
-    """
-
     rows: list[ConversationRow]
     next_after: str | None
     prev_before: str | None = None
 
 
 def _start_fields(recipient: User | None, subject: str, text: str) -> tuple[str, str]:
-    """
-    Return `subject` trimmed and `text` normalized, or raise `ConversationInvalid` for
-    `recipient` with every field error.
-    """
+    """Clean up and validate the fields of a new conversation."""
     subject = subject.strip()
     normalized_text = normalize_text(text)
     errors = {}
@@ -212,16 +183,10 @@ class ConversationService:
         self.settings = settings
 
     def may_send(self, sender: Viewer, recipient: User) -> bool:
-        """Return whether `sender` may start a conversation with or reply to `recipient`."""
         return not sender.banned and sender.id != recipient.id and recipient.deleted_at is None
 
     async def compose_target(self, viewer: Viewer, username: str) -> User:
-        """
-        Return the user named `username`, case-insensitively, for `viewer` to write to.
-
-        Raises `Banned` for a banned user; `UserNotFound` for an unknown or deleted account;
-        `NotAllowed` when `viewer` may not send to them.
-        """
+        """Look up the user `viewer` wants to write to and check that they can."""
         if viewer.banned:
             raise Banned
         recipient = await get_user_by_username(self.session, username)
@@ -234,14 +199,6 @@ class ConversationService:
     async def start(
         self, *, actor: Viewer, username: str, subject: str, text: str, origin: Origin
     ) -> Conversation:
-        """
-        Start a conversation from `actor` to the user named `username` with its first message.
-
-        Raises what `compose_target` raises; `RateLimited` without checking the fields once
-        `actor` has started `conversation_user_limit` conversations in the window; and
-        `ConversationInvalid` with every field error. Writes an audit event naming the
-        conversation.
-        """
         recipient = await self.compose_target(actor, username)
         limit_key = rate_limit_key("conversation", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
@@ -259,7 +216,7 @@ class ConversationService:
             text=normalized_text,
             at=now,
         )
-        # needs the slug create_message assigns; flushed as an UPDATE by the commit
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -272,20 +229,14 @@ class ConversationService:
             details={"conversation_id": conversation.id},
         )
         await self.session.commit()
-        # after the commit so only created conversations count toward the limit
+        # after the commit so failed attempts don't count
         await count_attempt(self.redis, limit_key)
         return conversation
 
     async def start_with_team(
         self, *, actor: Viewer, subject: str, text: str, origin: Origin
     ) -> Conversation:
-        """
-        Start a conversation from `actor` to the moderation team with its first message, in the
-        New state.
-
-        Raises `RateLimited` as `start` does, counted with `start`; and `ConversationInvalid`
-        with every field error. Writes an audit event naming the conversation.
-        """
+        """Start a modmail conversation. Banned users can do this too."""
         limit_key = rate_limit_key("conversation", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.conversation_user_limit:
             raise RateLimited(await retry_after(self.redis, limit_key))
@@ -307,7 +258,7 @@ class ConversationService:
             text=normalized_text,
             at=now,
         )
-        # as in start
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -319,7 +270,7 @@ class ConversationService:
             details={"conversation_id": conversation.id, "team": True},
         )
         await self.session.commit()
-        # as in start
+        # after the commit so failed attempts don't count
         await count_attempt(self.redis, limit_key)
         return conversation
 
@@ -327,14 +278,9 @@ class ConversationService:
         self, viewer: Viewer, post_slug: str, comment_slug: str | None
     ) -> AppealTarget:
         """
-        Return the post with `post_slug`, or its comment with `comment_slug`, for `viewer` to
-        appeal its removal or admin deletion.
+        Look up a removed or admin-deleted item for its author to appeal.
 
-        An admin-deleted item is a target, purged or not. Otherwise raises `PostNotFound` for
-        an unknown post, or (without `comment_slug`) one that is deleted or not removed;
-        `CommentNotFound` for an unknown comment, or one that is deleted or not removed; then
-        `NotAllowed` when `viewer` didn't write the item. A comment's post may be in any state.
-        Never raises `Banned`.
+        Banned users can appeal. The post a comment is on can be in any state.
         """
         post = await get_post(self.session, post_slug)
         if post is None:
@@ -369,14 +315,10 @@ class ConversationService:
         origin: Origin,
     ) -> str:
         """
-        Start `actor`'s appeal of the item `appeal_target` names, as a team conversation about
-        it with a fixed subject, in the New state; return the conversation's slug.
+        Open a modmail conversation about the item and return its slug.
 
-        Raises what `appeal_target` raises. When a conversation about the item exists, sends
-        nothing: raises `AppealExists` for non-blank text, else returns its slug. Otherwise
-        raises `RateLimited` as `start_with_team` does, counted with it, and
-        `ConversationInvalid` for blank or invalid text; writes an audit event naming the
-        conversation.
+        If there already is one, its slug is returned when `text` is blank. Otherwise `AppealExists`
+        is raised so the form can keep the text.
         """
         target = await self.appeal_target(actor, post_slug, comment_slug)
         if target.existing_slug is not None:
@@ -400,7 +342,7 @@ class ConversationService:
         comment_id = None if target.comment is None else target.comment.id
         now = datetime.now(UTC)
         try:
-            # a savepoint: a full rollback would expire the user the page renders
+            # savepoint because a full rollback would expire the user the page renders
             async with self.session.begin_nested():
                 conversation = await create_team_conversation(
                     self.session,
@@ -420,19 +362,17 @@ class ConversationService:
                     at=now,
                 )
         except IntegrityError as error:
-            # a concurrent appeal of the same item passed appeal_target too. asyncpg's
-            # exception is at .orig.__cause__, as in data.users
+            # the same item was appealed twice at once. asyncpg's exception is at .orig.__cause__
             cause = getattr(error.orig, "__cause__", None)
             if getattr(cause, "constraint_name", None) not in APPEAL_UNIQUE_INDEXES:
                 raise
             existing = await appeal_conversation_slug(
                 self.session, post_id=post_id, comment_id=comment_id
             )
-            # the index that refused the insert holds the winner's row
+            # the insert above conflicted with this conversation
             assert existing is not None
-            # the text is non-blank here, as when appeal_target finds the conversation
             raise AppealExists(existing) from error
-        # as in start
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -444,27 +384,19 @@ class ConversationService:
             details={"conversation_id": conversation.id, "team": True},
         )
         await self.session.commit()
-        # as in start
+        # after the commit so failed attempts don't count
         await count_attempt(self.redis, limit_key)
         return conversation.slug
 
     async def reply(self, *, actor: Viewer, slug: str, text: str) -> Message:
-        """
-        Add a message by `actor` to the conversation with `slug`.
-
-        Raises `ConversationNotFound` for an unknown conversation or one `actor` isn't on the
-        user side of; `Banned` for a banned user in an ordinary conversation (a banned user
-        writes to the team); `NotAllowed` when `actor` may not send to the other participant;
-        `MessageInvalid` for blank or invalid text. A reply to an archived team conversation
-        moves it to In progress.
-        """
-        # locked so a holder's archive can't interleave with a reply to a team conversation
+        """Reply to a conversation. Replying to archived modmail reopens it."""
+        # locked so modmail can't be archived mid-reply
         found = await get_conversation(self.session, slug=slug, user_id=actor.id, lock=True)
         if found is None:
             raise ConversationNotFound(slug)
         conversation, _, other = found
         if conversation.team_state is None:
-            # every ordinary conversation has a user on each side
+            # only modmail conversations are missing the other user
             assert other is not None
             if actor.banned:
                 raise Banned
@@ -486,7 +418,7 @@ class ConversationService:
             text=normalized_text,
             at=datetime.now(UTC),
         )
-        # as in start
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -496,14 +428,7 @@ class ConversationService:
         return message
 
     async def delete_message(self, *, actor: Viewer, slug: str, message_slug: str) -> None:
-        """
-        Delete the message with `message_slug` in the conversation with `slug`.
-
-        Raises `ConversationNotFound` for an unknown conversation or one `actor` isn't in;
-        `MessageNotFound` for a message not in that conversation; `NotAllowed` when `actor`
-        didn't write it or it is in a team conversation. A message already deleted stays as it
-        is. The conversation's last-activity time doesn't change.
-        """
+        """Delete your own message. Modmail messages can't be deleted."""
         found = await get_conversation(self.session, slug=slug, user_id=actor.id)
         if found is None:
             raise ConversationNotFound(slug)
@@ -524,13 +449,9 @@ class ConversationService:
 
     async def conversation(self, actor: Viewer, slug: str) -> ConversationView:
         """
-        Return the conversation with `slug` as `actor` sees it, and mark it read for `actor`.
+        Load a conversation and mark it read.
 
-        In a team conversation, private notes are left out, and team messages carry the label
-        the user sees in place of their author.
-
-        Raises `ConversationNotFound` for an unknown conversation or one `actor` isn't on the
-        user side of.
+        In modmail, private notes are hidden and mods show up under a team label.
         """
         found = await get_conversation(self.session, slug=slug, user_id=actor.id, with_item=True)
         if found is None:
@@ -560,7 +481,7 @@ class ConversationService:
             team_label = TEAM_NAME
             if message.team_kind == TeamKind.TEAM_NAMED:
                 team_label = f"{TEAM_NAME} ({message.author.username or '[deleted]'})"
-            # author left out: the label is all the user sees of the sender
+            # the user sees the label instead of the mod who wrote it
             views.append(
                 MessageView(
                     slug=message.slug,
@@ -591,19 +512,14 @@ class ConversationService:
                 item_url=None if item_deleted else item_url,
                 item_deleted=item_deleted,
             )
-        # as in reply
+        # only modmail conversations are missing the other user
         assert other is not None
         return ConversationView(conversation, other, views, self.may_send(actor, other))
 
     async def inbox(
         self, viewer: Viewer, after: str | None, before: str | None
     ) -> ConversationPage:
-        """
-        Return a page of `viewer`'s conversations, most recently active first.
-
-        Raises `ConversationNotFound` for an unknown `after` or `before`, or one `viewer` isn't
-        in.
-        """
+        """List `viewer`'s conversations, most recently active first."""
         rows, next_after, prev_before = await list_conversations(
             self.session,
             user_id=viewer.id,
@@ -614,5 +530,4 @@ class ConversationService:
         return ConversationPage(rows, next_after, prev_before)
 
     async def unread_count(self, viewer: Viewer) -> int:
-        """Return how many of `viewer`'s conversations are unread for them."""
         return await count_unread_conversations(self.session, viewer.id)

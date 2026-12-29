@@ -1,5 +1,3 @@
-"""Notification rows: recording, listing and deleting."""
-
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -22,7 +20,11 @@ class NotificationNotFound(NotFound):
 
 
 def _shown(recipient_id: int) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
-    """Conditions for the recipient's rows whose item is neither deleted nor removed."""
+    """
+    Build the conditions for a user's notifications whose comment or post isn't deleted or removed.
+
+    A comment on a deleted or removed post still counts.
+    """
     return (
         Notification.recipient_id == recipient_id,
         or_(
@@ -34,8 +36,6 @@ def _shown(recipient_id: int) -> tuple[ColumnElement[bool], ColumnElement[bool]]
     )
 
 
-# the comment with its author and its post with the group; the post with group and author.
-# A comment's post may be deleted or removed, so it isn't filtered.
 _LOADS = (
     joinedload(Notification.comment).options(
         joinedload(Comment.user, innerjoin=True),
@@ -56,9 +56,9 @@ async def add_notification(
     post_id: int | None = None,
 ) -> None:
     """
-    Insert an unread notification for a comment or a post.
+    Add an unread notification for a comment or post.
 
-    Raises `IntegrityError` if the recipient already has one for the item.
+    Fails with an `IntegrityError` if the recipient already has one for the same item.
     """
     await insert_with_slug(
         session,
@@ -73,7 +73,7 @@ async def add_notification(
 async def item_notifications(
     session: AsyncSession, *, comment_id: int | None = None, post_id: int | None = None
 ) -> dict[int, str]:
-    """Return recipient id to kind for every notification of the comment or the post."""
+    """Map recipient ids to the kind of notification they have for a comment or post."""
     item = (
         Notification.comment_id == comment_id
         if comment_id is not None
@@ -90,7 +90,6 @@ async def delete_mention_notifications(
     comment_id: int | None = None,
     post_id: int | None = None,
 ) -> None:
-    """Delete the `mention` notifications of the comment or the post addressed to these users."""
     if not recipient_ids:
         return
     item = (
@@ -109,11 +108,10 @@ async def delete_mention_notifications(
 
 async def list_unread_notifications(session: AsyncSession, recipient_id: int) -> list[Notification]:
     """
-    Return every unread notification of user `recipient_id`, newest first.
+    List a user's unread notifications, newest first with ties ordered by id.
 
-    Rows whose comment or post is deleted or removed are left out. Loads the comment with its
-    author and its post with the group, or the post with its group and author. Ties on
-    `created_at` break on `id`.
+    Those for deleted or removed items are left out. Comments come with their author, post and the
+    post's group. Posts come with their group and author.
     """
     query = (
         select(Notification)
@@ -127,11 +125,11 @@ async def list_unread_notifications(session: AsyncSession, recipient_id: int) ->
 @dataclass(frozen=True)
 class ReadNotificationPage:
     rows: list[Notification]
-    # the `after` value for the next page; None on the last page
+    # the last notification's slug or None on the last page
     next_after: str | None
-    # the `before` value for the previous page; None on the first page
+    # the first notification's slug or None on the first page
     prev_before: str | None
-    # True when the page served is the first one, cursor or not
+    # also True if a `before` page reached the start and the first page was returned
     first_page: bool
 
 
@@ -144,14 +142,14 @@ async def list_read_notifications(
     before: str | None,
 ) -> ReadNotificationPage:
     """
-    Return up to `limit` read notifications of user `recipient_id`, newest first, with the
-    cursors for the pages next to it.
+    List a page of a user's read notifications, newest first with ties ordered by id.
 
-    `after` is the slug of one of the recipient's rows, case-insensitive: the page starts
-    with the row ordered right after it. `before`, given in place of `after`, is one too: the
-    page ends with the row ordered right before it. When fewer than `limit + 1` rows come
-    before it, the first page is returned instead. Raises `NotificationNotFound` for any other
-    `after` or `before`. Filtering and loading as in `list_unread_notifications`.
+    Those for deleted or removed items are left out. Comments come with their author, post and the
+    post's group. Posts come with their group and author.
+
+    `after` and `before` are slugs of the user's own notifications. Give only one. The page starts
+    right after the `after` notification or ends right before the `before` one. If `limit`
+    notifications or fewer come before the `before` one, the first page is returned.
     """
     # one extra row tells whether a next page exists
     query = (
@@ -164,7 +162,7 @@ async def list_read_notifications(
     if cursor_slug is not None:
         slug = cursor_slug.lower()
         cursor = None
-        # as in data.posts.get_post
+        # skip the query when the input can't be a slug. Postgres rejects text containing NUL
         if is_slug(slug):
             cursor = (
                 await session.execute(
@@ -200,7 +198,7 @@ async def list_read_notifications(
 
 
 async def count_unread_notifications(session: AsyncSession, recipient_id: int) -> int:
-    """Return how many notifications `list_unread_notifications` returns."""
+    """Count the notifications `list_unread_notifications` lists."""
     return (
         await session.scalar(
             select(func.count())
@@ -212,7 +210,7 @@ async def count_unread_notifications(session: AsyncSession, recipient_id: int) -
 
 
 async def mark_notifications_read(session: AsyncSession, ids: list[int], *, at: datetime) -> None:
-    """Mark the notifications with these ids read at `at`; rows already read keep their time."""
+    """Mark notifications as read. Those already read keep their time."""
     if not ids:
         return
     await session.execute(
@@ -223,5 +221,4 @@ async def mark_notifications_read(session: AsyncSession, ids: list[int], *, at: 
 
 
 async def delete_user_notifications(session: AsyncSession, *, recipient_id: int) -> None:
-    """Delete every notification addressed to user `recipient_id`."""
     await session.execute(delete(Notification).where(Notification.recipient_id == recipient_id))

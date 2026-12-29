@@ -1,5 +1,3 @@
-"""Mod notes about users: adding, listing, locking for deletion, summaries for bylines, purge."""
-
 from datetime import datetime
 from typing import Any, NamedTuple, cast
 
@@ -41,7 +39,6 @@ async def create_mod_note(
     post_id: int | None,
     comment_id: int | None,
 ) -> ModNote:
-    """Insert a note; `id` and `slug` are set on the returned row."""
     return await insert_with_slug(
         session,
         ModNote,
@@ -56,8 +53,9 @@ async def create_mod_note(
 
 async def list_mod_notes(session: AsyncSession, user_id: int) -> list[ModNote]:
     """
-    Return the notes about user `user_id`, newest first, with `author`, `comment`, and `post`
-    with its group loaded.
+    List the notes about a user, newest first.
+
+    Notes come with their author, comment, post and the post's group.
     """
     query = (
         select(ModNote)
@@ -74,11 +72,12 @@ async def list_mod_notes(session: AsyncSession, user_id: int) -> list[ModNote]:
 
 async def lock_mod_note(session: AsyncSession, *, user_id: int, slug: str) -> ModNote | None:
     """
-    Return the note about user `user_id` with `slug`, case-insensitively, locked until the
-    transaction ends; relations not loaded.
+    Get a note and lock the row until the transaction ends.
+
+    None if the note is about someone other than `user_id`.
     """
     slug = slug.lower()
-    # as in data.posts.get_post
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     query = (
@@ -88,17 +87,17 @@ async def lock_mod_note(session: AsyncSession, *, user_id: int, slug: str) -> Mo
 
 
 async def delete_mod_note(session: AsyncSession, note: ModNote) -> None:
-    """Delete `note`'s row."""
     await session.delete(note)
 
 
 async def summarize_mod_notes(
     session: AsyncSession, user_ids: set[int]
 ) -> dict[int, ModNoteSummaryRow]:
-    """Return the summary of each of `user_ids` that has notes, keyed by user id."""
+    """Summarize the notes about each user, keyed by user id. Users without any are left out."""
     if not user_ids:
         return {}
-    # the window count runs before DISTINCT ON keeps each user's newest row
+    # DISTINCT ON keeps each user's newest note. the count still covers all of them because window
+    # functions run first
     query = (
         select(
             ModNote.user_id,
@@ -116,7 +115,7 @@ async def summarize_mod_notes(
 
 
 async def purge_deleted_mod_notes(session: AsyncSession, *, before: datetime) -> int:
-    """Delete the notes about users whose accounts were deleted before `before`; return how many."""
+    """Delete notes about users who were deleted before `before` and return how many."""
     deleted_users = select(User.id).where(User.deleted_at < before)
     result = await session.execute(
         delete(ModNote)

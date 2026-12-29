@@ -44,7 +44,7 @@ def test_conversation_started_action() -> None:
 def test_modmail_sent_action() -> None:
     assert AuditAction.MODMAIL_SENT.value == "modmail_sent"
     assert AuditAction.MODMAIL_SENT not in ROUTINE_ACTIONS
-    # it accompanies no `ModAction`
+    # modmail isn't in the mod log
     assert "MODMAIL_SENT" not in ModAction.__members__
 
 

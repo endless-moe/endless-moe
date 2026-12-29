@@ -1,4 +1,4 @@
-"""Preference operations: users set their own view preferences."""
+"""Users' preferences for their own view of the site."""
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,12 +13,10 @@ class PreferenceService:
         self.session = session
 
     async def set_theme(self, viewer: Viewer, theme: Theme) -> None:
-        """Save `theme` as `viewer`'s account theme."""
         await set_user_preferences(self.session, user_id=viewer.id, theme=theme.value)
         await self.session.commit()
 
     async def set_page_width(self, viewer: Viewer, page_width: PageWidth) -> None:
-        """Save `page_width` as `viewer`'s account page width."""
         await set_user_preferences(self.session, user_id=viewer.id, page_width=page_width.value)
         await self.session.commit()
 
@@ -29,10 +27,7 @@ class PreferenceService:
         collapse_old_comments: bool | None = None,
         home_view: ListingView | None = None,
     ) -> None:
-        """
-        Save `viewer`'s preferences that exist only on the account, not on a device; a None
-        argument keeps the saved value.
-        """
+        """Save preferences that can't be set per device. None keeps the saved value."""
         values: dict[str, str | bool] = {}
         if collapse_old_comments is not None:
             values["collapse_old_comments"] = collapse_old_comments

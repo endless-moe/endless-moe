@@ -8,9 +8,8 @@ import httpx2
 
 from tests.integration.conftest import BASE_URL, Member
 
-# the stack's edit grace period; defaults to compose.yaml's
+# these two have to match the stack. the defaults are the values in compose.yaml
 EDIT_GRACE_SECONDS = float(os.environ.get("EDIT_GRACE_SECONDS", "3"))
-# the stack's purge retention; defaults to compose.yaml's
 PURGE_RETENTION_SECONDS = float(os.environ.get("PURGE_RETENTION_SECONDS", "3"))
 MOD_TOOLS_LINK = '<a href="/mod">Mod tools</a>'
 
@@ -32,7 +31,6 @@ def _grant(admin_client: httpx2.Client, username: str, *grants: str) -> None:
 
 
 def _flat(html: str) -> str:
-    """Return `html` with each run of whitespace made one space."""
     return " ".join(html.split())
 
 
@@ -61,7 +59,7 @@ def test_post_log_shows_tag_edit(
         assert holder.username in log
         assert "(OP)" not in log
         assert description in log
-        # the reason is internal: only the moderation log shows it
+        # only the moderation log shows the reason
         assert reason not in log
     mod_log = _flat(holder.client.get("/mod/log").text)
     assert f'{holder.username}</a> <span class="log-description">{description}</span>' in mod_log
@@ -79,7 +77,7 @@ def test_author_tag_edit_logged_after_grace(
     assert author.post(edit_url, data={"text": "Hi", "tags": "a\nb"}).status_code == 303
     assert "Post log" not in author.get(post_path).text
 
-    # started after the post was created, so the grace period is over when it ends
+    # the grace period started before this sleep, so it's over afterwards
     time.sleep(EDIT_GRACE_SECONDS)
     assert author.post(edit_url, data={"text": "Hi", "tags": "a\nb\nc"}).status_code == 303
 
@@ -144,7 +142,7 @@ def test_holder_pages_after_user_reload(
     holder = register()
     _grant(admin_client, holder.username, "post.edit_tags")
 
-    # no invites left: the full settings page renders after the generate locked the user
+    # refused because the user has no invites. the refusal rolls back before the page renders
     refused = holder.client.post("/invites")
     assert refused.status_code == 422
     assert MOD_TOOLS_LINK in refused.text
@@ -182,7 +180,7 @@ def test_redaction_removes_values_everywhere(
     assert edited.status_code == 303
     post_path = edited.headers["location"]
 
-    # newest first: the last form is the first edit's
+    # newest first, so the last one is for the first edit
     first_entry = _redact_slugs(admin_client.get(post_path).text)[-1]
     redacted = admin_client.post(f"/mod/post-log/{first_entry}/redact", data={"reason": "PII"})
     assert redacted.status_code == 303
@@ -206,7 +204,6 @@ def test_redact_from_mod_log(admin_client: httpx2.Client, register: Callable[[],
     edited = holder.client.post(f"{_slugless(post_path)}/mod-edit", data={"title": new_title})
     assert edited.status_code == 303
     entry = _redact_slugs(admin_client.get(edited.headers["location"]).text)[0]
-    # the moderation log's form posts the same entry
     assert entry in _redact_slugs(admin_client.get("/mod/log").text)
 
     redacted = admin_client.post(
@@ -217,7 +214,7 @@ def test_redact_from_mod_log(admin_client: httpx2.Client, register: Callable[[],
     assert redacted.headers["location"] == "/mod/log"
     mod_log = _flat(admin_client.get("/mod/log").text)
     assert f'{holder.username}</a> <span class="log-description">{STUB}</span>' in mod_log
-    # the new title is the post's current one, in the entry's post link
+    # not checked for the new title because the entry's link to the post shows it
     assert old_title not in mod_log
 
 
@@ -232,7 +229,7 @@ def test_redact_refused_for_moderator(
         == 303
     )
     entry = _redact_slugs(admin_client.get(post_path).text)[0]
-    # holders of "all" get no control and are refused
+    # only admins can redact
     assert "redact-control" not in holder.client.get(post_path).text
 
     assert holder.client.post(f"/mod/post-log/{entry}/redact").status_code == 403

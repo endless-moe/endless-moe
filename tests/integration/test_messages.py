@@ -29,7 +29,7 @@ def _start(sender: Member, recipient: Member, subject: str, text: str) -> httpx2
 
 
 def _started(sender: Member, recipient: Member) -> tuple[str, str]:
-    """Start a conversation from `sender` to `recipient`; return its path and subject."""
+    """Start a conversation and return its path and subject."""
     subject = f"Rewatch {secrets.token_hex(4)}"
     response = _start(sender, recipient, subject, "Want to rewatch Toradora?")
     assert response.status_code == 303
@@ -160,7 +160,7 @@ def test_delete_message(cast: Cast) -> None:
     assert "Unread" in _list_row(cast.b, path)
     [slug] = _message_slugs(cast.a, path)
 
-    # B can't delete A's message; C, outside the conversation, gets 404
+    # B can't delete A's message. C isn't in the conversation
     assert cast.b.client.post(f"{path}/{slug}/delete").status_code == 403
     assert cast.c.client.post(f"{path}/{slug}/delete").status_code == 404
     other_path, _ = _started(cast.a, cast.c)

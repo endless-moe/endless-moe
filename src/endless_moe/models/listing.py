@@ -20,7 +20,7 @@ class ListingPeriod(StrEnum):
 
     @property
     def window(self) -> timedelta | None:
-        """How far back posts are listed; `None` for no limit."""
+        """How far back posts are listed. None if there's no limit."""
         return _PERIOD_WINDOWS[self]
 
 
@@ -34,7 +34,7 @@ _PERIOD_WINDOWS = {
 
 @dataclass(frozen=True, slots=True)
 class ListingView:
-    """A listing's sort and period; the defaults apply when no view is saved or requested."""
+    """The defaults apply when no view is saved or requested."""
 
     sort: PostSort = PostSort.ACTIVITY
     period: ListingPeriod = ListingPeriod.ALL

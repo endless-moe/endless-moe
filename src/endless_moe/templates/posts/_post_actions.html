@@ -1,10 +1,8 @@
 {#
-  A post's actions row, with its Mod menu. Import with context: reads request.state.viewer,
-  request.state.move_targets, bookmarks (services.bookmarks.BookmarkState), ignored (the
-  viewer's ignored post ids among the page's posts), report_reasons, submitted_report,
-  purge_retention, submitted_tags_edit and the tag limits,
-  and on the post page post_edits, submitted_edit, submitted_grant_edit, title_editable and the
-  other field limits.
+  a post's actions row with its Mod menu. import with context. it reads request, bookmarks
+  (services.bookmarks.BookmarkState), ignored (ids of the page's posts that the viewer ignores),
+  report_reasons, purge_retention, the submitted_* forms and the field limits. the post page also
+  needs post_edits and title_editable
 -#}
 {% from "posts/_post_macros.html" import post_edit_form, post_tags_form, post_grant_form, edit_versions, source_control with context -%}
 {% from "reports/_report_macros.html" import report_control -%}
@@ -14,11 +12,8 @@
 {% from "ignores/_ignore_macros.html" import ignore_toggle -%}
 
 {#
-  The form of a moderation action with a reason ("remove", "restore", "lock", "unlock" or the
-  admin's "delete") in a post's Mod menu. path: the post's /~<group>/<slug>. The route reads
-  the page it came from out of Referer; with htmx, it swaps the listing item on a listing and
-  reloads the post page (see moderate_post); a refused reason swaps this form with the reason
-  and its error (posts/_post_mod_form.html).
+  `action` is "remove", "restore", "lock", "unlock" or an admin's "delete". `path` is the post's
+  /~<group>/<slug>. with htmx, success replaces the item on a listing and reloads the post page
 #}
 {% macro post_mod_form(path, slug, action, reason="", error=none) -%}
 {% set mod_action = path ~ "/mod/" ~ action %}
@@ -39,9 +34,9 @@
 {%- endmacro %}
 
 {#
-  The form moving a post to another group, in its Mod menu. path, slug, reason and error as in
-  post_mod_form. current_group: the path of the group the post is in, left out of the choices;
-  group: the chosen group's path, in a refused form.
+  moves a post to another group. `path` is the post's /~<group>/<slug>. `current_group` is the path
+  of the group the post is in, which isn't offered. `group` is the chosen group's path if the form
+  was refused
 #}
 {% macro post_move_form(path, slug, current_group, group="", reason="", error=none) -%}
 {% set mod_action = path ~ "/mod/move" %}
@@ -74,16 +69,13 @@
 {%- endmacro %}
 
 {#
-  key: "post" on the post page, "post-<slug>" on the listing; names the row's details group
-  (actions-<key>) and suffixes the ids of its forms. The Mod menu's items form their own group,
-  mod-post-<slug>, on both pages.
-  hidden: the viewer may not see the post's content; the row leaves out Link, Source, Report
-  and Change tags, and offers Unbookmark and Unignore only when the post is bookmarked or
-  ignored.
-  report_history: the post's services.reports.ItemReports for a holder of the reports grant,
-  else none.
-  The forms' routes and the ban page read the page they came from out of Referer. The post page
-  adds Edit and earlier versions.
+  `key` is "post" on the post page and "post-<slug>" in a listing. it names the row's <details>
+  group and ends the ids of its forms.
+  `hidden` is whether the viewer can't see the post's content. a bookmarked or ignored post can
+  still be unbookmarked or unignored then.
+  `report_history` is the post's services.reports.ItemReports. it's None if there are no reports or
+  the viewer doesn't have the reports grant.
+  the forms' routes and the ban page use Referer to return to this page
 #}
 {% macro post_actions(post, key, hidden, report_history) %}
 {% set viewer = request.state.viewer %}
@@ -100,14 +92,14 @@
 {% set grant_title = others and not hidden and viewer.may("post.edit_title") %}
 {# report_reasons is None in the htmx article, which goes without the control #}
 {% set can_report = others and not hidden and report_reasons is not none and post.visible_to(viewer) %}
-{# only admins get versions; on the post page only #}
+{# versions are only for admins on the post page #}
 {% set edits = post_edits if post_page and not hidden else [] %}
 {% set can_distinguish = own and not post.distinguished_as and viewer.may("distinguish") %}
 {# the author, or an admin on anyone's post #}
 {% set can_undistinguish = viewer and post.distinguished_as and not post.deleted_at
   and viewer.may("distinguish") and (viewer.id == post.user_id or viewer.is_admin) %}
 {% set can_remove = viewer and not post.deleted_at and viewer.may("post.remove") %}
-{# on a hidden removed post too: a lock acts on comments, not content #}
+{# also on a hidden removed post because a lock is about comments #}
 {% set can_lock = viewer and not post.deleted_at and viewer.may("post.lock") %}
 {# on their own post too #}
 {% set can_move = viewer and not post.deleted_at and not hidden and viewer.may("post.move") %}
@@ -182,12 +174,12 @@
   viewer and viewer.may("modmail")) }}
 {% endif %}
 {% if can_mod %}
-{# in the actions group: opening Edit or Report closes it; its items form their own group #}
+{# shares a <details> group with the other controls, so opening one closes the others #}
 <details class="post-mod-menu" name="{{ group }}">
 <summary>Mod</summary>
 <div class="post-mod-actions">
 {% if can_distinguish %}
-{# an admin picks the capacity; everyone else distinguishes as moderator #}
+{# only admins choose the capacity #}
 {% for value in (["moderator", "admin"] if viewer.is_admin else ["moderator"]) %}
 <form class="distinguish-control" method="post" action="{{ path }}/mod/distinguish" {{ form_attrs(path ~ "/mod/distinguish") }}>
   <input type="hidden" name="as" value="{{ value }}">

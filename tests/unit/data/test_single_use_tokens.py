@@ -88,7 +88,7 @@ async def test_take_once(redis: Redis) -> None:
 async def test_take_replaced(redis: Redis) -> None:
     old = await _create(redis, value="old")
     new = await _create(redis, value="new")
-    # an old token still present, as if read just before the replacing request deleted it
+    # puts the old token back, as if it was used just before the new one replaced it
     await redis.set(_key(old), "7:old")
 
     assert await take_token(redis, KIND, old) == TokenEntry(7, "old")

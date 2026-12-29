@@ -4,8 +4,10 @@
 {% from "macros/groups.html" import group_path_link %}
 {% from "macros/pagination.html" import pagination %}
 
-{# the query string for a listing link; activity and all time are left out, except that a link to
-   both writes sort=activity when the bare URL opens with another view #}
+{#
+  the query string of a listing link. activity and all time are the usual defaults, so they're left
+  out. a link to both writes sort=activity if this listing has another default view
+#}
 {% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false) -%}
 ?{{ (([("sort", sort_value)] if sort_value != "activity" or (
     period_value == "all"

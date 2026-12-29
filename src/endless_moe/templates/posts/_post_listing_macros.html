@@ -1,21 +1,20 @@
 {#
-  A post's item in a listing. Import with context: reads request.state.viewer, new_comments,
-  mod_note_summaries, listing_reports and what post_actions reads.
+  a post's item in a listing. import with context. it reads request.state.viewer, new_comments,
+  mod_note_summaries, listing_reports and what post_actions reads
 -#}
 {% from "posts/_post_macros.html" import post_meta, post_preview with context -%}
 {% from "posts/_post_actions.html" import post_actions with context -%}
 
 {#
-  A deleted post is listed only when an admin deleted it, and only to its author and holders of
-  post.remove (admins included); a removed one only to viewers who can see it. The bookmarks
-  page lists every bookmarked post. A post the viewer can't see shows as the post page shows it
-  to them. An item an htmx action deleted or removed stays until the listing reloads (see
-  posts/_post_listing_item.html).
+  a deleted post is only listed if an admin deleted it, for its author and holders of post.remove. a
+  removed post is only listed for viewers who can see it. the bookmarks page lists every bookmarked
+  post, even one the viewer can't see. an item deleted or removed with htmx stays until the listing
+  reloads
 #}
 {% macro post_listing_item(post) %}
 {% set hidden = not post.visible_to(request.state.viewer) %}
 {% set key = "post-" ~ post.slug %}
-{# post-item-<slug>: an htmx action on the item replaces it by this id; post-<slug> prefixes the ids in rendered Markdown #}
+{# htmx replaces the item by this id. post-<slug> already starts the ids in the rendered Markdown #}
 <article id="post-item-{{ post.slug }}" class="post-listing-item">
   <h2 class="post-listing-title">
     {% if hidden %}
@@ -26,7 +25,7 @@
     {% else %}
     <a href="{{ post.url_path }}">{{ post.title }}</a>
     {% endif %}
-    {# an admin deletion is named only to the author and holders of post.remove, as on the post page #}
+    {# an admin deletion is named only to the author and holders of post.remove #}
     {% set viewer = request.state.viewer %}
     {% if post.deleted_at %}<span class="deleted-label">Deleted{% if post.admin_deleted and viewer and (viewer.id == post.user_id or viewer.may("post.remove")) %} by an admin{% endif %}</span>
     {% elif post.removed_at %}<span class="removed-label">Removed</span>{% endif %}

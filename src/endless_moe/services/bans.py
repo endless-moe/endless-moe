@@ -1,7 +1,4 @@
-"""
-Banning and unbanning users, ban history, and the "banned" markers, for the ban grant; the
-conversation a ban starts with the banned user.
-"""
+"""Bans, ban history and the conversation that a ban starts."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -37,17 +34,14 @@ from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 
-# the longest ban with an end date, in days; longer is permanent
+# only permanent bans can be longer
 BAN_DAYS_MAX = 3650
 
 BAN_SUBJECT = "Your account has been banned"
 
 
 def ban_message_text(*, days: int | None, expires_at: datetime | None, message: str | None) -> str:
-    """
-    Return the first message of the conversation a ban starts: the duration, what the user can
-    still do, and the moderator's `message` quoted when there is one.
-    """
+    """Write the first message of the conversation that a ban starts."""
     if days is None or expires_at is None:
         first = "Your account is banned permanently."
     else:
@@ -67,27 +61,26 @@ def ban_message_text(*, days: int | None, expires_at: datetime | None, message: 
 
 
 class BanInvalid(Exception):
-    """A ban's reason or message was refused; carries what the form needs to show it again."""
+    """
+    `errors` maps form fields to messages. `values` refills the form.
+
+    `target` is the user being banned.
+    """
 
     def __init__(self, target: User, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(errors)
         self.target = target
-        # keys: reason, message
         self.values = values
-        # keys: reason, message
         self.errors = errors
 
 
 @dataclass(frozen=True)
 class BanHistory:
-    """A user's bans, for the ban page."""
-
     user: User
-    # the ban in force now
     active: Ban | None
-    # every other ban, newest first, expired unlifted rows included
+    # every other ban, newest first. expired bans are here even if they were never lifted
     earlier: list[Ban]
-    # ban id -> the slug of the conversation it started; empty without the modmail grant
+    # slugs of the conversations the bans started, by ban id. empty if the viewer can't read modmail
     conversation_slugs: dict[int, str]
 
 
@@ -97,16 +90,16 @@ class BanService:
 
     async def _lock_target(self, actor: Viewer, username: str) -> User:
         """
-        Return the user named `username`, locked.
+        Get the user to ban or unban, locked so that concurrent bans wait for each other.
 
-        Raises `UserNotFound` for an unknown or deleted user, and `NotAllowed` when `actor`
-        may not ban or unban them: an admin, `actor`, or, unless `actor` is an admin, a holder
-        of `Grant.USER_BAN` or `Grant.ALL`. A refusal commits first, releasing the lock.
+        Admins can't be banned or unbanned, and neither can the actor. Only admins can do it to
+        someone whose grants let them ban users.
         """
         target = await lock_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
-        # grant rows, not Viewer.may: a banned holder's rows still count
+        # checks the stored grants because they still count if the target is already banned, but
+        # `Viewer.may` would be False
         if (
             target.is_admin
             or target.id == actor.id
@@ -115,18 +108,12 @@ class BanService:
                 and await list_user_grants(self.session, target.id) & {Grant.USER_BAN, Grant.ALL}
             )
         ):
+            # releases the lock
             await self.session.commit()
             raise NotAllowed(f"ban refused on user {username}")
         return target
 
     async def history(self, viewer: Viewer, username: str) -> BanHistory:
-        """
-        Return the bans of the user named `username`.
-
-        Raises `NotAllowed` unless `viewer` holds `Grant.USER_BAN`, and `UserNotFound` for an
-        unknown or deleted user. Conversation slugs are looked up only for a holder of
-        `Grant.MODMAIL`, who can open them.
-        """
         if not viewer.may(Grant.USER_BAN):
             raise NotAllowed(f"bans refused on user {username}")
         user = await get_user_by_username(self.session, username)
@@ -161,16 +148,13 @@ class BanService:
         origin: Origin,
     ) -> Ban:
         """
-        Ban the user named `username` for `days` days, or permanently when `days` is `None`,
-        from the post with `post_slug` or that post's comment with `comment_slug` when given.
+        Ban a user, permanently if `days` is None. A ban they already have is replaced.
 
-        Raises `NotAllowed` unless `actor` holds `Grant.USER_BAN`, and as `_lock_target` does;
-        `PostNotFound` / `CommentNotFound` for an unknown item, an item by another user, an
-        item `actor` can't see, and a comment without its post; `BanInvalid` for an invalid
-        reason or message. An unlifted ban, expired or not, is lifted by `actor` and replaced.
-        Deletes the user's unused invite codes, writes a mod note, starts a team conversation
-        with the user holding `ban_message_text` sent as the team, and writes a `mod_actions`
-        row, an audit event naming that row, and a modmail audit event naming the conversation.
+        `post_slug` and `comment_slug` are the item the ban was issued from, which has to be the
+        user's own. A comment needs its post's slug too.
+
+        This also deletes the user's unused invite codes, adds a mod note about the ban and starts
+        a modmail conversation to tell the user.
         """
         if not actor.may(Grant.USER_BAN):
             raise NotAllowed(f"ban refused on user {username}")
@@ -206,6 +190,7 @@ class BanService:
             if errors:
                 raise BanInvalid(target, {"reason": reason, "message": message}, errors)
         except PostNotFound, CommentNotFound, BanInvalid:
+            # releases the lock
             await self.session.commit()
             raise
 
@@ -213,6 +198,7 @@ class BanService:
         replaced = False
         open_ban = await lock_open_ban(self.session, target.id)
         if open_ban is not None:
+            # expired bans are lifted too because a user can only have one unlifted ban
             replaced = open_ban.active_at(now)
             open_ban.lifted_at = now
             open_ban.lifted_by_id = actor.id
@@ -296,14 +282,7 @@ class BanService:
         return ban
 
     async def unban(self, *, actor: Viewer, username: str, reason: str, origin: Origin) -> None:
-        """
-        Lift the active ban of the user named `username`.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.USER_BAN`; `ValueError` for an invalid
-        `reason`, before anything is locked; and as `_lock_target` does. Without an active ban
-        nothing is written. Writes a `mod_actions` row holding `reason` and an audit event
-        naming that row.
-        """
+        """Lift a user's active ban, if they have one."""
         if not actor.may(Grant.USER_BAN):
             raise NotAllowed(f"unban refused on user {username}")
         normalized_reason = validate_reason(reason)
@@ -335,8 +314,9 @@ class BanService:
 
     async def conversation_slug(self, viewer: Viewer) -> str | None:
         """
-        Return the slug of the conversation `viewer`'s active ban started; `None` without a query
-        when `viewer` isn't banned, and `None` for a ban without one.
+        Get the slug of the conversation that the viewer's own ban started.
+
+        None if they aren't banned or the ban has no conversation.
         """
         ban = viewer.ban
         if ban is None:
@@ -344,11 +324,7 @@ class BanService:
         return (await team_conversation_slugs_for_bans(self.session, {ban.id})).get(ban.id)
 
     async def markers(self, viewer: Viewer | None, user_ids: set[int]) -> set[int]:
-        """
-        Return those of `user_ids` banned now.
-
-        Empty, without a query, unless `viewer` holds `Grant.USER_BAN`.
-        """
+        """Get which of these users are banned. Empty if the viewer can't ban users."""
         if viewer is None or not viewer.may(Grant.USER_BAN):
             return set()
         return await banned_user_ids(self.session, user_ids, now=datetime.now(UTC))

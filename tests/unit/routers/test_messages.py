@@ -55,7 +55,7 @@ def _message_view(slug: str, author: User | None, **values: object) -> MessageVi
 
 
 def _view() -> ConversationView:
-    """Return a conversation between MyUser (id 7, the viewer) and SomeOne, a message each."""
+    """Return a conversation with one message each from MyUser (the viewer) and SomeOne."""
     return ConversationView(
         _conversation(),
         make_user(),
@@ -691,7 +691,7 @@ def test_list_team_row(
 
 
 def _team_view() -> ConversationView:
-    """Return MyUser's (id 7, the viewer) conversation with the team, not an appeal."""
+    """Return a conversation between MyUser (the viewer) and the team. It isn't an appeal."""
     return ConversationView(
         _conversation(team_state=TeamState.IN_PROGRESS),
         None,
@@ -748,7 +748,7 @@ def test_reply_kind_not_read(
 def _appeal_target(
     *, comment: bool = False, admin_deleted: bool = False, existing: str | None = None
 ) -> AppealTarget:
-    """Return MyUser's (id 7, the viewer) removed post, or with `comment` their comment on it."""
+    """Return MyUser's removed post. With `comment`, it's their removed comment on it."""
     deleted_at = AT if admin_deleted else None
     post = make_post(
         slug="pst12",

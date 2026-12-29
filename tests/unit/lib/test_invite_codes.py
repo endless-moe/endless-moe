@@ -45,10 +45,10 @@ def test_normalize_accepts(raw: str) -> None:
         "-----",
         "ABCDEFGHJKMNPQ",
         "ABCDEFGHJKMNPQRS",
-        # 14 once the NULs are dropped
+        # 14 characters without the NULs
         "ABCDE\x00FGHJK\x00MNPQ",
         "A" * 1000,
-        # 0 isn't in the alphabet, so it's dropped, leaving 14
+        # 14 characters without the 0, which isn't in the alphabet
         "0BCDEFGHJKMNPQR",
     ],
 )

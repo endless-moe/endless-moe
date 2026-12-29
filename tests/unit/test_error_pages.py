@@ -18,7 +18,7 @@ BAN = ViewerBan(id=1, expires_at=datetime(2026, 12, 1, 9, 30, tzinfo=UTC))
 
 
 def _banned_client(ban: ViewerBan, conversation_slug: str | None = None) -> TestClient:
-    """Return a client for an app whose routes run as a user with `ban` open, then refuse."""
+    """Return a client for an app where a user with `ban` is refused on every route."""
     banned_app = FastAPI(exception_handlers={NotAllowed: not_allowed_page, Banned: banned_page})
     banned_app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -74,7 +74,7 @@ def test_banned_page() -> None:
     assert 'class="ban-notice"' in response.text
     assert "Your account is banned until" in response.text
     assert "2026-12-01 09:30 UTC" in response.text
-    # without a conversation about the ban
+    # there's no conversation about this ban to link to
     assert '<a href="/messages/mods">Message the moderators</a>' in response.text
     assert "Conversation with the moderators" not in response.text
 

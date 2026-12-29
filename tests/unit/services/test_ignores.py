@@ -72,7 +72,7 @@ async def test_ignore_post_unknown(
 async def test_ignore_post_hidden(
     service: IgnoreService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    # removed, and the actor is neither its author nor a holder of its group
+    # removed, and the actor is neither its author nor a holder of post.remove
     calls.get_post.return_value = make_post(id=3, removed_at=REMOVED_AT)
 
     with pytest.raises(PostNotFound):
@@ -131,7 +131,6 @@ async def test_page(
     removed = make_post(id=3, removed_at=REMOVED_AT)
     other = make_post(id=4)
     cursor = TimeCursor(REMOVED_AT)
-    # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
     next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
     prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))

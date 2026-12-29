@@ -73,7 +73,7 @@ def service(session: MagicMock) -> ModNoteService:
 def _set_items(
     calls: SimpleNamespace, post: dict[str, Any] | None, comment: dict[str, Any] | None
 ) -> None:
-    """Have the service find post 3 and comment 11 by the subject; `None` leaves one unknown."""
+    """Make the service find post 3 and comment 11 by the subject. One that's None isn't found."""
     subject = make_user(id=SUBJECT_ID)
     if post is not None:
         calls.get_post.return_value = make_post(**{"id": 3, "user": subject, **post})
@@ -151,7 +151,7 @@ async def test_needs_grant(
     operation: Callable[..., Awaitable[object]],
     viewer: Viewer,
 ) -> None:
-    # by the viewer, whose grant was taken away since
+    # the viewer wrote this note before losing the grant
     calls.lock_mod_note.return_value = _note()
 
     with pytest.raises(NotAllowed):

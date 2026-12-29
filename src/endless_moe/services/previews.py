@@ -1,11 +1,4 @@
-"""
-Markdown previews: the live preview the forms request while the writer types, and the preview a
-refused form comes back with. The routes that re-render a refused form ask for the latter; the
-services that refuse know nothing of previews.
-
-Both render exactly as `render_markdown` stores text, under `PREVIEW_ID_PREFIX`. Live previews
-are rate limited per user, `preview_user_limit` per `PREVIEW_RATE_WINDOW`.
-"""
+"""Markdown previews, both live ones and the ones shown when a submitted form has errors."""
 
 from datetime import timedelta
 
@@ -26,13 +19,14 @@ from endless_moe.lib.markdown import render_markdown
 from endless_moe.models.post import TEXT_MAX_LENGTH, validate_text
 from endless_moe.models.viewer import Viewer
 
-# element ids a preview generates start with this; no post or comment prefix does
+# prefix for element ids in previews. posts, comments and messages use other prefixes so the ids
+# can't clash with theirs on the same page
 PREVIEW_ID_PREFIX = "preview"
 PREVIEW_RATE_WINDOW = timedelta(minutes=1)
 
 
 class PreviewInvalid(Exception):
-    """The text can't be previewed; `message` says why, for the writer."""
+    """`message` tells the user why the text can't be previewed."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -47,11 +41,9 @@ class PreviewService:
 
     async def preview_markdown(self, *, viewer: Viewer, text: str) -> str:
         """
-        Return Markdown `text` rendered by `render_markdown`, for a form's live preview.
+        Render a live preview for a form.
 
-        Every request counts toward `viewer`'s limit; at the limit, raises `RateLimited` without
-        rendering. Raises `PreviewInvalid` for text `validate_text` rejects: too long, or with
-        control characters.
+        These are rate limited per user and invalid text counts toward the limit too.
         """
         limit_key = rate_limit_key("preview", str(viewer.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.preview_user_limit:
@@ -67,11 +59,10 @@ class PreviewService:
 
     async def form_preview(self, text: str) -> str:
         """
-        Return Markdown `text` rendered as a post or comment with that text would show it; `""` when
-        blank or over `TEXT_MAX_LENGTH`, so a refused form of any length renders nothing large.
+        Render the preview for a form that is shown again after an error.
 
-        Not rate limited: `preview_markdown` limits live previews, and refused forms render at
-        most once per submit.
+        Empty if the text is blank or too long, since a refused form can have text of any length.
+        This isn't rate limited because it runs at most once per submit.
         """
         normalized = normalize_text(text)
         if normalized is None or len(normalized) > TEXT_MAX_LENGTH:

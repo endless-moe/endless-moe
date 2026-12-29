@@ -32,11 +32,11 @@ async def insert_with_slug[ModelT: SlugMixin](
     session: AsyncSession, model: type[ModelT], **values: Any
 ) -> ModelT:
     """
-    Insert and return a row with a fresh slug, one character longer per collision.
+    Insert a row with a new slug and return it.
 
-    Only the colliding row grows; the next insert starts at `slug_length` again. Each retry
-    draws a new slug rather than extending the old one, which would reveal the taken one.
-    ON CONFLICT targets only the slug, so other constraint violations raise normally.
+    The slug gets one character longer after each collision. Each retry draws a whole new slug
+    because extending the old one would reveal the taken one. Other constraint violations raise
+    normally.
     """
     for attempt in range(MAX_SLUG_ATTEMPTS):
         length = model.slug_length + attempt

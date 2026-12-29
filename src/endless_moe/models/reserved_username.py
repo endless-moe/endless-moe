@@ -11,9 +11,9 @@ RESERVED_REASON_RESERVED = "reserved"
 
 class ReservedUsername(Base):
     """
-    A username no one may register: a deleted account's, or one reserved by an admin.
+    A username nobody can register, from a deleted account or reserved by an admin.
 
-    Stored as `lib.usernames.username_hash`, so the table doesn't list who left.
+    Only a hash is stored so the table doesn't show who deleted their account.
     """
 
     __tablename__ = "reserved_usernames"

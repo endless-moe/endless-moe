@@ -1,4 +1,4 @@
-"""Request data, helpers returning the part of a page a test is about, and shared markup."""
+"""Request data, shared markup and helpers that cut out parts of a page."""
 
 from unittest.mock import MagicMock
 
@@ -15,7 +15,7 @@ HTMX = {"HX-Request": "true"}
 ORIGIN = Origin("testclient", "testclient")
 LISTING_BACK = "/~anime?sort=new&period=7d"
 BOOKMARKS_BACK = "/bookmarks?type=post&after=1734567890123456"
-# pages listing comment entries: the bookmarks page's Comments tab and the user page's
+# pages that list comments as entries
 ENTRY_PAGES = [
     "/bookmarks?type=comment&after=1734567890123456",
     "/user/SomeOne?type=comment&after=1734567890123456",
@@ -32,17 +32,12 @@ LISTING_HTMX = {**HTMX, **referer(LISTING_BACK)}
 
 
 def page_part(html: str, start: str, end: str) -> str:
-    """
-    Return `html` from the first `start` up to, not including, the next `end`.
-
-    Raises `ValueError` if either is missing.
-    """
+    """Return `html` from the first `start` until the next `end`, which isn't included."""
     begin = html.index(start)
     return html[begin : html.index(end, begin + len(start))]
 
 
 def page_header(html: str) -> str:
-    """Return the site header."""
     return page_part(html, '<header id="site-header">', "</header>")
 
 
@@ -64,7 +59,7 @@ def mod_tools(html: str) -> str:
 
 
 def form_part(html: str, form_id: str) -> str:
-    """Return the form with id `form_id` in `html`, through its closing tag."""
+    """Return the form with id `form_id` in `html` without its closing tag."""
     form = html[html.index(f'<form id="{form_id}"') :]
     return form[: form.index("</form>")]
 
@@ -96,7 +91,7 @@ def listing_row(client: TestClient, post_service: MagicMock, post: Post) -> str:
 
 
 def listing_item(response: Response) -> str:
-    """Return an htmx listing-item response's text, checking it replaces the item."""
+    """Check that `response` replaces a listing item for htmx and return its text."""
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#post-item-abc123"
     assert response.headers["hx-reswap"] == "outerHTML"

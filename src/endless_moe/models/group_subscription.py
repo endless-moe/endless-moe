@@ -8,8 +8,9 @@ from endless_moe.models.base import Base
 
 class GroupSubscription(Base):
     """
-    A group a user subscribed to; one row per user and group. Covers that exact group, not its
-    subgroups. Seen only by that user.
+    A group a user subscribed to. Subgroups aren't included.
+
+    Only that user can see it.
     """
 
     __tablename__ = "group_subscriptions"

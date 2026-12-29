@@ -128,7 +128,6 @@ async def test_submit_top_level(
     )
     calls.list_group_paths.assert_awaited_once_with(session)
     assert order.mock_calls == [
-        # the comment's text, as create_comment returned it, under the comment's id prefix
         call.render_markdown("Hi", "comment-m4y8rb", {"anime"}),
         call.refresh_post_activity(session, {3}),
         call.notify_comment(session, comment=comment, post=post, parent=None),
@@ -157,7 +156,7 @@ async def test_submit_reply(
 
     comment = await _submit(service, post, parent_slug="K3X9QA")
 
-    # with_users: the parent's author is notified
+    # `with_users` because the parent's author is notified
     calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", with_users=True)
     assert order.mock_calls == [
         call.create_comment(session, post=post, user_id=7, parent=parent, text="Hi", tags=[]),
@@ -375,7 +374,7 @@ async def test_submit_both_locks_with_both_grants(
 async def test_submit_reply_to_removed_before_lock(
     service: CommentService, calls: SimpleNamespace
 ) -> None:
-    # a removed parent the user can't see is not found, before any lock is checked
+    # the user can't see the removed parent, so it's not found even though it's locked too
     calls.get_comment.return_value = make_comment(
         user=make_user(id=8), removed_at=REMOVED_AT, locked_at=LOCKED_AT
     )
@@ -419,7 +418,7 @@ async def test_thread_live_renders_once(
     ]
     assert thread.text_html == "<p>html</p>"
     calls.build_tree.assert_called_once_with(comments, {1: "<p>html</p>", 2: "<p>html</p>"}, {})
-    # rendered for this view only
+    # the rendered HTML isn't stored
     assert post.text_html is None
     assert all(c.text_html is None for c in comments)
     session.commit.assert_not_awaited()
@@ -502,7 +501,7 @@ async def test_thread_hides_deleted_comment_with_replies(
 
     await service.thread(post, None)
 
-    # None is the placeholder; prune_hidden keeps it, as it has a visible reply
+    # None because it only shows as a placeholder for its reply
     calls.build_tree.assert_called_once_with(comments, {1: None, 2: "<p>reply</p>"}, {})
     calls.prune_hidden.assert_called_once_with(calls.build_tree.return_value, set())
 
@@ -523,7 +522,7 @@ async def test_thread_prunes_fully_deleted_branch(
     calls.flatten_tree.assert_called_once_with(
         calls.prune_hidden.return_value, new=set(), collapsed=set()
     )
-    # nothing visible is rendered, so group paths aren't looked up either
+    # group paths are only needed for rendering
     calls.render_markdown.assert_not_called()
     calls.list_group_paths.assert_not_awaited()
     assert thread.count == 0
@@ -772,7 +771,7 @@ async def test_comment_html_live(
     assert await service.comment_html(comment, VIEWER) == "<p>html</p>"
     calls.list_group_paths.assert_awaited_once_with(session)
     calls.render_markdown.assert_called_once_with("words", "comment-k3x9qa", {"anime"})
-    # rendered for this view only
+    # the rendered HTML isn't stored
     assert comment.text_html is None
     session.commit.assert_not_awaited()
 
@@ -799,7 +798,7 @@ async def test_delete_comment(
 
     assert await service.delete_comment(actor=actor, post=post, slug="K3X9QA") is comment
 
-    # a concurrent report waits for the delete, then sees the comment deleted
+    # the lock makes a concurrent report wait and then see the comment as deleted
     calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True)
     assert comment.deleted_at is not None
     assert not comment.admin_deleted
@@ -844,7 +843,7 @@ async def test_delete_comment_unknown(
     ("deleted_at", "error", "message"),
     [
         (None, NotCommentAuthor, "not the author of comment k3x9qa"),
-        # not found, not a refusal that confirms it exists
+        # `NotCommentAuthor` would confirm that it exists
         (DELETED_AT, CommentNotFound, "no comment K3X9QA"),
     ],
     ids=["live", "deleted"],
@@ -908,7 +907,7 @@ async def test_edit_comment_text_after_grace(
 ) -> None:
     comment = _own_comment(age=AFTER_GRACE)
     calls.get_comment.return_value = comment
-    # the text the comment held when the version was saved, and when mentions were synced
+    # the comment's text at the time of each call
     saved: list[str | None] = []
     synced: list[str | None] = []
     calls.add_comment_edit.side_effect = lambda *_, **__: saved.append(comment.text)
@@ -921,7 +920,7 @@ async def test_edit_comment_text_after_grace(
 
     assert await _edit_comment(service, post) is comment
 
-    # with_users: the comment renders with its author and remover
+    # `with_users` because the comment renders with its author and remover
     calls.get_comment.assert_awaited_once_with(session, post, "K3X9QA", lock=True, with_users=True)
     assert saved == ["old words"]
     assert synced == ["new words"]
@@ -1040,7 +1039,7 @@ async def test_edit_comment_unknown(
     [
         (8, None, NotCommentAuthor, "not the author of comment k3x9qa"),
         (7, DELETED_AT, CommentNotFound, "no comment K3X9QA"),
-        # not found for everyone, not a refusal that confirms it exists
+        # `NotCommentAuthor` would confirm that it exists
         (8, DELETED_AT, CommentNotFound, "no comment K3X9QA"),
     ],
     ids=["not author", "deleted", "deleted, not author"],

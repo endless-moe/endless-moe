@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  # GHCR rejects uppercase image names; github.repository is not lowercased
+  # GHCR rejects uppercase image names, and github.repository isn't lowercased
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
@@ -39,7 +39,7 @@ jobs:
   build:
     if: github.event_name == 'push'
     needs: checks
-    # the staging VPS is arm64; a native runner builds without emulation
+    # the staging VPS is arm64. a native runner builds without emulation
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -100,8 +100,8 @@ jobs:
           COMMIT: ${{ needs.deploy.outputs.commit }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          # a re-run keeps the run number but may fall in the next month, so look for this
-          # run's tag before computing the version from the clock
+          # a re-run keeps its run number but may fall in the next month, where the clock would give
+          # it a second version
           existing=$(git tag --points-at "$COMMIT" --list "*.*.$RUN_NUMBER")
           if [ -n "$existing" ]; then
             version=$existing

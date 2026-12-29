@@ -114,8 +114,8 @@ async def test_list_mod_actions_loads_relations(session: MagicMock) -> None:
     await _list(session)
 
     compiled = sql(session.scalars.await_args.args[0])
-    # the actor is never NULL; the others may be. A post's group and author are inner joins
-    # inside the post's outer join.
+    # every action has an actor. the target user, post and comment can be NULL. a post always has a
+    # group and author, so those are inner joins inside the post's outer join
     assert re.search(
         r"FROM mod_actions JOIN users AS (\w+) ON \1\.id = mod_actions\.actor_id", compiled
     )
@@ -185,7 +185,7 @@ async def test_list_mod_actions_after(session: MagicMock) -> None:
     await _list(session, actions=frozenset({ModAction.GRANT_ADDED}), after="A2")
 
     cursor_query = executed(session)
-    # the cursor row is found whatever the filter
+    # the filter doesn't apply to the cursor's row
     assert sql(cursor_query) == (
         "SELECT mod_actions.created_at, mod_actions.id FROM mod_actions"
         " WHERE mod_actions.slug = %(slug_1)s::VARCHAR"
@@ -246,7 +246,7 @@ async def test_list_mod_actions_after_sets_prev(session: MagicMock) -> None:
 
 async def test_list_mod_actions_before(session: MagicMock) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=4))
-    # oldest first, as the reversed query returns them
+    # the reversed query returns the oldest first
     session.scalars.return_value = [
         ModActionEntry(slug="a3"),
         ModActionEntry(slug="a2"),

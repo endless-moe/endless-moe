@@ -729,7 +729,7 @@ def test_reference_report_closed_on_removed_comment(
     assert '<h2 class="mail-reference-heading">Reported comment</h2>' in text
     assert '<span class="report-outcome">removed</span>' in text
     assert "/approve" not in text
-    # the queue's decisions only: no Restore
+    # reports only get the queue's controls, which don't include Restore
     assert "/mod/restore" not in text
     assert "/mod/remove" not in text
 

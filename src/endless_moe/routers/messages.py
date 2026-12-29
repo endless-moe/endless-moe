@@ -46,10 +46,7 @@ def _compose_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    """
-    Render the compose page to `username`, or to the moderation team for `None`. htmx requests
-    get the form alone, to swap in place.
-    """
+    """Render the compose page. A `username` of None is for writing to the mod team."""
     if username is None:
         action = "/messages/mods"
         template = "messages/compose_team.html"
@@ -84,10 +81,7 @@ def _appeal_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    """
-    Render the appeal page for `target`. htmx requests get the form alone, as on compose.
-    `existing_slug` names the item's appeal conversation the text wasn't sent to.
-    """
+    """Render the appeal page. `existing_slug` is the conversation if it was already appealed."""
     action = f"/messages/appeal/{target.post.slug}"
     if target.comment is not None:
         action = f"{action}/{target.comment.slug}"
@@ -242,7 +236,7 @@ async def start_appeal(
             origin=request_origin(request),
         )
     except ConversationInvalid as error:
-        # the page names the item; appeal raises ConversationInvalid only after finding it
+        # the item exists because appeal looks it up before raising ConversationInvalid
         return _appeal_page(
             request,
             await conversations.appeal_target(viewer, post_slug, comment_slug),
@@ -252,7 +246,7 @@ async def start_appeal(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     except AppealExists as error:
-        # a second form (another tab) sent after the first created the conversation
+        # the appeal was already sent, for example from another tab
         return _appeal_page(
             request,
             await conversations.appeal_target(viewer, post_slug, comment_slug),
@@ -280,7 +274,7 @@ async def compose(
     if viewer is None:
         return _to_login()
     recipient = await conversations.compose_target(viewer, username)
-    # compose_target never returns a deleted account, whose username is NULL
+    # only for mypy. compose_target never returns a deleted account, so the username is set
     return _compose_page(request, recipient.username or username)
 
 
@@ -305,11 +299,11 @@ async def start(
             origin=request_origin(request),
         )
     except ConversationInvalid as error:
-        # start always names the recipient
+        # only None for the mod team
         assert error.recipient is not None
         return _compose_page(
             request,
-            # as in compose
+            # only for mypy. the recipient isn't deleted, so the username is set
             error.recipient.username or username,
             values=error.values,
             errors=error.errors,
@@ -357,7 +351,7 @@ async def reply(
                 request,
                 "messages/_reply_form.html",
                 {
-                    # slugs are lowercase; MessageInvalid is raised after the lookup by slug
+                    # the conversation was found, and stored slugs are lowercase
                     "slug": slug.lower(),
                     "values": error.values,
                     "errors": error.errors,
@@ -377,7 +371,7 @@ async def reply(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     url = f"/messages/{slug.lower()}"
-    # htmx: a redirect to the current URL plus a fragment only scrolls, without reloading
+    # no fragment for htmx because it would then only scroll instead of reloading
     if is_htmx(request):
         return see_other(request, url)
     return RedirectResponse(f"{url}#message-{message.slug}", status_code=status.HTTP_303_SEE_OTHER)

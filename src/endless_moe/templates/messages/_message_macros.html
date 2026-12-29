@@ -1,21 +1,20 @@
 {#
-  The conversation page and its htmx partials use these. A deleted account has no user page,
-  so its name shows as "[deleted]", unlinked, to everyone.
+  used by the conversation pages. a deleted account has no user page, so its name is "[deleted]"
+  without a link, even for admins
 #}
 {% macro message_author(user) -%}
 {% if user is none or user.deleted_at %}<span class="message-author">[deleted]</span>
 {%- else %}<a class="message-author" href="/user/{{ user.username }}">{{ user.username }}</a>{% endif %}
 {%- endmacro %}
 
-{# the other side of a team conversation, with the mark distinguished content has #}
+{# the mod team's name, labeled like distinguished content #}
 {% macro team_author(label) -%}
 <span class="message-author">{{ label }}</span> <span class="official-label">Moderator</span>
 {%- endmacro %}
 
 {#
-  one MessageView in the conversation with `conversation_slug`; a deleted one keeps its author
-  and time, and its view has no text. `team`: the conversation is with the moderation team,
-  where no message can be deleted.
+  `view` is a MessageView. a deleted message keeps its author and time but has no text. `team` is
+  whether the conversation is with the mod team, where messages can't be deleted
 #}
 {% macro message_item(view, conversation_slug, team) -%}
 <article id="message-{{ view.slug }}" class="message{% if view.team_label %} official official-moderator{% endif %}">
@@ -27,7 +26,7 @@
   {% if view.deleted %}
   <div class="message-text message-deleted">[deleted]</div>
   {% else %}
-  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  {# the Markdown renderer also drops hx- attributes from this user-written HTML #}
   <div class="message-text" hx-ignore>{{ view.text_html | safe }}</div>
   {% if view.own and not team %}
   <details class="delete-control">

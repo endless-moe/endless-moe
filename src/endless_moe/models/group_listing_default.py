@@ -6,8 +6,9 @@ from endless_moe.models.base import Base
 
 class GroupListingDefault(Base):
     """
-    The sort and period a group's page opens with for a user; one row per user and group. Covers
-    that exact group, not its subgroups. Without a row, the group follows the user's home default.
+    The sort and period a group's page opens with for a user.
+
+    Subgroups aren't affected. A group without a row uses the user's home default.
     """
 
     __tablename__ = "group_listing_defaults"
@@ -18,7 +19,7 @@ class GroupListingDefault(Base):
     group_id: Mapped[int] = mapped_column(
         ForeignKey("groups.id", ondelete="RESTRICT"), primary_key=True
     )
-    # a `PostSort` value; no check constraint, so adding a sort only needs an enum update
+    # a `PostSort` value. no CHECK so adding one doesn't need a migration
     sort: Mapped[str] = mapped_column(String)
-    # a `ListingPeriod` value; no check constraint, so adding a period only needs an enum update
+    # a `ListingPeriod` value. no CHECK so adding one doesn't need a migration
     period: Mapped[str] = mapped_column(String)

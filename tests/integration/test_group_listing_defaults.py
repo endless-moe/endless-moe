@@ -53,7 +53,7 @@ def test_home_default(register: Callable[[], Member]) -> None:
     assert _current(reader, "/") == ["New", "7 days"]
     assert _current(reader, "/~anime") == ["New", "7 days"]
 
-    # activity and all time saved on a group holds against the home default
+    # a group's saved default wins over the home default even if it's the site's own default
     assert reader.post("/~anime/listing-default", data=ACTIVITY_ALL).status_code == 303
     assert _current(reader, "/~anime") == ["Activity", "All time"]
     assert _current(reader, "/") == ["New", "7 days"]

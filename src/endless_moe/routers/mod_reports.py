@@ -63,7 +63,6 @@ async def approve_post_reports(
     post, _ = await report_service.approve(
         actor=viewer, post_slug=post_slug, comment_slug=None, origin=request_origin(request)
     )
-    # see page_origin; else back to the post
     page = page_origin(request)
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
@@ -83,7 +82,6 @@ async def approve_comment_reports(
     post, comment = await report_service.approve(
         actor=viewer, post_slug=post_slug, comment_slug=comment_slug, origin=request_origin(request)
     )
-    # see page_origin; else back to the comment
     page = page_origin(request)
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
@@ -136,7 +134,7 @@ async def send_report_reply(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # the form offers only the kinds the user sees
+    # the form only offers these kinds
     if kind not in PUBLIC_TEAM_KINDS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT)
     try:
@@ -167,7 +165,7 @@ async def _reasons_page(
     report_service: ReportService,
     viewer: Viewer,
     *,
-    # the slug of the reason whose edit form was refused; None for the add form
+    # slug of the reason whose edit was refused, or None for the add form
     refused_slug: str | None = None,
     error: ReasonInvalid | None = None,
 ) -> Response:
@@ -234,7 +232,7 @@ async def edit_reason(
             origin=request_origin(request),
         )
     except ReasonInvalid as error:
-        # slugs are lowercase; ReasonInvalid is raised after the lookup by slug
+        # the reason was found, and stored slugs are lowercase
         return await _reasons_page(
             request, report_service, viewer, refused_slug=slug.lower(), error=error
         )

@@ -11,7 +11,7 @@ CONFIRM_PREFIX = "/settings/email/confirm/"
 def _change(
     member: Member, *, current_password: str | None = None, **form: str
 ) -> tuple[httpx2.Response, str]:
-    """Post the password form from `member.client`; return the response and the new password."""
+    """Submit the password form and return the response and the new password."""
     new_password = secrets.token_urlsafe(18)
     response = member.client.post(
         "/settings/password",

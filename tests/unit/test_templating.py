@@ -14,7 +14,7 @@ from tests.unit.builders import make_viewer
 
 @pytest.fixture
 def fresh_settings() -> Iterator[None]:
-    """Make the app read its settings from the environment the test sets."""
+    """Clear the cached settings so that the app reads the environment set by the test."""
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -36,7 +36,6 @@ def test_invite_code_filter() -> None:
 def test_site_name_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SITE_NAME", "Test Site")
 
-    # the 404 page renders base.html without loading the user
     text = TestClient(app).get("/no-such-page").text
 
     assert " - Test Site</title>" in text

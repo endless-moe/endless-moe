@@ -73,7 +73,7 @@ ORIGINS = [
     "/mod/reports?after=abc123",
     "/mod/mail/cv2abc34",
 ]
-# pages it doesn't: the post page itself, and URLs outside the allowlist
+# pages it doesn't return to. the first two are the post page itself
 IGNORED_ORIGINS = [
     "/~anime/abc123",
     "/~anime/abc123/some_title",
@@ -172,7 +172,7 @@ def test_post_page_author(
         text="**body**", tags=["a", "b"], pinned_tags=["a"], user=make_user(id=logged_in.id)
     )
     post_service.post.return_value = post
-    # the stored HTML has the post's element ids; a copy in the preview would repeat them
+    # the edit preview can't use this because it would repeat the post's element ids
     comment_service.thread.return_value = Thread("<p><strong>body</strong></p>", [], 0)
 
     text = client.get(post.url_path).text
@@ -249,7 +249,7 @@ def test_post_page_admin_on_others_post(
     assert versions.index("purges Nov 18") < versions.index("purges Nov 17")
     article = post_article(text)
     assert 'class="edit-control"' not in article
-    # the admin's delete, not the author's
+    # admins delete other users' posts from the Mod menu instead
     assert '<details class="delete-control" name="actions-post">' not in article
 
 
@@ -261,7 +261,7 @@ def test_post_page_without_text(client: TestClient, post_service: MagicMock) -> 
 
     assert "post-text" not in text
     assert "source-control" not in text
-    # logged out: the row holds Link alone
+    # only Link is left when logged out
     actions = post_actions(text)
     assert actions.startswith('<div class="actions">\n\n<a class="permalink"')
     assert "<details" not in actions
@@ -396,7 +396,7 @@ def test_post_page_ids_unique(
     post_service: MagicMock,
     viewer: Viewer,
 ) -> None:
-    # the author's Change tags form beside the top-level comment form, and every Mod menu item
+    # the Change tags form and the top-level comment form both have a tags field
     log_in(viewer)
     post = make_post(text="body", tags=["a"], user=make_user(id=viewer.id))
     post_service.post.return_value = post
@@ -632,7 +632,7 @@ def test_admin_deleted_notice_admin(
 
 @pytest.mark.parametrize(
     "viewer",
-    # an admin sees the content until it's purged
+    # for an admin, hidden content means it was purged
     [make_viewer(is_admin=True), make_viewer(Grant.POST_REMOVE)],
     ids=["admin_purged", "remove_holder"],
 )
@@ -957,7 +957,7 @@ def test_no_note_badge_on_hidden_post(
     comment_service: MagicMock,
     mod_note_service: MagicMock,
 ) -> None:
-    # removed, and the holder lacks the remove grant: only group and time show
+    # without the remove grant the holder can't see who wrote a removed post
     log_in(make_viewer(Grant.USER_MOD_NOTES))
     post = make_post(removed_at=DELETED_AT, user=make_user(id=8, username="B"))
     post_service.post.return_value = post
@@ -1073,7 +1073,7 @@ def test_post_page_untagged_not_gated_hidden_line_rendered(
     text = client.get(post.url_path).text
 
     assert "<p>a comment</p>" in text
-    # CSS shows it only while a post gate is closed; an htmx tag edit can add one
+    # CSS only shows it while the post's gate is closed. an htmx tag edit can add a gate
     assert HIDDEN_COMMENTS_LINE in text
     assert 'class="concealed' not in text
 
@@ -1343,7 +1343,7 @@ def test_submit_htmx(
 
 
 def test_submit_logged_out(client: TestClient, post_service: MagicMock) -> None:
-    # login session ended between loading the form and posting it
+    # the login session can end between loading the form and sending it
     response = client.post("/~anime/submit", data=FIELDS)
 
     assert response.status_code == 303
@@ -1511,7 +1511,7 @@ def test_author_routes_refused(
 def test_delete_post(client: TestClient, post_service: MagicMock, logged_in: Viewer) -> None:
     post_service.delete_post.return_value = make_post(deleted_at=DELETED_AT)
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post("/~manga/ABC123/delete")
 
     assert response.status_code == 303
@@ -1579,7 +1579,7 @@ def test_delete_post_htmx_listing(
 def test_edit_post(client: TestClient, post_service: MagicMock, logged_in: Viewer) -> None:
     post_service.edit_post.return_value = make_post(title="New")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post(
         "/~manga/ABC123/edit", data={"title": "New", "text": "words", "tags": "a\nb"}
     )
@@ -1627,7 +1627,6 @@ def test_edit_post_htmx(
     article = post_article(response.text)
     assert "<p>new words</p>" in article
     assert "(edited <time" in article
-    # after the article
     log = response.text[response.text.index("</article>") :]
     assert '<section id="post-log" class="post-log" hx-swap-oob="true">' in log
     assert "<summary>Post log (1)</summary>" in log
@@ -1749,7 +1748,7 @@ def test_edit_post_tags(
 ) -> None:
     post_service.edit_post_tags.return_value = post
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post("/~manga/ABC123/tags", data={"tags": "a\nb"})
 
     assert response.status_code == 303
@@ -1788,7 +1787,7 @@ def test_edit_post_tags_resubmit_back(
 ) -> None:
     post_service.edit_post_tags.return_value = post
 
-    # the 422 page's form, sent from that page: its back wins over the Referer
+    # the refused form is on the tags route's URL, so its `back` has to win over Referer
     response = client.post(
         TAGS_URL, data={"tags": "a", "back": LISTING_BACK}, headers=referer(TAGS_URL)
     )

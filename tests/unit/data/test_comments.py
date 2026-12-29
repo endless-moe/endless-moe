@@ -59,7 +59,7 @@ async def test_create_comment_reply(session: MagicMock, insert_with_slug: MagicM
     )
     assert comment is insert_with_slug.return_value
     assert comment.post is post
-    # loaded for rendering the new comment
+    # rendering the new comment needs its author
     session.get.assert_awaited_once_with(User, 7)
     assert comment.user is user
 
@@ -85,7 +85,7 @@ async def test_create_comment_top_level(session: MagicMock, insert_with_slug: Ma
     )
     assert comment is insert_with_slug.return_value
     assert comment.post is post
-    # loaded for rendering the new comment
+    # rendering the new comment needs its author
     session.get.assert_awaited_once_with(User, 7)
     assert comment.user is user
 
@@ -118,13 +118,13 @@ async def test_list_comments_order_and_load(session: MagicMock) -> None:
     assert "WHERE comments.post_id = " in compiled
     assert "ORDER BY comments.created_at, comments.id" in compiled
     assert "JOIN users AS users_1 ON users_1.id = comments.user_id" in compiled
-    # the remover is NULL on a comment that isn't removed
+    # the remover is NULL if the comment isn't removed
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = comments.removed_by_id" in compiled
     assert 3 in params(statement).values()
 
 
 def _plain_sql(statement: Any) -> str:
-    """`statement`'s SQL with each bind parameter written as `?`."""
+    """Return the SQL of `statement` with each placeholder written as `?`."""
     return re.sub(r"%\(\w+\)s", "?", sql(statement))
 
 
@@ -151,7 +151,7 @@ def _at(minute: int) -> datetime:
 
 
 async def test_list_user_comments_before(session: MagicMock) -> None:
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     rows = [make_comment(slug=f"c{n}xxxx", created_at=_at(n)) for n in (3, 4, 5)]
     session.scalars.return_value = rows
 
@@ -219,7 +219,6 @@ async def test_list_user_comments(session: MagicMock) -> None:
         " AND comments.deleted_at IS NULL AND comments.removed_at IS NULL"
         " ORDER BY comments.created_at DESC, comments.id DESC"
     ) in compiled
-    # author, remover, and the post with its group, author and remover are loaded
     assert "JOIN posts AS posts_1 ON posts_1.id = comments.post_id" in compiled
     assert "JOIN groups AS groups_1 ON groups_1.id = posts_1.group_id" in compiled
     assert "JOIN users AS users_1 ON users_1.id = posts_1.user_id" in compiled
@@ -244,7 +243,7 @@ async def test_list_user_comments_include_hidden(session: MagicMock) -> None:
 
     await _list_user_comments(session, include_hidden=True)
 
-    # removed and admin-deleted comments are included; comments their author deleted stay out
+    # includes removed and admin-deleted comments but not ones their author deleted
     assert (
         "WHERE comments.user_id = ?::BIGINT"
         " AND (comments.deleted_at IS NULL OR comments.admin_deleted)"
@@ -307,7 +306,7 @@ def test_add_comment_edit(session: MagicMock) -> None:
     (edit,) = session.add.call_args.args
     assert isinstance(edit, CommentEdit)
     assert (edit.comment_id, edit.created_at, edit.text, edit.tags) == (11, at, "old words", tags)
-    # a copy: changing the comment's list afterward doesn't change the version
+    # a copy, so later changes to the comment's tags don't change the saved version
     assert edit.tags is not tags
 
 

@@ -1,6 +1,6 @@
 name: deploy
 
-# called by ci.yaml after each build on main; run by hand to redeploy an earlier version
+# called by ci.yaml after each build on main. run it by hand to redeploy an earlier version
 on:
   workflow_call:
     inputs:
@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 env:
-  # GHCR rejects uppercase image names; github.repository is not lowercased
+  # GHCR rejects uppercase image names, and github.repository isn't lowercased
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
@@ -32,7 +32,7 @@ jobs:
     environment:
       name: staging
       url: https://${{ vars.STAGING_DOMAIN }}
-    # GitHub keeps one pending run per group; a newer pending run replaces an older one
+    # GitHub keeps one pending run per group. a newer one replaces it
     concurrency:
       group: staging
       cancel-in-progress: false
@@ -125,7 +125,7 @@ jobs:
             echo "::error::FORWARDED_ALLOW_IPS must be the Traefik network subnet, not *"
             exit 1
           fi
-          # optional; written into .env, so a newline or "$" would add or interpolate lines
+          # optional. in .env a newline would add a line and "$" would interpolate
           if [ -n "$RESEND_API_KEY" ] && [[ ! "$RESEND_API_KEY" =~ ^re_[A-Za-z0-9_]+$ ]]; then
             echo "::error::RESEND_API_KEY must look like re_ followed by letters, digits and _"
             exit 1
@@ -146,7 +146,7 @@ jobs:
             printf 'TRAEFIK_NETWORK=%s\n' "$TRAEFIK_NETWORK"
             printf 'TRAEFIK_ENTRYPOINT=%s\n' "$TRAEFIK_ENTRYPOINT"
             printf 'TRAEFIK_CERTRESOLVER=%s\n' "$TRAEFIK_CERTRESOLVER"
-            # unset: mail_backend stays "none" and every send fails
+            # without a key mail_backend stays "none" and every send fails
             if [ -n "$RESEND_API_KEY" ]; then
               printf 'MAIL_BACKEND=resend\n'
               printf 'RESEND_API_KEY=%s\n' "$RESEND_API_KEY"
@@ -161,7 +161,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-        # the token goes over stdin to `docker login`; $ACTOR expands here, in the runner
+        # the token goes over stdin to `docker login`. $ACTOR expands here, in the runner
         run: |
           # shellcheck disable=SC2029
           printf '%s' "$TOKEN" | ssh staging "set -eu

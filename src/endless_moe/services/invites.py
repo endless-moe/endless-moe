@@ -1,10 +1,4 @@
-"""
-Invite operations: the settings page lists, generates, and revokes a user's codes; admins set
-other users' allowances from the user page and see who invited whom.
-
-Every method but the reads (`overview`, `invite_target`, `invite_tree`, `invitee_count`)
-commits its own work; the invite and user primitives they call don't.
-"""
+"""Invite codes, how many each user can create and who invited whom."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,25 +32,23 @@ INVITES_AVAILABLE_MAX = 1000
 
 
 class NoInvitesLeft(Exception):
-    """Generating refused: the user's live codes already fill their allowance."""
+    """The user already has as many live codes as their allowance."""
 
 
 @dataclass(frozen=True)
 class InviteOverview:
-    """A user's live codes, newest first, and how many more they may generate."""
-
+    # live codes, newest first
     codes: list[InviteCode]
-    # None for admins, who have no limit
+    # how many more codes they can generate. None for admins because they have no limit
     remaining: int | None
 
 
 @dataclass(frozen=True)
 class InviteTree:
-    """Who invited `user` (`None` for an account made with the CLI) and whom they invited."""
-
     user: User
+    # None if the account was made with the CLI
     inviter: User | None
-    # with each one's registration time, newest first
+    # users who registered with this user's codes and when, newest first
     invitees: list[tuple[User, datetime]]
 
 
@@ -66,34 +58,27 @@ class InviteService:
         self.expiry = timedelta(days=settings.invite_expiry_days)
 
     async def overview(self, viewer: Viewer) -> InviteOverview:
-        """Return `viewer`'s live codes and remaining allowance; writes nothing."""
         codes = await list_live_invite_codes(self.session, user_id=viewer.id, expiry=self.expiry)
         if viewer.is_admin:
             return InviteOverview(codes, None)
         row = await get_user(self.session, viewer.id)
         # the row the Viewer was built from earlier in this request
         assert row is not None
-        # an allowance lowered below the live count leaves those codes working
+        # lowering an allowance doesn't revoke codes so there can be more live ones than it allows
         return InviteOverview(codes, max(0, row.invites_available - len(codes)))
 
     async def generate(self, actor: Viewer, origin: Origin) -> InviteCode:
-        """
-        Create and commit a code for `actor`, raising `Banned` for a banned user and
-        `NoInvitesLeft` if they're at their allowance.
-
-        Locks the user's row first, so concurrent generates are checked one at a time against
-        the locked row's admin flag and allowance. A refusal ends the transaction before
-        raising, so the lock isn't held while the caller renders its error. Records an
-        `invite_generated` audit event only when a code is created.
-        """
+        """Create an invite code. Users other than admins are limited by their allowance."""
         if actor.banned:
             raise Banned
+        # locked so concurrent requests are counted one at a time and can't exceed the allowance
         locked = await lock_user(self.session, actor.id)
         if not locked.is_admin:
             live = await count_live_invite_codes(
                 self.session, user_id=locked.id, expiry=self.expiry
             )
             if live >= locked.invites_available:
+                # releases the lock so it isn't held while the caller renders the error
                 await self.session.rollback()
                 raise NoInvitesLeft
         invite = await create_invite_code(self.session, user_id=locked.id)
@@ -109,10 +94,9 @@ class InviteService:
 
     async def revoke(self, actor: Viewer, code: str, origin: Origin) -> None:
         """
-        Delete `code` if `actor` created it and it's unused, and commit; otherwise no-op.
+        Delete one of the user's own unused codes. Any other code is ignored.
 
-        `code` is in stored form, from `lib.invite_codes.normalize_invite_code`. Records an
-        `invite_revoked` audit event only when a code was deleted.
+        The caller has to normalize `code` with `normalize_invite_code`.
         """
         if await revoke_invite_code(self.session, user_id=actor.id, code=code):
             record_audit_event(
@@ -125,22 +109,13 @@ class InviteService:
         await self.session.commit()
 
     async def invite_target(self, username: str) -> User:
-        """
-        Return the user named `username` (case-insensitive) for the admin invites form; writes
-        nothing. Raises `UserNotFound` if they don't exist.
-        """
         target = await get_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
         return target
 
     async def invite_tree(self, actor: Viewer, username: str) -> InviteTree:
-        """
-        Return the invite tree of the user named `username` (case-insensitive); writes nothing.
-
-        Raises `NotAllowed` unless `actor` is an admin, before the lookup, so a refusal doesn't
-        confirm the user exists; then `UserNotFound` for an unknown or deleted user.
-        """
+        # checked before the lookup so a refusal doesn't reveal whether the user exists
         if not actor.is_admin:
             raise NotAllowed
         target = await get_user_by_username(self.session, username)
@@ -153,10 +128,7 @@ class InviteService:
         )
 
     async def invitee_count(self, actor: Viewer, user: User) -> int:
-        """
-        Return how many accounts registered with `user`'s codes; writes nothing. Raises
-        `NotAllowed` unless `actor` is an admin.
-        """
+        """Count the accounts registered with a user's codes. Only admins can see this."""
         if not actor.is_admin:
             raise NotAllowed
         return await count_invitees(self.session, user.id)
@@ -165,16 +137,15 @@ class InviteService:
         self, *, actor: Viewer, username: str, value: int, origin: Origin
     ) -> User:
         """
-        Set and commit `invites_available` on the user named `username`, returning them.
+        Set a user's allowance, which their live codes count toward.
 
-        The caller checks that the actor is an admin and that `value` is from 0 to
-        `INVITES_AVAILABLE_MAX`. Raises `UserNotFound` if the target doesn't exist and
-        `NotAllowed` if the target is an admin. Records an `invites_set` audit event, with `actor`
-        as the actor, only when the value is set.
+        The caller has to check that `actor` is an admin and that `value` is from 0 to
+        `INVITES_AVAILABLE_MAX`.
         """
         target = await lock_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
+        # admins have no limit to set
         if target.is_admin:
             raise NotAllowed
         target.invites_available = value

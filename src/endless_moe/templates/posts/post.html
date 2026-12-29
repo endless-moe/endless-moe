@@ -4,7 +4,7 @@
 {% from "comments/_comment_macros.html" import comment_start, comment_end, comment_form with context %}
 {% from "macros/groups.html" import group_path_link %}
 
-{# post_hidden: deleted or removed, and the viewer may not see its content #}
+{# thread.post_hidden is true if the viewer can't see the content of the deleted or removed post #}
 {% set placeholder = "[deleted]" if post.deleted_at else "[removed]" %}
 {% block title %}{% if thread.post_hidden %}{{ placeholder }}{% else %}{{ post.title }}{% endif %}{% endblock %}
 
@@ -29,23 +29,23 @@
 
 <section class="comments" id="comments">
   <div class="comments-heading">
-  {# htmx-forms.js counts up from data-comment-count when it inserts a comment, and keeps data-comment-new #}
+  {# htmx-forms.js reads these counts to update the heading when it inserts a comment #}
   <h2 data-comment-count="{{ thread.count }}"{% if thread.new_count %} data-comment-new="{{ thread.new_count }}"{% endif %}>{{ thread.count }} comment{% if thread.count != 1 %}s{% endif %}{% if thread.new_count %} ({{ thread.new_count }} new){% endif %}</h2>
   {#
-    comment-tree.js shows these once the tree has comments; they need JS to act. Rendered on a
-    post with none too, for a first comment added with htmx.
+    comment-tree.js shows these once the tree has comments. they're rendered without comments too,
+    for a first comment added with htmx
   #}
   <div class="comment-tree-controls" hidden><button type="button" data-tree-action="expand">Expand all</button> <button type="button" data-tree-action="collapse-replies">Collapse replies</button></div>
   </div>
   {#
-    shown by CSS while the post gate is closed, in place of the comment tree; rendered for any
-    post with comments, since an htmx tag edit can add a gate to the article after page load
+    CSS shows this in place of the comment tree while the post's gate is closed. it's rendered for
+    every post with comments because an htmx tag edit can add a gate later
   #}
   {% if thread.tokens %}
   <p class="comments-concealed">Comments are hidden with the post. Show the post to read them.</p>
   {% endif %}
   {% if thread.tokens %}
-  {# flat tokens, not recursion: a reply chain can be deeper than Jinja's recursion allows #}
+  {# flat tokens because a reply chain can be deeper than Jinja's recursion allows #}
   <ol class="comment-tree">
   {% for token in thread.tokens %}
     {% if token.kind == "comment_start" %}{{ comment_start(token) }}
@@ -66,7 +66,9 @@
 {% endblock %}
 
 {% block sidebar %}
-{# left out on a hidden deleted post; on a hidden removed post the log holds only the
-   removal, lock and comment distinguish entries #}
+{#
+  a hidden deleted post has its log left out. on a hidden removed post the log only has the removal,
+  lock and comment distinguish entries
+#}
 {% if not (thread.post_hidden and post.deleted_at) %}{% include "posts/_post_log.html" %}{% endif %}
 {% endblock %}

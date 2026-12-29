@@ -1,8 +1,7 @@
 """
-Recovery email and password reset: the operations the account recovery settings, the confirm
-link, and the password reset pages perform.
+Recovery emails and password resets.
 
-The typed address is hashed and passed to the mailer, and never stored, logged, or put in an
+The typed address is only hashed and passed to the mailer. It's never stored, logged or put in an
 exception.
 """
 
@@ -66,7 +65,7 @@ PASSWORDS_DIFFER = "Passwords don't match."
 
 
 class EmailChangeInvalid(Exception):
-    """Email change refused; `errors` maps form field names to messages."""
+    """`errors` maps form fields to messages."""
 
     def __init__(self, errors: dict[str, str]) -> None:
         super().__init__(f"email change invalid: {', '.join(errors)}")
@@ -74,7 +73,7 @@ class EmailChangeInvalid(Exception):
 
 
 class PasswordResetInvalid(Exception):
-    """New password refused; `errors` maps form field names to messages."""
+    """`errors` maps form fields to messages."""
 
     def __init__(self, errors: dict[str, str]) -> None:
         super().__init__(f"password reset invalid: {', '.join(errors)}")
@@ -87,7 +86,7 @@ class PasswordResetExpired(Exception):
 
 @dataclass(frozen=True)
 class OutgoingMail:
-    """A mail to send after the response; its repr leaves out the recipient."""
+    """A mail to send after the response. The repr hides the address to keep it out of logs."""
 
     to: str
     subject: str
@@ -118,10 +117,9 @@ async def send_email_confirmation(
     note: str | None,
 ) -> None:
     """
-    Store `email`'s hash as user `user_id`'s pending email and mail them its confirm link.
+    Mail a confirm link for a new recovery email. It replaces any earlier pending one.
 
-    Replaces any earlier pending email. Raises `MailFailed` if the mail isn't sent, after
-    deleting the pending email the link would have confirmed.
+    Nothing stays pending if the mail can't be sent.
     """
     email_hash = await hash_secret(normalize_email(email))
     token = await create_email_confirmation(redis, PendingEmail(user_id, email_hash, note))
@@ -152,7 +150,7 @@ class RecoveryService:
 
     async def email_status(self, viewer: Viewer) -> EmailStatus:
         row = await get_user(self.session, viewer.id)
-        # the row the Viewer was built from earlier in this request
+        # the viewer was loaded from this row earlier in the request
         assert row is not None
         return EmailStatus(
             is_set=await has_email(self.session, viewer.id),
@@ -164,14 +162,10 @@ class RecoveryService:
         self, *, actor: Viewer, email: str, note: str, password: str
     ) -> None:
         """
-        Mail a confirm link for `email` to it; the address takes effect when the link is used.
+        Mail a confirm link to a new recovery email. It takes effect when the link is used.
 
-        Raises `RateLimited`, checking nothing, once the user has failed `reauth_failure_limit`
-        password checks in the window, a count shared with the other settings forms that check
-        the current password; `EmailChangeInvalid` with
-        the email and note errors, or else for a wrong password; `RateLimited` once
-        `email_confirm_send_limit` links were sent in the window; `MailFailed` if the mail
-        isn't sent.
+        Wrong passwords share a limit with the other settings forms that ask for the current
+        password. Links have their own limit.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
@@ -212,16 +206,15 @@ class RecoveryService:
 
     async def remove_email(self, *, actor: Viewer, password: str, origin: Origin) -> None:
         """
-        Clear `actor`'s recovery email and note, and commit.
+        Remove the user's recovery email and its note.
 
-        Password checks and their limit as in `request_email_change`. Records an `email_set`
-        audit event with the old hash when an email was set. Cancels any pending email and any
-        live password reset either way.
+        Any pending email or password reset is cancelled even if no email was set. Wrong passwords
+        share a limit with the other settings forms that ask for the current password.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
             raise RateLimited(await retry_after(self.redis, failures))
-        # as in request_email_change
+        # a logged-in user always has a username
         if (
             await authenticate(self.session, username=actor.username or "", password=password)
             is None
@@ -245,16 +238,14 @@ class RecoveryService:
         await cancel_password_reset(self.redis, actor.id)
 
     async def email_confirmation_live(self, token: str) -> bool:
-        """Return whether `token` would confirm a pending email, without using it."""
+        """Check a confirm link without using it up."""
         return await peek_email_confirmation(self.redis, token) is not None
 
     async def confirm_email(self, *, token: str, origin: Origin) -> bool:
         """
-        Make the pending email `token` confirms the user's recovery email, and commit.
+        Use a confirm link to set the user's recovery email.
 
-        Returns False, changing nothing, if the link expired, was used or replaced, or the user
-        is deleted; the link is used up either way. Records an `email_set` audit event with the
-        old hash, and cancels any live password reset.
+        Returns False if the link expired, was used or replaced, or its user is deleted.
         """
         pending = await take_email_confirmation(self.redis, token)
         if pending is None:
@@ -279,12 +270,12 @@ class RecoveryService:
         self, *, username: str, email: str, origin: Origin
     ) -> OutgoingMail | None:
         """
-        Create a reset link for the user `username` names if `email` is their recovery email,
-        and commit; return the mail carrying it, or `None`.
+        Create a reset link and return the mail to send.
 
-        Every outcome costs one hash verify and records a `password_reset_requested` audit
-        event, so the caller can show the same page for all of them. Raises `RateLimited`,
-        before any hashing, past the client network's or the username's attempt limit.
+        Returns None if `email` isn't the user's recovery email. The caller has to show the same
+        page either way and send the mail after the response. Otherwise the page or its timing would
+        reveal whether the username and email match. Every outcome verifies one hash for the same
+        reason.
         """
         username = username.strip()
         network_key = rate_limit_key("reset", client_network(origin.ip or ""))
@@ -323,14 +314,14 @@ class RecoveryService:
         )
 
     async def send_reset_mail(self, mail: OutgoingMail) -> None:
-        """Send `mail`; a failure is logged, not raised, as the response has already gone."""
+        """Send `mail`. Failures are only logged because the response has already been sent."""
         try:
             await self.mailer.send(to=mail.to, subject=mail.subject, body=mail.body)
         except MailFailed:
             logger.warning("password reset mail not sent")
 
     async def reset_token_live(self, token: str) -> bool:
-        """Return whether `token` would reset a password, without using it."""
+        """Check a reset link without using it up."""
         return await peek_password_reset(self.redis, token) is not None
 
     async def reset_password(
@@ -344,15 +335,12 @@ class RecoveryService:
         origin: Origin,
     ) -> str:
         """
-        Set the password of the user `token` resets, commit, and return a new login session
-        token for them.
+        Set a new password with a reset link and return a new login session token.
 
-        Raises `PasswordResetExpired` if the link expired, was used or replaced, or the user is
-        deleted; `PasswordResetInvalid` for a refused password, leaving the link usable. Records
-        a `password_reset` audit event, cancels any pending recovery email, clears the
-        username's login failure counts from every client and from this client's network, and
-        ends the session `old_login_token` names. With `end_other_sessions`, also ends every
-        other session of the user.
+        The link still works after an invalid password.
+
+        Clears the username's failed login counts overall and for this network. Lockouts on other
+        networks stay.
         """
         if await peek_password_reset(self.redis, token) is None:
             raise PasswordResetExpired

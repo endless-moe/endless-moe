@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(settings: Settings) -> FastAPI:
-    """Build the app; API docs and the OpenAPI schema are only served locally."""
+    """Build the app. API docs and the OpenAPI schema are only served locally."""
     app = FastAPI(
         title="endless-moe",
         lifespan=lifespan,
@@ -61,7 +61,7 @@ def create_app(settings: Settings) -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if settings.is_local else None,
         exception_handlers={
-            # HTTPException from FastAPI routes and Starlette's routing (404, 405) alike
+            # covers FastAPI's HTTPException and the 404 and 405 from Starlette's routing
             StarletteHTTPException: error_page,
             NotFound: not_found_page,
             NotAllowed: not_allowed_page,
@@ -72,8 +72,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.mailer = create_mailer(settings)
     app.add_middleware(CrossOriginProtection)
     app.add_middleware(NulRejection)
-    # requests for any host but site_url's get 400; inside SecurityHeaders, so the 400 gets
-    # the security headers
+    # requests for any host but site_url's get a 400
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[settings.site_host])
     # added last so it's outermost and also covers the other middlewares' rejections
     app.add_middleware(

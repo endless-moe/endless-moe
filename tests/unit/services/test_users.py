@@ -277,7 +277,7 @@ async def test_delete_with_content(
 
     await _delete(service, delete_content=True, delete_messages=False)
 
-    # before the content is marked deleted: it closes reports only on content not yet deleted
+    # closed first because it skips content that's already marked deleted
     at = locked.deleted_at
     assert order.mock_calls == [
         call.close_reports_on_user_content(session, user=locked, at=at),

@@ -1,9 +1,4 @@
-"""
-Base exceptions with one meaning on every page route.
-
-`error_pages` renders them without a route catching them: `NotFound` as 404, `NotAllowed` as
-403.
-"""
+"""Base exceptions that `error_pages` renders as a 404 or 403, so routes don't catch them."""
 
 
 class NotFound(Exception):
@@ -15,4 +10,4 @@ class NotAllowed(Exception):
 
 
 class Banned(NotAllowed):
-    """The actor is banned, and the operation takes part in the site."""
+    """The actor is banned and banned users can't do this."""

@@ -63,7 +63,7 @@ async def _user_page(
     viewer = request.state.viewer
     posts = [item for item in page.items if isinstance(item, Post)]
     comments = [item for item in page.items if not isinstance(item, Post)]
-    # None: no Report control, for a banned viewer
+    # None hides the Report control
     report_reasons = await report_service.form_reasons() if not viewer.banned else None
     bookmarks = await bookmark_service.state(viewer, posts=posts, comments=comments)
     # every item on the page is the profile user's
@@ -165,11 +165,7 @@ async def _invites_invalid_page(
     username: str,
     submitted: str,
 ) -> HTMLResponse:
-    """
-    Re-render the user page with the invites error and `submitted`, stripped, in the form.
-
-    htmx requests get the admin tools alone, without loading the user's posts.
-    """
+    """Show the invites form again with an error and the `submitted` value."""
     if is_htmx(request):
         return await _admin_tools(
             request,
@@ -222,7 +218,7 @@ async def user_page(
     after: str | None = None,
     before: str | None = None,
 ) -> Response:
-    # logged out, every username is a 404, so the page can't confirm a username exists
+    # always a 404 when logged out so it can't confirm that a username exists
     if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     kind = None
@@ -278,7 +274,7 @@ async def invite_tree(
     mod_note_service: ModNoteServiceDep,
     username: str,
 ) -> Response:
-    # logged out, as on the user page, so the response can't confirm a username exists
+    # always a 404 when logged out so it can't confirm that a username exists
     if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     tree = await invite_service.invite_tree(viewer, username)
@@ -314,14 +310,14 @@ async def set_invites_available(
     username: str,
     invites_available: FormStr = "",
 ) -> Response:
-    # logged out, as on the user page, so the response can't confirm a username exists
+    # always a 404 when logged out so it can't confirm that a username exists
     if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     # before parsing, so a non-admin gets 403 whatever they submit
     if not viewer.is_admin:
         raise HTTPException(status.HTTP_403_FORBIDDEN)
     try:
-        # int() strips whitespace; ValueError past 4300 digits as well as for non-integers
+        # int() strips whitespace. it also raises ValueError past 4300 digits
         value = int(invites_available)
     except ValueError:
         return await _invites_invalid_page(
@@ -369,10 +365,10 @@ async def set_grants(
     viewer: CurrentViewer,
     grant_service: GrantServiceDep,
     username: str,
-    # None when no box is ticked: browsers send nothing for unticked checkboxes
+    # None if no box is ticked because browsers don't send unticked ones
     grants: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
-    # logged out, as on the user page, so the response can't confirm a username exists
+    # always a 404 when logged out so it can't confirm that a username exists
     if viewer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     # before parsing, so a non-admin gets 403 whatever they submit

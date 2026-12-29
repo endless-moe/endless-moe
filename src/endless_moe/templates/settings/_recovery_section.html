@@ -1,4 +1,4 @@
-{# the settings page includes this; htmx requests get it alone -#}
+{# part of the settings page. htmx requests get only this -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% set email_errors = email_errors or {} -%}
 {% set remove_errors = remove_errors or {} -%}
@@ -21,7 +21,7 @@
 
     <div class="form-group">
       <label class="form-label" for="email">{% if email_status.is_set %}New recovery email{% else %}Recovery email{% endif %}</label>
-      {# never given a value: the address isn't stored, and isn't echoed back #}
+      {# has no value because the address isn't stored and is never sent back #}
       <input class="form-input" id="email" name="email" type="email" autocomplete="email"
         maxlength="{{ email_max_length }}" required data-keep
         {% if email_errors.email %}aria-invalid="true" aria-describedby="email-error"{% endif %}>

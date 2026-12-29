@@ -30,12 +30,12 @@ TITLE_MAX_LENGTH = 500
 LINK_MAX_LENGTH = 2000
 TEXT_MAX_LENGTH = 50_000
 
-# the control characters (Unicode category Cc) text may contain; Postgres can't store NUL
+# the only control characters text can contain. Postgres can't store NUL
 _TEXT_CONTROLS = frozenset("\n\t")
 
-# WHATWG URL parsing (pydantic-core), fixes instead of rejecting
-# strips tabs, line breaks and NUL, drops extra slashes after the scheme,
-# lowercases and punycodes the host, percent-encodes the path, adds "/" for an empty path
+# pydantic follows the WHATWG URL rules, which fix a bad URL instead of rejecting it. it strips
+# tabs, line breaks and NUL, drops extra slashes after the scheme, lowercases and punycodes the
+# host, percent-encodes the path and adds "/" for an empty path
 _LINK_ADAPTER: TypeAdapter[AnyUrl] = TypeAdapter(
     Annotated[AnyUrl, UrlConstraints(allowed_schemes=["http", "https"], host_required=True)]
 )
@@ -46,7 +46,7 @@ def _has_control(value: str, allowed: frozenset[str] = frozenset()) -> bool:
 
 
 def validate_title(value: str) -> None:
-    """Raise `ValueError` if `value` is not a legal title. Checks only; trim before calling."""
+    """Check a title that's already trimmed."""
     if not value.strip():
         raise ValueError("Titles can't be blank.")
     if len(value) > TITLE_MAX_LENGTH:
@@ -57,10 +57,9 @@ def validate_title(value: str) -> None:
 
 def validate_link(value: str) -> str:
     """
-    Return `value` as a canonical http or https URL; raise `ValueError` if it isn't one.
+    Check a link and return it in its canonical form, which is the one to store.
 
-    Store the returned form, not input `value`. The length limit applies to the returned form,
-    which percent-encoding can make longer than `value`.
+    Percent-encoding can make it longer than `value`. The length limit applies to the result.
     """
     try:
         link = str(_LINK_ADAPTER.validate_python(value))
@@ -74,7 +73,7 @@ def validate_link(value: str) -> str:
 
 
 def validate_text(value: str) -> None:
-    """Raise `ValueError` if `value` is too long or has control characters besides `\\n`, `\\t`."""
+    """Check a text whose line breaks are already normalized."""
     if len(value) > TEXT_MAX_LENGTH:
         raise ValueError(f"Text may not exceed {TEXT_MAX_LENGTH} characters.")
     if _has_control(value, _TEXT_CONTROLS):
@@ -82,13 +81,13 @@ def validate_text(value: str) -> None:
 
 
 class DistinguishedAs(StrEnum):
-    """The capacity a post or comment was distinguished in, recorded at the action."""
+    """The role someone had when they distinguished a post or comment."""
 
     MODERATOR = "moderator"
     ADMIN = "admin"
 
 
-# the label beside the author's name on a distinguished item, and in log lines
+# shown next to the author's name and in the logs
 DISTINGUISHED_AS_LABELS: dict[DistinguishedAs, str] = {
     DistinguishedAs.MODERATOR: "Moderator",
     DistinguishedAs.ADMIN: "Admin",
@@ -100,7 +99,7 @@ class Post(
 ):
     __tablename__ = "posts"
 
-    # 32^5 is about 33 million; a collision only lengthens that one slug
+    # 32^5 is about 33 million. a collision only makes that one slug longer
     slug_length = 5
 
     group_id: Mapped[int] = mapped_column(ForeignKey("groups.id", ondelete="RESTRICT"))
@@ -110,32 +109,30 @@ class Post(
     link: Mapped[str | None] = mapped_column(String(LINK_MAX_LENGTH))
     # Markdown source
     text: Mapped[str | None] = mapped_column(Text)
-    # `text` rendered when submitted; NULL when `text` is, otherwise NULL renders live on view
+    # `text` rendered when saved. if only this is NULL, it's rendered on each view
     text_html: Mapped[str | None] = mapped_column(Text)
-    # plain-text preview of `text` (`plain_excerpt`), set with `text_html`; NULL when `text` is
+    # plain-text preview of `text`. NULL if there's nothing to show
     excerpt: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
-    # tag locking: set only by grant-holder tag edits; the author's edit must keep every
-    # pinned tag and may not add a barred one
+    # tags a mod added, which the author can't remove, and tags a mod removed, which they can't add
     pinned_tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
     barred_tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
-    # only holders of `post.lock` and admins may comment while set; the reason is on the
+    # while set, only admins and holders of `Grant.POST_LOCK` can comment. the reason is on the
     # `mod_actions` row
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # set with `deleted_at` when an admin deleted the post; the `mod_actions` row names the admin
+    # True if an admin deleted someone else's post. the `mod_actions` row says who
     admin_deleted: Mapped[bool] = mapped_column(server_default=false())
-    # a `DistinguishedAs` value, or NULL when not distinguished; no check constraint, so adding a
-    # value only needs enum update
+    # a `DistinguishedAs` value or NULL. no CHECK so adding one doesn't need a migration
     distinguished_as: Mapped[str | None] = mapped_column(String)
-    # the later of `created_at` and the newest `created_at` among the comments that count as
-    # activity; equals `created_at` within the insert's transaction
+    # when the newest comment that counts as activity was posted. same as `created_at` if there are
+    # none. see `refresh_post_activity`
     last_activity_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    # comments not deleted and not removed, at any depth
+    # deleted and removed comments don't count
     comment_count: Mapped[int] = mapped_column(server_default="0")
 
-    # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
+    # async sessions can't lazy-load. "raise" makes a missing eager load fail at the access
     group: Mapped[Group] = relationship(lazy="raise")
     user: Mapped[User] = relationship(lazy="raise", foreign_keys="Post.user_id")
     removed_by: Mapped[User | None] = relationship(lazy="raise", foreign_keys="Post.removed_by_id")
@@ -164,24 +161,16 @@ class Post(
 
     @property
     def url_path(self) -> str:
-        """
-        Canonical path of the post's page, slugless once deleted or removed; needs `group`
-        loaded.
-        """
+        """Canonical path, without the title if deleted or removed. Needs `group` loaded."""
         path = f"/~{self.group.path}/{self.slug}"
-        # a purged post's title is NULL, and a purged post is always deleted
+        # the title check is for mypy. only deleted posts can have a NULL title
         if self.deleted_at is not None or self.removed_at is not None or self.title is None:
             return path
         title_slug = title_url_slug(self.title)
         return f"{path}/{title_slug}" if title_slug else path
 
     def visible_to(self, viewer: Viewer | None) -> bool:
-        """
-        Return whether `viewer` may see the post's content.
-
-        Purged: nobody. Deleted: admins only. Removed: the author, holders of
-        `Grant.POST_REMOVE`, and admins. Otherwise everyone.
-        """
+        """Check whether `viewer` can see the content. Nobody can once it's purged."""
         if self.title is None:
             return False
         if self.deleted_at is not None:
@@ -194,10 +183,10 @@ class Post(
 
     def entry_gate_tags(self, viewer: Viewer) -> list[str]:
         """
-        Return the post's tags that gate a comment shown apart from the post, as on the
-        bookmarks, notifications and user pages: the post's own gate, which its author doesn't see.
-        For a post `viewer` can't see, only the bare kinds ("spoiler", "nsfw"), since the post
-        page hides its sub-tags.
+        Get the post tags to gate a comment with when it's shown outside the post's page.
+
+        Empty for the post's author. If `viewer` can't see the post, it's only "spoiler" and "nsfw"
+        because the sub-tags are hidden from them.
         """
         if self.user_id == viewer.id:
             return []
@@ -207,17 +196,17 @@ class Post(
 
     @property
     def excerpt_cut(self) -> bool:
-        """Whether `excerpt` was cut short of the full text."""
+        """Whether the text is longer than `excerpt`."""
         return self.excerpt is not None and self.excerpt.endswith("…")
 
     @property
     def markdown_id_prefix(self) -> str:
-        """Prefix for element ids in the rendered text, unique per post."""
+        """Prefix that keeps element ids in the rendered text unique on the page."""
         return f"post-{self.slug}"
 
     @property
     def link_domain(self) -> str | None:
-        """Host of `link`, lowercase, without a leading "www."; `None` without a link."""
+        """Host of `link` without the "www." prefix."""
         if self.link is None:
             return None
         return (urlsplit(self.link).hostname or "").removeprefix("www.")

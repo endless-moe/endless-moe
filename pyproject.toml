@@ -35,8 +35,8 @@ dev = [
     "pytest-socket>=0.8.1",
     "pytest-timeout>=2.4.0",
     "ruff>=0.16",
-    # TestClient fully on httpx2 from 1.3 (1.2 still typed against httpx, failing mypy);
-    # fastapi only requires >=0.46
+    # TestClient in 1.2 is typed against httpx instead of httpx2, which fails mypy. fastapi only
+    # requires >=0.46
     "starlette>=1.3",
 ]
 
@@ -57,12 +57,12 @@ mypy_path = "src"
 testpaths = ["tests/unit"]  # only run unit tests by default
 pythonpath = ["src"]
 python_files = ["test_*.py"]
-# unit tests never touch the network; asyncio's event loop needs a unix socketpair
+# unit tests never touch the network, but asyncio's event loop needs a unix socketpair
 addopts = ["--cov", "--disable-socket", "--allow-unix-socket"]
 timeout = 10
 anyio_mode = "auto"  # run async tests without a per-test marker
-# integration tests hit a running server (BASE_URL), must be run explicitly:
-# `docker compose up -d && pytest tests/integration` (own pytest.ini, so no coverage)
+# integration tests need a running server (BASE_URL):
+# `docker compose up -d && pytest tests/integration`. their own pytest.ini leaves out coverage
 
 [tool.coverage.run]
 source = ["endless_moe"]

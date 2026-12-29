@@ -176,7 +176,7 @@ def home_new_week(log_in: Callable[[Viewer], Viewer]) -> Viewer:
     ("query", "sort", "period"),
     [
         ("", PostSort.NEW, ListingPeriod.WEEK),
-        # one of the two in the URL sets aside the whole default
+        # setting either one in the URL ignores the whole default
         ("?sort=comments", PostSort.COMMENTS, ListingPeriod.ALL),
         ("?period=3d", PostSort.ACTIVITY, ListingPeriod.THREE_DAYS),
     ],
@@ -552,7 +552,6 @@ def test_title_escaped(client: TestClient, post_service: MagicMock) -> None:
 
 
 def _group_info(html: str) -> str:
-    """Return the sidebar's group section."""
     return page_part(html, '<section class="group-info">', "</section>")
 
 
@@ -594,7 +593,7 @@ def test_nested_group_page_header_context(client: TestClient, post_service: Magi
     ("subscribed", "css_class", "action", "word"),
     [
         (frozenset({"anime"}), "subscribed", "/~anime/unsubscribe", "Unsubscribe"),
-        # subscriptions cover exact groups
+        # subscribing to a subgroup doesn't subscribe to its parent
         (frozenset({"anime.episodes"}), "not-subscribed", "/~anime/subscribe", "Subscribe"),
     ],
 )
@@ -661,7 +660,7 @@ def test_front_page_ignores_all_subgroups(client: TestClient) -> None:
             '<a href="?">Subscribed</a>',
             '<a href="?all_subgroups=1" aria-current="page">All</a>',
         ),
-        # the page cursor belongs to the listing being left
+        # the links drop the cursor because it's from the current listing
         (
             "?sort=new&period=3d&after=p1",
             ListingView(PostSort.NEW, ListingPeriod.THREE_DAYS),
@@ -718,7 +717,7 @@ def test_group_page_links_keep_all_subgroups(
     hrefs = re.findall(r'href="([^"]*)"', controls[: controls.index("</nav>")])
     pages = text[text.index('<nav class="pagination"') :]
     hrefs += re.findall(r'href="([^"]*)"', pages[: pages.index("</nav>")])
-    # the Subscribed link
+    # only the Subscribed link leaves it out
     hrefs.remove("?sort=new")
     # four sorts, four periods, All, Prev and Next
     assert len(hrefs) == 11
@@ -900,7 +899,6 @@ def test_ban_notice_for_banned_user(client: TestClient, banned: Viewer) -> None:
 
     notice = text[text.index('<div class="ban-notice" role="status">') :]
     assert notice.index("Your account is banned permanently.") < notice.index("</div>")
-    # the notice sits at the top of <main>
     assert text.index("<main>") < text.index('class="ban-notice"') < text.index("</main>")
     assert "sidebar-submit" not in text
     assert '<a class="sidebar-modmail" href="/messages/mods">Message the moderators</a>' in text
@@ -942,7 +940,7 @@ def test_front_page_note_badges(
     assert 'title="Spam warning: links to spam · ' in badge
     assert ">links to spam" in badge
     assert '<span class="mod-note-badge-more">+2</span>' in badge
-    # no notes: the slot is there, empty
+    # without notes the slot is empty but still there as htmx's swap target
     assert '<span id="mod-note-badge-post-bbb222" class="mod-note-badge-slot"></span>' in text
 
 
@@ -1015,10 +1013,10 @@ def test_listing_actions_author(
     assert '<details class="delete-control" name="actions-post-abc123">' in row
     assert '<details class="tags-control" name="actions-post-abc123">' in row
     assert 'id="tags-form-post-abc123"' in row
-    # title and text stay an edit on the post page
+    # title and text can only be edited on the post page
     assert "edit-control" not in row
     assert "/edit" not in row
-    # delete, tags, Bookmark and Ignore; their routes read the listing out of Referer
+    # delete, tags, Bookmark and Ignore. their routes read the listing out of Referer
     assert row.count("<form") == 4
     assert 'name="back"' not in row
 
@@ -1043,8 +1041,7 @@ def test_listing_actions_holder(
     assert "Remove" in row and "Lock comments" in row and "Move" in row and "Add mod note" in row
     # no edit history on the listing
     assert "edit-versions" not in row
-    # Bookmark and Ignore among them; the forms' routes and the ban page read the listing out
-    # of Referer
+    # includes Bookmark and Ignore. the routes and the ban page read the listing out of Referer
     assert row.count("<form") == 8
     assert 'name="back"' not in row
     assert '<a class="ban-link" href="/mod/bans/SomeOne?post=abc123">Ban</a>' in row
@@ -1053,7 +1050,7 @@ def test_listing_actions_holder(
 def test_listing_actions_hidden_deleted_for_holder(
     client: TestClient, post_service: MagicMock, log_in: Callable[[Viewer], Viewer]
 ) -> None:
-    # listed to a post.remove holder, who can't see it and has nothing left to do on it
+    # holders of post.remove still get it in listings but can't see it or do anything with it
     log_in(make_viewer(Grant.POST_REMOVE, Grant.POST_LOCK))
     post = make_post(deleted_at=DELETED_AT, admin_deleted=True)
 

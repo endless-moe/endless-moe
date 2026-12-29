@@ -45,7 +45,7 @@ async def test_list_user_items(session: MagicMock) -> None:
     session.execute.return_value = result_rows(*rows)
     post = make_post(id=5, slug="p5")
     comments = [make_comment(id=11, slug="c11xxx"), make_comment(id=12, slug="c12xxx")]
-    # loaded in an order of the database's choosing
+    # the database can return these in any order
     session.scalars.side_effect = [[post], comments]
 
     page = await _list(session, limit=3)
@@ -140,7 +140,7 @@ def _at(minute: int) -> datetime:
 
 
 async def test_list_user_items_before(session: MagicMock) -> None:
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     session.execute.return_value = result_rows(
         ("post", 3, _at(3)), ("comment", 14, _at(4)), ("post", 5, _at(5))
     )
@@ -204,7 +204,7 @@ async def test_list_user_items_include_hidden_comments_only(session: MagicMock) 
         "WHERE posts.user_id = %(user_id_1)s::BIGINT"
         " AND posts.deleted_at IS NULL AND posts.removed_at IS NULL UNION ALL"
     ) in compiled
-    # removed and admin-deleted comments are included; comments their author deleted stay out
+    # includes removed and admin-deleted comments but not ones their author deleted
     assert (
         "WHERE comments.user_id = %(user_id_2)s::BIGINT"
         " AND (comments.deleted_at IS NULL OR comments.admin_deleted) ORDER BY"

@@ -29,7 +29,7 @@ class AuditAction(StrEnum):
     CONVERSATION_STARTED = "conversation_started"
     MODMAIL_SENT = "modmail_sent"
     REPORT_SUBMITTED = "report_submitted"
-    # the same strings as the `ModAction` each accompanies
+    # the rest have the same values as in `ModAction`
     POST_TAGS_EDITED = "post_tags_edited"
     POST_TITLE_EDITED = "post_title_edited"
     GRANT_ADDED = "grant_added"
@@ -61,7 +61,7 @@ class AuditAction(StrEnum):
     POST_MOVED = "post_moved"
 
 
-# deleted by the purge once past `Settings.audit_delete_after`; other actions are kept
+# deleted after `Settings.audit_delete_after`. other actions are kept
 ROUTINE_ACTIONS: frozenset[AuditAction] = frozenset(
     {
         AuditAction.LOGIN,
@@ -78,7 +78,7 @@ ATTEMPTED_USERNAME_MAX_LENGTH = 64
 
 @dataclass(frozen=True)
 class Origin:
-    """Where a web request came from, as the request gave it; `record_audit_event` cleans it."""
+    """Where a web request came from. `record_audit_event` cleans the values."""
 
     ip: str | None
     user_agent: str | None
@@ -86,25 +86,23 @@ class Origin:
 
 class AuditEvent(IdMixin, Base):
     """
-    One account or admin event. Rows are appended, never edited, except by the purge.
+    An entry in the audit log. Only the purge changes or deletes rows.
 
-    The purge blanks `ip`, `user_agent` and `attempted_username` after
-    `Settings.audit_scrub_after`, removes `old_hash` from `email_set` details at the same
-    age, and deletes `ROUTINE_ACTIONS` rows after `Settings.audit_delete_after`.
+    After `Settings.audit_scrub_after` it erases `ip`, `user_agent`, `attempted_username` and the
+    `old_hash` in the details of `email_set` events.
     """
 
     __tablename__ = "audit_events"
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # an `AuditAction` value; no check constraint, so adding an action only needs enum update
+    # an `AuditAction` value. no CHECK so adding one doesn't need a migration
     action: Mapped[str] = mapped_column(String)
-    # the user who acted; NULL for CLI actions, and for failed logins and reset requests with
-    # an unknown username
+    # NULL for CLI actions and for failed logins and reset requests with an unknown username
     actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     target_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # action-specific facts, such as an invite code or a new value
+    # depends on the action, such as an invite code or a new value
     details: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'"))
-    # "web" or "cli", set by `record_audit_event`; no check constraint, as for `action`
+    # "web" or "cli"
     via: Mapped[str] = mapped_column(String)
     # asyncpg returns INET values as ipaddress objects
     ip: Mapped[IPv4Address | IPv6Address | None] = mapped_column(INET)

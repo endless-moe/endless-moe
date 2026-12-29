@@ -1,4 +1,4 @@
-{# the team's compose page includes this; htmx requests get it alone -#}
+{# part of the team's compose page. htmx requests get only this -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}
 {% set action = "/mod/mail/to/" ~ username -%}

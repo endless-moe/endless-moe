@@ -38,7 +38,7 @@ HEADER_CONTEXT = '<div class="site-header-context"><a href="/user/MyUser">'
 
 @pytest.fixture
 def invite_service(invite_service: MagicMock) -> MagicMock:
-    # an instance attribute set in __init__, which autospec doesn't see
+    # autospec doesn't see attributes that are set in __init__
     invite_service.expiry = timedelta(days=10)
     code = InviteCode(
         id=1, code="ABCDEFGHJKMNPQR", created_at=datetime(2026, 10, 20, 12, tzinfo=UTC)
@@ -49,7 +49,7 @@ def invite_service(invite_service: MagicMock) -> MagicMock:
 
 @pytest.fixture
 def client(client: TestClient, user_service: MagicMock, recovery_service: MagicMock) -> TestClient:
-    # TestClient talks plain HTTP, which a Secure cookie is never sent over
+    # TestClient uses plain HTTP, so cookies can't be Secure
     settings = Settings(database_url="", redis_url="", environment="local")
     app.dependency_overrides[get_user_service] = lambda: user_service
     app.dependency_overrides[get_recovery_service] = lambda: recovery_service

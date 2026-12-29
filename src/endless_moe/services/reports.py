@@ -1,10 +1,4 @@
-"""
-Reporting posts and comments, the report queue, approving reported items, and the list of
-report reasons.
-
-Reporting is rate limited per user; only saved reports count, and two concurrent reports can
-exceed the limit by one.
-"""
+"""Reports, the report queue and report reasons."""
 
 import unicodedata
 from collections import Counter
@@ -77,12 +71,7 @@ DESCRIPTION_CONTROL = "Descriptions can't contain line breaks or control charact
 
 
 class ReportInvalid(Exception):
-    """
-    Report refused; `errors` maps `form` or `text` to its message.
-
-    `values` holds `text` as submitted, stripped, and `reasons`, the chosen slugs that are
-    still offered, for re-rendering the form.
-    """
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, values: dict[str, str | list[str]], errors: dict[str, str]) -> None:
         super().__init__(f"report invalid: {', '.join(errors)}")
@@ -91,11 +80,7 @@ class ReportInvalid(Exception):
 
 
 class ReasonInvalid(Exception):
-    """
-    Reason refused; `errors` maps `label` or `description` to its message.
-
-    `values` holds `label` and `description` as submitted, stripped, for re-rendering the form.
-    """
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"reason invalid: {', '.join(errors)}")
@@ -104,11 +89,6 @@ class ReasonInvalid(Exception):
 
 
 def _validate_reason(label: str, description: str) -> tuple[str, str | None]:
-    """
-    Return `label` stripped and `description` stripped, `None` if that leaves it empty.
-
-    Raises `ReasonInvalid` for a blank label, either value too long, or a control character.
-    """
     label, description = label.strip(), description.strip()
     errors = {}
     if not label:
@@ -128,44 +108,42 @@ def _validate_reason(label: str, description: str) -> tuple[str, str | None]:
 
 @dataclass(frozen=True)
 class ReportView:
-    """One report as a holder of `Grant.REPORTS` sees it."""
-
     slug: str
     created_at: datetime
-    # the chosen reasons' labels, in the form's order
+    # reason labels in the order the report form lists them
     reasons: list[str]
     text: str | None
-    # the reporter's username, "[deleted]", or "a user" when the viewer isn't shown the name
+    # "a user" if the viewer can't see who reported it
     reporter_name: str
-    # whether `reporter_name` is a username to link to
+    # True if `reporter_name` is a real username
     reporter_linked: bool
-    # a `ReportOutcome` value; None while open
+    # a `ReportOutcome` or None while open
     outcome: str | None
     closed_at: datetime | None
-    # slugs of the team conversations started in reply to the reporter, oldest first
+    # modmail conversations with the reporter, oldest first
     reply_slugs: list[str]
 
 
 @dataclass(frozen=True)
 class QueueEntry:
-    """A reported post or comment in the queue, with its reports, newest first."""
+    """A reported post or comment. Reports are newest first."""
 
     post: Post
-    # None for a reported post; else the reported comment, on `post`
+    # None if the post itself was reported
     comment: Comment | None
-    # whether the viewer may see `post`; False only for a comment's removed or deleted post
+    # False if a reported comment is on a post the viewer can't see
     post_visible: bool
-    # the item's rendered text; None for a post without text
+    # None if the post has no text
     content_html: str | None
     open: list[ReportView]
     closed: list[ReportView]
-    # each reason's label and how many open reports chose it, in the form's order
+    # each reason's label and its number of open reports, ordered like the report form
     reason_counts: list[tuple[str, int]]
 
 
 @dataclass(frozen=True)
 class ItemReports:
-    """A post's or comment's reports, newest first, as shown on the item to holders."""
+    """Reports on one post or comment, newest first."""
 
     open: list[ReportView]
     closed: list[ReportView]
@@ -182,9 +160,9 @@ class ItemReports:
 @dataclass(frozen=True)
 class QueuePage:
     entries: list[QueueEntry]
-    # the `after` value for the next page; None on the last page
+    # None on the last page
     next_after: str | None
-    # the `before` value for the previous page; None on the first page
+    # None on the first page
     prev_before: str | None = None
 
 
@@ -218,7 +196,6 @@ class ReportService:
         self.settings = settings
 
     async def form_reasons(self) -> list[ReportReason]:
-        """Return the reasons the report form offers, in order."""
         return await list_reasons(self.session, include_retired=False)
 
     async def submit(
@@ -232,20 +209,15 @@ class ReportService:
         origin: Origin,
     ) -> Report:
         """
-        Report the post with `post_slug`, or its comment with `comment_slug`, for `actor`.
+        Report a post or comment. Users can only have one open report per item.
 
-        The item's row is locked first, so a report and the author's deletion serialize.
-        Raises `Banned` for a banned user; `PostNotFound` / `CommentNotFound` for an unknown or
-        deleted item, or one `actor` can't see (for a comment only the comment's own state
-        counts); `NotAllowed` when `actor` wrote it; `RateLimited` once `actor` has made
-        `report_user_limit` reports in the window; and `ReportInvalid` for a reason no longer
-        offered, invalid text, neither reason nor text, or an open report by `actor` on the
-        item. Writes an audit event naming the report.
+        A comment can be reported even if its post is removed or deleted.
         """
         if actor.banned:
             raise Banned
         post_id: int | None = None
         comment_id: int | None = None
+        # locked so the author can't delete it mid-report
         if comment_slug is None:
             post = await get_post(self.session, post_slug, lock=True)
             if post is None or post.deleted_at is not None or not post.visible_to(actor):
@@ -269,7 +241,7 @@ class ReportService:
             raise RateLimited(await retry_after(self.redis, limit_key))
 
         offered = {reason.slug: reason for reason in await self.form_reasons()}
-        # dict.fromkeys: submitted order, without repeats
+        # drops repeats but keeps the order
         chosen = list(dict.fromkeys(slug.lower() for slug in reason_slugs))
         reasons = [offered[slug] for slug in chosen if slug in offered]
         values: dict[str, str | list[str]] = {
@@ -294,7 +266,7 @@ class ReportService:
             raise ReportInvalid(values, {"form": ALREADY_REPORTED})
 
         try:
-            # a savepoint: a full rollback would expire the user the refused page renders
+            # savepoint because a full rollback would expire the user the page renders
             async with self.session.begin_nested():
                 report = await create_report(
                     self.session,
@@ -305,8 +277,7 @@ class ReportService:
                     reasons=reasons,
                 )
         except IntegrityError as error:
-            # a concurrent report by the same user passed has_open_report too. asyncpg's
-            # exception is at .orig.__cause__, as in data.users
+            # the user reported it twice at once. asyncpg's exception is at .orig.__cause__
             cause = getattr(error.orig, "__cause__", None)
             if getattr(cause, "constraint_name", None) not in OPEN_REPORT_UNIQUE_INDEXES:
                 raise
@@ -319,20 +290,16 @@ class ReportService:
             details={"report_id": report.id},
         )
         await self.session.commit()
-        # after the commit so only saved reports count toward the limit
+        # after the commit so failed attempts don't count
         await count_attempt(self.redis, limit_key)
         return report
 
     async def queue(self, viewer: Viewer, after: str | None, before: str | None) -> QueuePage:
         """
-        Return a page of the report queue for `viewer`: one entry per item with open reports,
-        the one with the newest open report first, starting after the entry whose newest open
-        report has slug `after`, or ending before the entry whose newest open report has slug
-        `before`. A `before` page with fewer than a full page before it is the first page.
+        List items with open reports, sorted by newest report.
 
-        Raises `NotAllowed` without `Grant.REPORTS`, and `ReportNotFound` for an unknown
-        `after` or `before`. Removed posts and comments are listed only to holders of the
-        matching remove grant. Text without stored HTML is rendered now and not saved.
+        `after` and `before` are report slugs. A `before` page that reaches the start shows the full
+        first page instead. Removed items are hidden from mods who can't remove that kind of item.
         """
         if not viewer.may(Grant.REPORTS):
             raise NotAllowed("report queue refused")
@@ -348,7 +315,7 @@ class ReportService:
                 after_id = cursor_id
         see_removed_posts = viewer.may(Grant.POST_REMOVE)
         see_removed_comments = viewer.may(Grant.COMMENT_REMOVE)
-        # one more than a page, to learn whether a next (or, with `before`, previous) page exists
+        # one extra to tell if there's another page
         items = await list_open_items(
             self.session,
             see_removed_posts=see_removed_posts,
@@ -358,7 +325,7 @@ class ReportService:
             before_id=before_id,
         )
         if before_id is not None and len(items) <= REPORT_ENTRIES_PER_PAGE:
-            # the start was reached: the first page
+            # reached the start so show the full first page
             before_id = None
             items = await list_open_items(
                 self.session,
@@ -370,7 +337,7 @@ class ReportService:
             )
         next_after = prev_before = None
         if before_id is not None:
-            # newest first, so the extra item is the one farthest from the cursor
+            # with `before`, the extra item comes first
             items = items[1:]
             prev_before = items[0].latest_slug
             next_after = items[-1].latest_slug
@@ -425,7 +392,7 @@ class ReportService:
         return QueuePage(entries, next_after, prev_before)
 
     async def open_count(self, viewer: Viewer) -> int:
-        """Return how many entries `viewer`'s report queue has over every page."""
+        """Count the items in the queue across all pages."""
         return await count_open_items(
             self.session,
             see_removed_posts=viewer.may(Grant.POST_REMOVE),
@@ -436,11 +403,9 @@ class ReportService:
         self, viewer: Viewer | None, post: Post, comments: list[Comment]
     ) -> dict[str, ItemReports]:
         """
-        Return the reports on `post` and on `comments` (`post`'s), keyed `"post"` or the
-        comment's slug, for showing on the items.
+        Get the reports on a post and its comments, keyed by "post" or the comment's slug.
 
-        Empty without a query when `viewer` is `None` or lacks `Grant.REPORTS`. Items
-        `viewer` can't see and items without reports are left out.
+        Empty for anyone who can't see reports. Items hidden from the viewer are skipped.
         """
         if viewer is None or not viewer.may(Grant.REPORTS):
             return {}
@@ -465,11 +430,10 @@ class ReportService:
         self, viewer: Viewer | None, posts: list[Post]
     ) -> dict[int, ItemReports]:
         """
-        Return the reports on `posts` themselves, not their comments, keyed by post id, for
-        showing on a listing's items.
+        Get the reports on the posts in a listing, keyed by post id.
 
-        Empty without a query when `viewer` is `None` or lacks `Grant.REPORTS`. Posts `viewer`
-        can't see and posts without reports are left out.
+        Reports on their comments aren't included. Empty for anyone who can't see reports. Posts
+        hidden from the viewer are skipped.
         """
         if viewer is None or not viewer.may(Grant.REPORTS):
             return {}
@@ -478,7 +442,7 @@ class ReportService:
             return {}
         by_post: dict[int, list[Report]] = {}
         for report in await list_reports_for_posts(self.session, sorted(visible)):
-            # the query returns only posts' own reports, which all have post_id
+            # always set because the query leaves out reports on comments
             assert report.post_id is not None
             by_post.setdefault(report.post_id, []).append(report)
         return await self._grouped(viewer, by_post)
@@ -486,7 +450,6 @@ class ReportService:
     async def _grouped[K](
         self, viewer: Viewer, by_key: dict[K, list[Report]]
     ) -> dict[K, ItemReports]:
-        """Split each key's reports, newest first, into open and closed views."""
         reply_slugs = await team_conversation_slugs_for_reports(
             self.session, {report.id for reports in by_key.values() for report in reports}
         )
@@ -509,14 +472,7 @@ class ReportService:
     async def approve(
         self, *, actor: Viewer, post_slug: str, comment_slug: str | None, origin: Origin
     ) -> tuple[Post, Comment | None]:
-        """
-        Close the open reports on the post with `post_slug`, or on its comment with
-        `comment_slug`, as `approved` by `actor`; return the post and the comment, if any.
-
-        Raises `NotAllowed` without `Grant.REPORTS`, and `PostNotFound` / `CommentNotFound`
-        for an unknown item or one `actor` can't see. With no open reports nothing is written;
-        otherwise writes a `reports_approved` row with the count and an audit event naming it.
-        """
+        """Close an item's open reports as approved."""
         if not actor.may(Grant.REPORTS):
             raise NotAllowed(f"approve refused on {comment_slug or post_slug}")
         post = await get_post(self.session, post_slug)
@@ -560,11 +516,7 @@ class ReportService:
         return post, comment
 
     async def reasons(self, actor: Viewer) -> list[ReportReason]:
-        """
-        Return every reason, retired ones included, in order.
-
-        Raises `NotAllowed` without `Grant.REPORT_REASONS`.
-        """
+        """List every reason including retired ones."""
         if not actor.may(Grant.REPORT_REASONS):
             raise NotAllowed("report reasons refused")
         return await list_reasons(self.session, include_retired=True)
@@ -577,7 +529,7 @@ class ReportService:
         )
         record_audit_event(
             self.session,
-            # the report reason ModAction and AuditAction values match
+            # these actions have the same value in both enums
             action=AuditAction(action.value),
             origin=origin,
             actor_id=actor.id,
@@ -588,13 +540,7 @@ class ReportService:
     async def add_reason(
         self, *, actor: Viewer, label: str, description: str, origin: Origin
     ) -> ReportReason:
-        """
-        Add a reason after the last one.
-
-        Raises `NotAllowed` without `Grant.REPORT_REASONS`, and `ReasonInvalid` for a blank
-        label, a value too long, or a control character. Writes a `report_reason_added` row and
-        an audit event naming it.
-        """
+        """Add a reason at the end of the list."""
         if not actor.may(Grant.REPORT_REASONS):
             raise NotAllowed("report reason add refused")
         label, normalized_description = _validate_reason(label, description)
@@ -605,13 +551,6 @@ class ReportService:
     async def edit_reason(
         self, *, actor: Viewer, slug: str, label: str, description: str, origin: Origin
     ) -> ReportReason:
-        """
-        Set the label and description of the reason with `slug`, retired or not.
-
-        Raises `NotAllowed` without `Grant.REPORT_REASONS`, `ReportReasonNotFound` for an
-        unknown slug, and `ReasonInvalid` as `add_reason`. When nothing changes nothing is
-        written; otherwise writes a `report_reason_edited` row and an audit event naming it.
-        """
         if not actor.may(Grant.REPORT_REASONS):
             raise NotAllowed(f"report reason edit refused on {slug}")
         reason = await get_reason(self.session, slug, lock=True)
@@ -628,14 +567,7 @@ class ReportService:
     async def set_reason_retired(
         self, *, actor: Viewer, slug: str, retired: bool, origin: Origin
     ) -> ReportReason:
-        """
-        Retire the reason with `slug`, hiding it from the form, or restore it.
-
-        Raises `NotAllowed` without `Grant.REPORT_REASONS`, and `ReportReasonNotFound` for an
-        unknown slug. When the reason is already in that state nothing is written; otherwise
-        writes a `report_reason_retired` or `report_reason_restored` row and an audit event
-        naming it.
-        """
+        """Hide a reason from the report form or bring it back."""
         if not actor.may(Grant.REPORT_REASONS):
             raise NotAllowed(f"report reason retire refused on {slug}")
         reason = await get_reason(self.session, slug, lock=True)
@@ -649,17 +581,10 @@ class ReportService:
         return reason
 
     async def move_reason(self, *, actor: Viewer, slug: str, up: bool, origin: Origin) -> None:
-        """
-        Swap the position of the reason with `slug` with its neighbour above (`up`) or below,
-        retired reasons included.
-
-        Raises `NotAllowed` without `Grant.REPORT_REASONS`, and `ReportReasonNotFound` for an
-        unknown slug. At the top or bottom nothing is written; otherwise writes a
-        `report_reason_edited` row with the direction and an audit event naming it.
-        """
+        """Swap a reason with the one above or below it. Retired reasons count."""
         if not actor.may(Grant.REPORT_REASONS):
             raise NotAllowed(f"report reason move refused on {slug}")
-        # locked: a concurrent move or add would read positions this one changes
+        # locked so another move or add can't read stale positions
         reasons = await list_reasons(self.session, include_retired=True, lock=True)
         slug = slug.lower()
         index = next((i for i, reason in enumerate(reasons) if reason.slug == slug), None)

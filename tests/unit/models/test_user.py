@@ -145,5 +145,5 @@ def test_identity_nullable_once_deleted() -> None:
 
 
 def test_no_relationships() -> None:
-    # auth state is read by column queries (data.users.load_viewer, data.user_grants)
+    # bans, grants and preferences are loaded into `Viewer` by data.users.load_viewer
     assert not User.__mapper__.relationships

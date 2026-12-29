@@ -27,7 +27,7 @@ DELETED_AT = datetime(2026, 11, 1, tzinfo=UTC)
 MEMBER = make_viewer()
 MODMAIL_HOLDER = make_viewer(Grant.MODMAIL)
 ALL_HOLDER = make_viewer(Grant.ALL)
-# has the id of `make_user`'s user, whose pages these tests open
+# same id as `make_user`'s default, so the pages in these tests are their own
 THEMSELF = make_viewer(id=3, username="SomeOne")
 
 ITEM_BUILDERS: dict[ItemKind, Callable[[], Post | Comment]] = {
@@ -214,13 +214,13 @@ def test_user_page_removed_marker(
 def test_user_page_admin_deleted_for_author(
     client: TestClient, post_service: MagicMock, logged_in: Viewer
 ) -> None:
-    # the listing serves the post as the post page does: no title or author
+    # not even the author sees the content of an admin-deleted post
     older = make_post(slug="def456", title="Older post")
     deleted = make_post(
         slug="abc123",
         title="Houseki no Kuni",
         link="https://example.com/x",
-        # the viewer wrote it: the admin deletion is named only to the author and holders
+        # only the author and holders see that an admin deleted it
         user_id=logged_in.id,
         removed_at=datetime(2026, 10, 19, tzinfo=UTC),
         deleted_at=datetime(2026, 10, 20, tzinfo=UTC),
@@ -342,7 +342,7 @@ def test_user_page_all_tab(
     assert '<a href="/user/SomeOne?type=post">Posts</a>' in text
     assert '<a href="/user/SomeOne?type=comment">Comments</a>' in text
     listing = text[text.index('<ol class="post-listing">') :]
-    # interleaved in the service's order: the comment entry, then the post
+    # in the order the service returned them
     assert listing.index('<section class="comment-entry">') < listing.index(
         f'href="{post.url_path}"'
     )
@@ -396,7 +396,7 @@ def test_user_page_comment_on_hidden_post(
 
     assert f'Comment on {placeholder} in <a href="/~anime">~anime</a>' in entry
     assert "Houseki" not in entry
-    # judged apart from its post: the comment is listed
+    # a hidden post doesn't hide the comment
     assert "<p>Great news</p>" in entry
 
 
@@ -413,7 +413,6 @@ def test_user_page_hidden_comment_for_holder(
 
     entry = _entry(client.get("/user/SomeOne?type=comment").text)
 
-    # labeled as in the comment tree
     assert "<p>Great news</p>" in entry
     assert "Removed" in entry
 
@@ -674,7 +673,7 @@ def test_user_page_notes_on_own_page(
     response = client.get("/user/SomeOne")
 
     assert '<section class="user-mod-notes">' in response.text
-    # no notes: the slot stays as an add's swap target
+    # without notes the slot is empty but still there as htmx's swap target
     assert '<span id="mod-note-badge-user" class="mod-note-badge-slot"></span>' in response.text
 
 
@@ -722,7 +721,7 @@ def test_user_page_admin(client: TestClient, admin: Viewer) -> None:
     assert '<label class="form-label" for="invites_available">Invites available</label>' in text
     assert 'value="2"' in text
     assert "aria-invalid" not in text
-    # the inviter and invitees are on the tree page alone
+    # the inviter is only on the tree page
     assert "Invited by" not in text
     assert 'action="/user/SomeOne/grants"' in text
     assert '<legend class="form-label">Grants</legend>' in text
@@ -1081,7 +1080,7 @@ def test_set_grants_htmx_renders_saved_grants(
 
 
 def _tree(*, deleted: bool = False) -> InviteTree:
-    """Return SomeOne's tree; `deleted` deletes the inviter and the older invitee."""
+    """Return SomeOne's invite tree. `deleted` deletes the inviter and the older invitee."""
     inviter = make_user(id=2, username="Inviter", slug="invtr")
     newer = make_user(id=4, username="Newer", slug="newer")
     older = make_user(id=5, username="Older", slug="older")

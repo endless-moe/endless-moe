@@ -82,7 +82,7 @@ def test_distinguish_comment(cast: Cast, client: httpx2.Client) -> None:
         article = _comment_article(html, marked)
         assert '<details class="comment-itself official official-moderator" open>' in article
         assert MODERATOR_LABEL in article
-        # the last comment: its markup runs on to the end of the page
+        # includes the rest of the page because this is the last comment
         other_article = _comment_article(html, other)
         assert '<details class="comment-itself" open>' in other_article
         assert "official-label" not in other_article
@@ -157,7 +157,7 @@ def test_mark_survives_grant_removal(cast: Cast, admin_client: httpx2.Client) ->
 
     response = admin_client.post(f"{page.base}/comments/{marked}/mod/undistinguish")
     assert response.status_code == 303
-    # the only comment: its markup runs on to the end of the page
+    # includes the rest of the page because this is the only comment
     article = _comment_article(cast.c.client.get(page.view).text, marked)
     assert '<details class="comment-itself" open>' in article
     assert "official-label" not in article

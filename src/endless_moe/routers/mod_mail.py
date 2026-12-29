@@ -34,7 +34,6 @@ def _compose_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    """Render the team's compose page to `username`; htmx requests get the form alone."""
     return templates.TemplateResponse(
         request,
         "mod/_mail_compose_form.html" if is_htmx(request) else "mod/mail_compose.html",
@@ -109,7 +108,8 @@ async def inbox(
     )
 
 
-# before the /mod/mail/{slug} routes, so a username such as "reply" reaches these
+# these come before the /mod/mail/{slug} routes because /mod/mail/{slug}/reply would match a
+# user named "reply"
 @router.get("/mod/mail/to/{username}")
 async def compose(
     request: Request, viewer: CurrentViewer, modmail: ModmailServiceDep, username: str
@@ -117,7 +117,7 @@ async def compose(
     if viewer is None:
         return _to_login()
     recipient = await modmail.compose_target(viewer, username)
-    # compose_target never returns a deleted account, whose username is NULL
+    # only for mypy. compose_target never returns a deleted account, so the username is set
     return _compose_page(request, recipient.username or username)
 
 
@@ -134,7 +134,7 @@ async def start(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # the form offers only the kinds the user sees
+    # the form only offers these kinds
     if kind not in PUBLIC_TEAM_KINDS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT)
     team_kind = TeamKind(kind)
@@ -150,7 +150,7 @@ async def start(
     except TeamConversationInvalid as error:
         return _compose_page(
             request,
-            # as in compose
+            # only for mypy. the recipient isn't deleted, so the username is set
             error.recipient.username or username,
             values=error.values,
             errors=error.errors,
@@ -197,7 +197,7 @@ async def reply(
                 request,
                 "mod/_mail_reply_form.html",
                 {
-                    # slugs are lowercase; TeamMessageInvalid is raised after the lookup by slug
+                    # the conversation was found, and stored slugs are lowercase
                     "slug": slug.lower(),
                     "values": error.values,
                     "errors": error.errors,
@@ -217,7 +217,7 @@ async def reply(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     url = f"/mod/mail/{slug.lower()}"
-    # htmx: a redirect to the current URL plus a fragment only scrolls, without reloading
+    # no fragment for htmx because it would then only scroll instead of reloading
     if is_htmx(request):
         return see_other(request, url)
     return RedirectResponse(f"{url}#message-{message.slug}", status_code=status.HTTP_303_SEE_OTHER)

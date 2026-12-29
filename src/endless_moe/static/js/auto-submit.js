@@ -9,7 +9,7 @@ const SELECT = "select[data-auto-submit]";
 // selects whose latest change came from the keyboard
 const keyed = new WeakSet();
 
-// set once a form is submitted: focus leaves the select while the next page loads
+// focus leaves the select while the next page loads, which would submit the form again
 let submitting = false;
 
 function submit(select) {

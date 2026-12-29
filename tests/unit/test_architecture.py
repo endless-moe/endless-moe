@@ -10,11 +10,10 @@ def test_import_contracts_kept() -> None:
         if isinstance(logger, logging.Logger) and not logger.disabled
     ]
     try:
-        # contracts live in pyproject.toml under [tool.importlinter]; failures print the import
-        # chain
+        # the contracts are in pyproject.toml under [tool.importlinter]
         assert lint_imports(no_logo=True, no_cache=True) == 0
     finally:
-        # lint_imports configures logging with dictConfig, which disables every existing logger
-        # it doesn't name; later tests read app logs through caplog
+        # lint_imports sets up logging in a way that disables the existing loggers. later tests need
+        # them to read app logs with caplog
         for logger in enabled:
             logger.disabled = False

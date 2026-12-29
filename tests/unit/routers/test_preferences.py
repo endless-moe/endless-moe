@@ -63,7 +63,7 @@ def test_device_sets_cookie(
     assert preference_service.method_calls == []
 
 
-# the values used without a cookie or account value are set like the others
+# the site's defaults are stored like any other value
 @pytest.mark.parametrize(
     ("path", "data", "cookie_start"),
     [
@@ -291,7 +291,7 @@ def test_account_preferences_rendered(
     assert '<input type="hidden" name="next" value="/?sort=new">' in theme
     width = _control(text, "page-width-control")
     assert f'<option value="default" selected>Default (account: {width_label})</option>' in width
-    # the account button is only on /settings: the footer select submits as soon as it changes
+    # only /settings has this button. the footer select submits as soon as it changes
     assert ACCOUNT_BUTTON not in _footer(text)
 
 

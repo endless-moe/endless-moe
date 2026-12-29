@@ -126,7 +126,7 @@ def test_report_checks() -> None:
         "CONSTRAINT ck_reports_outcome_with_closed CHECK ((closed_at IS NULL) = (outcome IS NULL))"
         in ddl
     )
-    # adding an outcome needs no migration
+    # a new outcome can be added without a migration
     assert ddl.count("CHECK") == 2
 
 

@@ -9,10 +9,10 @@ async def replace_user_grants(
     session: AsyncSession, *, user_id: int, grants: set[Grant], granted_by_id: int
 ) -> tuple[list[Grant], list[Grant]]:
     """
-    Make user `user_id`'s site-wide grants exactly `grants`; return those added and removed.
+    Replace a user's site-wide grants and return the ones added and the ones removed.
 
-    Both lists are in `GRANT_LABELS` order. Rows already held keep their `granted_by_id` and
-    `created_at`.
+    Both lists are in `GRANT_LABELS` order. Grants the user keeps still show who first gave them and
+    when.
     """
     rows = await session.scalars(
         select(UserGrant).where(UserGrant.user_id == user_id, UserGrant.group_id.is_(None))
@@ -28,12 +28,11 @@ async def replace_user_grants(
 
 
 async def delete_user_grants(session: AsyncSession, *, user_id: int) -> None:
-    """Delete every grant row of user `user_id`."""
     await session.execute(delete(UserGrant).where(UserGrant.user_id == user_id))
 
 
 async def list_user_grants(session: AsyncSession, user_id: int) -> frozenset[str]:
-    """Return user `user_id`'s site-wide grant values; group-scoped rows are excluded."""
+    """List a user's site-wide grants. Grants for a single group are left out."""
     grants = await session.scalars(
         select(UserGrant.grant).where(UserGrant.user_id == user_id, UserGrant.group_id.is_(None))
     )
@@ -42,8 +41,9 @@ async def list_user_grants(session: AsyncSession, user_id: int) -> frozenset[str
 
 async def list_site_grant_holders(session: AsyncSession) -> list[tuple[User, frozenset[str]]]:
     """
-    Return each undeleted user who is an admin or holds a site-wide grant, with their site-wide
-    grant values; unordered.
+    List admins and users with site-wide grants, each with those grants.
+
+    They come in any order. Deleted users are left out.
     """
     rows = await session.execute(
         select(User, UserGrant.grant)
@@ -53,7 +53,7 @@ async def list_site_grant_holders(session: AsyncSession) -> list[tuple[User, fro
     holders: dict[int, tuple[User, set[str]]] = {}
     for user, grant in rows:
         _, grants = holders.setdefault(user.id, (user, set()))
-        # an admin without grant rows joins to a NULL grant
+        # NULL for an admin without any grants
         if grant is not None:
             grants.add(grant)
     return [(user, frozenset(grants)) for user, grants in holders.values()]

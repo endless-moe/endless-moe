@@ -1,8 +1,4 @@
-"""
-User deletion: the operation the delete-account route performs.
-
-Failed attempts are rate limited per user, as each one checks the password.
-"""
+"""User account deletion."""
 
 from datetime import UTC, datetime
 
@@ -46,7 +42,7 @@ WRONG_PASSWORD = "Wrong password."
 
 
 class UserDeletionInvalid(Exception):
-    """Deletion refused; `errors` maps form field names to messages."""
+    """`errors` maps form fields to messages."""
 
     def __init__(self, errors: dict[str, str]) -> None:
         super().__init__(f"user deletion invalid: {', '.join(errors)}")
@@ -70,24 +66,11 @@ class UserService:
         origin: Origin,
     ) -> None:
         """
-        Delete `actor`'s account and commit; with `delete_content`, their posts and comments too;
-        with `delete_messages`, their messages and the subjects of conversations they started.
+        Delete `actor`'s account.
 
-        The username, case-insensitively, and the password must match. `delete_content` and
-        `delete_messages` are None when no choice was made, which is refused; when
-        `delete_content` is False, the content stays up and can never be deleted; when
-        `delete_messages` is False, the messages stay readable by the other participant. Raises
-        `UserDeletionInvalid` with every field error; the password is checked only once the other
-        fields pass. Raises `RateLimited`, checking nothing, once the user has failed
-        `reauth_failure_limit` password checks in the window, a count shared with the other
-        settings forms that check the current password.
-
-        The username's hash moves to `reserved_usernames`; the username, password, recovery
-        email and its note, admin role, invites, unused invite codes, notifications,
-        preferences, bookmarks, ignored posts and group subscriptions go, and so do any pending
-        email confirmation and password reset. Deleting content closes its open reports as
-        `deleted`, with no closer. Records an `account_deleted` audit event only when the account
-        is deleted. The caller ends the login session.
+        Their posts, comments and messages stay up unless they chose to delete them.
+        `delete_content` and `delete_messages` are None if they didn't choose, which is an error.
+        The caller has to log them out.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         if await attempt_count(self.redis, failures) >= self.settings.reauth_failure_limit:
@@ -111,7 +94,7 @@ class UserService:
         now = datetime.now(UTC)
         locked = await lock_user(self.session, actor.id)
         if locked.username is None:
-            # deleted by a concurrent request since the password check
+            # another request deleted the account first
             return
         self.session.add(
             ReservedUsername(
@@ -125,8 +108,8 @@ class UserService:
         locked.is_admin = False
         locked.invites_available = 0
         locked.deleted_at = now
-        # after every change above: these queries flush them, and ck_users_deleted_identity
-        # needs username and deleted_at to change together
+        # has to come after the changes above. these queries flush them and
+        # ck_users_deleted_identity needs username and deleted_at to change together
         await delete_user_grants(self.session, user_id=locked.id)
         await delete_user_preferences(self.session, user_id=locked.id)
         await delete_user_post_visits(self.session, user_id=locked.id)

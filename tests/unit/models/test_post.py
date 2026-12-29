@@ -75,7 +75,7 @@ def test_validate_link_returns_canonical_form(link: str, canonical: str) -> None
 @pytest.mark.parametrize(
     "link",
     [
-        # forms normalize_link produces from scheme tricks: "javascript:alert(1)" etc.
+        # normalize_link turns "javascript:alert(1)" into this
         "https://javascript:alert(1)",
         "https://data:text/html,<script>",
         "https://",
@@ -83,7 +83,7 @@ def test_validate_link_returns_canonical_form(link: str, canonical: str) -> None
         "https://[::1",
         "https://exa mple.com",
         "https://example.com/" + "a" * LINK_MAX_LENGTH,
-        # under the limit as typed, over it once percent-encoded
+        # only over the limit after percent-encoding
         "https://example.com/" + "あ" * (LINK_MAX_LENGTH // 3),
     ],
 )
@@ -139,7 +139,7 @@ def test_url_path(
         ("https://www.example.com/x", "example.com"),
         ("https://news.example.com", "news.example.com"),
         ("https://EXAMPLE.com:8080/x", "example.com"),
-        # validate_link stores internationalized hosts as punycode; shown as stored
+        # validate_link stores internationalized hosts as punycode
         ("https://www.xn--r8jz45g.jp/x", "xn--r8jz45g.jp"),
         (None, None),
     ],
@@ -164,7 +164,7 @@ def test_slug_length() -> None:
 
 
 def test_relationships_never_lazy_load() -> None:
-    # async sessions can't lazy-load; a missing eager load must fail loudly
+    # async sessions can't lazy-load. with "raise", a query that forgot to load one fails clearly
     relationships = Post.__mapper__.relationships
     assert relationships["group"].lazy == "raise"
     assert relationships["user"].lazy == "raise"
@@ -337,7 +337,7 @@ def test_sort_columns() -> None:
     [
         (make_viewer(id=8), None, ["spoiler.frieren", "nsfw", "anime"]),
         (make_viewer(id=AUTHOR_ID), AT, []),
-        # the post page hides a hidden post's sub-tags
+        # the sub-tags of a hidden post are hidden too
         (make_viewer(id=8), AT, ["nsfw", "spoiler"]),
     ],
     ids=["visible", "author", "hidden"],

@@ -2,22 +2,22 @@
   color-scheme: light dark;
 
   --background: light-dark(#fff, #1b1d21);
-  /* the same colors as THEME_COLORS in preferences/theme.py, here and in each theme block; change together */
+  /* has to match THEME_COLORS in preferences/theme.py, here and in each theme block */
   --background-secondary: light-dark(#eee, #24272c);
   --foreground: light-dark(#222, #ddd);
   --foreground-secondary: light-dark(#666, #999);
   --border: light-dark(#ccc, #3d4148);
   --link: light-dark(#1460aa, #6cb1f5);
   --link-visited: light-dark(#6c3fa0, #b99ae8);
-  /* counts that need a look, such as new comments inside listing links; differs from --link and
-     --link-visited */
+  /* for counts that need a look, such as new comments. some are inside links, so it has to differ
+     from --link and --link-visited */
   --attention: light-dark(#b34d00, #ec8b3c);
   --primary: light-dark(#1460aa, #3a86d4);
   --primary-foreground: #fff;
   --error: light-dark(#c62828, #ef6b6b);
   --spoiler-background: light-dark(#bbb, #4a4f57);
   --official-moderator: #2e7d32;
-  /* moderator green as small text; named themes use --official-moderator itself */
+  /* moderator green for small text. named themes use --official-moderator itself */
   --moderator-text: light-dark(#2e7d32, #66bb6a);
   --official-admin: #c25e00;
   --tag-spoiler: light-dark(#c25400, #b35a00);
@@ -187,8 +187,7 @@
   --main-max-width: 87.5rem;
 }
 
-/* the main track's max is reached only after the 1fr margins shrink to 0, so full fills the
-   viewport at every breakpoint */
+/* wider than any viewport, so the 1fr margins shrink to 0 and main gets all the space */
 :root[data-width="full"] {
   --main-max-width: 1000rem;
 }
@@ -222,7 +221,7 @@ body {
   gap: var(--gap);
 }
 
-/* sidebar beside main once there's room for both; below that it is a popover overlay */
+/* below this width the sidebar is a popover overlay */
 @media (min-width: 70rem) {
   body {
     grid-template-rows: auto 1fr auto;
@@ -261,7 +260,7 @@ h2 {
   font-size: 1rem;
 }
 
-/* the header shows the page's own name; the heading stays for screen readers */
+/* the header already shows the page's name, so this heading is only for screen readers */
 .heading-main-in-header {
   position: absolute;
   width: 1px;
@@ -271,11 +270,9 @@ h2 {
   white-space: nowrap;
 }
 
-/*
-  the logo and actions (log-in nav, Sidebar button) float at the ends of the first line; the context
-  sits between them when it fits, else on the full-width line below. The header's font size sets the
-  line's baseline, which the logo, context and actions text share
-*/
+/* the logo and actions (log-in nav, Sidebar button) float at the ends of the first line. the
+   context sits between them when it fits, else on the full-width line below. the header's font size
+   sets the baseline all three share */
 #site-header {
   grid-area: header;
   display: flow-root;
@@ -372,11 +369,8 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   background: rgb(0 0 0 / 0.3);
 }
 
-/*
-  dots instead of counts, for room in the header; the button's aria-label carries the counts, and
-  the sidebar shows them. Margin instead of a space between the dots, since the button underlines
-  its text on hover
-*/
+/* dots instead of counts to save room. the button's aria-label has the counts. the dots are
+   separated by a margin because the button would underline a space on hover */
 .site-header-sidebar-button .unread-count {
   display: inline-block;
   width: 0.5rem;
@@ -474,7 +468,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   margin-bottom: 0.2rem;
 }
 
-/* checkbox, then its label; hints and errors wrap to their own line */
+/* a checkbox and its label, with hints and errors on their own lines below */
 .form-check {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -601,7 +595,7 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   border-bottom: 0;
 }
 
-/* the username on its own line, with the count links below it */
+/* the username gets its own line above the count links */
 .logged-in-user-username {
   flex-basis: 100%;
   font-weight: bold;
@@ -697,15 +691,13 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
   font-size: 0.8rem;
 }
 
-/* muted while the viewer isn't subscribed; follows the form when htmx swaps it */
+/* muted while the viewer isn't subscribed. :has() keeps this right when htmx swaps the form */
 .group-list li:has(> .subscription-control.not-subscribed) > a {
   color: var(--foreground-secondary);
 }
 
-/*
-  the toggles share one column left of the tree: positioned from the outermost list, since the
-  nested lists are indented; without a top offset each stays level with its group
-*/
+/* the toggles share one column left of the tree. nested lists are indented, so they're positioned
+   from the outermost list. without a top offset each stays level with its group */
 main > .group-list:has(.subscription-control) {
   position: relative;
   padding-left: 7rem;
@@ -757,8 +749,7 @@ main > .group-list:has(.subscription-control) {
   color: var(--foreground-secondary);
 }
 
-/* switches between a page's sections (bookmarks' Posts and Comments), unlike sort controls,
-   which reorder one list */
+/* switches between a page's sections, such as Posts and Comments in bookmarks */
 .tabs {
   margin: 0 0 0.8rem;
   border-bottom: 1px solid var(--border);
@@ -776,7 +767,7 @@ main > .group-list:has(.subscription-control) {
 .tabs a,
 .tabs a:visited {
   display: block;
-  /* the bottom border sits over the bar's */
+  /* the bottom border covers the bar's */
   margin-bottom: -1px;
   padding: 0.4rem 0.9rem;
   border-bottom: 2px solid transparent;
@@ -807,7 +798,7 @@ main > .group-list:has(.subscription-control) {
   font-size: 1.1rem;
 }
 
-/* rows span main's full width: the negative inline margin cancels main's 0.8rem padding */
+/* the negative margin cancels main's padding so rows span its full width */
 .post-listing {
   margin: 0 -0.8rem;
   padding: 0;
@@ -828,10 +819,8 @@ main > .group-list:has(.subscription-control) {
   font-size: 1rem;
 }
 
-/*
- * the start of a post's text under its listing item; a cut one opens to the full text, and a
- * gated one is styled as details.concealed
- */
+/* the start of a post's text under its listing item. a cut one opens to the full text and a gated
+   one is styled as details.concealed */
 .post-preview {
   margin: 0.2rem 0;
   color: var(--foreground-secondary);
@@ -904,7 +893,7 @@ details.post-preview[open]:not(.concealed) > summary {
   --tag-color: var(--tag-nsfw);
 }
 
-/* a spoiler or NSFW gate: closed until the viewer opens it; summary reads "<label> Show/Hide" */
+/* a spoiler or NSFW gate, closed until the viewer opens it */
 details.concealed {
   --gate-color: var(--tag-spoiler);
   margin: 0.4rem 0;
@@ -945,8 +934,8 @@ details.concealed[open] > summary .concealed-hide {
   display: inline;
 }
 
-/* while the post gate is closed the comment tree and its controls are hidden and this line
-   shows in their place; a tree holding the URL fragment's target stays shown */
+/* shown in place of the comment tree and its controls while the post gate is closed. a tree with
+   the URL fragment's target in it stays visible */
 .comments-concealed {
   display: none;
 }
@@ -973,17 +962,14 @@ body:has(#post > details.concealed:not([open]))
   overflow-wrap: anywhere;
 }
 
-/*
- * a Markdown field's live preview, under the field: rendered like posts and comments, marked
- * by its label and a left border, hidden while there's nothing to show
- */
+/* a Markdown field's live preview */
 .markdown-preview {
   margin-top: 0.6rem;
   padding-left: 0.6rem;
   border-left: 2px solid var(--foreground-secondary);
 }
 
-/* the status line still shows when the first preview request fails */
+/* hidden while empty, unless the first preview request failed and the status line says so */
 .markdown-preview:has(> .markdown-preview-body:empty):not(:has(> .markdown-preview-status:not([hidden]))) {
   display: none;
 }
@@ -1008,7 +994,7 @@ body:has(#post > details.concealed:not([open]))
   margin-top: 0.8rem;
 }
 
-/* deleted content an admin sees inside the retention window */
+/* deleted content, which admins can see until it's purged */
 .deleted-visible > .comment-itself,
 .post.deleted-visible {
   outline: 2px solid var(--error);
@@ -1021,7 +1007,7 @@ body:has(#post > details.concealed:not([open]))
   font-size: 0.8rem;
 }
 
-/* on every page while the user is banned */
+/* shown on every page while the user is banned */
 .ban-notice {
   margin: 0 0 1rem;
   padding: 0.5rem 0.8rem;
@@ -1061,18 +1047,14 @@ body:has(#post > details.concealed:not([open]))
   font-size: 0.8rem;
 }
 
-/*
- * a post's or comment's earlier versions, which only admins see: a control in the .actions row,
- * its list outlined like deleted content. The details element itself lays out as contents.
- */
+/* a post's or comment's earlier versions, which only admins see */
 .actions > .edit-versions > summary,
 .comment-mod-actions > .edit-versions > summary,
 .post-mod-actions > .edit-versions > summary {
   color: var(--error);
 }
 
-/* an admin's delete control on someone else's post or comment, colored like the other admin-only
-   controls */
+/* an admin's delete control on someone else's post or comment */
 .actions > .admin-delete > summary,
 .comment-mod-actions > .admin-delete > summary,
 .post-mod-actions > .admin-delete > summary {
@@ -1099,7 +1081,7 @@ body:has(#post > details.concealed:not([open]))
   overflow-wrap: anywhere;
 }
 
-/* rendered Markdown, in posts and comments */
+/* rendered Markdown */
 
 :is(.post-text, .comment-text, .message-text, .markdown-preview-body) > :first-child {
   margin-top: 0;
@@ -1160,10 +1142,7 @@ body:has(#post > details.concealed:not([open]))
   padding-left: 1.6rem;
 }
 
-/*
- * bullets by nesting within the text; browser defaults count the lists around it, which in
- * comments include the comment tree
- */
+/* browser defaults pick bullets by nesting, which would count the comment tree's lists too */
 :is(.post-text, .comment-text, .message-text, .markdown-preview-body) ul {
   list-style-type: disc;
 }
@@ -1208,7 +1187,7 @@ body:has(#post > details.concealed:not([open]))
   padding: 0.4rem 0.6rem;
   background: var(--background-secondary);
   overflow-x: auto;
-  /* code lines keep their breaks and spacing; :is(.post-text, .comment-text, .message-text, .markdown-preview-body) breaks words anywhere */
+  /* undoes `overflow-wrap: anywhere` from the text around it */
   overflow-wrap: normal;
 }
 
@@ -1253,11 +1232,8 @@ body:has(#post > details.concealed:not([open]))
   text-align: right;
 }
 
-/*
- * Hidden spoiler: a solid block with the text, links, code and decorations inside it
- * transparent. spoilers.js adds .revealed and marks <html>; without the script, a tap or Tab
- * reveals while focused.
- */
+/* a hidden spoiler is a solid block with everything inside it transparent. spoilers.js adds
+   .revealed and marks <html>. without the script, a spoiler is revealed while it has focus */
 html.spoilers-js .spoiler:not(.revealed),
 html:not(.spoilers-js) .spoiler:not(:focus) {
   background: var(--spoiler-background);
@@ -1266,7 +1242,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) {
   cursor: pointer;
 }
 
-/* the first tap or click lands on the spoiler, not a link inside it */
+/* pointer-events: the first tap or click lands on the spoiler, not a link inside it */
 html.spoilers-js .spoiler:not(.revealed) *,
 html:not(.spoilers-js) .spoiler:not(:focus) * {
   background: transparent;
@@ -1281,10 +1257,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   outline-offset: 1px;
 }
 
-/*
- * A later "reveal on hover" setting adds a class to <body> and excludes
- * `body.<class> .spoiler:hover` from the hidden rules under `@media (hover: hover)`.
- */
+/* a later "reveal on hover" setting can add a class to <body> and exclude
+   `body.<class> .spoiler:hover` from the hidden rules under `@media (hover: hover)` */
 
 /* comments */
 
@@ -1341,7 +1315,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   padding: 0.4rem 0;
 }
 
-/* a listing row pads its entry */
+/* the listing row already has padding */
 .post-listing .comment-entry {
   padding: 0;
 }
@@ -1457,7 +1431,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   color: var(--foreground-secondary);
 }
 
-/* written in an official capacity: team messages here, distinguished posts and comments */
+/* team messages, and posts and comments distinguished as official */
 .official {
   outline: 2px solid var(--official-color);
   outline-offset: 0.2rem;
@@ -1497,7 +1471,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   color: var(--foreground-secondary);
 }
 
-/* holders only; never rendered to the user */
+/* only rendered for modmail grant holders */
 .private-note {
   padding-inline: 0.4rem;
   border-left: 3px dashed var(--foreground-secondary);
@@ -1536,7 +1510,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   margin-top: 0.8rem;
 }
 
-/* the comment count, with Expand all and Collapse replies beside it once comment-tree.js shows them */
+/* the comment count, with Expand all and Collapse replies beside it */
 .comments-heading {
   display: flex;
   flex-wrap: wrap;
@@ -1549,7 +1523,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   margin: 0;
 }
 
-/* not([hidden]): a display value would override the hidden attribute */
+/* a display value would override the hidden attribute */
 .comment-tree-controls:not([hidden]) {
   display: flex;
   column-gap: 0.8rem;
@@ -1561,7 +1535,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   border-left: 2px solid var(--border);
 }
 
-/* reply rails: rail-K holds comments at depth K mod 6; each step turns the hue 60 degrees */
+/* rail-K is beside comments at depth K mod 6. each step turns the hue 60 degrees */
 .rail-0 {
   border-left-color: var(--primary);
 }
@@ -1586,7 +1560,8 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   border-left-color: oklch(from var(--primary) l c calc(h + 300));
 }
 
-/* a details element: the summary is the header band, and closing it hides the text, actions and replies */
+/* a details element with the comment's header as its summary. replies are outside it, so they need
+   their own rule to hide when it closes */
 .comment-itself {
   padding: 0 0 0.4rem;
 }
@@ -1595,7 +1570,7 @@ html:not(.spoilers-js) .spoiler:not(:focus) * {
   display: none;
 }
 
-/* only the toggle glyph and links in the header take clicks; the focused summary still toggles from the keyboard */
+/* only the toggle and links in the header take clicks. the keyboard still toggles the summary */
 summary.comment-header {
   margin-bottom: 0.2rem;
   padding: 0.1rem 0.4rem;
@@ -1612,7 +1587,7 @@ summary.comment-header::-webkit-details-marker {
   pointer-events: auto;
 }
 
-/* the posted and edited times, permalinks to the comment, in the header's colour */
+/* the posted and edited times, which link to the comment */
 .comment-header .time-link {
   color: inherit;
 }
@@ -1638,12 +1613,13 @@ summary.comment-header::-webkit-details-marker {
   font-weight: bold;
 }
 
-/* the glyph keeps the header's text size; padding and negative margin make its hit area at least 1.5rem square */
+/* the padding makes the hit area at least 1.5rem square and the negative margin keeps it from
+   growing the header */
 .comment-toggle {
   display: inline-block;
   margin: -0.35rem -0.3rem;
   padding: 0.35rem 0.3rem;
-  /* a fixed-width font: [–] and [+] take the same width, so the header doesn't shift on toggle */
+  /* [–] and [+] have to be the same width so the header doesn't shift on toggle */
   font-family: monospace, monospace;
   cursor: pointer;
   user-select: none;
@@ -1665,19 +1641,16 @@ summary.comment-header::-webkit-details-marker {
   margin-top: 0.2rem;
 }
 
-/* shown only where the flattening rules below set content */
+/* only shows where the flattening rules below set its content */
 .comment-text::before {
   display: block;
   color: var(--foreground-secondary);
   font-size: 0.8rem;
 }
 
-/*
- * Post and comment controls: the summaries share one row and an open control's content goes
- * on its own line below it. A comment's or post's Mod control opens a second row laid out the
- * same way, .comment-mod-actions or .post-mod-actions, whose open item goes below that row. Browsers that can't lay out a
- * details element as contents stack the controls instead.
- */
+/* post and comment controls share one row, and an open control's content goes on its own line below
+   it. the Mod control opens a second row that works the same way. browsers that can't lay out a
+   details element as contents stack the controls instead */
 .actions,
 .comment-mod-actions,
 .post-mod-actions {
@@ -1716,7 +1689,7 @@ summary.comment-header::-webkit-details-marker {
   cursor: pointer;
 }
 
-/* One-button toggle forms: a plain button in the .actions row, looking like the summaries */
+/* forms with only a button, which is styled to look like the summaries */
 .actions > .distinguish-control,
 .actions > .bookmark-control,
 .actions > .ignore-control,
@@ -1725,7 +1698,6 @@ summary.comment-header::-webkit-details-marker {
   display: contents;
 }
 
-/* Hide replies / Show replies and the thread controls (comment-tree.js) look the same */
 .actions > .distinguish-control > button,
 .actions > .bookmark-control > button,
 .actions > .ignore-control > button,
@@ -1754,7 +1726,7 @@ summary.comment-header::-webkit-details-marker {
   color: var(--foreground);
 }
 
-/* Mod: in the moderator colour, open or closed */
+/* the [open] selectors are needed to override the open summary color above */
 .actions > .comment-mod-menu > summary,
 .actions > .comment-mod-menu[open] > summary,
 .actions > .post-mod-menu > summary,
@@ -1762,11 +1734,11 @@ summary.comment-header::-webkit-details-marker {
   color: var(--moderator-text);
 }
 
-/* Mod opens a row of further controls; the caret marks it apart from the controls that open a form */
+/* Mod opens another row of controls. the caret sets it apart from controls that open a form */
 .comment-mod-menu > summary::after,
 .post-mod-menu > summary::after {
   content: " ▸" / "";
-  /* line-height 0: the larger glyph leaves the row's height as it is */
+  /* line-height 0 keeps the larger glyph from making the row taller */
   font-size: 1.3em;
   line-height: 0;
 }
@@ -1787,14 +1759,10 @@ summary.comment-header::-webkit-details-marker {
   margin-top: 0.4rem;
 }
 
-/*
- * Flattening: from a depth on, a reply that is the only reply of an only reply doesn't
- * indent, and its text starts with "(Reply to above comment)". Each selector starts with
- * (depth - 2) .comment-tree-replies.
- * Depth 10 on wide screens, 7 below 45rem, 4 below 30rem; the narrower rules match a
- * superset of the wider ones. The thresholds are tuned for the default narrow main column;
- * wider page widths let threads nest further before flattening.
- */
+/* flattening: past a certain depth, the only reply of an only reply isn't indented and its text
+   starts with "(Reply to above comment)". the depth is 10 on wide screens, 7 below 45rem and 4
+   below 30rem, tuned for the default page width. each selector starts with (depth - 2)
+   .comment-tree-replies */
 
 .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies .comment-tree-replies
   .comment[data-comment-replies="1"] > .comment-tree-replies > .comment-tree-item
@@ -1857,7 +1825,8 @@ summary.comment-header::-webkit-details-marker {
   font-size: 0.8rem;
 }
 
-/* no entries: kept on the page as an out-of-band swap target, not shown */
+/* an empty log stays on the page as an out-of-band swap target. the sidebar and its button are
+   hidden if the log is all it has */
 .post-log:empty,
 #sidebar:has(> .sidebar-controls:first-child + .post-log:last-child:empty) {
   display: none;
@@ -1988,11 +1957,7 @@ textarea.form-input {
   font-size: 0.8rem;
 }
 
-/*
- * mod notes about users, for holders of the mod notes grant: the badge beside a name, the add
- * control, the user page section and the history page. Each note type has its own color; hues
- * group by meaning.
- */
+/* mod notes. similar note types have similar hues */
 .mod-note-general {
   --mod-note-color: #6b7280;
 }
@@ -2110,7 +2075,7 @@ textarea.form-input {
   overflow-wrap: anywhere;
 }
 
-/* bans, for holders of the ban grant: the marker beside a name, and the ban page */
+/* bans, for holders of the ban grant */
 .ban-marker {
   display: inline-block;
   padding: 0 0.4rem;
@@ -2142,7 +2107,7 @@ textarea.form-input {
   margin: 0;
 }
 
-/* plain text; the line breaks as written */
+/* plain text with its line breaks kept */
 .ban-message {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2175,7 +2140,7 @@ textarea.form-input {
   margin: 0.2rem 0 0;
 }
 
-/* the report queue, and reports in the Report control for holders */
+/* the report queue, and the reports in an item's Report control */
 .report-entries {
   margin: 0;
   padding-left: 0;

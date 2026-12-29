@@ -218,7 +218,7 @@ async def test_list_invitees(session: MagicMock) -> None:
     statement = executed(session)
     compiled = sql(statement)
     assert compiled.startswith("SELECT users.")
-    # the join on used_by_id leaves unused codes out
+    # the join leaves out unused codes because their used_by_id is NULL
     assert compiled.endswith(
         ", invite_codes.used_at "
         "FROM users JOIN invite_codes ON invite_codes.used_by_id = users.id "

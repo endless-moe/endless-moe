@@ -39,7 +39,7 @@ class Comment(
 ):
     __tablename__ = "comments"
 
-    # 32^6 is about 1 billion; a collision only lengthens that one slug
+    # 32^6 is about 1 billion. a collision only makes that one slug longer
     slug_length = 6
 
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
@@ -48,23 +48,21 @@ class Comment(
     parent_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     # 0 for a top-level comment, otherwise the parent's depth + 1
     depth: Mapped[int] = mapped_column(SmallInteger)
-    # Markdown source; NULL only after being purged
+    # Markdown source. NULL only after being purged
     text: Mapped[str | None] = mapped_column(Text)
-    # `text` rendered when submitted; NULL renders live on view
+    # `text` rendered when saved. if NULL, it's rendered on each view
     text_html: Mapped[str | None] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(String), server_default=sql_text("'{}'"))
-    # only holders of `comment.lock` and admins may reply to the comment while set
+    # while set, only admins and holders of `Grant.COMMENT_LOCK` can reply to the comment
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # shown on the comment's "Locked" marker; set only with `locked_at`
+    # shown on the comment's "Locked" marker
     lock_reason: Mapped[str | None] = mapped_column(String(REASON_MAX_LENGTH))
-    # set with `deleted_at` when an admin deleted the comment; the `mod_actions` row names the
-    # admin
+    # True if an admin deleted someone else's comment. the `mod_actions` row says who
     admin_deleted: Mapped[bool] = mapped_column(server_default=false())
-    # a `DistinguishedAs` value, or NULL when not distinguished; no check constraint, so adding a
-    # value only needs enum update
+    # a `DistinguishedAs` value or NULL. no CHECK so adding one doesn't need a migration
     distinguished_as: Mapped[str | None] = mapped_column(String)
 
-    # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
+    # async sessions can't lazy-load. "raise" makes a missing eager load fail at the access
     post: Mapped[Post] = relationship(lazy="raise")
     user: Mapped[User] = relationship(lazy="raise", foreign_keys="Comment.user_id")
     removed_by: Mapped[User | None] = relationship(
@@ -72,10 +70,10 @@ class Comment(
     )
 
     __table_args__ = (
-        # target of the parent foreign key below; Postgres requires a unique constraint on
-        # exactly the referenced columns, though id alone is already unique
+        # for the foreign key below. Postgres requires a unique constraint on exactly the referenced
+        # columns even though id alone is already unique
         UniqueConstraint("post_id", "id"),
-        # a parent must be on the same post; MATCH SIMPLE skips the check when parent_id is NULL
+        # a parent has to be on the same post. not checked when parent_id is NULL
         ForeignKeyConstraint(
             ["post_id", "parent_id"], ["comments.post_id", "comments.id"], ondelete="RESTRICT"
         ),
@@ -104,12 +102,7 @@ class Comment(
     )
 
     def visible_to(self, viewer: Viewer | None) -> bool:
-        """
-        Return whether `viewer` may see the comment's content.
-
-        Purged: nobody. Deleted: admins only. Removed: the author, holders of
-        `Grant.COMMENT_REMOVE`, and admins. Otherwise everyone.
-        """
+        """Check whether `viewer` can see the content. Nobody can once it's purged."""
         if self.text is None:
             return False
         if self.deleted_at is not None:
@@ -122,7 +115,7 @@ class Comment(
 
     @property
     def markdown_id_prefix(self) -> str:
-        """Prefix for element ids in the rendered text, unique per comment."""
+        """Prefix that keeps element ids in the rendered text unique on the page."""
         return f"comment-{self.slug}"
 
 

@@ -208,7 +208,7 @@ def viewer_request(settings: Settings) -> Request:
 
 @pytest.fixture
 def services() -> SimpleNamespace:
-    """Return mocks of the services `current_viewer` takes, named as its parameters."""
+    """Return mocks of the services `current_viewer` takes, by parameter name."""
     services = SimpleNamespace(
         auth=reused_autospec(AuthService),
         conversations=reused_autospec(ConversationService),
@@ -245,16 +245,14 @@ async def test_current_viewer_member(
     assert viewer_request.state.unread_notifications == 4
     services.groups.subscribed_paths.assert_awaited_once_with(viewer)
     assert viewer_request.state.subscribed_groups == frozenset({"anime"})
-    # a member without the modmail grant
+    # these need a grant
     services.modmail.unread_count.assert_not_called()
     assert viewer_request.state.unread_modmail == 0
-    # nor the reports grant
     services.reports.open_count.assert_not_called()
     assert viewer_request.state.open_reports == 0
-    # nor the post move grant
     services.groups.move_targets.assert_not_called()
     assert viewer_request.state.move_targets == []
-    # nor banned
+    # this needs a ban
     services.bans.conversation_slug.assert_not_called()
     assert viewer_request.state.ban_conversation_slug is None
 
@@ -306,7 +304,6 @@ async def test_current_viewer_reports_holder(
     result = await current_viewer(viewer_request, settings=settings, **vars(services))
 
     assert result is viewer
-    # the count is the service's, which applies the user's remove grants
     services.reports.open_count.assert_awaited_once_with(viewer)
     assert viewer_request.state.open_reports == 5
 
@@ -334,6 +331,6 @@ async def test_current_viewer_banned(
     assert result is viewer
     services.bans.conversation_slug.assert_awaited_once_with(viewer)
     assert viewer_request.state.ban_conversation_slug == "convaaaa"
-    # the ban refuses the post move grant
+    # banned users can't use their grants
     services.groups.move_targets.assert_not_called()
     assert viewer_request.state.move_targets == []

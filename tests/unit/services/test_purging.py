@@ -66,8 +66,7 @@ async def test_purge_deleted_content(session: MagicMock, monkeypatch: pytest.Mon
         conversation_subjects=1,
         report_texts=8,
     )
-    # 30 days back for every purge; the post log and report texts after the items they read; one
-    # commit after them
+    # the post log and report texts have to come after the items they're about
     before = datetime(2026, 10, 31, tzinfo=UTC)
     assert order.mock_calls == [
         call.purge_deleted_posts(session, before=before),

@@ -9,10 +9,9 @@ def _ago(count: int, unit: str) -> str:
 
 def describe_age(then: datetime, now: datetime) -> str:
     """
-    Return how long before `now` `then` was, e.g. "3 hours ago".
+    Describe how long before `now` a time was, like "3 hours ago".
 
-    Under a minute, including `then` after `now`, is "just now"; 30 days or more is the UTC
-    date of `then`.
+    Less than a minute ago or in the future is "just now". From 30 days on it's the UTC date.
     """
     seconds = (now - then).total_seconds()
     if seconds < 60:

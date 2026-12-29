@@ -33,7 +33,7 @@ from endless_moe.services.users import UserService
 
 
 async def get_session(request: Request) -> AsyncGenerator[AsyncSession]:
-    """Yield a session for this request; uncommitted work is rolled back on close."""
+    """Yield a session for this request. Uncommitted work is rolled back when it closes."""
     factory: async_sessionmaker[AsyncSession] = request.app.state.session_factory
     async with factory() as session:
         yield session
@@ -217,21 +217,10 @@ async def current_viewer(
     groups: GroupServiceDep,
 ) -> Viewer | None:
     """
-    Return a Viewer for the logged-in user, or `None`.
+    Get the logged-in user. Sessions of deleted users count as logged out.
 
-    A session whose user no longer exists or is deleted counts as logged out. For templates,
-    also sets on `request.state`:
-
-    - `viewer`: the user, or `None`
-    - `unread_messages`: their unread conversation count; 0 when logged out
-    - `unread_modmail`: their unread team conversation count; 0 without the modmail grant
-    - `unread_notifications`: their unread notification count; 0 when logged out
-    - `open_reports`: their report queue's entry count; 0 without the reports grant
-    - `ban_conversation_slug`: the slug of the conversation their active ban started; `None`
-      when not banned or the ban has none
-    - `subscribed_groups`: paths of the groups they subscribe to; empty when logged out
-    - `move_targets`: paths of the groups they may move posts to, in path order; empty without the
-      post move grant
+    Also sets the `request.state` values that templates use, like the sidebar's counts. A count that
+    needs a grant is 0 without it.
     """
     viewer = await auth.current_user(read_login_token(request, settings))
     request.state.viewer = viewer
@@ -243,6 +232,7 @@ async def current_viewer(
     request.state.open_reports = (
         await reports.open_count(viewer) if viewer and viewer.may(Grant.REPORTS) else 0
     )
+    # also None if the ban didn't start a conversation
     request.state.ban_conversation_slug = (
         await bans.conversation_slug(viewer) if viewer and viewer.banned else None
     )

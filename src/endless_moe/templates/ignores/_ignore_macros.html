@@ -1,9 +1,8 @@
 {% from "macros/htmx.html" import form_attrs -%}
 
 {#
-  The Ignore or Unignore button in a post's actions row. url: the post's base path
-  (/~<group>/<slug>). The route answers htmx with the opposite button
-  (ignores/_ignore_toggle.html), swapped in place.
+  the Ignore or Unignore button in a post's actions row. `url` is the post's base path,
+  /~<group>/<slug>
 #}
 {% macro ignore_toggle(url, ignored) -%}
 {% set action = url ~ ("/unignore" if ignored else "/ignore") %}

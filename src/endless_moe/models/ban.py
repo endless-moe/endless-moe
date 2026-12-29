@@ -9,19 +9,12 @@ from endless_moe.models.comment import Comment
 from endless_moe.models.post import Post
 from endless_moe.models.user import User
 
-# the moderator's message, sent only in the conversation a ban starts
 BAN_MESSAGE_MAX_LENGTH = 10_000
 _MESSAGE_CONTROLS = frozenset("\n\t")
 
 
 def validate_ban_message(value: str) -> str | None:
-    """
-    Return `value` with line breaks normalized to `\n` and stripped, or `None` if that leaves
-    it empty.
-
-    Raises `ValueError` if it's longer than `BAN_MESSAGE_MAX_LENGTH` or holds a control
-    character other than a tab or line break.
-    """
+    """Trim and check a message and normalize its line breaks. None if it's blank."""
     value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(value) > BAN_MESSAGE_MAX_LENGTH:
         raise ValueError(f"Messages may be at most {BAN_MESSAGE_MAX_LENGTH} characters.")
@@ -34,11 +27,10 @@ def validate_ban_message(value: str) -> str | None:
 
 class Ban(IdMixin, Base):
     """
-    One ban of a user by a holder of `Grant.USER_BAN`. Rows are kept as history.
+    A ban of a user. Old bans are kept as history.
 
-    A ban is active while `lifted_at` is NULL and `expires_at` is NULL or later than now.
-    Unbanning sets `lifted_at`; so does the next ban, for the row it replaces, including an
-    expired one. At most one row per user has `lifted_at` NULL.
+    A user has at most one ban that isn't lifted. A new ban lifts the previous one even if that one
+    already expired.
     """
 
     __tablename__ = "bans"
@@ -46,13 +38,13 @@ class Ban(IdMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     banned_by_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # NULL is permanent
+    # NULL if permanent
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # internal; shown only to holders of `Grant.USER_BAN`
+    # only shown to holders of `Grant.USER_BAN`
     reason: Mapped[str | None] = mapped_column(String(REASON_MAX_LENGTH))
-    # Markdown; sent to the banned user in the conversation the ban starts
+    # Markdown sent to the banned user in the conversation the ban starts
     message: Mapped[str | None] = mapped_column(String(BAN_MESSAGE_MAX_LENGTH))
-    # the item the ban was issued from; a comment ban stores its post too
+    # the item the ban was issued from. for a comment, `post_id` is set too
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
     lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -74,5 +66,4 @@ class Ban(IdMixin, Base):
     )
 
     def active_at(self, now: datetime) -> bool:
-        """Return whether the ban is in force at `now`: not lifted and not expired."""
         return self.lifted_at is None and (self.expires_at is None or self.expires_at > now)

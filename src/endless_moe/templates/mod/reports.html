@@ -36,7 +36,7 @@
     </div>
     {% if comment.removed_at %}<p class="removed-label">Removed</p>{% endif %}
     {% if comment.locked_at %}<p class="locked-label">Locked</p>{% endif %}
-    {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+    {# the Markdown renderer also drops hx- attributes from this user-written HTML #}
     <div class="comment-text" hx-ignore>{{ entry.content_html | safe }}</div>
     {% set removed, locked = comment.removed_at, comment.locked_at %}
     {% else %}

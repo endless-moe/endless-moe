@@ -4,8 +4,8 @@
 {% from "mod/_mod_note_macros.html" import mod_note_badge with context %}
 
 {#
-  "(edited <age>)" for a post or comment whose text changed after the grace period. `href`, when
-  given, makes the age a link to it.
+  "(edited <age>)" for a post or comment whose text changed after the grace period. `href` makes the
+  age a link
 #}
 {% macro edited_marker(item, href=none) -%}
 {% if item.edited_at %}<span class="edited">(edited {% if href %}<a class="time-link" href="{{ href }}">{% endif %}<time datetime="{{ item.edited_at.isoformat() }}"
@@ -13,9 +13,9 @@
 {%- endmacro %}
 
 {#
-  saved earlier versions of a post or comment, newest first, as Markdown source: a control in
-  the item's .actions row, in its `name` group. Only admins get a non-empty list. Each version
-  is purged `purge_retention` after it was replaced.
+  earlier versions of a post or comment as Markdown source, newest first. only admins get a
+  non-empty list. each version is purged `purge_retention` after it was replaced.
+  `name` is the <details> group in the item's actions row
 #}
 {% macro edit_versions(edits, name, purge_retention) -%}
 {% if edits %}
@@ -36,9 +36,9 @@
 {%- endmacro %}
 
 {#
-  a post's or comment's Markdown source: a control in the item's .actions row, in its `name`
-  group. htmx fetches the source the first time it opens; without JS, or if that fails, the link
-  opens it as a page.
+  the Markdown source of a post or comment. htmx fetches it the first time the control opens.
+  without JS, or if that fails, the link opens it as a page.
+  `name` is the <details> group in the item's actions row
 #}
 {% macro source_control(url, name) -%}
 <details class="source-control" name="{{ name }}" hx-get="{{ url }}" hx-trigger="toggle once"
@@ -49,13 +49,10 @@
 {%- endmacro %}
 
 {#
-  The author's edit form, inside the post's Edit control. A 422 swaps the form; with htmx, a
-  saved edit swaps the whole post article (see the edit route). The title field shows only
-  while the title can still change: in the grace period, or always for a holder of the title
-  grant. Links can't be edited.
-  The action has no fragment, unlike the comment forms': the form sits right under the post, so
-  a 422 page shows it without scrolling, and a fragment would carry over to the success
-  redirect.
+  the author's edit form. with htmx, a saved edit replaces the whole article. the title can only
+  change in the grace period, or at any time with the title grant. the link can't be edited.
+  the action has no fragment because the form is right under the post. a fragment would also carry
+  over to the success redirect
 #}
 {% macro post_edit_form(action, values, errors, title_editable, preview_html) -%}
 <form id="edit-form-post" method="post" action="{{ action }}" class="edit-form"
@@ -88,11 +85,10 @@
 {%- endmacro %}
 
 {#
-  The author's tags-only form, inside the post's Change tags control; `key` suffixes its ids, as
-  post_actions' key does. The same tag rules as the Edit form. A 422 swaps the form; with htmx,
-  saved tags swap the whole post article, or the item on a listing (see the tags route). back:
-  the page the action came from, set only when a refused edit re-renders the post page without
-  htmx, so a resubmit from it still returns there.
+  the author's tags-only form. `key` is the one from post_actions and ends the ids. with htmx, saved
+  tags replace the article, or the item on a listing.
+  `back` is the page the action came from. it's only set when a refused form is shown on the post
+  page without htmx, so that the next submit still returns there
 #}
 {% macro post_tags_form(post, action, values, errors, key, back=none) -%}
 <form id="tags-form-{{ key }}" method="post" action="{{ action }}" class="edit-form"
@@ -115,10 +111,11 @@
 {%- endmacro %}
 
 {#
-  A grant-holder's form for another user's tags and title, inside the post's "Change tags or
-  title" control. Only the fields the viewer's grants cover show. A 422 swaps the form. With
-  htmx, a saved edit swaps the item on a listing; on the post page it swaps the article, or
-  reloads the page when the form had the title field. back: as post_tags_form's back.
+  a grant holder's form for another user's tags and title. only the fields their grants cover are
+  shown. with htmx, a saved edit replaces the item on a listing. on the post page it replaces the
+  article, or reloads the page if the form had the title field.
+  `back` is the page the action came from. it's only set when a refused form is shown on the post
+  page without htmx, so that the next submit still returns there
 #}
 {% macro post_grant_form(action, values, errors, show_title, show_tags, key="post", back=none) -%}
 <form id="grant-edit-form-{{ key }}" method="post" action="{{ action }}" class="edit-form"
@@ -160,17 +157,16 @@
 {%- endmacro %}
 
 {#
-  the "Moderator" or "Admin" label beside the author of a distinguished post or comment; a value
-  no longer in DistinguishedAs shows as stored
+  the "Moderator" or "Admin" label of a distinguished post or comment. a value that's no longer in
+  DistinguishedAs is shown as stored
 #}
 {% macro official_label(item) -%}
 {% if item.distinguished_as %}<span class="official-label official-{{ item.distinguished_as }}">{{ distinguished_as_labels.get(item.distinguished_as, item.distinguished_as) }}</span>{% endif %}
 {%- endmacro %}
 
 {#
-  hidden: the post is deleted and the viewer may not see it; only group and time show.
-  byline: the post page's form, "Posted <time> by <author>", without the group, which the
-  header shows
+  `hidden` is whether the viewer can't see the post, so its author, tags and other details are left
+  out. `byline` is for the post page, where the header already shows the group
 #}
 {% macro post_meta(post, hidden=false, listing=false, byline=false) %}
 {% set time %}<time datetime="{{ post.created_at.isoformat() }}"
@@ -186,7 +182,7 @@
 {%- endif -%}
 {% endset %}
 <div class="post-meta">
-  {# one flex item, so its words take word spaces instead of the meta gap #}
+  {# one flex item, so that spaces separate the words and not the wider flex gap #}
   {% if byline %}
   <span>Posted {{ time }}{% if not hidden %} by {{ author }}{% endif %}</span>
   {% else %}
@@ -208,11 +204,12 @@
 {% endmacro %}
 
 {#
-  The start of a post's text under its listing item. A cut excerpt, or any text behind a spoiler
-  or NSFW gate, is a <details> whose body htmx fetches the first time it opens; without JS, or if
-  that fails, the body is a link to the post. Behind a gate the viewer isn't the author of, the
-  summary is the gate, styled as concealed() styles it, and the excerpt doesn't render.
-  Import with context: reads request.state.viewer.
+  the start of a post's text in a listing. if the excerpt is cut or gated, it's a <details> that
+  fetches the whole text the first time it opens. without JS, or if that fails, the body is a link
+  to the post.
+  a spoiler or NSFW gate replaces the excerpt for everyone but the author. it needs the same markup
+  as concealed() for its styles.
+  import with context. it reads request.state.viewer
 #}
 {% macro post_preview(post) -%}
 {% set gate = concealing_tags(post.tags) %}

@@ -1,9 +1,7 @@
 """
-Purging deleted content, the versions edits saved, old audit log details and old post visits
-once their retention windows end: the operations the CLI performs.
+Purging of deleted content, earlier versions, audit log details and post visits.
 
-Each commits its own work; the primitives they call don't. Kept out of the CLI so another
-scheduler can call them.
+The CLI runs these. They're separate from it so another scheduler can call them.
 """
 
 from dataclasses import dataclass
@@ -49,13 +47,17 @@ async def purge_deleted_content(
     session: AsyncSession, *, now: datetime, retention: timedelta
 ) -> PurgeCounts:
     """
-    Erase posts and comments deleted more than `retention` before `now`, removal reasons
-    included, blank the post log values and report text of purged items, delete versions
-    replaced that long before `now` and mod notes about accounts deleted that long before `now`,
-    erase the text of messages and the conversation subjects deleted that long before `now`, and
-    commit.
+    Erase what was deleted or replaced more than `retention` ago.
+
+    Posts, comments, messages and conversations keep their rows but lose their content, including
+    removal reasons and conversation subjects. The post log details of purged posts are erased too.
+    So is the text of reports on purged posts and comments.
+
+    Earlier versions of posts and comments are deleted once they were replaced that long ago. Mod
+    notes are deleted once the account they're about was deleted that long ago.
     """
     before = now - retention
+    # the post log and report steps look for purged items so they run after those are purged
     posts = await purge_deleted_posts(session, before=before)
     post_log_entries = await blank_purged_post_log(session)
     comments = await purge_deleted_comments(session, before=before)
@@ -83,12 +85,12 @@ async def purge_audit_log(
     session: AsyncSession, *, now: datetime, scrub_after: timedelta, delete_after: timedelta
 ) -> AuditPurgeCounts:
     """
-    Delete routine audit rows older than `delete_after`, blank IP, user agent and attempted
-    username on rows older than `scrub_after`, remove old email hashes from rows that old, and
-    commit.
+    Delete old routine events and scrub personal details from the other old ones.
 
-    Deletes first, so rows about to go aren't scrubbed and counted too.
+    Events in `ROUTINE_ACTIONS` are deleted once they're older than `delete_after`. Any event older
+    than `scrub_after` loses its IP, user agent, attempted username and hash of an earlier email.
     """
+    # deleted first so these rows aren't scrubbed and counted too
     deleted = await delete_routine_audit_events(session, before=now - delete_after)
     scrubbed = await scrub_audit_events(session, before=now - scrub_after)
     email_hashes = await scrub_email_hashes(session, before=now - scrub_after)
@@ -97,10 +99,7 @@ async def purge_audit_log(
 
 
 async def purge_post_visits(session: AsyncSession, *, now: datetime, retention: timedelta) -> int:
-    """
-    Delete post visit rows last visited more than `retention` before `now`, commit, and return
-    how many.
-    """
+    """Delete visits to posts last visited more than `retention` ago and return how many."""
     deleted = await delete_old_post_visits(session, before=now - retention)
     await session.commit()
     return deleted

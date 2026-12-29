@@ -5,8 +5,8 @@
 {% block mod_heading %}Report reasons{% endblock %}
 
 {#
-  label and description fields; suffix keeps ids unique on the page; field_errors maps a field
-  to its message, empty unless this form was refused
+  `suffix` keeps ids unique on the page. `field_errors` maps form fields to messages and is empty
+  unless this form was refused
 #}
 {% macro reason_fields(suffix, label, description, field_errors) %}
 <div class="form-group">

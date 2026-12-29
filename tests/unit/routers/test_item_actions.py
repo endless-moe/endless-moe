@@ -108,7 +108,7 @@ def test_toggle_post_htmx(
     toggle = getattr(request.getfixturevalue(service), method)
     toggle.return_value = make_post(slug="abc123")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post(f"/~manga/abc123/{route}", headers=HTMX)
 
     assert response.status_code == 200
@@ -139,7 +139,7 @@ def test_undo_toggle_hidden_post_htmx(
 
     response = client.post(f"/~anime/abc123/{route}", headers=HTMX)
 
-    # the opposite button would be refused: the control goes away
+    # no opposite button because it would be refused
     assert response.status_code == 200
     assert response.text == ""
 
@@ -235,7 +235,6 @@ def test_listing_toggles_offered(
 
     assert BOOKMARK_ACTION in row
     assert IGNORE_ACTION in row
-    # Link, Bookmark, Ignore
     assert row.index('class="permalink"') < row.index('class="bookmark-control"')
     assert row.index('class="bookmark-control"') < row.index('class="ignore-control"')
 
@@ -264,7 +263,7 @@ def test_listing_toggles_hidden_post(
     bookmarked: frozenset[int],
     ignored: frozenset[int],
 ) -> None:
-    # admin-deleted: listed to its author with its content hidden
+    # an author's listings still have their admin-deleted post but hide its content
     post = make_post(
         id=1, user=make_user(id=logged_in.id), deleted_at=DELETED_AT, admin_deleted=True
     )
@@ -283,7 +282,7 @@ def test_listing_toggles_hidden_post(
 def test_listing_hidden_post_ignored_only(
     client: TestClient, post_service: MagicMock, ignore_service: MagicMock, logged_in: Viewer
 ) -> None:
-    # removed by a mod, listed to a viewer who isn't its author: the row has Unignore alone
+    # someone else's removed post, so Unignore is the only control
     post = make_post(id=1, text="x", removed_at=DELETED_AT, removed_by=make_user(id=5))
     ignore_service.ignored.return_value = IGNORED
 
@@ -423,7 +422,7 @@ def test_bookmark_comment_htmx(
 ) -> None:
     getattr(bookmark_service, method).return_value = make_comment(slug="cmt123")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post(f"/~manga/abc123/comments/cmt123/{route}", headers=HTMX)
 
     assert response.status_code == 200
@@ -441,7 +440,7 @@ def test_unbookmark_hidden_comment_htmx(
 
     response = client.post(f"{CMT_URL}/unbookmark", headers=HTMX)
 
-    # a Bookmark button would be refused: the control goes away
+    # no Bookmark button because it would be refused
     assert response.status_code == 200
     assert response.text == ""
 
@@ -531,7 +530,6 @@ def test_post_page_comment_bookmark_state(
 
     first = comment_actions(text, "c1")
     assert f'action="{COMMENTS_URL}/c1/unbookmark"' in first
-    # after Link
     assert first.index('class="permalink"') < first.index('class="bookmark-control"')
     assert f'action="{COMMENTS_URL}/c2/bookmark"' in comment_actions(text, "c2")
     bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=comments)

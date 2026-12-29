@@ -1,17 +1,16 @@
 {#
-  The Report control on posts and comments, and its form. posts/_post_article.html and
-  comments/_comment_macros.html call report_control; the htmx partials _report_form.html and
-  _report_sent.html in this folder reuse the others.
-  ids end in -post (the post's form) or -<comment slug>; comment slugs are 6+ characters, so
-  "post" can't be one.
-  The action's fragment scrolls a re-rendered page to the form or to "Report sent.".
+  the Report control on posts and comments, and its form.
+  ids end in the comment's slug, or in "post" for the post page's post. comment slugs have at least
+  6 characters, so they can't be "post".
+  the fragment in the action scrolls to the form or to "Report sent." when the page is rendered
+  again
 #}
 {% from "macros/htmx.html" import form_attrs %}
 {% from "mod/_report_macros.html" import report_list %}
 
 {#
-  back: the origin a refused report's page without htmx writes, since a resubmit's Referer is
-  that page's URL; see routers.page_origin
+  `back` is the page the form was opened from. it's only set when a refused report is shown without
+  htmx because the Referer of the next submit is that page's own URL
 #}
 {% macro report_form(action, suffix, reasons, values, errors, back=none) -%}
 {% set chosen = values.get("reasons", []) %}
@@ -47,19 +46,20 @@
 </form>
 {%- endmacro %}
 
-{# the form's id, so htmx's outerHTML swap replaces the form and the action's fragment lands here #}
+{# has the form's id so that the action's fragment scrolls here too #}
 {% macro report_sent(suffix) -%}
 <p id="report-form-{{ suffix }}" class="report-sent" role="status">Report sent.</p>
 {%- endmacro %}
 
 {#
-  submitted: the post page's submitted_report, whatever its target; this control opens only
-  when the target is this item.
-  history: the item's services.reports.ItemReports for a holder of the reports grant, else
-  none; shown above the form, with Approve posting to approve_action while any are open.
-  can_report: whether the form shows; false on the holder's own or a deleted item.
-  modmail: whether the viewer holds the modmail grant, for the history's Reply links.
-  The form's and Approve's routes read the page they came from out of Referer.
+  `submitted` is the page's submitted_report, which may be for another item. the control only opens
+  if it's for this one.
+  `history` is the item's services.reports.ItemReports. it's None if there are no reports or the
+  viewer doesn't have the reports grant. Approve posts to `approve_action` and is shown while any
+  are open.
+  `can_report` is whether the form is shown. it's false on the viewer's own item and on a deleted
+  one. `modmail` is whether the viewer has the modmail grant, for the Reply links.
+  the routes of both forms use Referer to return to this page
 #}
 {% macro report_control(action, suffix, reasons, submitted, history=none, can_report=true, approve_action="", modmail=false) -%}
 {% set mine = submitted if submitted and submitted["target"] == suffix else none %}

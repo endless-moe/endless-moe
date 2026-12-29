@@ -30,7 +30,6 @@ def cast(admin_client: httpx2.Client, register: Callable[[], Member]) -> Cast:
 
 
 def _flat(html: str) -> str:
-    """Return `html` with each run of whitespace made one space."""
     return " ".join(html.split())
 
 
@@ -60,7 +59,7 @@ def test_add_and_history(cast: Cast) -> None:
         in user_page
     )
     assert text in user_page
-    # the subject, without the grant, sees nothing
+    # the subject can't see it without the grant
     assert text not in cast.a.client.get(f"/user/{cast.a.username}").text
 
 
@@ -121,7 +120,7 @@ def _new_post(client: httpx2.Client) -> str:
 
 
 def _comment(client: httpx2.Client, post_path: str) -> str:
-    """Comment on the post at `post_path` and return the comment's slug."""
+    """Post a comment and return its slug."""
     # /~group/slug/title_slug
     _, group, slug, _ = post_path.split("/")
     response = client.post(f"/{group}/{slug}/comments", data={"text": "Hi", "tags": ""})

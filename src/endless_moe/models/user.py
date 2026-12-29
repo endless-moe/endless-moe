@@ -11,19 +11,14 @@ from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
 # \A and \Z, not ^ and $: Python's $ matches before a trailing newline
 _USERNAME_RE = re.compile(rf"\A{USERNAME_PATTERN}\Z")
 
-# named explicitly so callers can tell a taken username apart from other integrity errors
+# a constant so callers can tell a taken username from other integrity errors
 USERNAME_UNIQUE_INDEX = "uq_users_lower_username"
 
 EMAIL_NOTE_MAX_LENGTH = 100
 
 
 def validate_username(value: str) -> None:
-    """
-    Raise `ValueError` if `value` is not a legal username.
-
-    Checks only; trimming or other normalization belongs before this call,
-    as does a uniqueness check.
-    """
+    """Check the format of an already trimmed username. It may still be taken."""
     if not _USERNAME_RE.match(value):
         raise ValueError(
             f"Usernames must be {USERNAME_MIN_LENGTH}-{USERNAME_MAX_LENGTH} characters of "
@@ -33,16 +28,11 @@ def validate_username(value: str) -> None:
 
 
 def validate_email_note(value: str) -> str | None:
-    """
-    Return `value` stripped, or `None` if that leaves it empty.
-
-    Raises `ValueError` if it's longer than `EMAIL_NOTE_MAX_LENGTH` or holds a control or
-    format character; Postgres rejects NUL, which would fail the commit at confirm time,
-    after the link is used up.
-    """
+    """Trim and check an email note. None if it's blank."""
     value = value.strip()
     if len(value) > EMAIL_NOTE_MAX_LENGTH:
         raise ValueError(f"Notes may be at most {EMAIL_NOTE_MAX_LENGTH} characters.")
+    # Postgres rejects NUL. without this check, saving would fail after the confirm link is used up
     if any(unicodedata.category(char).startswith("C") for char in value):
         raise ValueError("Notes may not contain control characters.")
     return value or None
@@ -51,27 +41,27 @@ def validate_email_note(value: str) -> str | None:
 class User(IdMixin, SlugMixin, TimestampMixin, Base):
     __tablename__ = "users"
 
-    # username, not slug, is the public handle, so a small space is fine
+    # short because users are known by their username
     slug_length = 5
 
-    # stored as entered; uniqueness is case-insensitive, display is not. NULL once deleted.
+    # keeps the case it was entered in but is unique ignoring case. NULL once deleted
     username: Mapped[str | None] = mapped_column(String(USERNAME_MAX_LENGTH))
 
-    # string from lib.hashing; unbounded so parameter changes still fit. Deferred so it
-    # never loads unasked and can't leak through a repr or traceback. NULL once deleted.
+    # no length limit so it still fits if the hashing parameters change. deferred so it can't leak
+    # through a repr or traceback. NULL once deleted
     password_hash: Mapped[str | None] = mapped_column(String, deferred=True)
 
-    # recovery email, normalized (lib.emails) then hashed (lib.hashing); never stored as
-    # plaintext. Deferred as `password_hash` is. NULL when unset and once deleted.
+    # the normalized recovery email, only ever stored as a hash. deferred so it can't leak through a
+    # repr or traceback. NULL if not set or once deleted
     email_hash: Mapped[str | None] = mapped_column(String, deferred=True)
-    # the owner's reminder of which address `email_hash` is; shown only to them
+    # the user's own reminder of which address it is. only shown to them
     email_note: Mapped[str | None] = mapped_column(String(EMAIL_NOTE_MAX_LENGTH))
 
-    # set only by the CLI (endless_moe.cli)
+    # only the CLI can make someone an admin
     is_admin: Mapped[bool] = mapped_column(server_default=false())
-    # registrations this user's invite codes may still admit; ignored for admins
+    # how many more people can register with this user's invite codes. ignored for admins
     invites_available: Mapped[int] = mapped_column(server_default="0")
-    # account deletion; set once, never cleared. Users aren't purged, so no SoftDeleteMixin.
+    # never cleared. not SoftDeleteMixin because users aren't purged
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (

@@ -26,7 +26,7 @@ def _use_commit(git_commit: str | None) -> None:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, redis: Redis) -> Iterator[TestClient]:
-    # TestClient outside a `with` block skips lifespan, so no real engine/redis get created
+    # lifespan doesn't run without a `with` block, so no real engine or redis is created
     patch_calls(monkeypatch, utility, "_ping_postgres")
     app.state.engine = object()
     app.state.redis = redis

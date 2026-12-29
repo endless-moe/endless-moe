@@ -68,7 +68,7 @@ async def add_mod_note(
     # the slugs of the post or comment the form was on
     post: FormStr = "",
     comment: FormStr = "",
-    # see page_origin; else back to the item, or to the notes page
+    # set by the form that's shown again after a refused note
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
@@ -78,7 +78,7 @@ async def add_mod_note(
     except ValueError:
         # the form offers only valid values
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT) from None
-    # slugs are lowercase; the re-rendered form's group name and ids use them
+    # stored slugs are lowercase and the form's element ids use them
     post_slug = post.lower() or None
     comment_slug = comment.lower() or None
     try:
@@ -112,7 +112,7 @@ async def add_mod_note(
             views,
             values=error.values,
             errors=error.errors,
-            # a resubmit's Referer is this route's URL, so the form carries the origin
+            # the form carries the origin because a resubmit's Referer would be this route
             back=page.url if (page := page_origin(request, back)) is not None else None,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
@@ -137,7 +137,7 @@ async def add_mod_note(
             },
         )
     page = page_origin(request, back)
-    # from the post page, the item's branch below, which adds the comment's fragment
+    # the post page is handled below, where a comment adds its fragment
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
     if note.post is None:

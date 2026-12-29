@@ -5,7 +5,7 @@
   {{ theme_control(request.state.viewer, device_theme, theme_labels, "/settings/display#display") }}
   {{ page_width_control(request.state.viewer, device_page_width, page_width_labels, "/settings/display#display") }}
   <p class="form-hint">Save applies to this device only. Default follows the account setting.</p>
-  {# a checked box's "on" follows the hidden "off", and the route keeps the last value -#}
+  {# an unchecked box only sends the hidden "off". the route uses the last value -#}
   <form class="account-preferences" method="post" action="/preferences/account">
     <input type="hidden" name="next" value="/settings/display#display">
     <div class="form-group form-check">

@@ -1,8 +1,4 @@
-"""
-The moderation team's side of team conversations, for holders of the modmail grant: the team
-inbox, reading a thread with its private notes and the item, ban or report it refers to,
-replying, archiving, starting a conversation with a user, and replying to a reporter.
-"""
+"""The mod side of modmail."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,10 +46,7 @@ REPORT_REPLY_SUBJECT = "About your report"
 
 
 class TeamMessageInvalid(Exception):
-    """
-    Team reply refused; `errors` maps `text` to its message, `values` holds `text` as
-    normalized and `kind`.
-    """
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"team message invalid: {', '.join(errors)}")
@@ -62,10 +55,7 @@ class TeamMessageInvalid(Exception):
 
 
 class TeamConversationInvalid(Exception):
-    """
-    Team start refused; `errors` maps form field names to messages, `values` holds `subject`
-    and `text` as normalized and `kind`, for re-rendering the form to `recipient`.
-    """
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, recipient: User, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"team conversation invalid: {', '.join(errors)}")
@@ -76,11 +66,9 @@ class TeamConversationInvalid(Exception):
 
 @dataclass(frozen=True)
 class TeamMessageView:
-    """One message as holders see it."""
-
     slug: str
     created_at: datetime
-    # a `TeamKind` value; None for a message the user sent
+    # a `TeamKind` or None if the user sent it
     kind: str | None
     author: User
     deleted: bool
@@ -91,20 +79,20 @@ class TeamMessageView:
 @dataclass(frozen=True)
 class Reference:
     """
-    The post, comment, ban or report a team conversation refers to, as one holder may see it.
+    What a conversation is about, limited to what this mod can see.
 
-    `kind` is "post", "comment", "ban" or "report". For a comment, `post` is the comment's
-    post; for a report, `post` and `comment` are its item as for a post or comment reference.
+    `kind` is "post", "comment", "ban" or "report". `post` is also set for comments. For reports,
+    `post` and `comment` are the reported item.
     """
 
     kind: str
     post: Post | None = None
     comment: Comment | None = None
-    # whether the holder may see the item's content (the comment for a comment)
+    # whether the mod viewing the conversation can see the item
     item_visible: bool = False
-    # whether the holder may see `post`; for a comment, gates its post's title
+    # whether they can see `post`. a comment can be visible when its post isn't
     post_visible: bool = False
-    # the item's rendered text; None unless `item_visible`, and for a post without text
+    # None if the item is hidden or has no text
     content_html: str | None = None
     ban: Ban | None = None
     ban_active: bool = False
@@ -113,11 +101,7 @@ class Reference:
 
 @dataclass(frozen=True)
 class TeamConversationView:
-    """
-    A team conversation as holders see it, oldest message first, private notes included.
-    `can_send` is False when the user is deleted; `reference` is None for a conversation that
-    refers to nothing.
-    """
+    """Messages are oldest first. `can_send` is False when the user is deleted."""
 
     conversation: Conversation
     user: User
@@ -128,11 +112,6 @@ class TeamConversationView:
 
 @dataclass(frozen=True)
 class TeamInboxPage:
-    """
-    A page of the team inbox in one state; `next_after` is `None` on the last page,
-    `prev_before` on the first.
-    """
-
     rows: list[TeamInboxRow]
     next_after: str | None
     prev_before: str | None = None
@@ -145,13 +124,7 @@ class ModmailService:
     async def inbox(
         self, actor: Viewer, state: TeamState, after: str | None, before: str | None
     ) -> TeamInboxPage:
-        """
-        Return a page of team conversations in `state`, most recently active first, with
-        `actor`'s unread marks.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`; `ConversationNotFound` for an
-        unknown `after` or `before`.
-        """
+        """List the conversations in `state`, most recently active first."""
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed("team inbox refused")
         rows, next_after, prev_before = await list_team_conversations(
@@ -165,23 +138,13 @@ class ModmailService:
         return TeamInboxPage(rows, next_after, prev_before)
 
     async def unread_count(self, actor: Viewer) -> int:
-        """
-        Return how many New and In progress team conversations are unread for `actor`.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`.
-        """
+        """Count unread conversations, leaving out archived ones."""
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed("team unread count refused")
         return await count_unread_team_conversations(self.session, actor.id)
 
     async def conversation(self, actor: Viewer, slug: str) -> TeamConversationView:
-        """
-        Return the team conversation with `slug` with every message, private notes included,
-        and what it refers to as `actor` may see it, and mark it read for `actor`.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`; `ConversationNotFound` for an
-        unknown slug or a conversation between two users.
-        """
+        """Load a conversation with its private notes and mark it read."""
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed(f"team conversation {slug} refused")
         found = await get_team_conversation(self.session, slug, with_reference=True)
@@ -235,7 +198,7 @@ class ModmailService:
         content_html = None
         if item_visible:
             content_html = item.text_html
-            # NULL text_html renders live on view; a post may have no text
+            # render now if the HTML isn't stored
             if content_html is None and item.text is not None:
                 content_html = render_markdown(
                     item.text, item.markdown_id_prefix, await list_group_paths(self.session)
@@ -254,17 +217,13 @@ class ModmailService:
         self, *, actor: Viewer, slug: str, text: str, kind: TeamKind, origin: Origin
     ) -> Message:
         """
-        Add a message by `actor` of `kind` to the team conversation with `slug`.
+        Reply as the mod team or leave a private note.
 
-        Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`, or when the user is deleted;
-        `ConversationNotFound` for an unknown slug or a conversation between two users;
-        `TeamMessageInvalid` for blank or invalid text. A message the user sees moves a New
-        conversation to In progress; a private note leaves the state as it is. Writes an audit
-        event naming the conversation and the kind.
+        Replying to a new conversation moves it to In progress. Private notes don't.
         """
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed(f"team reply refused in conversation {slug}")
-        # locked so a reply and a state change can't interleave
+        # locked so the state can't change mid-reply
         found = await get_team_conversation(self.session, slug, lock=True)
         if found is None:
             raise ConversationNotFound(slug)
@@ -291,7 +250,7 @@ class ModmailService:
             at=now,
             team_kind=kind,
         )
-        # needs the slug create_message assigns; flushed as an UPDATE by the commit
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -312,16 +271,10 @@ class ModmailService:
         return message
 
     async def set_archived(self, *, actor: Viewer, slug: str, archived: bool) -> Conversation:
-        """
-        Archive the team conversation with `slug`, or with `archived` False move an archived
-        one to In progress. A conversation already in the requested state stays as it is.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`; `ConversationNotFound` for an
-        unknown slug or a conversation between two users.
-        """
+        """Archive a conversation or move it back to In progress."""
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed(f"state change refused in conversation {slug}")
-        # as in reply
+        # locked so a reply can't change the state at the same time
         found = await get_team_conversation(self.session, slug, lock=True)
         if found is None:
             raise ConversationNotFound(slug)
@@ -335,12 +288,7 @@ class ModmailService:
         return conversation
 
     async def compose_target(self, actor: Viewer, username: str) -> User:
-        """
-        Return the user named `username`, case-insensitively, for the team to write to.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.MODMAIL`, or when `username` names
-        `actor`; `UserNotFound` for an unknown or deleted account.
-        """
+        """Look up the user the mod team wants to write to."""
         if not actor.may(Grant.MODMAIL):
             raise NotAllowed(f"team conversation with {username} refused")
         recipient = await get_user_by_username(self.session, username)
@@ -360,14 +308,7 @@ class ModmailService:
         kind: TeamKind,
         origin: Origin,
     ) -> Conversation:
-        """
-        Start a team conversation from `actor` for the team with the user named `username`,
-        In progress, with its first message of `kind`.
-
-        Raises what `compose_target` raises; `ValueError` for a `kind` the user doesn't see;
-        `TeamConversationInvalid` with every field error. Writes an audit event naming the
-        conversation and the kind.
-        """
+        """Start a conversation with a user. It opens as In progress instead of New."""
         recipient = await self.compose_target(actor, username)
         if kind not in PUBLIC_TEAM_KINDS:
             raise ValueError(f"team conversation can't start with a {kind}")
@@ -395,7 +336,7 @@ class ModmailService:
             at=now,
             team_kind=kind,
         )
-        # as in reply
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             normalized_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -416,14 +357,7 @@ class ModmailService:
     async def report_reply_target(
         self, actor: Viewer, report_slug: str, *, lock: bool = False
     ) -> Report:
-        """
-        Return the report with `report_slug`, for the team to write to its reporter; with
-        `lock`, its row is locked until the transaction ends.
-
-        Raises `NotAllowed` unless `actor` holds both `Grant.MODMAIL` and `Grant.REPORTS`, or
-        when the reporter is deleted or is `actor`; `ReportNotFound` for an unknown slug or a
-        report on an item `actor` can't see.
-        """
+        """Look up a report to write to its reporter. Needs both the modmail and reports grants."""
         if not (actor.may(Grant.MODMAIL) and actor.may(Grant.REPORTS)):
             raise NotAllowed(f"reply refused to report {report_slug}")
         report = await get_report(self.session, report_slug, lock=lock)
@@ -441,14 +375,9 @@ class ModmailService:
         self, *, actor: Viewer, report_slug: str, text: str, kind: TeamKind, origin: Origin
     ) -> Conversation:
         """
-        Start a team conversation from `actor` with the reporter of the report with
-        `report_slug`, In progress, with subject `REPORT_REPLY_SUBJECT` and a first message of
-        `kind`: a line linking the reported item, then `text`. Reveals the reporter's name to
-        holders from then on; the report stays open.
+        Write to whoever made a report. The message opens with a link to the reported item.
 
-        Raises what `report_reply_target` raises; `ValueError` for a `kind` the user doesn't
-        see; `TeamMessageInvalid` for blank or invalid text. Writes an audit event naming the
-        conversation and the kind.
+        Mods can see the reporter's name from then on. The report stays open.
         """
         report = await self.report_reply_target(actor, report_slug, lock=True)
         if kind not in PUBLIC_TEAM_KINDS:
@@ -489,7 +418,7 @@ class ModmailService:
             at=now,
             team_kind=kind,
         )
-        # as in reply
+        # rendering uses the message's slug, which create_message assigns
         message.text_html = render_markdown(
             message_text, message.markdown_id_prefix, await list_group_paths(self.session)
         )

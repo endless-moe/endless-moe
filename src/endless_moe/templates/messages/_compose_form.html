@@ -1,4 +1,4 @@
-{# the compose and appeal pages include this; htmx requests get it alone. An appeal's subject is fixed_subject, shown as text -#}
+{# htmx requests get only this part of the compose or appeal page. appeals set `fixed_subject` -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}
 <form id="compose-form" method="post" action="{{ action }}" {{ form_attrs(action) }} novalidate>

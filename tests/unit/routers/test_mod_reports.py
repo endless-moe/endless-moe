@@ -265,7 +265,7 @@ def test_queue_buttons_removed_locked(
 
     response = client.get("/mod/reports")
 
-    # already removed: no Remove; locked: Unlock
+    # no Remove because it's already removed
     assert "<summary>Remove</summary>" not in response.text
     assert (
         '<form method="post" action="/~anime/abc123/comments/k3x9qa/mod/unlock">' in response.text
@@ -324,7 +324,7 @@ def test_queue_move(
 
     text = client.get("/mod/reports").text
 
-    # the post's entry alone, though the comment's is on the same post
+    # only on the post's own entry. the other one is a comment on the same post
     assert text.count("<summary>Move</summary>") == 1
     form = page_part(text, '<form method="post" action="/~anime/abc123/mod/move">', "</form>")
     assert re.findall(r"<option.*</option>", form) == [
@@ -350,7 +350,7 @@ def test_queue_reply_links(client: TestClient, replier: Viewer, report_service: 
     ]
     positions = [text.index(link) for link in links]
     assert positions == sorted(positions)
-    # a closed report: its conversations, no Reply
+    # closed reports can't be replied to but still link their conversations
     assert "/mod/reports/reply/rep00001" not in text
     assert '<a href="/mod/mail/convcccc">Conversation</a>' in text
 
@@ -400,7 +400,7 @@ def test_approve_post(client: TestClient, holder: Viewer, report_service: MagicM
 
     response = client.post("/mod/reports/item/abc123/approve")
 
-    # no origin: the post, not the queue
+    # without an origin it goes to the post instead of the queue
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
     report_service.approve.assert_awaited_once_with(
@@ -497,7 +497,7 @@ def test_approve_ignores_back(
 ) -> None:
     report_service.approve.return_value = (make_post(), None)
 
-    # the old token; the route reads only Referer
+    # the route only reads Referer
     response = client.post(
         "/mod/reports/item/abc123/approve",
         data={"back": "mail-cv2abc34"},

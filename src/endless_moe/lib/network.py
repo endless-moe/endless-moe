@@ -8,10 +8,10 @@ IPV6_CLIENT_PREFIX = 64
 
 def client_network(host: str) -> str:
     """
-    Return the network a client at `host` is identified by.
+    Return the network that identifies the client at `host`.
 
-    An IPv4 address is its own network, as is an IPv4-mapped IPv6 address; other IPv6
-    addresses are grouped by their /64. A `host` that isn't an IP address is returned as is.
+    IPv6 addresses are grouped by their /64. An IPv4 address is its own network, even when it's
+    mapped to IPv6. A `host` that isn't an IP address is returned as is.
     """
     try:
         address = ip_address(host)

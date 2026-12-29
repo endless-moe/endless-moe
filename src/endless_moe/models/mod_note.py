@@ -24,7 +24,7 @@ class ModNoteType(StrEnum):
     PERMABAN = "permaban"
 
 
-# in display order; "Ban" and "Permaban" are labels only and change nothing about the account
+# in display order. "Ban" and "Permaban" are only labels and don't ban the user
 MOD_NOTE_LABELS: dict[ModNoteType, str] = {
     ModNoteType.GENERAL: "General",
     ModNoteType.HELPFUL_USER: "Helpful user",
@@ -38,11 +38,7 @@ MOD_NOTE_LABELS: dict[ModNoteType, str] = {
 
 
 def validate_mod_note_text(value: str) -> str | None:
-    """
-    Return `value` stripped, or `None` if that leaves it empty.
-
-    Raises `ValueError` if it's longer than `MOD_NOTE_TEXT_MAX_LENGTH` or holds a control character.
-    """
+    """Trim and check a mod note. None if it's blank."""
     value = value.strip()
     if len(value) > MOD_NOTE_TEXT_MAX_LENGTH:
         raise ValueError(f"Notes may be at most {MOD_NOTE_TEXT_MAX_LENGTH} characters.")
@@ -53,10 +49,9 @@ def validate_mod_note_text(value: str) -> str | None:
 
 class ModNote(IdMixin, SlugMixin, Base):
     """
-    A note about a user by a holder of `Grant.USER_MOD_NOTES`, shown only to holders.
+    A note about a user, only shown to holders of `Grant.USER_MOD_NOTES`.
 
-    The purge deletes notes whose subject's account was deleted longer ago than the purge
-    retention. Deleting a note deletes the row.
+    The purge deletes the notes about a user some time after their account is deleted.
     """
 
     __tablename__ = "mod_notes"
@@ -64,13 +59,13 @@ class ModNote(IdMixin, SlugMixin, Base):
     slug_length = 6
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # the subject
+    # who the note is about
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # a `ModNoteType` value; no check constraint, so adding a type only needs enum update
+    # a `ModNoteType` value. no CHECK so adding one doesn't need a migration
     type: Mapped[str] = mapped_column(String)
     text: Mapped[str | None] = mapped_column(String(MOD_NOTE_TEXT_MAX_LENGTH))
-    # the item the note was written from; a comment note stores its post too
+    # the item the note was written from. for a comment, `post_id` is set too
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
 

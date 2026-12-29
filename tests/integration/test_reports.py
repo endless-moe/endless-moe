@@ -37,7 +37,7 @@ def _slugless(post_path: str) -> str:
 
 
 def _new_comment(client: httpx2.Client, post_path: str, text: str) -> str:
-    """Comment on the post and return the comment's slug."""
+    """Post a comment and return its slug."""
     response = client.post(f"{_slugless(post_path)}/comments", data={"text": text, "tags": ""})
     assert response.status_code == 303
     return response.headers["location"].rpartition("#comment-")[2]
@@ -51,13 +51,13 @@ def _reason_slugs(html: str, suffix: str) -> list[str]:
 
 
 def _without_times(html: str) -> str:
-    """Return `html` with the text of each <time> element dropped: ages change between loads."""
+    """Drop the text of <time> elements because ages change between loads."""
     return re.sub(r"(<time[^>]*>)[^<]*(</time>)", r"\1\2", html)
 
 
 @pytest.fixture
 def reported(cast: Cast) -> tuple[str, str]:
-    """A's post and A's comment on it; return the post path and the comment slug."""
+    """Post and comment as A and return the post path and the comment slug."""
     post_path = _new_post(cast.a.client, "Reports test post")
     return post_path, _new_comment(cast.a.client, post_path, "A comment to report")
 
@@ -78,7 +78,7 @@ def _queue_entry(client: httpx2.Client, item_url: str) -> str | None:
 
 
 def _queue_count(client: httpx2.Client) -> int:
-    """Return the open entry count beside the Reports link; 0 when none shows."""
+    """Return the open entry count beside the Reports link. 0 if there isn't one."""
     match = re.search(
         r'href="/mod/reports" aria-current="page">Reports</a>'
         r'(?: <span class="unread-count unread-count-mod">(\d+)</span>)?',
@@ -318,7 +318,7 @@ def test_removed_post_entry_needs_remove_grant(
     _grant(admin_client, cast.b.username, "reports")
     _grant(admin_client, d.username, "reports", "post.remove")
     assert d.client.post(f"{_slugless(post_path)}/mod/remove").status_code == 303
-    # a removed post's path drops the title; only those who can see it can report it
+    # a removed post's path has no title. only users who can see the post can report it
     removed_path = _slugless(post_path)
     assert d.client.post(f"{_slugless(post_path)}/report", data={"text": "x"}).status_code == 200
 
@@ -361,7 +361,7 @@ def test_queue_needs_grant(cast: Cast, reported: tuple[str, str]) -> None:
 def _report_three_times(
     reported: tuple[str, str], cast: Cast, register: Callable[[], Member], text: str
 ) -> str:
-    """Report A's comment from C and two new members; return the comment's report URL."""
+    """Report A's comment as C and two new members and return its report URL."""
     post_path, slug = reported
     url = f"{_slugless(post_path)}/comments/{slug}/report"
     for reporter in (cast.c, register(), register()):

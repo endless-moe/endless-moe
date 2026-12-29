@@ -16,11 +16,7 @@ from endless_moe.models.viewer import Viewer
 
 
 def validate_reason(value: str) -> str | None:
-    """
-    Return `value` stripped, or `None` if that leaves it empty.
-
-    Raises `ValueError` if it's longer than `REASON_MAX_LENGTH` or holds a control character.
-    """
+    """Trim and check a mod's reason. None if it's blank."""
     value = value.strip()
     if len(value) > REASON_MAX_LENGTH:
         raise ValueError(f"Reasons may be at most {REASON_MAX_LENGTH} characters.")
@@ -61,7 +57,7 @@ class ModAction(StrEnum):
     POST_MOVED = "post_moved"
 
 
-# the grant that shows an action in the moderation log; admins see every action
+# the grant needed to see an action in the mod log
 MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.POST_TAGS_EDITED: Grant.EDIT_TAGS,
     ModAction.POST_TITLE_EDITED: Grant.EDIT_TITLE,
@@ -96,19 +92,16 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
 
 
 def may_view_mod_log(viewer: Viewer) -> bool:
-    """Return whether `viewer` may see at least one action in the moderation log."""
+    """Check whether `viewer` can see at least one action in the mod log."""
     return any(viewer.may(grant) for grant in MOD_LOG_GRANT.values())
 
 
 class ModActionEntry(IdMixin, SlugMixin, Base):
     """
-    One moderation action, shown in the moderation log to grant-holders and admins. Rows are
-    appended and never changed.
+    An entry in the mod log. Rows never change.
 
-    Some actions also have a public `post_log_entries` row, linked by `post_log_entry_id`,
-    which holds that action's details; the reason stays here, out of the public log. Doesn't
-    include IP or user agent: the table is shown to users. Each row also has an
-    `audit_events` row naming this row's id.
+    If the action is also in the public post log, its details are only there and its reason is only
+    here. The IP and user agent are only in the audit log because mods can see these rows.
     """
 
     __tablename__ = "mod_actions"
@@ -116,20 +109,19 @@ class ModActionEntry(IdMixin, SlugMixin, Base):
     slug_length = 6
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # a `ModAction` value; no check constraint, so adding an action only needs enum update
+    # a `ModAction` value. no CHECK so adding one doesn't need a migration
     action: Mapped[str] = mapped_column(String)
     actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
     target_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # the comment acted on, for comment actions
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
-    # the public entry this action wrote, or the one a redaction blanked
+    # the public entry for this action or the one a redaction erased
     post_log_entry_id: Mapped[int | None] = mapped_column(
         ForeignKey("post_log_entries.id", ondelete="RESTRICT")
     )
-    # the moderator's reason; shown only in the moderation log
+    # only shown in the mod log
     reason: Mapped[str | None] = mapped_column(String(REASON_MAX_LENGTH))
-    # action-specific values, such as `grant`
+    # depends on the action, such as `grant`
     details: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'"))
 
     actor: Mapped[User] = relationship(lazy="raise", foreign_keys=[actor_id])

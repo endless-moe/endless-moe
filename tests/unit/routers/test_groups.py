@@ -259,7 +259,7 @@ def test_groups_page_logged_in(
 
 
 def test_groups_page_order_and_missing_parent(client: TestClient, post_service: MagicMock) -> None:
-    # an order a collation that skips punctuation can give; ~a.b and ~z have no group
+    # Postgres can sort like this if its collation skips punctuation. ~a.b and ~z don't exist
     paths = ["a", "ab", "a.b.c", "a.b.c.d", "a_c", "z.y"]
     post_service.groups.return_value = [Group(id=n, path=path) for n, path in enumerate(paths, 1)]
 

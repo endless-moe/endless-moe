@@ -1,8 +1,4 @@
-"""
-Comment creation, deletion, purging, and post page queries.
-
-Also the versions edits save: adding, listing and purging them.
-"""
+"""Comments and the versions that edits save."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,14 +29,11 @@ COMMENT_ENTRY_RELATIONS = (
 
 @dataclass(frozen=True)
 class UserCommentPage:
-    """
-    One page of a user's comments, newest first. `next_after` is the position of the last
-    comment on this page, `None` when this is the last page. `prev_before` is the position of
-    the first comment, `None` on the first page.
-    """
-
+    # newest first
     comments: list[Comment]
+    # None on the last page
     next_after: TimeCursor | None
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
@@ -59,10 +52,7 @@ async def create_comment(
     text: str,
     tags: list[str],
 ) -> Comment:
-    """
-    Insert a comment by user `user_id`; `post` is set on it as already loaded, and its author
-    is loaded without grants or ban, for rendering the new comment.
-    """
+    """Add a comment with its post and author loaded so it can be rendered."""
     comment = await insert_with_slug(
         session,
         Comment,
@@ -79,10 +69,7 @@ async def create_comment(
 
 
 async def delete_user_comments(session: AsyncSession, *, user: User, at: datetime) -> set[int]:
-    """
-    Mark every comment by `user` not already deleted as deleted at `at`; return the ids of the
-    posts they were on.
-    """
+    """Mark a user's comments as deleted and return the ids of the posts they were on."""
     result = await session.execute(
         update(Comment)
         .where(Comment.user_id == user.id, Comment.deleted_at.is_(None))
@@ -94,10 +81,9 @@ async def delete_user_comments(session: AsyncSession, *, user: User, at: datetim
 
 async def purge_deleted_comments(session: AsyncSession, *, before: datetime) -> int:
     """
-    Erase the content and removal reason of comments deleted before `before` and not purged
-    yet; return how many.
+    Erase the content of comments deleted before `before` and return how many.
 
-    The rows stay. Every live comment has text, so NULL text marks a purged one.
+    The rows stay. Only purged comments have NULL text.
     """
     result = await session.execute(
         update(Comment)
@@ -112,15 +98,13 @@ async def get_comment(
     session: AsyncSession, post: Post, slug: str, *, lock: bool = False, with_users: bool = False
 ) -> Comment | None:
     """
-    Return the comment on `post` with `slug`, case-insensitively; relations not loaded unless
-    `with_users`, which loads the author and the remover.
+    Get a comment on `post`. `with_users` loads its author and remover.
 
-    With `lock`, the comment's row is locked until the transaction ends, and the returned
-    comment has the row's current values even if the session already held it.
+    With `lock`, the row stays locked until the transaction ends. Its values are read again even if
+    the session already had the comment.
     """
     slug = slug.lower()
-    # skips the query when the input can't be a slug, including input with NUL, which
-    # Postgres rejects in text parameters
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     query = select(Comment).where(Comment.post_id == post.id, Comment.slug == slug)
@@ -129,17 +113,17 @@ async def get_comment(
             joinedload(Comment.user, innerjoin=True), joinedload(Comment.removed_by)
         )
     if lock:
-        # OF comments: the joined user rows stay unlocked, and Postgres can't lock the nullable
-        # side of the remover's outer join
+        # OF comments leaves the joined user rows unlocked. Postgres can't lock the nullable side of
+        # the remover's outer join
         query = query.with_for_update(of=Comment).execution_options(populate_existing=True)
     return await session.scalar(query)
 
 
 def add_comment_edit(session: AsyncSession, comment: Comment, *, at: datetime) -> None:
     """
-    Save `comment`'s current text and tags as a version replaced at `at`; call before changing.
+    Save the current text and tags as a version replaced at `at`. Call before changing them.
 
-    `comment` must not be purged: its text is NULL then.
+    The comment can't be a purged one because those have no text.
     """
     session.add(
         CommentEdit(
@@ -149,7 +133,7 @@ def add_comment_edit(session: AsyncSession, comment: Comment, *, at: datetime) -
 
 
 async def list_comment_edits(session: AsyncSession, post: Post) -> dict[int, list[CommentEdit]]:
-    """Return the saved versions of the comments on `post` by comment id, each newest first."""
+    """Map comment ids to their saved versions, newest first."""
     query = (
         select(CommentEdit)
         .join(Comment, Comment.id == CommentEdit.comment_id)
@@ -163,7 +147,7 @@ async def list_comment_edits(session: AsyncSession, post: Post) -> dict[int, lis
 
 
 async def purge_comment_edits(session: AsyncSession, *, before: datetime) -> int:
-    """Delete comment versions replaced before `before`; return how many."""
+    """Delete comment versions replaced before `before` and return how many."""
     result = await session.execute(
         delete(CommentEdit)
         .where(CommentEdit.created_at < before)
@@ -173,7 +157,7 @@ async def purge_comment_edits(session: AsyncSession, *, before: datetime) -> int
 
 
 async def list_comments(session: AsyncSession, post: Post) -> list[Comment]:
-    """Return every comment on `post`, oldest first, with authors and removers loaded."""
+    """List every comment on a post, oldest first, including deleted and removed ones."""
     # inner join for the author: user_id is NOT NULL
     query = (
         select(Comment)
@@ -194,13 +178,14 @@ async def list_user_comments(
     include_hidden: bool,
 ) -> UserCommentPage:
     """
-    Return up to `limit` comments by user `user_id`, with author, remover and post (with its
-    group, author and remover) loaded, ordered by creation time descending, ties by id
-    descending. Removed comments and comments an admin deleted are included only with
-    `include_hidden`; comments their author deleted are left out. With `after`, only comments
-    created before its time. With `before`, in place of `after`, the `limit` comments created
-    after its time nearest to it; when fewer than `limit + 1` comments come after it, the first
-    page is returned instead.
+    List a page of a user's comments, newest first, with `COMMENT_ENTRY_RELATIONS` loaded.
+
+    `include_hidden` adds removed comments and those an admin deleted. Comments the user deleted are
+    always left out.
+
+    Give only one of `after` and `before`. `after` lists older comments than its time and
+    `before` lists the closest newer ones. Comments created at exactly that time are left out. If
+    `limit` comments or fewer are newer than `before`, the first page is returned.
     """
     query = (
         select(Comment)

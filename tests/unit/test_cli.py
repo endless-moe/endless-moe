@@ -19,7 +19,7 @@ PASSWORD = "mai waifu"
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> SimpleNamespace:
-    """Return the mocks of the functions `cli` calls, with the `engine` and `session` they give."""
+    """Return mocks of the functions `cli` calls, plus the `engine` and `session` it gets."""
     calls = patch_calls(
         monkeypatch,
         cli,
@@ -38,7 +38,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> SimpleNamespac
     )
     calls.engine = reused_autospec(AsyncEngine)
     calls.session = session
-    # the session factory's result is used only as `async with factory() as session`
+    # the app only uses this as `async with factory() as session`
     factory = MagicMock()
     factory.return_value.__aenter__.return_value = session
     calls.create_engine.return_value = calls.engine
@@ -111,7 +111,7 @@ def test_create_admin_prompt_refused(
     [
         ("pass word here\n", "pass word here"),
         (" pass word \n", " pass word "),
-        # an empty password reaches create_admin, which refuses it with the length message
+        # create_admin refuses this one for its length
         ("\n", ""),
     ],
     ids=["plain", "outer_spaces", "empty_line"],
@@ -163,7 +163,7 @@ def test_set_admin(
     is_admin: bool,
     message: str,
 ) -> None:
-    # the output uses the stored username, not the argument's case
+    # the output has the stored username, which can differ in case
     assert cli.main([command, "myuser"]) == 0
 
     calls.set_admin.assert_awaited_once_with(calls.session, username="myuser", is_admin=is_admin)

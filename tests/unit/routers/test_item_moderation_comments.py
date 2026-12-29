@@ -280,7 +280,7 @@ def test_moderate_comment(
     holder = log_in(make_viewer(Grant.COMMENT_REMOVE))
     moderation_service.set_comment_removed.return_value = make_comment(slug="cmt123")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post(f"/~manga/abc123/comments/CMT123/mod/{action}", data={"reason": "x"})
 
     assert response.status_code == 303
@@ -381,7 +381,7 @@ def test_moderate_comment_htmx_hidden(
     comment_service: MagicMock,
     post: Post,
 ) -> None:
-    # the services are mocked: an actor who can't see the removed comment gets the placeholder
+    # `comment_html` is None if the viewer can't see the comment
     moderation_service.set_comment_removed.return_value = make_comment(
         text="words",
         text_html="<p>words</p>",
@@ -405,8 +405,7 @@ def test_moderate_comment_htmx_hidden_admin_deleted(
     comment_service: MagicMock,
     post: Post,
 ) -> None:
-    # the service is mocked: a remove-grant holder restoring a removed comment that an admin
-    # deleted since gets the placeholder with the notice
+    # an admin deleted the comment after it was removed, so the holder can't see it anymore
     log_in(make_viewer(Grant.COMMENT_REMOVE))
     moderation_service.set_comment_removed.return_value = make_comment(
         text="words", text_html="<p>words</p>", deleted_at=DELETED_AT, admin_deleted=True
@@ -485,7 +484,7 @@ def test_moderate_comment_htmx_lock_hidden(
     comment_service: MagicMock,
     post: Post,
 ) -> None:
-    # a lock-holder without the remove grant locks a removed comment they can't see
+    # the lock grant alone doesn't show the holder a removed comment
     log_in(make_viewer(Grant.COMMENT_LOCK))
     moderation_service.set_comment_locked.return_value = make_comment(
         text="words",
@@ -539,7 +538,7 @@ def test_moderate_comment_delete_htmx(
 
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-cmt123 > .comment-itself"
-    # the admin still sees it, with the deleted label and without the Delete control
+    # admins still see deleted comments
     assert '<p class="deleted-label">Deleted by an admin · purges' in response.text
     assert "<p>words</p>" in response.text
     assert "mod/delete" not in response.text
@@ -839,7 +838,7 @@ def test_comment_mod_menu_removed_and_locked(
     assert "<summary>Unlock</summary>" in section
     assert f'action="{MOD_URL}/unlock"' in section
     assert f'action="{MOD_URL}/delete"' in section
-    # an unlock reason is only in the moderation log
+    # no hint because unlock reasons are only shown in the moderation log
     assert "reason-hint" not in section
 
 
@@ -850,7 +849,7 @@ def test_comment_mod_menu_hidden_removed(
     mod_note_service: MagicMock,
     post: Post,
 ) -> None:
-    # without the remove grant the comment is hidden, and can still be locked
+    # without the remove grant the comment is hidden but can still be locked
     log_in(make_viewer(Grant.COMMENT_LOCK, Grant.USER_MOD_NOTES, Grant.USER_BAN))
     comment_service.thread.return_value = make_thread(
         make_comment(id=5, user=make_user(id=3), removed_at=DELETED_AT), hidden={5}
@@ -889,7 +888,7 @@ def test_comment_mod_menu_deleted(
 def test_comment_mod_menu_deleted_admin(
     client: TestClient, admin: Viewer, comment_service: MagicMock, post: Post
 ) -> None:
-    # someone else's distinguished comment, and the admin's own
+    # someone else's distinguished comment, then the admin's own
     comment_service.thread.return_value = make_thread(
         make_comment(distinguished_as=DistinguishedAs.MODERATOR, deleted_at=DELETED_AT),
         make_comment(
@@ -902,7 +901,6 @@ def test_comment_mod_menu_deleted_admin(
 
     section = comments_section(client.get(post.url_path).text)
 
-    # an admin still sees a deleted comment, with its mark
     assert section.count("Deleted · purges") == 2
     assert '<span class="official-label official-moderator">Moderator</span>' in section
     assert "mod/delete" not in section
@@ -964,7 +962,7 @@ def test_comment_own_admin(
     assert _distinguish_form("distinguish", "moderator", "Distinguish as moderator") in section
     assert _distinguish_form("distinguish", "admin", "Distinguish as admin") in section
     assert "mod/delete" not in section
-    # the author's own control
+    # the author's delete
     assert 'action="/~anime/abc123/comments/cmt123/delete"' in section
 
 
@@ -977,7 +975,7 @@ def test_comment_distinguish_control_absent(
     grants: tuple[Grant, ...],
     author_id: int,
 ) -> None:
-    # a holder on someone else's comment; the author without the grant
+    # a holder on someone else's comment, then an author without the grant
     log_in(make_viewer(*grants))
     comment_service.thread.return_value = make_thread(make_comment(user=make_user(id=author_id)))
 
@@ -996,7 +994,7 @@ def test_comment_undistinguish_control(
     viewer: Viewer,
     author_id: int,
 ) -> None:
-    # the author, and an admin on someone else's comment
+    # the author, then an admin on someone else's comment
     log_in(viewer)
     comment_service.thread.return_value = make_thread(
         make_comment(user=make_user(id=author_id), distinguished_as=DistinguishedAs.MODERATOR)

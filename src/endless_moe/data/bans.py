@@ -1,5 +1,3 @@
-"""Bans: creating, locking the open ban, history, and which of a set of users are banned."""
-
 from datetime import datetime
 
 from sqlalchemy import or_, select
@@ -21,7 +19,6 @@ async def create_ban(
     post_id: int | None,
     comment_id: int | None,
 ) -> Ban:
-    """Insert a ban; `id` is set on the returned row."""
     ban = Ban(
         user_id=user_id,
         banned_by_id=banned_by_id,
@@ -32,14 +29,16 @@ async def create_ban(
         comment_id=comment_id,
     )
     session.add(ban)
+    # sets the id
     await session.flush()
     return ban
 
 
 async def lock_open_ban(session: AsyncSession, user_id: int) -> Ban | None:
     """
-    Return user `user_id`'s unlifted ban, expired or not, locked until the transaction ends;
-    relations not loaded.
+    Get a user's ban that hasn't been lifted and lock the row until the transaction ends.
+
+    The ban may have expired.
     """
     query = select(Ban).where(Ban.user_id == user_id, Ban.lifted_at.is_(None)).with_for_update()
     return await session.scalar(query)
@@ -47,8 +46,9 @@ async def lock_open_ban(session: AsyncSession, user_id: int) -> Ban | None:
 
 async def list_bans(session: AsyncSession, user_id: int) -> list[Ban]:
     """
-    Return user `user_id`'s bans, newest first, with `banned_by`, `lifted_by`, `comment`, and
-    `post` with its group loaded.
+    List a user's bans, newest first, including lifted and expired ones.
+
+    Bans come with who banned and unbanned the user, the comment, the post and the post's group.
     """
     query = (
         select(Ban)
@@ -65,7 +65,7 @@ async def list_bans(session: AsyncSession, user_id: int) -> list[Ban]:
 
 
 async def banned_user_ids(session: AsyncSession, user_ids: set[int], *, now: datetime) -> set[int]:
-    """Return those of `user_ids` with a ban active at `now`."""
+    """Return which of `user_ids` have a ban that's active at `now`."""
     if not user_ids:
         return set()
     query = select(Ban.user_id).where(

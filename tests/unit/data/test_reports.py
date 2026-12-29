@@ -174,7 +174,7 @@ async def test_create_report(session: MagicMock, insert_with_slug: MagicMock) ->
     statement, rows = session.execute.await_args.args
     assert statement.table.name == ReportReasonChoice.__tablename__
     assert rows == [{"report_id": 9, "reason_id": 2}, {"report_id": 9, "reason_id": 5}]
-    # ordered as the relationship loads them
+    # the relationship also loads them in this order
     assert report.reasons == [first, second]
     session.commit.assert_not_awaited()
 
@@ -275,7 +275,7 @@ async def test_close_reports_on_user_content(session: MagicMock) -> None:
     await close_reports_on_user_content(session, user=make_user(id=7), at=AT)
 
     statement = executed(session)
-    # leaves closed_by_id NULL; skips content already deleted, whose reports were closed then
+    # closed_by_id stays NULL. reports on deleted content were closed when it was deleted
     assert sql(statement) == (
         "UPDATE reports SET closed_at=%(closed_at)s::TIMESTAMP WITH TIME ZONE, "
         "outcome=%(outcome)s::VARCHAR WHERE reports.closed_at IS NULL "
@@ -324,7 +324,7 @@ async def test_list_open_items_filters_deleted(session: MagicMock) -> None:
 
     await _list(session)
 
-    # a post item has no comment row and the reverse, so each IS NULL holds on the other side
+    # items only have a post or a comment. deleted_at is also NULL for the missing one
     compiled = sql(executed(session))
     assert "WHERE posts.deleted_at IS NULL AND comments.deleted_at IS NULL" in compiled
 
@@ -367,7 +367,7 @@ async def test_list_open_items_after(session: MagicMock) -> None:
 
 
 async def test_list_open_items_before(session: MagicMock) -> None:
-    # lowest first, as the reversed query returns them
+    # the reversed query returns the lowest first
     session.execute.return_value = result_rows((None, 9, 31, "efgh6789"), (4, None, 40, "abcd2345"))
 
     items = await _list(session, before_id=30, limit=10)
@@ -439,7 +439,7 @@ async def test_list_item_reports_includes_closed(session: MagicMock) -> None:
 
     statement = session.scalars.await_args.args[0]
     compiled = sql(statement)
-    # no closed_at filter: closed reports on the items come too
+    # includes closed reports
     assert "closed_at IS" not in compiled
     assert compiled.endswith(
         "WHERE reports.post_id IN (__[POSTCOMPILE_post_id_2]) "
@@ -461,7 +461,7 @@ async def test_list_item_reports_includes_closed(session: MagicMock) -> None:
         "ON comments_1.id = reports.comment_id "
         "LEFT OUTER JOIN users AS users_5 ON users_5.id = comments_1.removed_by_id"
     ) in compiled
-    # reasons load in a second query
+    # the reasons are loaded by a second query
     assert any(
         "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)
         for option in statement._with_options
@@ -482,7 +482,7 @@ async def test_list_post_reports(session: MagicMock) -> None:
 
     statement = session.scalars.await_args.args[0]
     compiled = sql(statement)
-    # the post's own reports and its comments', closed included
+    # includes closed reports
     assert "closed_at IS" not in compiled
     assert compiled.endswith(
         "FROM reports JOIN users AS users_1 ON users_1.id = reports.reporter_id "
@@ -492,7 +492,7 @@ async def test_list_post_reports(session: MagicMock) -> None:
         "ORDER BY reports.id DESC"
     )
     assert params(statement) == {"post_id_2": 4, "post_id_3": 4}
-    # reasons load in a second query
+    # the reasons are loaded by a second query
     assert any(
         "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)
         for option in statement._with_options
@@ -508,7 +508,7 @@ async def test_list_reports_for_posts(session: MagicMock) -> None:
 
     statement = session.scalars.await_args.args[0]
     compiled = sql(statement)
-    # the posts' own reports only, closed included
+    # includes closed reports but not reports on comments
     assert "closed_at IS" not in compiled
     assert "comments" not in compiled
     assert compiled.endswith(
@@ -517,7 +517,7 @@ async def test_list_reports_for_posts(session: MagicMock) -> None:
         "ORDER BY reports.id DESC"
     )
     assert params(statement) == {"post_id_1": [4, 6]}
-    # reasons load in a second query
+    # the reasons are loaded by a second query
     assert any(
         "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)
         for option in statement._with_options
@@ -531,7 +531,7 @@ async def test_report_id_for_cursor(session: MagicMock) -> None:
     assert await report_id_for_cursor(session, "ABCD2345") == 30
 
     statement = session.scalar.await_args.args[0]
-    # no closed_at filter: a closed report still marks the position
+    # the report may have been closed since the last page
     assert sql(statement) == (
         "SELECT reports.id FROM reports WHERE reports.slug = %(slug_1)s::VARCHAR"
     )
@@ -565,7 +565,7 @@ async def test_get_report(session: MagicMock) -> None:
     assert sql(statement).endswith(REPORT_JOINS)
     assert params(statement) == {"slug_5": "abcd2345"}
     assert "populate_existing" not in statement.get_execution_options()
-    # reasons load in a second query
+    # the reasons are loaded by a second query
     assert any(
         "Report.reasons" in str(context.path) and context.strategy == (("lazy", "selectin"),)
         for option in statement._with_options

@@ -17,7 +17,7 @@
   {% endif %}
   <title>{% block title_full %}{% block title %}{% endblock %} - {{ site_name }}{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='css/main.css') }}">
-  {# prefix: the second spelling htmx reads besides hx-, remove default of "data-hx-" #}
+  {# htmx also reads attributes that start with "data-hx-" by default. this turns that off #}
   <meta name="htmx-config" content='{"prefix":""}'>
   <script src="{{ url_for('static', path='js/htmx-4.0.0.min.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/htmx-forms.js') }}" defer></script>
@@ -27,12 +27,12 @@
   <script src="{{ url_for('static', path='js/sidebar.js') }}" defer></script>
 </head>
 <body>
-{# set by the current_viewer dependency; undefined (falsy) on routes without it #}
+{# undefined on routes without the current_viewer dependency #}
 {% set viewer = request.state.viewer %}
-{# only output the sidebar if logged in or the page fills it #}
+
 {% set sidebar %}{% block sidebar %}{% endblock %}{% endset %}
 {% set has_sidebar = viewer or sidebar | trim %}
-{# the counts are set with viewer by current_viewer; undefined on routes without it #}
+{# the counts are undefined on routes without the current_viewer dependency #}
 {% set unread_personal = request.state.unread_notifications | default(0) + request.state.unread_messages | default(0) %}
 {% set unread_mod = request.state.unread_modmail | default(0) + request.state.open_reports | default(0) %}
 <header id="site-header">
@@ -45,14 +45,15 @@
     </nav>
     {% endif %}
     {% if has_sidebar %}
-    {# the label gives screen readers the words between the badges, which have no spaces #}
+    {# without a label, screen readers would run the text and the counts together #}
     {% set sidebar_label %}Sidebar{% if unread_personal %}, {{ unread_personal }} unread{% endif %}{% if unread_mod %}, {{ unread_mod }} for moderators{% endif %}{% endset %}
     <button class="btn-link site-header-sidebar-button" type="button" popovertarget="sidebar"{% if unread_personal or unread_mod %} aria-label="{{ sidebar_label }}"{% endif %}>Sidebar{% if unread_personal %}<span class="unread-count">{{ unread_personal }}</span>{% endif %}{% if unread_mod %}<span class="unread-count unread-count-mod">{{ unread_mod }}</span>{% endif %}</button>
     {% endif %}
   </div>
   {#
-    the page's parent (its group, user, or list page), or the page itself on user and group
-    pages; empty on top-level pages. After the actions, which float beside it
+    links to the page's parent, such as its group. user and group pages link to themselves and
+    top-level pages leave it empty.
+    comes after the actions because they float beside it
   #}
   <div class="site-header-context">{% block header_context %}{% if viewer and user_menu_current(request.url.path, viewer.username) %}<a href="/user/{{ viewer.username }}">{{ viewer.username }}</a>{% endif %}{% endblock %}</div>
 </header>
@@ -84,16 +85,16 @@
   {% else %}
   <div class="logged-in-user">
     <a class="logged-in-user-username" href="/user/{{ viewer.username }}">{{ viewer.username }}</a>
-    {# unread_notifications is set with viewer by current_viewer #}
+    {# the spans keep each count beside its link #}
     <span><a class="logged-in-user-notifications" href="/notifications">Notifications</a>{% if request.state.unread_notifications %} <span class="unread-count">{{ request.state.unread_notifications }}</span>{% endif %}</span>
-    {# unread_messages is set with viewer by current_viewer; the span keeps the count beside the link #}
+    {# the unread counts are always set when viewer is #}
     <span><a class="logged-in-user-messages" href="/messages">Messages</a>{% if request.state.unread_messages %} <span class="unread-count">{{ request.state.unread_messages }}</span>{% endif %}</span>
   </div>
   {% endif %}
   {% if shows_mod_section(viewer) %}
   {{ mod_section() }}
   {% endif %}
-  {# submit_group is the group a post would go to; only group and post pages set it #}
+  {# the group a new post would go to. only group and post pages set it #}
   {% if submit_group and not viewer.banned %}
   {% if submit_group.may_post(viewer) %}
   <a class="sidebar-submit" href="/~{{ submit_group.path }}/submit">Submit a post</a>
@@ -101,7 +102,7 @@
   <p class="sidebar-submit-restricted">Only approved users can post in this group.</p>
   {% endif %}
   {% endif %}
-  {# subscribed_groups is set with viewer by current_viewer; sidebar.js closes the list on narrow screens #}
+  {# sidebar.js closes the list on narrow screens #}
   <details class="sidebar-subscriptions" open>
     <summary>Subscriptions</summary>
     <ul>
@@ -120,9 +121,9 @@
 
 <footer id="site-footer">
   <ul class="site-footer-links">
-    {# links the source of the running build, which AGPL section 13 requires offering #}
+    {# AGPL section 13 requires offering the source of the running build #}
     <li><a href="https://github.com/endless-moe/endless-moe{% if git_commit %}/tree/{{ git_commit }}{% endif %}">Source code</a></li>
-    {# a page rendered by a POST (a form error) sends back to the home page, not the POST URL #}
+    {# a form error page has a POST's URL, which can't always be opened #}
     {% set next_path = request.url.path ~ ("?" ~ request.url.query if request.url.query else "") if request.method == "GET" else "/" %}
     <li>{{ theme_control(viewer, device_theme, theme_labels, next_path, auto_submit=true) }}</li>
     <li>{{ page_width_control(viewer, device_page_width, page_width_labels, next_path, auto_submit=true) }}</li>

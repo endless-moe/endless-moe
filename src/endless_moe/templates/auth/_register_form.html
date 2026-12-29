@@ -1,4 +1,4 @@
-{# the register page includes this; htmx requests get it alone -#}
+{# part of the register page. htmx requests get only this -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% macro field_error(name) -%}
   {% if errors[name] %}<p class="form-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
@@ -43,7 +43,7 @@
 
   <div class="form-group">
     <label class="form-label" for="email">Recovery email (optional)</label>
-    {# never given a value: the address isn't stored, and isn't echoed back #}
+    {# has no value because the address isn't stored and is never sent back #}
     <input class="form-input" id="email" name="email" type="email" autocomplete="email"
       maxlength="{{ email_max_length }}" data-keep
       aria-describedby="email-hint{% if errors.email %} email-error{% endif %}"

@@ -7,7 +7,7 @@
 {% block content %}
 <p>This can't be undone. Your username can never be registered again.</p>
 
-{# plain POST, no htmx; the password is never echoed back #}
+{# the password is never sent back #}
 <form id="delete-account-form" class="form-narrow" method="post" action="/settings/delete-account" novalidate>
   {% if form_error %}<p class="form-error" role="alert">{{ form_error }}</p>{% endif %}
 

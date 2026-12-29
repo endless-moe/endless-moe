@@ -7,7 +7,7 @@ from endless_moe.models.base import Base
 
 
 class PostBookmark(Base):
-    """A post a user bookmarked; one row per user and post. Seen only by that user."""
+    """A bookmarked post. Only the user who bookmarked it can see that."""
 
     __tablename__ = "post_bookmarks"
 
@@ -23,7 +23,7 @@ class PostBookmark(Base):
 
 
 class CommentBookmark(Base):
-    """A comment a user bookmarked; one row per user and comment. Seen only by that user."""
+    """A bookmarked comment. Only the user who bookmarked it can see that."""
 
     __tablename__ = "comment_bookmarks"
 

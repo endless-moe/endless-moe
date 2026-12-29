@@ -1,9 +1,9 @@
 {#
-  The sidebar's user menu and Moderation section. A page whose path matches a user menu entry is
-  that menu's page: the user menu replaces the logged-in block there, and the entry is marked.
-  User menu entries: (label, href, extra paths, request.state count). Extra paths ending in "/"
-  match as prefixes, others exactly. "{}" in an href is the viewer's username. Account lists its
-  form paths: a form error without htmx re-renders the account page at the form's POST path.
+  the sidebar's user menu and Moderation section. on a page that matches a user menu entry, the user
+  menu replaces the logged-in block and the entry is marked.
+  user menu entries are (label, href, extra paths, request.state count). extra paths ending in "/"
+  match as prefixes and others match exactly. "{}" in an href becomes the viewer's username. Account
+  lists its form paths because a form error without htmx renders the account page at the form's path
 -#}
 {% set USER_MENU = [
   ("Profile", [
@@ -26,7 +26,7 @@
     ("Invites", "/invites", [], none),
   ]),
 ] %}
-{# (label, href, request.state count, the grant it needs); none: shown with the section #}
+{# (label, href, request.state count, the grant it needs or None) #}
 {% set MOD_MENU = [
   ("Modmail", "/mod/mail", "unread_modmail", "modmail"),
   ("Reports", "/mod/reports", "open_reports", "reports"),

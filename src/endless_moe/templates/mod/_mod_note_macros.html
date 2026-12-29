@@ -1,22 +1,22 @@
 {#
-  Mod notes about users, for holders of the "user.mod_notes" grant. Import with context: the
-  badge reads request.state.viewer and mod_note_summaries (user id -> services.mod_notes.ModNoteSummary).
+  mod notes about users, for holders of the "user.mod_notes" grant. import with context. the badge
+  reads request.state.viewer and mod_note_summaries (user id -> services.mod_notes.ModNoteSummary)
 -#}
 {% from "macros/htmx.html" import form_attrs %}
 
 {#
-  htmx: the response replaces the closest <details>, as inside mod_note_control. A refusal
-  morphs it, keeping the element: a swap that inserts the new one before removing the old would
-  find the old one open, and the browser closes an open <details> inserted beside an open one of
-  the same name. An add replaces it, as a morph would keep the typed text.
+  with `htmx`, the response replaces the closest <details>, which mod_note_control renders. a
+  refused note morphs it instead. browsers close an open <details> that's inserted beside an open
+  one with the same name, and a swap inserts the new one before it removes the old one. a saved note
+  doesn't morph because that would keep the typed text
 #}
 {#
-  back: the page the form was opened from, written by the notes page after a refused add without
-  htmx, whose resubmit's Referer is the notes page; see routers.page_origin
+  `back` is the page the form was opened from. the notes page sets it after a refused note without
+  htmx because the Referer of the next submit is the notes page itself
 #}
 {% macro mod_note_form(username, values, errors, post_slug, comment_slug, htmx=false, back=none) %}
 {% set action = "/mod/notes/" ~ username %}
-{# ids mod-note-comment-<slug>-*, mod-note-post-<slug>-* or mod-note-user-*: a post and a comment may share a slug #}
+{# ids include the item's type because a post and a comment can have the same slug #}
 {% set prefix = "mod-note-" ~ ("comment-" ~ comment_slug if comment_slug else "post-" ~ post_slug if post_slug else "user") %}
 <form class="mod-note-form" method="post" action="{{ action }}"{% if htmx %} {{ form_attrs(action, target="closest details", error_swap="outerMorph") }}{% endif %} novalidate>
   <div class="form-group">
@@ -42,14 +42,11 @@
 {% endmacro %}
 
 {#
-  a collapsed add form; an htmx add replaces the whole element. On a comment it joins the
-  comment's Mod menu group, mod-<slug>; on a post, the post's, mod-post-<slug>.
+  a collapsed form to add a mod note. on a post or comment it's in the <details> group of the item's
+  Mod menu, so opening it closes the menu's other items
 #}
 {% macro mod_note_control(username, values, errors, post_slug, comment_slug, open=false) %}
-{#
-  the id, mod-note-control-comment-<slug>, mod-note-control-post-<slug> or mod-note-control-user:
-  htmx-forms.js finds the swapped element by it to focus an error
-#}
+{# htmx-forms.js finds the swapped element by its id to focus an error #}
 <details id="mod-note-control-{{ 'comment-' ~ comment_slug if comment_slug else 'post-' ~ post_slug if post_slug else 'user' }}" class="mod-note-control"{% if comment_slug %} name="mod-{{ comment_slug }}"{% elif post_slug %} name="mod-post-{{ post_slug }}"{% endif %}{% if open %} open{% endif %}>
   <summary>Add mod note</summary>
   {{ mod_note_form(username, values, errors, post_slug, comment_slug, htmx=true) }}
@@ -57,10 +54,11 @@
 {% endmacro %}
 
 {#
-  The latest note and the number of others; the slot is always there for a holder, as the target
-  of an add's out-of-band swap. badge_id: mod-note-badge-post-<slug>, mod-note-badge-comment-<slug>,
-  mod-note-badge-tree-<user slug> or mod-note-badge-user. username none (a deleted account, whose
-  notes have no page) renders the badge as a span, unlinked.
+  the latest mod note and how many others there are. the slot is rendered without notes too because
+  the out-of-band swap of an added note needs a target.
+  `badge_id` is mod-note-badge-user, or mod-note-badge- with post-<slug>, comment-<slug> or
+  tree-<user slug>.
+  `username` is None for a deleted account. its notes have no page, so the badge isn't a link
 #}
 {% macro mod_note_badge(user_id, username, badge_id, oob=false) %}
 {% if request.state.viewer and request.state.viewer.may("user.mod_notes") %}

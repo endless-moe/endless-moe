@@ -45,14 +45,13 @@ async def test_lock_open_ban(session: MagicMock) -> None:
 
     statement = session.scalar.await_args.args[0]
     compiled = sql(statement)
-    # expired rows too: the next ban lifts them
+    # includes expired bans because the next ban lifts them
     assert compiled.endswith(
         "WHERE bans.user_id = %(user_id_1)s::BIGINT AND bans.lifted_at IS NULL FOR UPDATE"
     )
     assert "expires_at >" not in compiled
     assert "JOIN" not in compiled
     assert params(statement)["user_id_1"] == 7
-    # loads no users, so a reload can't replace the current user without its grants
     assert "populate_existing" not in statement.get_execution_options()
 
 
@@ -65,7 +64,7 @@ async def test_list_bans(session: MagicMock) -> None:
     statement = session.scalars.await_args.args[0]
     compiled = sql(statement)
     assert "WHERE bans.user_id = " in compiled
-    # the banner always exists; the lifter and the item may not
+    # every ban has someone who made it. who lifted it and the item can be NULL
     assert "JOIN users AS users_1 ON users_1.id = bans.banned_by_id" in compiled
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = bans.lifted_by_id" in compiled
     assert "LEFT OUTER JOIN (posts AS posts_1 JOIN groups AS groups_1" in compiled

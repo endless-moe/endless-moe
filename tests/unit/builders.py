@@ -1,4 +1,4 @@
-"""Builders for test data: valid objects by default, with any listed field overridden."""
+"""Builders for test data. They return valid objects and any listed field can be overridden."""
 
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
@@ -110,8 +110,10 @@ def make_user(**values: Unpack[UserFields]) -> User:
 
 def make_post(**values: Unpack[PostFields]) -> Post:
     """
-    Return a post in ~anime by SomeOne; `group_id`, `user_id` and `removed_by_id` follow `group`,
-    `user` and `removed_by` unless given.
+    Return a post in ~anime by SomeOne.
+
+    `group_id`, `user_id` and `removed_by_id` come from `group`, `user` and `removed_by` unless
+    given.
     """
     group = values.get("group") or Group(id=1, path="anime", short_description="Japanese animation")
     user = values.get("user") or make_user()
@@ -135,8 +137,10 @@ def make_post(**values: Unpack[PostFields]) -> Post:
 
 def make_comment(**values: Unpack[CommentFields]) -> Comment:
     """
-    Return a top-level comment by SomeOne on `make_post`'s post; `post_id`, `user_id` and
-    `removed_by_id` follow `post`, `user` and `removed_by` unless given.
+    Return a top-level comment by SomeOne on `make_post`'s post.
+
+    `post_id`, `user_id` and `removed_by_id` come from `post`, `user` and `removed_by` unless
+    given.
     """
     post = values.get("post") or make_post()
     user = values.get("user") or make_user()
@@ -167,9 +171,9 @@ def make_thread(
     """
     Return `comments` as a thread, on a post with `text_html` as its text.
 
-    A comment shows its `text_html`, or else its text in a paragraph; the ones with an id in
-    `hidden` show neither. `edits` is keyed by comment id. Deleted and removed comments aren't
-    counted.
+    A comment shows its `text_html`, or its text in a paragraph if it has none. Comments with an id
+    in `hidden` show neither. `edits` is keyed by comment id. The thread's count leaves out deleted
+    and removed comments.
     """
     html = {
         c.id: None if c.id in hidden else c.text_html or f"<p>{c.text or ''}</p>" for c in comments
@@ -204,7 +208,7 @@ def make_viewer(
     banned: bool = False,
     preferences: Preferences = _DEFAULT_PREFERENCES,
 ) -> Viewer:
-    """Return a logged-in MyUser holding `grants`; `banned` gives a permanent ban."""
+    """Return a logged-in MyUser with `grants`. `banned` gives them a permanent ban."""
     return Viewer(
         id=id,
         username=username,

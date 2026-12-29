@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 @dataclass(frozen=True)
 class _Reused:
-    """A mock with the child mocks and attribute names it was created with."""
+    """A mock and the child mocks and attribute names it was created with."""
 
     mock: MagicMock
     children: dict[str, Any]
@@ -28,9 +28,10 @@ def _create(spec: type) -> _Reused:
 
 def reused_autospec(spec: type) -> MagicMock:
     """
-    Return the autospecced mock instance of `spec`, created once per run and reset on each call.
+    Return an autospecced mock instance of `spec`.
 
-    A test asking twice for one class gets the same object, and the second call resets it.
+    Each class has one mock per run because creating them is slow. Every call resets it, so a test
+    that calls this twice for the same class gets the same mock back without its configuration.
     Magic methods configured on the mock itself aren't reset.
     """
     reused = _create(spec)
@@ -40,9 +41,10 @@ def reused_autospec(spec: type) -> MagicMock:
     mock._mock_children.clear()
     mock._mock_children.update(reused.children)
     for name, child in reused.children.items():
-        # non-method attributes are placeholders until first use, not mocks
+        # attributes that aren't methods are placeholders instead of mocks until they're used
         if isinstance(child, NonCallableMock):
-            # `attach_mock` in a test moves a child to another parent; `reset_mock` leaves it there
+            # a test may have moved the child to another parent with `attach_mock`. `reset_mock`
+            # doesn't move it back
             mock.attach_mock(child, name)
     mock.reset_mock(return_value=True, side_effect=True)
     return mock
@@ -52,10 +54,10 @@ def patch_calls(
     monkeypatch: pytest.MonkeyPatch, module: ModuleType, *names: str
 ) -> SimpleNamespace:
     """
-    Replace the functions `names` in `module` with autospecced mocks, returned by name.
+    Replace functions in a module with autospecced mocks. The result has each mock by name.
 
-    The mocks are new each time: `reset_mock` on an autospecced function leaves its
-    `return_value` and `side_effect` in place.
+    The mocks aren't reused because `reset_mock` doesn't clear the `return_value` and `side_effect`
+    of an autospecced function.
     """
     calls = SimpleNamespace()
     for name in names:
@@ -67,7 +69,7 @@ def patch_calls(
 
 def unique_violation(constraint: str) -> IntegrityError:
     """Return the error SQLAlchemy raises when a row violates the unique index `constraint`."""
-    # matches the asyncpg dialect: driver exception at .orig.__cause__, not .orig
+    # SQLAlchemy's asyncpg dialect puts the driver's exception at .orig.__cause__
     cause = UniqueViolationError("duplicate key value violates unique constraint")
     cause.constraint_name = constraint
     wrapper = Exception("wrapped by the asyncpg dialect")

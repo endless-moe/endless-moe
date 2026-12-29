@@ -52,8 +52,8 @@ UNREAD = (
     "AND ({p}.last_read_at IS NULL OR messages.created_at > {p}.last_read_at))"
 )
 
-# the user side of every conversation the caller is in; the other side outer-joined, so a team
-# conversation (no other user-side row) comes back with no other user
+# finds conversations where the caller is on the user side. the other user is outer-joined because
+# team conversations don't have one
 USER_SIDE_JOINS = (
     "JOIN conversation_participants AS conversation_participants_1 "
     "ON conversation_participants_1.conversation_id = conversations.id "
@@ -234,7 +234,6 @@ async def test_get_conversation_team_for_user(session: MagicMock) -> None:
     found = await get_conversation(session, slug="abcd2345", user_id=3)
 
     assert found == (conversation, participant, None)
-    # the other side's join is outer, so a conversation with no other user-side row is found
     assert "LEFT OUTER JOIN users" in sql(executed(session))
 
 
@@ -243,7 +242,6 @@ async def test_get_conversation_not_on_user_side(session: MagicMock) -> None:
 
     assert await get_conversation(session, slug="abcd2345", user_id=4) is None
 
-    # the caller's own row must be a user-side one
     assert (
         "AND conversation_participants_1.user_id = %(user_id_1)s::BIGINT "
         "AND conversation_participants_1.is_team IS false" in sql(executed(session))
@@ -282,7 +280,7 @@ async def test_list_messages_order(session: MagicMock) -> None:
     statement = session.scalars.await_args.args[0]
     compiled = sql(statement)
     assert "WHERE messages.conversation_id = %(conversation_id_1)s::BIGINT" in compiled
-    # the author always exists
+    # every message has an author
     assert "JOIN users AS users_1 ON users_1.id = messages.author_id" in compiled
     assert "LEFT OUTER JOIN" not in compiled
     assert compiled.endswith("ORDER BY messages.created_at, messages.id")
@@ -354,7 +352,7 @@ async def test_list_conversations_ignores_team_rows(session: MagicMock) -> None:
 
     await _list(session)
 
-    # a holder's is_team row joins neither as their own row nor as the other side
+    # a mod's is_team row can't be joined as their own row or as the other user's
     compiled = sql(executed(session))
     assert "conversation_participants_1.is_team IS false" in compiled
     assert "conversation_participants_2.is_team IS false" in compiled
@@ -378,7 +376,7 @@ async def test_list_conversations_same_activity_time_breaks_on_id(session: Magic
     await _list(session, after="abcd2345")
 
     compiled = sql(executed(session))
-    # a row-value comparison: same time with a lower id comes next, nothing is skipped
+    # compares both values so that conversations with the same time aren't skipped
     assert (
         "WHERE (conversations.last_activity_at, conversations.id) "
         "< (%(param_1)s::TIMESTAMP WITH TIME ZONE, %(param_2)s::INTEGER)" in compiled
@@ -420,7 +418,7 @@ async def test_list_conversations_unknown_cursor(
         await _list(session, after=after, before=before)
 
     assert raised.value.slug == "abcd2345"
-    # unknown, or not one of the user's: the cursor query only, never the listing
+    # only the cursor query ran
     session.execute.assert_awaited_once()
 
 
@@ -452,7 +450,7 @@ async def test_list_conversations_after_sets_prev(session: MagicMock) -> None:
 
 
 async def test_list_conversations_before(session: MagicMock) -> None:
-    # oldest first, as the reversed query returns them
+    # the reversed query returns the oldest first
     found = [(Conversation(id=5 + i, slug=f"abcd234{i}"), make_user(id=7), False) for i in range(3)]
     session.execute.side_effect = [
         _row_result(SimpleNamespace(last_activity_at=AT, id=4)),
@@ -519,7 +517,7 @@ async def test_unread_ignores_own_messages(session: MagicMock) -> None:
 
     await _list(session)
 
-    # the subquery is correlated to the user's own participant row, not the other side's
+    # participants_1 is the user's own row and participants_2 is the other user's
     assert (
         "messages.team_kind IS NULL AND messages.author_id != conversation_participants_1.user_id"
         in sql(executed(session))
@@ -541,7 +539,7 @@ async def test_unread_ignores_private_notes_for_user(session: MagicMock) -> None
 
     await _list(session)
 
-    # a private note has a team_kind outside the IN list and so never matches
+    # the query only counts team messages of the listed kinds
     assert TeamKind.PRIVATE_NOTE not in params(executed(session))["team_kind_1"]
 
 
@@ -550,7 +548,7 @@ async def test_unread_team_message_by_same_account(session: MagicMock) -> None:
 
     await _list(session)
 
-    # a team-kind message counts whoever wrote it: the author check applies to team_kind NULL only
+    # the author is only checked on messages that aren't from the team
     compiled = sql(executed(session))
     assert (
         "(messages.team_kind IS NULL AND messages.author_id != conversation_participants_1.user_id "
@@ -636,8 +634,7 @@ async def test_delete_user_subjects(session: MagicMock) -> None:
 async def test_delete_user_subjects_skips_team_started(session: MagicMock) -> None:
     await delete_user_subjects(session, user=make_user(id=4), at=AT)
 
-    # a team conversation qualifies only through the user's own user-side row; a holder who
-    # started one for the team isn't on its user side
+    # a mod who started a conversation for the team isn't on its user side, so its subject stays
     compiled = sql(executed(session))
     assert (
         "conversations.team_state IS NULL OR (EXISTS (SELECT * FROM conversation_participants"
@@ -716,7 +713,7 @@ async def test_create_team_conversation_one_participant(
         7,
         None,
     )
-    # the column default false makes it the user-side row
+    # the column default is false, which means the user side
     assert participant.is_team is None
     session.add_all.assert_not_called()
     session.commit.assert_not_awaited()
@@ -823,7 +820,7 @@ async def test_get_team_conversation_with_reference(session: MagicMock) -> None:
 
     assert found == (conversation, user)
     statement = executed(session)
-    # "ORM Path[Mapper[A] -> A.b -> Mapper[B] -> B.c -> ...]" as "A.b B.c"
+    # turns "ORM Path[Mapper[A] -> A.b -> Mapper[B] -> B.c -> ...]" into "A.b B.c"
     paths = {" ".join(path.split(" -> ")[1::2]) for path in _loader_paths(statement)}
     for prefix in ("Conversation.post", "Conversation.report Report.post"):
         for attribute in ("Post.group", "Post.user", "Post.removed_by"):
@@ -962,7 +959,7 @@ async def test_list_team_conversations_after_sets_prev(session: MagicMock) -> No
 
 
 async def test_list_team_conversations_before(session: MagicMock) -> None:
-    # oldest first, as the reversed query returns them
+    # the reversed query returns the oldest first
     found = [(Conversation(id=5 + i, slug=f"abcd234{i}"), make_user(id=7), False) for i in range(3)]
     session.execute.side_effect = [
         _row_result(SimpleNamespace(last_activity_at=AT, id=4)),
@@ -1013,7 +1010,7 @@ async def test_list_team_conversations_after(session: MagicMock) -> None:
     assert await _list_team(session, after="ABCD2345") == ([], None, None)
 
     cursor_statement = executed(session, 0)
-    # any state: a thread that changed state since the last page still marks the position
+    # matches any state because the conversation may have changed state since the last page
     assert sql(cursor_statement) == (
         "SELECT conversations.last_activity_at, conversations.id FROM conversations "
         "WHERE conversations.slug = %(slug_1)s::VARCHAR AND conversations.team_state IS NOT NULL"
@@ -1058,7 +1055,7 @@ async def test_team_unread_no_row(session: MagicMock) -> None:
 
     await _list_team(session)
 
-    # outer join: with no row for the holder, last_read_at reads NULL and any message counts
+    # without a row for the mod, the outer join makes last_read_at NULL and every message counts
     compiled = sql(executed(session))
     assert TEAM_ROW_JOIN in compiled
     assert "(conversation_participants_1.last_read_at IS NULL OR " in compiled
@@ -1079,7 +1076,7 @@ async def test_team_unread_others_private_note(session: MagicMock) -> None:
 
     await _list_team(session)
 
-    # no team_kind condition: every kind by someone else counts, private notes included
+    # without a condition on team_kind, private notes count too
     assert "team_kind" not in sql(executed(session)).split("EXISTS", 1)[1].split("AS anon_1")[0]
 
 
@@ -1207,7 +1204,7 @@ async def test_get_conversation_with_item(session: MagicMock) -> None:
         "Conversation.comment" in path and "Comment.post" in path and "Post.group" in path
         for path in paths
     )
-    # the item's users aren't loaded
+    # the links to the item don't need its users
     assert not any("Post.user" in path or "Comment.user" in path for path in paths)
     assert "populate_existing" not in statement.get_execution_options()
 

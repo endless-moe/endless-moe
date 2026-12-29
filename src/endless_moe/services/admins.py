@@ -1,9 +1,8 @@
 """
-Admin operations: creating admins, granting or removing the admin role, and reserving usernames.
+Creating admins, adding or removing the admin role and reserving usernames.
 
-Each operation commits its own work; the user primitives it calls don't. None of them check
-that the caller is an admin. The admin CLI runs them, so their audit events are recorded as
-from the CLI.
+Only the admin CLI uses these. They don't check who the caller is and their audit events are
+recorded as coming from the CLI.
 """
 
 from datetime import UTC, datetime
@@ -29,18 +28,15 @@ from endless_moe.models.user import User, validate_username
 
 
 class AdminInvalid(Exception):
-    """Admin creation refused; the message is the one-line reason."""
+    """The message is a one-line reason that the CLI prints."""
 
 
 class ReservationInvalid(Exception):
-    """Username reservation refused; the message is the one-line reason."""
+    """The message is a one-line reason that the CLI prints."""
 
 
 async def create_admin(session: AsyncSession, *, username: str, password: str) -> User:
-    """
-    Create and commit an admin subscribed to every group, validated as registration validates,
-    without an invite code.
-    """
+    """Create an admin subscribed to every group. This doesn't need an invite code."""
     username, password, errors = prepare_credentials(username, password)
     if errors:
         raise AdminInvalid(" ".join(errors.values()))
@@ -62,9 +58,9 @@ async def create_admin(session: AsyncSession, *, username: str, password: str) -
 
 async def set_admin(session: AsyncSession, *, username: str, is_admin: bool) -> User:
     """
-    Set whether `username` is an admin and commit, raising `UserNotFound` for an unknown name.
+    Add or remove a user's admin role.
 
-    Removing the last admin is allowed: `create-admin` and `make-admin` don't need one.
+    The last admin can be removed because the CLI can add another without one.
     """
     user = await lock_user_by_username(session, username)
     if user is None:
@@ -82,12 +78,7 @@ async def set_admin(session: AsyncSession, *, username: str, is_admin: bool) -> 
 
 
 async def reserve_username(session: AsyncSession, *, username: str) -> None:
-    """
-    Reserve `username` so no one can register it, and commit; reserving it again is a no-op.
-
-    Raises `ReservationInvalid` for an invalid name or one an existing user holds. Records a
-    `username_reserved` audit event, without the name, only when the name was newly reserved.
-    """
+    """Reserve a username so it can't be registered. Reserving it again is allowed."""
     username = username.strip()
     try:
         validate_username(username)
@@ -101,6 +92,8 @@ async def reserve_username(session: AsyncSession, *, username: str) -> None:
         .on_conflict_do_nothing()
         .returning(ReservedUsername.name_hash)
     )
+    # None if it was already reserved
     if inserted is not None:
+        # the event leaves out the name because reservations are only stored as hashes
         record_audit_event(session, action=AuditAction.USERNAME_RESERVED, origin=None)
     await session.commit()

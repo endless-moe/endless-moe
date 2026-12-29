@@ -37,7 +37,7 @@ async def notifications(
     entries = page.unread + page.read
     bookmarks = await bookmark_service.state(
         viewer,
-        # a post mention's entry is the post; every other entry is a comment
+        # only mentions in posts have no comment
         posts=[entry.post for entry in entries if entry.comment is None],
         comments=[entry.comment for entry in entries if entry.comment is not None],
     )

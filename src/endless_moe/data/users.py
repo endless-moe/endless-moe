@@ -25,11 +25,13 @@ from endless_moe.models.user import USERNAME_UNIQUE_INDEX, User, validate_userna
 from endless_moe.models.user_preferences import PageWidth, Theme, UserPreferences
 from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 
-# NIST SP 800-63B floor without a second factor; no composition rules
+# the minimum in NIST SP 800-63B revision 3. revision 4 raised it to 15 without a second factor.
+# both advise against rules like requiring digits or symbols
 PASSWORD_MIN_LENGTH = 8
 
-# verified against when no user matches, so an unknown username costs the same as a wrong
-# password; test_users checks it uses the current hashing parameters
+# verified when there's no real hash to check. otherwise an unknown username would fail faster than
+# a wrong password and the timing would reveal which usernames exist. it has to use the current
+# hashing parameters to take the same time, which test_users checks
 _DUMMY_HASH = (
     "$argon2id$v=19$m=65536,t=3,p=4$co0lr39drATgbcNzn59xbg"
     "$ckvyyCKnLF2xim0mNMcbdisO8dtb4EqpDLC2i2Prdqc"
@@ -49,7 +51,7 @@ class UserNotFound(NotFound):
 
 
 def validate_password(value: str) -> None:
-    """Raise `ValueError` if `value` is too short, too long, or can't be hashed, once normalized."""
+    """Raise `ValueError` if a password is too short, too long or can't be encoded for hashing."""
     value = normalize_secret(value)
     if len(value) < PASSWORD_MIN_LENGTH:
         raise ValueError(f"Passwords must be at least {PASSWORD_MIN_LENGTH} characters.")
@@ -63,10 +65,10 @@ def validate_password(value: str) -> None:
 
 def prepare_credentials(username: str, password: str) -> tuple[str, str, dict[str, str]]:
     """
-    Return `username` stripped, `password` normalized, and an error message per invalid field.
+    Strip the username, normalize the password and validate both.
 
-    Errors are keyed `username` and `password`. Only the username is stripped: passwords may
-    start or end with spaces.
+    The returned dict maps form fields to error messages. The password isn't stripped because
+    passwords may start or end with spaces.
     """
     username = username.strip()
     password = normalize_secret(password)
@@ -83,12 +85,14 @@ def prepare_credentials(username: str, password: str) -> tuple[str, str, dict[st
 
 
 def _by_username(username: str) -> ColumnElement[bool]:
-    # must match the unique index expression, or lookups miss case variants and skip the index
+    # has to match the unique index's expression. any other one can't use the index and might miss
+    # names written in a different case
     return func.lower(User.username) == username.lower()
 
 
 def _violated_constraint(error: IntegrityError) -> str | None:
-    # asyncpg's exception is at .orig.__cause__; .orig is the dialect wrapper, no constraint_name
+    # asyncpg's exception is at .orig.__cause__. .orig is SQLAlchemy's wrapper around it, which
+    # doesn't have constraint_name
     cause = getattr(error.orig, "__cause__", None)
     name = getattr(cause, "constraint_name", None)
     return name if isinstance(name, str) else None
@@ -96,10 +100,10 @@ def _violated_constraint(error: IntegrityError) -> str | None:
 
 async def username_is_taken(session: AsyncSession, username: str) -> bool:
     """
-    Return whether a user holds `username`, case-insensitively, or it is reserved.
+    Check whether a username is in use or reserved, ignoring case.
 
-    Reserved names are deleted users' and those an admin reserved (`reserved_usernames`).
-    Advisory only; can race.
+    The names of deleted users are reserved and admins can reserve others. Someone else can still
+    take the name between this check and creating the user.
     """
     query = select(
         or_(
@@ -114,10 +118,10 @@ async def username_is_taken(session: AsyncSession, username: str) -> bool:
 
 async def create_user(session: AsyncSession, *, username: str, password_hash: str) -> User:
     """
-    Create a user, raising `UsernameTaken` if the name is in use.
+    Create a user. Raises `UsernameTaken` if the name is in use or reserved.
 
-    The pre-check handles the common case; the unique index is the authority and catches
-    concurrent registrations that both pass it.
+    Two registrations at once can both pass the check for a taken name. The unique index stops the
+    second one.
     """
     validate_username(username)
 
@@ -127,21 +131,18 @@ async def create_user(session: AsyncSession, *, username: str, password_hash: st
     try:
         return await insert_with_slug(session, User, username=username, password_hash=password_hash)
     except IntegrityError as error:
-        # only the username index; other constraint violations must surface as-is
         if _violated_constraint(error) == USERNAME_UNIQUE_INDEX:
             raise UsernameTaken(username) from error
         raise
 
 
 async def get_user(session: AsyncSession, user_id: int) -> User | None:
-    """Return user `user_id`."""
     return await session.get(User, user_id)
 
 
 async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
-    """Return the user named `username`, case-insensitively."""
-    # skips the query for input no username matches, including NUL, which Postgres rejects
-    # in text parameters
+    """Get a user by name, ignoring case. Deleted users aren't found because they have no name."""
+    # skip the query when the input can't be a username. Postgres rejects text containing NUL
     try:
         validate_username(username)
     except ValueError:
@@ -150,8 +151,12 @@ async def get_user_by_username(session: AsyncSession, username: str) -> User | N
 
 
 async def get_users_by_usernames(session: AsyncSession, usernames: list[str]) -> list[User]:
-    """Return the live users named in `usernames`, case-insensitively, in no set order."""
-    # as in get_user_by_username
+    """
+    Get users by name, ignoring case. They come in any order.
+
+    Unknown names are skipped. Deleted users aren't found because they have no name.
+    """
+    # leave out input that can't be a username. Postgres rejects text containing NUL
     names = []
     for username in usernames:
         try:
@@ -161,11 +166,10 @@ async def get_users_by_usernames(session: AsyncSession, usernames: list[str]) ->
         names.append(username.lower())
     if not names:
         return []
-    # a deleted user has no username, so the query can't find one
     return list(await session.scalars(select(User).where(func.lower(User.username).in_(names))))
 
 
-# every user_preferences column but the key; each is a `Preferences` field of the same name
+# each of these columns has the same name as a `Preferences` field
 _PREFERENCE_COLUMNS = [
     column for column in UserPreferences.__table__.columns if column.name != "user_id"
 ]
@@ -173,8 +177,10 @@ _PREFERENCE_COLUMNS = [
 
 def _preferences(row: Row[Any]) -> Preferences:
     """
-    Return the `Preferences` in `row`'s preference columns. No preferences row (every column
-    None), or a value no longer offered, means the field's default.
+    Build `Preferences` from a row with the preference columns.
+
+    A column gets its default if it's None or its value isn't offered anymore. Every column is None
+    if the user has no preferences row.
     """
     default = Preferences()
     return Preferences(
@@ -198,11 +204,10 @@ def _preferences(row: Row[Any]) -> Preferences:
 
 async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Viewer | None:
     """
-    Return user `user_id` as a `Viewer`, or `None` if they don't exist or are deleted.
+    Build the `Viewer` for a user. None if they don't exist or are deleted.
 
-    `ban` is the open ban if it's in force at `now`; preference fields come from the
-    account's preferences row. Selects columns only: no `User` or `Ban` instance is created, so
-    the session's identity map never holds the current user from this load.
+    `ban` is only set if the ban is active at `now`. This selects columns instead of models so that
+    the session doesn't hold a `User` for the viewer.
     """
     user = (
         await session.execute(
@@ -219,7 +224,7 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
     ).one_or_none()
     if user is None or user.deleted_at is not None:
         return None
-    # as Ban.active_at defines it
+    # has to match the same bans as `Ban.active_at`
     ban = (
         await session.execute(
             select(Ban.id, Ban.expires_at).where(
@@ -241,9 +246,10 @@ async def load_viewer(session: AsyncSession, user_id: int, now: datetime) -> Vie
 
 async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: bool = False) -> User:
     """
-    Return user `user_id`, locked `FOR UPDATE` until the transaction ends, reloaded.
+    Get a user and lock the row until the transaction ends.
 
-    With `with_email_hash`, `email_hash` is loaded too; it's deferred otherwise.
+    The values are read again even if the session already had the user. `email_hash` is only loaded
+    with `with_email_hash`.
     """
     query = (
         select(User)
@@ -257,8 +263,13 @@ async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: boo
 
 
 async def lock_user_by_username(session: AsyncSession, username: str) -> User | None:
-    """As `get_user_by_username`, locked `FOR UPDATE` until the transaction ends, reloaded."""
-    # as in get_user_by_username
+    """
+    Get a user by name, ignoring case, and lock the row until the transaction ends.
+
+    The values are read again even if the session already had the user. Deleted users aren't found
+    because they have no name.
+    """
+    # skip the query when the input can't be a username. Postgres rejects text containing NUL
     try:
         validate_username(username)
     except ValueError:
@@ -273,17 +284,18 @@ async def lock_user_by_username(session: AsyncSession, username: str) -> User | 
 
 async def authenticate(session: AsyncSession, *, username: str, password: str) -> User | None:
     """
-    Return the user `username` and `password` identify, or `None`.
+    Get a user if the password is right. None if it's wrong or the username is unknown.
 
-    On success, rehashes the password if the hashing parameters changed; the caller commits.
+    A right password is hashed again if the hashing parameters changed since it was saved. The
+    caller has to commit that.
     """
     user: User | None = None
-    # Postgres rejects NUL in text parameters, and no stored username contains one
+    # Postgres rejects text containing NUL. the dummy hash is still verified for these
     if "\x00" not in username:
         user = await session.scalar(
             select(User).where(_by_username(username)).options(undefer(User.password_hash))
         )
-    # a deleted user has no password hash (and no username, so the query can't find one)
+    # deleted users have no password hash. the query doesn't find them because they have no username
     if user is None or user.password_hash is None:
         await verify_secret(secret=password, hashed=_DUMMY_HASH)
         return None
@@ -295,20 +307,22 @@ async def authenticate(session: AsyncSession, *, username: str, password: str) -
 
 
 async def has_email(session: AsyncSession, user_id: int) -> bool:
-    """Return whether user `user_id` has a recovery email set."""
     return bool(
         await session.scalar(select(User.email_hash.is_not(None)).where(User.id == user_id))
     )
 
 
 async def get_email_hash(session: AsyncSession, username: str) -> tuple[int, str | None] | None:
-    """Return the id and recovery email hash of the user named `username`, or `None`."""
-    # as in get_user_by_username
+    """
+    Get a user's id and the hash of their recovery email, which is None if they haven't set one.
+
+    The whole result is None if the user doesn't exist or is deleted.
+    """
+    # skip the query when the input can't be a username. Postgres rejects text containing NUL
     try:
         validate_username(username)
     except ValueError:
         return None
-    # a deleted user has no username, so the query can't find one
     row = (
         await session.execute(select(User.id, User.email_hash).where(_by_username(username)))
     ).one_or_none()
@@ -319,19 +333,19 @@ async def get_email_hash(session: AsyncSession, username: str) -> tuple[int, str
 
 async def find_user_by_email(session: AsyncSession, *, username: str, email: str) -> User | None:
     """
-    Return the user `username` names if `email` is their recovery email, or `None`.
+    Get a user if `email` is their recovery email. None otherwise.
 
-    Verifies exactly one hash on every path, against a dummy when no user or no email
-    matches, so the outcome can't be told from timing.
+    One hash is verified in every case. Otherwise the timing would reveal whether the user exists
+    and has a recovery email.
     """
     user: User | None = None
-    # as in authenticate
+    # Postgres rejects text containing NUL. the dummy hash is still verified for these
     if "\x00" not in username:
         user = await session.scalar(
             select(User).where(_by_username(username)).options(undefer(User.email_hash))
         )
     email = normalize_email(email)
-    # a deleted user has no email hash (and no username, so the query can't find one)
+    # deleted users have no email hash. the query doesn't find them because they have no username
     if user is None or user.email_hash is None:
         await verify_secret(secret=email, hashed=_DUMMY_HASH)
         return None

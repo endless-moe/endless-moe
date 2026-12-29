@@ -43,7 +43,7 @@ def _slugless(post_path: str) -> str:
 
 
 def _comment(client: httpx2.Client, post_path: str, text: str, parent: str | None = None) -> str:
-    """Comment and return the new comment's slug."""
+    """Post a comment and return its slug."""
     data = {"text": text, "tags": ""} | ({"parent": parent} if parent else {})
     response = client.post(f"{_slugless(post_path)}/comments", data=data)
     assert response.status_code == 303
@@ -186,11 +186,11 @@ def test_removed_then_restored(cast: Cast) -> None:
     assert _count(cast.a.client) == 0
     assert cast.m.client.post(f"{base}/restore", data={"reason": ""}).status_code == 303
 
-    # unread before, unread after
+    # it was unread before the removal, so it's unread again
     assert _count(cast.a.client) == 1
     assert '<article class="notification new">' in _page(cast.a.client)
 
-    # read before, read after
+    # it was read before the removal, so it stays read
     assert cast.m.client.post(f"{base}/remove", data={"reason": ""}).status_code == 303
     assert "Removable words" not in _page(cast.a.client)
     assert cast.m.client.post(f"{base}/restore", data={"reason": ""}).status_code == 303

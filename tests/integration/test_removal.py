@@ -69,7 +69,6 @@ def _comment_article(html: str, slug: str) -> str:
 
 
 def _flat(html: str) -> str:
-    """Return `html` with each run of whitespace made one space."""
     return " ".join(html.split())
 
 
@@ -249,7 +248,7 @@ def test_comment_removal_not_in_post_log(cast: Cast) -> None:
     assert removed.status_code == 303
     for viewer in (cast.a.client, cast.d.client):
         assert "removed a comment" not in _post_log(viewer.get(post_path).text)
-    # in the moderation log only, where "a comment" links to it
+    # only in the moderation log, which links to the comment
     assert f'#comment-{slug}">a comment</a>' in cast.d.client.get("/mod/log").text
 
 

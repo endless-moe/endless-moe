@@ -44,7 +44,7 @@ def test_column_types() -> None:
     assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in ddl
     assert "read_at TIMESTAMP WITH TIME ZONE," in ddl
     assert "kind VARCHAR NOT NULL" in ddl
-    # adding a kind needs no migration; the only check is the item one
+    # only the item check. without one on kind, a new kind can be added without a migration
     assert ddl.count("CHECK") == 1
 
 

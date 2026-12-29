@@ -1,8 +1,8 @@
 {#
-  The notice a banned user sees on every page and on the banned 403 page. Never shows the
-  ban's internal reason or the moderator's message; the message is only in the ban
-  conversation. request.state.ban_conversation_slug is set by deps.current_viewer; for a ban
-  without a conversation the link goes to a new conversation with the moderators.
+  shown to a banned user on every page and on the banned 403 page. it must not show the ban's
+  internal reason. the moderator's message is only in the ban conversation.
+  deps.current_viewer sets request.state.ban_conversation_slug. for a ban without a conversation,
+  the link starts a new one with the moderators
 #}
 {% macro ban_notice(ban) -%}
 <p>
@@ -21,8 +21,8 @@
 
 
 {#
-  "banned" beside the username on the user page, for holders of the "user.ban" grant. Import with context: reads
-  banned_user_ids (the user ids banned now; empty for anyone else, services.bans.BanService.markers).
+  "banned" beside the username on the user page. import with context. it reads banned_user_ids,
+  which is empty for viewers without the "user.ban" grant
 #}
 {% macro ban_marker(user_id) -%}
 {% if user_id in (banned_user_ids or ()) %}<span class="ban-marker">banned</span>{% endif %}

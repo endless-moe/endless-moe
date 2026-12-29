@@ -75,7 +75,6 @@ def _submit_page(
     preview_html: str = "",
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
         "posts/_submit_form.html" if is_htmx(request) else "posts/submit.html",
@@ -95,8 +94,8 @@ def _submit_page(
     )
 
 
-# a post page's path, with or without its title segment; a segment starting with "_" is one of the
-# post's other pages, such as _source
+# a post page with or without its title. a last part starting with "_" is another page such as
+# _source
 _POST_PAGE_PATH = re.compile(r"/~[^/]+/(?P<slug>[^/]+)(/[^/_][^/]*)?")
 
 
@@ -116,22 +115,18 @@ async def _post_page(
     post = await post_service.post(slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    # lookup is by slug only, so a moved group or edited title still finds the post
+    # the group and title in the URL can be outdated because only the slug is looked up
     if post.url_path != requested_path:
-        # not a 301, which browsers cache: a post moved or retitled back to an earlier URL would
-        # then redirect in a loop
+        # not a 301 because browsers cache those, and a post moved or retitled back to an earlier
+        # URL would redirect in a loop
         return RedirectResponse(post.url_path, status_code=status.HTTP_302_FOUND)
     viewer = request.state.viewer
     last_visit = None
     if viewer is not None:
-        # A GET whose referrer is this post's page continues the visit instead of starting one:
-        # it's the redirect back after one of the page's own forms, such as the footer theme
-        # and width selects or any form posted without htmx. Recording it would make the visit
-        # just loaded the previous one and clear the new marks being read, so the page renders
-        # against the previous visit again. The referrer is matched by slug, since the form may
-        # have changed the rest of the path: a move changes the group, and an edit, removal or
-        # approval the title segment. A reload sends the original navigation's referrer, and so
-        # still records a visit; so does a request without one.
+        # a referrer on this post's own page usually means one of its forms redirected back.
+        # recording a visit then would clear the new-comment marks that the user is still reading.
+        # only the slug is compared because the form may have changed the group or title in the
+        # URL. a reload sends the original referrer again, so it records a visit
         referrer = urlsplit(request.headers.get("referer", ""))
         referring_page = _POST_PAGE_PATH.fullmatch(unquote(referrer.path))
         if (
@@ -156,7 +151,7 @@ async def _post_page(
     )
 
 
-# the submit routes come before /~{group_path}/{slug}, which also matches /~{group_path}/submit
+# before the post page, which would take "submit" as a slug
 @router.get("/~{group_path}/submit")
 async def submit_form(
     request: Request, viewer: CurrentViewer, post_service: PostServiceDep, group_path: str
@@ -201,7 +196,7 @@ async def submit(
     except RateLimited as error:
         page = _submit_page(
             request,
-            # as above: the limit is checked after the group is found
+            # the limit is also checked after the group is found
             group_path.lower(),
             values={"title": title, "link": link, "text": text, "tags": tags},
             form_error=too_many_attempts(error),
@@ -240,22 +235,22 @@ async def post_page(
     )
 
 
-# registered before the titled post page, which would take "_source" as a title slug otherwise;
-# title_url_slug never starts with "_", so no title's slug is "_source"
+# before the titled post page, which would take "_source" as a title. real title slugs never start
+# with "_"
 @router.get("/~{group_path}/{post_slug}/_source")
 async def post_source(request: Request, post_service: PostServiceDep, post_slug: str) -> Response:
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post, text = await post_service.post_source(post_slug, request.state.viewer)
     return source_response(request, text, post.url_path)
 
 
-# registered before the titled post page, as post_source is. Doesn't record a visit: expanding
-# a listing preview would otherwise clear the post's new-comment marks.
+# before the titled post page, which would take "_body" as a title. this doesn't record a visit
+# because expanding a listing preview would clear the post's new-comment marks
 @router.get("/~{group_path}/{post_slug}/_body")
 async def post_body(request: Request, post_service: PostServiceDep, post_slug: str) -> Response:
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post, text_html = await post_service.post_body(post_slug, request.state.viewer)
-    # a GET whose response depends on HX-Request: the fragment for htmx, the post page otherwise
+    # is_htmx ignores GET requests. Vary stops caches from mixing up the two responses
     response: Response
     if request.headers.get("hx-request") == "true":
         response = templates.TemplateResponse(
@@ -307,12 +302,11 @@ async def delete_post(
     bookmark_service: BookmarkServiceDep,
     ignore_service: IgnoreServiceDep,
     post_slug: str,
-    # see page_origin; else back to the post
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.delete_post(actor=viewer, slug=post_slug)
     page = page_origin(request, back)
     if page is not None and page.kind in LISTING_KINDS and is_htmx(request):
@@ -326,7 +320,7 @@ async def delete_post(
         )
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
-    # with htmx too: the page's heading and <title> change; slugless now that it's deleted
+    # htmx reloads the page too because its heading and <title> change
     return see_other(request, post.url_path)
 
 
@@ -344,7 +338,7 @@ async def edit_post(
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
-    # None: the form had no title field, so the title stays
+    # None if the form had no title field. the title is left unchanged
     title: Annotated[str | None, Form()] = None,
     text: FormStr = "",
     tags: FormStr = "",
@@ -352,17 +346,16 @@ async def edit_post(
     if viewer is None:
         return see_other(request, "/login")
     try:
-        # found by slug only; the group in the URL is ignored
+        # the group in the URL isn't checked
         post = await post_service.edit_post(
             actor=viewer, slug=post_slug, title=title, text=text, tags=tags
         )
     except PostEditInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
         refused = error.post
-        # the re-rendered form keeps the title field exactly when the submitted one had it
+        # show the title field again only if the submitted form had it
         title_editable = title is not None
         if is_htmx(request):
-            # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
                 "posts/_post_edit_form.html",
@@ -395,8 +388,8 @@ async def edit_post(
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    # a form with a title field may have changed the title, and with it the page's URL, heading
-    # and <title>: those reload. Otherwise only the article changed.
+    # a changed title also changes the page's URL, heading and <title>, so a form with a title
+    # field reloads the page
     if is_htmx(request) and title is None:
         return await article_swap(
             request,
@@ -407,8 +400,7 @@ async def edit_post(
             settings,
             post,
         )
-    # no fragment: htmx sets location.href, and a URL that differs from the page's only in its
-    # fragment would scroll without loading
+    # no fragment because htmx would then only scroll instead of reloading
     return see_other(request, post.url_path)
 
 
@@ -426,19 +418,17 @@ async def edit_post_tags(
     settings: AppSettings,
     post_slug: str,
     tags: FormStr = "",
-    # see page_origin; else back to the post
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
     try:
-        # found by slug only; the group in the URL is ignored
+        # the group in the URL isn't checked
         post = await post_service.edit_post_tags(actor=viewer, slug=post_slug, tags=tags)
     except PostEditInvalid as error:
         refused = error.post
         if is_htmx(request):
             page = page_origin(request, back)
-            # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
                 "posts/_post_tags_form.html",
@@ -447,7 +437,8 @@ async def edit_post_tags(
                     "action": f"/~{refused.group.path}/{refused.slug}/tags",
                     "values": error.values,
                     "errors": error.errors,
-                    # as post_actions' key
+                    # the form's element ids end in this. listings have a form per post, so it
+                    # includes the slug
                     "key": f"post-{refused.slug}"
                     if page is not None and page.kind in LISTING_KINDS
                     else "post",
@@ -467,7 +458,7 @@ async def edit_post_tags(
             submitted_tags_edit={
                 "values": error.values,
                 "errors": error.errors,
-                # a resubmit's Referer is this route's URL, so the form carries the origin
+                # the form carries the origin because a resubmit's Referer would be this route
                 "back": page.url if (page := page_origin(request, back)) is not None else None,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -482,7 +473,7 @@ async def edit_post_tags(
             bookmark_service=bookmark_service,
             ignore_service=ignore_service,
         )
-    # from the post page, its own branch below: the article swap or a reload
+    # the post page is handled below
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)
     if is_htmx(request):

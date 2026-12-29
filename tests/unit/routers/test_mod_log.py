@@ -45,7 +45,7 @@ def test_mod_log_not_allowed_banned_holder(
 
     response = client.get("/mod/log")
 
-    # the ordinary 403 page, with the notice
+    # the usual 403 page plus the ban notice
     assert response.status_code == 403
     assert "403 Forbidden" in response.text
     assert "Account banned" not in response.text
@@ -86,7 +86,7 @@ def test_mod_log_entry(
     assert "Reason: Spoiler for episode 3" in response.text
     assert f'<a class="log-post" href="{post.url_path}">A post</a>' in response.text
     assert 'rel="next"' not in response.text
-    # a grant-holder never gets it
+    # only admins can redact
     assert "redact-control" not in response.text
     mod_log_service.mod_log.assert_awaited_once_with(holder, None, None)
 
@@ -110,7 +110,7 @@ def test_mod_log_entry_without_target(
     response = client.get("/mod/log")
 
     assert 'class="log-post"' not in response.text
-    # the actor alone
+    # only the actor
     assert response.text.count('class="log-user"') == 1
 
 
@@ -236,7 +236,7 @@ def test_redact_back_to_mod_log(
     [
         ({}, {}),
         ({}, referer("/~anime/abc123")),
-        # the removed field is ignored
+        # the route has no such field
         ({"back": "modlog"}, {}),
         ({}, {"referer": "http://evil.example/mod/log"}),
     ],

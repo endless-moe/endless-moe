@@ -18,10 +18,9 @@ class NotificationKind(StrEnum):
 
 class Notification(IdMixin, SlugMixin, Base):
     """
-    An entry in a user's notifications: a reply to their comment or post, or a mention.
+    A reply to a user's post or comment or a mention of them.
 
-    Points at one item, a comment or a post, and each recipient has at most one row per item.
-    Rows stay when the item is deleted or removed; reads filter on the item's state.
+    Rows stay when the item is deleted or removed. Queries have to leave those out.
     """
 
     __tablename__ = "notifications"
@@ -29,7 +28,7 @@ class Notification(IdMixin, SlugMixin, Base):
     slug_length = 8
 
     recipient_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # a `NotificationKind` value; adding a kind changes only the enum
+    # a `NotificationKind` value. no CHECK so adding one doesn't need a migration
     kind: Mapped[str] = mapped_column(String)
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))

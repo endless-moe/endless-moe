@@ -48,7 +48,7 @@ CREATED = datetime(2008, 1, 25, 5, 10, tzinfo=UTC)
         ("localhost:8000/x", "https://localhost:8000/x"),
         ("example.com/?u=https://other.example", "https://example.com/?u=https://other.example"),
         ("HTTPS://example.com", "HTTPS://example.com"),
-        # left for validate_link to refuse
+        # validate_link refuses these
         ("javascript:alert(1)", "https://javascript:alert(1)"),
         ("ftp://example.com", "ftp://example.com"),
     ],
@@ -107,7 +107,7 @@ async def test_get_post_lowercases_slug_and_loads_relations(session: MagicMock) 
     assert "abc123" in params(statement).values()
     assert "JOIN groups AS groups_1 ON groups_1.id = posts.group_id" in compiled
     assert "JOIN users AS users_1 ON users_1.id = posts.user_id" in compiled
-    # the remover is NULL on a post that isn't removed
+    # the remover is NULL if the post isn't removed
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in compiled
 
 
@@ -245,7 +245,7 @@ async def test_list_posts_after_removed_cursor(session: MagicMock) -> None:
 
     await _list(session, after="p2")
 
-    # the cursor post is found even when removed, so the next page still starts after it
+    # the cursor post may have been removed since the last page
     assert "removed_at" not in sql(executed(session))
     assert "(posts.created_at, posts.id) < (" in sql(session.scalars.await_args.args[0])
 
@@ -257,7 +257,7 @@ async def test_list_posts_excludes_deleted(session: MagicMock) -> None:
     await _list(session, group_ids=[4], after="p2")
 
     assert "WHERE posts.deleted_at IS NULL AND" in sql(session.scalars.await_args.args[0])
-    # the cursor post is found even when deleted
+    # the cursor post may have been deleted since the last page
     assert "deleted_at" not in sql(executed(session))
 
 
@@ -325,7 +325,7 @@ async def test_list_posts_after_ignored_cursor(session: MagicMock) -> None:
 
     await _list(session, after="p2", ignored_by=7)
 
-    # the cursor post is found even when the viewer ignored it
+    # the viewer may have ignored the cursor post since the last page
     assert "post_ignores" not in sql(executed(session))
     compiled = sql(session.scalars.await_args.args[0])
     assert "post_ignores" in compiled
@@ -333,7 +333,7 @@ async def test_list_posts_after_ignored_cursor(session: MagicMock) -> None:
 
 
 def _plain_sql(statement: Any) -> str:
-    """`statement`'s SQL with each bind parameter written as `?`."""
+    """Return the SQL of `statement` with each placeholder written as `?`."""
     return re.sub(r"%\(\w+\)s", "?", sql(statement))
 
 
@@ -400,7 +400,7 @@ def _at(minute: int) -> datetime:
 
 
 async def test_list_user_posts_before(session: MagicMock) -> None:
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     rows = [make_post(slug=f"p{n}", created_at=_at(n)) for n in (3, 4, 5)]
     session.scalars.return_value = rows
 
@@ -443,7 +443,7 @@ async def test_list_user_posts_include_hidden(session: MagicMock) -> None:
     await _list_user_posts(session, include_hidden=True)
 
     compiled = _plain_sql(session.scalars.await_args.args[0])
-    # admin-deleted posts are included; posts their author deleted stay out
+    # includes removed and admin-deleted posts but not ones their author deleted
     assert (
         "WHERE posts.user_id = ?::BIGINT"
         " AND (posts.deleted_at IS NULL OR posts.admin_deleted) ORDER BY"
@@ -498,7 +498,7 @@ async def test_list_posts_after_not_a_slug(session: MagicMock, after: str) -> No
 )
 async def test_list_posts_before(session: MagicMock, sort: PostSort, column: str) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     session.scalars.return_value = [
         make_post(slug="p3"),
         make_post(slug="p4"),
@@ -518,7 +518,7 @@ async def test_list_posts_before(session: MagicMock, sort: PostSort, column: str
 
 async def test_list_posts_before_old_sort(session: MagicMock) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
-    # newer neighbours, nearest first
+    # the query returns the rows nearest the cursor first
     session.scalars.return_value = [
         make_post(slug="p5"),
         make_post(slug="p4"),
@@ -527,7 +527,6 @@ async def test_list_posts_before_old_sort(session: MagicMock) -> None:
 
     page = await _list(session, limit=2, before="p6", sort=PostSort.OLD)
 
-    # shown oldest first, as the OLD sort displays
     assert [p.slug for p in page.posts] == ["p4", "p5"]
     assert page.prev_before == "p4"
     assert page.next_after == "p5"
@@ -548,7 +547,7 @@ async def test_list_posts_before_reaches_start(session: MagicMock) -> None:
     compiled = sql(rerun)
     assert "(posts.created_at, posts.id)" not in compiled
     assert "ORDER BY posts.created_at DESC, posts.id DESC" in compiled
-    # the rerun keeps the listing's filters
+    # the second query has to have the same filters
     assert "posts.group_id IN (" in compiled
     assert [4, 6] in params(rerun).values()
     assert "posts.created_at >= " in compiled
@@ -621,7 +620,8 @@ async def test_get_post_lock(session: MagicMock) -> None:
 
     assert await get_post(session, "ABC123", lock=True) is found
 
-    # the row is locked without joins, then read with them
+    # the lock is a separate query because one with joins could wait for the lock and then miss a
+    # post that was moved in the meantime
     assert [call[0] for call in session.mock_calls] == ["execute", "scalar"]
     lock = executed(session)
     assert "JOIN" not in sql(lock)
@@ -656,7 +656,7 @@ def test_add_post_edit(session: MagicMock) -> None:
     (edit,) = session.add.call_args.args
     assert isinstance(edit, PostEdit)
     assert (edit.post_id, edit.created_at, edit.text, edit.tags) == (3, at, "old words", tags)
-    # a copy: changing the post's list afterward doesn't change the version
+    # a copy, so later changes to the post's tags don't change the saved version
     assert edit.tags is not tags
 
 

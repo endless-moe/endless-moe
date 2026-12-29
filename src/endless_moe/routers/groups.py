@@ -20,10 +20,7 @@ async def groups(request: Request, post_service: PostServiceDep) -> Response:
 
 
 def _subscription_toggled(request: Request, group: Group, *, subscribed: bool) -> Response:
-    """
-    Answer a subscription toggle: with htmx the opposite button, swapped in place; without
-    htmx, back to the page the form was on (see `page_origin`), else to the group.
-    """
+    """Return the opposite button for htmx or redirect to the page the form was on."""
     if is_htmx(request):
         return templates.TemplateResponse(
             request,
@@ -81,6 +78,6 @@ async def clear_listing_default(
     if viewer is None:
         return see_other(request, "/login")
     group = await group_service.clear_listing_default(viewer, group_path)
-    # not back to the page the form was on: a URL with only a page cursor would open the home
-    # default's view from the middle
+    # not back to the page the form was on because its page cursor would open the home default's
+    # view from the middle
     return see_other(request, f"/~{group.path}")

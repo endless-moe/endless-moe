@@ -42,7 +42,7 @@ async def comment_source(
     post_slug: str,
     comment_slug: str,
 ) -> Response:
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -70,7 +70,7 @@ async def comment(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -81,7 +81,6 @@ async def comment(
     except CommentInvalid as error:
         preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
-            # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
                 "comments/_comment_form.html",
@@ -114,11 +113,11 @@ async def comment(
         )
     page = page_origin(request)
     if page is not None and page.kind in COMMENT_ENTRY_KINDS:
-        # entry pages show the replied-to comment alone, so the reply is shown on its post
+        # these pages don't show replies, so go to the reply on its post
         return see_other(request, f"{post.url_path}#comment-{comment.slug}")
     if is_htmx(request):
-        # depth 0 with no "Reply to" link, whatever the comment's place in the tree: the next
-        # page load renders it at its depth. htmx-forms.js nests it under its parent.
+        # always rendered at depth 0 without a "Reply to" link. htmx-forms.js nests it under its
+        # parent and the next page load renders it at its real depth
         token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
         return templates.TemplateResponse(
             request,
@@ -127,7 +126,7 @@ async def comment(
                 **comments_context(post, settings, viewer),
                 "submitted_comment": None,
                 "token": token,
-                # slugs are lowercase; submit found the parent case-insensitively
+                # submit accepts any case but stored slugs are lowercase
                 "parent_slug": parent.lower() or None,
                 "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
                 "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
@@ -148,7 +147,7 @@ async def delete_comment(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -179,7 +178,7 @@ async def edit_comment(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -191,7 +190,6 @@ async def edit_comment(
         preview_html = await preview_service.form_preview(error.values["text"])
         if is_htmx(request):
             context = comments_context(post, settings, viewer)
-            # the refused form alone, to swap in place
             return templates.TemplateResponse(
                 request,
                 "comments/_comment_edit_form.html",
@@ -226,9 +224,8 @@ async def edit_comment(
     page = page_origin(request)
     on_entry_page = page is not None and page.kind in COMMENT_ENTRY_KINDS
     if is_htmx(request):
-        # the comment without its replies, replacing the one on the page. Rendered as in a tree
-        # at depth 0: a comment flattened past the nesting cap loses its "Reply to" link until
-        # the next page load.
+        # only the comment without its replies. it's rendered at depth 0, so a comment flattened
+        # past the nesting cap loses its "Reply to" link until the next page load
         token = TreeToken(kind="comment_start", node=CommentNode(comment, comment.text_html or ""))
         return templates.TemplateResponse(
             request,

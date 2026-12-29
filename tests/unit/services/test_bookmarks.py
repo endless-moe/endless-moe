@@ -62,7 +62,7 @@ def service(session: MagicMock) -> BookmarkService:
 
 
 def _set_item(calls: SimpleNamespace, kind: str, **values: Any) -> Post | Comment:
-    """Return post 3 or comment 12 by SomeOne, which the service then finds."""
+    """Make the service find post 3 or comment 12 by SomeOne and return it."""
     if kind == "post":
         post = make_post(id=3, **values)
         calls.get_post.return_value = post
@@ -220,7 +220,6 @@ async def test_posts_page(
     removed = make_post(id=3, removed_at=REMOVED_AT)
     other = make_post(id=4)
     cursor = TimeCursor(REMOVED_AT)
-    # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
     next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
     prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
@@ -252,7 +251,6 @@ async def test_comments_page(
     removed = make_comment(id=12, removed_at=REMOVED_AT)
     own = make_comment(id=13, user=make_user(id=7))
     cursor = TimeCursor(REMOVED_AT)
-    # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
     next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
     prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
@@ -279,7 +277,6 @@ async def test_items_page(
     comment = make_comment(id=13, user=make_user(id=7))
     other = make_post(id=4)
     cursor = TimeCursor(REMOVED_AT)
-    # the service passes either cursor through as given
     after, before = (None, cursor) if before_page else (cursor, None)
     next_after = TimeCursor(REMOVED_AT - timedelta(days=1))
     prev_before = TimeCursor(REMOVED_AT + timedelta(days=1))
