@@ -50,6 +50,7 @@ from tests.unit.mocks import patch_calls
 VIEWER = make_viewer(id=7)
 BANNED = make_viewer(id=7, banned=True)
 TITLE_HOLDER = make_viewer(Grant.EDIT_TITLE, id=7)
+TAG_HOLDER = make_viewer(Grant.EDIT_TAGS, id=7)
 LIMIT_KEY = rate_limit_key("post", "7")
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 DELETED_AT = datetime(2026, 10, 20, tzinfo=UTC)
@@ -392,6 +393,15 @@ async def test_submit_refused_values_normalized(
         "text": "a\nb",
         "tags": "news\nhumor",
     }
+
+
+async def test_submit_unlisted_tag_with_grant(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    await _submit(service, actor=TAG_HOLDER, tags="News\nFrieren")
+
+    assert calls.create_post.await_args.kwargs["tags"] == ["news", "frieren"]
+    session.commit.assert_awaited_once_with()
 
 
 async def test_submit_unlisted_tag(
@@ -1180,6 +1190,18 @@ async def test_edit_post_keeps_unlisted_tag(
     session.commit.assert_awaited_once_with()
 
 
+async def test_edit_post_unlisted_tag_with_grant(
+    service: PostService, session: MagicMock, calls: SimpleNamespace
+) -> None:
+    post = _own_post(age=IN_GRACE)
+    calls.get_post.return_value = post
+
+    await _edit_post(service, actor=TAG_HOLDER, tags="spoiler\nFrieren")
+
+    assert post.tags == ["spoiler", "frieren"]
+    session.commit.assert_awaited_once_with()
+
+
 @pytest.mark.parametrize("edit", [_edit_post, _edit_post_tags])
 async def test_edit_post_adds_unlisted_tag(
     service: PostService,
@@ -1403,14 +1425,15 @@ async def test_edit_post_missing_pinned_tag(
     session.commit.assert_not_awaited()
 
 
+@pytest.mark.parametrize("actor", [VIEWER, TAG_HOLDER], ids=["author", "author with grant"])
 async def test_edit_post_barred_tag(
-    service: PostService, session: MagicMock, calls: SimpleNamespace
+    service: PostService, session: MagicMock, calls: SimpleNamespace, actor: Viewer
 ) -> None:
     post = _own_post(age=AFTER_GRACE, pinned_tags=["spoiler"], barred_tags=["frieren"])
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
-        await _edit_post(service, tags="spoiler\nfrieren")
+        await _edit_post(service, actor=actor, tags="spoiler\nfrieren")
 
     # the tag isn't on the list either, but the moderator's removal is reported first
     assert caught.value.errors == {
@@ -1502,17 +1525,15 @@ async def test_edit_post_tags_after_grace(
     calls.record_mod_action.assert_not_awaited()
 
 
-async def test_edit_post_tags_mod_only_with_grant(
+async def test_edit_post_tags_any_tag_with_grant(
     service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     post = _own_post(age=IN_GRACE)
     calls.get_post.return_value = post
 
-    await service.edit_post_tags(
-        actor=make_viewer(Grant.EDIT_TAGS, id=7), slug="ABC12", tags="spoiler\nama"
-    )
+    await service.edit_post_tags(actor=TAG_HOLDER, slug="ABC12", tags="spoiler\nama\nfoo")
 
-    assert post.tags == ["spoiler", "ama"]
+    assert post.tags == ["spoiler", "ama", "foo"]
     session.commit.assert_awaited_once_with()
 
 
@@ -1664,17 +1685,28 @@ async def test_edit_by_grant_mod_only_tag(service: PostService, calls: SimpleNam
     assert post.pinned_tags == ["ama"]
 
 
-async def test_edit_by_grant_unlisted_tag(
+async def test_edit_by_grant_unlisted_tag(service: PostService, calls: SimpleNamespace) -> None:
+    post = _others_post()
+    calls.get_post.return_value = post
+
+    await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="news\nFrieren")
+
+    assert post.tags == ["news", "frieren"]
+    assert post.pinned_tags == ["frieren"]
+    assert post.barred_tags == ["merch"]
+
+
+async def test_edit_by_grant_reserved_tag(
     service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
     post = _others_post()
     calls.get_post.return_value = post
 
     with pytest.raises(PostEditInvalid) as caught:
-        await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="news\nFrieren")
+        await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="news\nDomain.x")
 
-    assert caught.value.errors == {"tags": 'Tag "frieren" isn\'t on the tag list.'}
-    assert caught.value.values == {"tags": "news\nfrieren", "reason": ""}
+    assert caught.value.errors == {"tags": 'Tag "domain.x" isn\'t on the tag list.'}
+    assert caught.value.values == {"tags": "news\ndomain.x", "reason": ""}
     assert post.tags == ["news", "merch"]
     _nothing_written(session, calls)
 

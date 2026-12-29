@@ -181,6 +181,8 @@ def test_post_page_author(
     assert 'action="/~anime/abc123/edit"' in edit
     assert ">**body**</textarea>" in edit
     assert ">a\nb</textarea>" in edit
+    tag_input = '<tag-input data-kind="post" data-saved="a\nb" data-pinned="a">'
+    assert tag_input in edit
     assert 'name="link"' not in edit
     assert preview_body(edit, "edit-text-post") == ""
     assert "from:'closest details'" in edit
@@ -192,6 +194,7 @@ def test_post_page_author(
     assert '<form id="tags-form-post"' in tags
     assert 'action="/~anime/abc123/tags"' in tags
     assert ">a\nb</textarea>" in tags
+    assert tag_input in tags
     assert "Added by a moderator and can't be removed: a." in tags
     assert text.index(edit) < text.index(delete) < text.index(tags)
     assert "appeal-link" not in text
@@ -468,7 +471,7 @@ def test_author_form_pinned_line(
     section = _edit_section(client.get(post.url_path).text)
 
     line = (
-        '<p class="form-hint" id="edit-tags-pinned-post">'
+        '<p class="form-hint tag-hint-pinned" id="edit-tags-pinned-post">'
         "Added by a moderator and can't be removed: spoilers, news.</p>"
     )
     assert (line in section) is shown
@@ -1226,6 +1229,7 @@ def test_submit_form(client: TestClient, post_service: MagicMock, logged_in: Vie
     for name in ("title", "link", "text", "tags"):
         assert f'name="{name}"' in form
     assert 'name="group"' not in response.text
+    assert '<tag-input data-kind="post">' in form
     assert 'action="/~anime/submit"' in form
     assert 'hx-post="/~anime/submit"' in form
     assert f'maxlength="{TITLE_MAX_LENGTH}"' in form
@@ -1835,7 +1839,7 @@ def test_edit_post_tags_invalid_htmx(
     client: TestClient, post_service: MagicMock, mod_log_service: MagicMock, logged_in: Viewer
 ) -> None:
     post_service.edit_post_tags.side_effect = PostEditInvalid(
-        make_post(), {"tags": "typed"}, {"tags": "Bad tags."}
+        make_post(tags=["old"]), {"tags": "typed"}, {"tags": "Bad tags."}
     )
 
     response = client.post(TAGS_URL, data={"tags": "typed"}, headers=HTMX)
@@ -1844,6 +1848,7 @@ def test_edit_post_tags_invalid_htmx(
     assert response.text.lstrip().startswith('<form id="tags-form-post"')
     assert 'hx-post="/~anime/abc123/tags"' in response.text
     assert ">typed</textarea>" in response.text
+    assert '<tag-input data-kind="post" data-saved="old">' in response.text
     assert "Bad tags." in response.text
     assert 'aria-invalid="true"' in response.text
     assert "<html" not in response.text

@@ -98,11 +98,14 @@ def test_tag_edit_pins_and_bars(
     author, holder = register(), register()
     post_path = _new_post(author.client, f"Grants post {secrets.token_hex(4)}", "news\nmerch")
     admin_client.post(f"/user/{holder.username}/grants", data={"grants": "post.edit_tags"})
+    unlisted = f"it{secrets.token_hex(4)}"
 
     edited = holder.client.post(
-        f"{_slugless(post_path)}/mod-edit", data={"tags": "merch\nspoilers", "reason": "marked"}
+        f"{_slugless(post_path)}/mod-edit",
+        data={"tags": f"merch\nspoilers\n{unlisted}", "reason": "marked"},
     )
     assert edited.status_code == 303
+    assert f"<li>{unlisted}</li>" in author.client.get(post_path).text
 
     # refused in the grace period too because pins and bars always apply to the author
     dropped = author.client.post(
@@ -110,13 +113,19 @@ def test_tag_edit_pins_and_bars(
     )
     assert dropped.status_code == 422
     assert "Tag &#34;spoiler&#34; was added by a moderator" in dropped.text
+    dropped_unlisted = author.client.post(
+        f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "merch\nspoilers"}
+    )
+    assert dropped_unlisted.status_code == 422
+    assert f"Tag &#34;{unlisted}&#34; was added by a moderator" in dropped_unlisted.text
     re_added = author.client.post(
-        f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "merch\nspoilers\nnews"}
+        f"{_slugless(post_path)}/edit",
+        data={"text": "Hi", "tags": f"merch\nspoilers\n{unlisted}\nnews"},
     )
     assert re_added.status_code == 422
     assert "Tag &#34;news&#34; was removed by a moderator" in re_added.text
     page = author.client.get(post_path).text
-    assert "can't be removed: spoiler.</p>" in page
+    assert f"can't be removed: spoiler, {unlisted}.</p>" in page
 
 
 def test_title_edit_needs_grant(

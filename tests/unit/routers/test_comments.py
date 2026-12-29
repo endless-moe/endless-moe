@@ -289,7 +289,7 @@ def test_comment_logged_in(
     assert 'for="text-cmt123"' in section
     assert 'for="tags-cmt123"' in section
     assert 'aria-describedby="tags-hint-cmt123"' in section
-    assert 'id="tags-hint-cmt123">Only spoiler and NSFW tags. One per line' in section
+    assert 'id="tags-hint-cmt123">Only spoiler and NSFW tags. <span' in section
     assert preview_body(section, "text-post") == ""
     assert preview_body(section, "text-cmt123") == ""
     assert '<details class="comment-reply" name="actions-cmt123">' in section
@@ -360,13 +360,30 @@ def test_own_comment(
     assert '<details class="comment-reply" name="actions-cmt123">' in section
     assert 'action="/~anime/abc123/comments/cmt123/edit#edit-form-cmt123"' in section
     assert ">x\ny</textarea>" in section
-    assert 'id="edit-tags-hint-cmt123">Only spoiler and NSFW tags. One per line' in section
+    assert 'id="edit-tags-hint-cmt123">Only spoiler and NSFW tags. <span' in section
     # the stored HTML can't be used here because it would repeat the comment's element ids
     assert preview_body(section, "edit-text-cmt123") == ""
     assert "from:'closest details'" in section
     assert 'action="/~anime/abc123/comments/cmt123/delete"' in section
     assert "Delete this comment" in section
     assert "appeal-link" not in section
+
+
+def test_comment_forms_offer_series_titles(
+    client: TestClient, post_service: MagicMock, comment_service: MagicMock, logged_in: Viewer
+) -> None:
+    post = make_post(tags=["ask", "series.frieren", "series.spice and wolf"])
+    post_service.post.return_value = post
+    comment_service.thread.return_value = make_thread(
+        make_comment(slug="cmt123", user=make_user(id=logged_in.id), tags=["nsfw"])
+    )
+
+    section = comments_section(client.get(post.url_path).text)
+
+    titles = 'data-titles="frieren\nspice and wolf"'
+    # the reply form and the form for a top-level comment
+    assert section.count(f'<tag-input data-kind="comment" {titles}>') == 2
+    assert section.count(f'<tag-input data-kind="comment" data-saved="nsfw" {titles}>') == 1
 
 
 def test_comment_and_reply_forms_absent_for_banned(
@@ -1069,7 +1086,7 @@ def test_comment_routes_from_entry_page(
         (
             EDIT_URL,
             "edit_comment",
-            CommentEditInvalid("cmt123", {"text": "typed", "tags": ""}, {"tags": "Bad."}),
+            CommentEditInvalid("cmt123", [], {"text": "typed", "tags": ""}, {"tags": "Bad."}),
             "edit-text-cmt123",
         ),
     ],
@@ -1489,7 +1506,7 @@ def test_edit_comment_invalid_htmx(
     client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
     comment_service.edit_comment.side_effect = CommentEditInvalid(
-        "cmt123", {"text": "", "tags": "a"}, {"text": "Comments can't be blank."}
+        "cmt123", ["old", "nsfw"], {"text": "", "tags": "a"}, {"text": "Comments can't be blank."}
     )
 
     response = client.post(EDIT_URL, data={"text": " ", "tags": "a"}, headers=HTMX)
@@ -1499,6 +1516,7 @@ def test_edit_comment_invalid_htmx(
     assert 'action="/~anime/abc123/comments/cmt123/edit#edit-form-cmt123"' in response.text
     assert '<p class="form-error" id="edit-text-error-cmt123">' in response.text
     assert ">a</textarea>" in response.text
+    assert '<tag-input data-kind="comment" data-saved="old\nnsfw">' in response.text
     comment_service.thread.assert_not_awaited()
 
 
@@ -1511,7 +1529,7 @@ def test_edit_comment_invalid_no_js(
         make_comment(id=2, slug="other1", user=author),
     )
     comment_service.edit_comment.side_effect = CommentEditInvalid(
-        "cmt123", {"text": "typed", "tags": ""}, {"text": "Too long."}
+        "cmt123", [], {"text": "typed", "tags": ""}, {"text": "Too long."}
     )
 
     response = client.post(EDIT_URL, data={"text": "typed"})

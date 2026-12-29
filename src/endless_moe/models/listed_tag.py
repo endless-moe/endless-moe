@@ -2,16 +2,27 @@
 
 from collections.abc import Iterable
 from datetime import datetime
+from typing import Literal
 
 from sqlalchemy import DateTime, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from endless_moe.models.base import Base, IdMixin, SlugMixin, TimestampMixin
-from endless_moe.models.tags import TAG_MAX_LENGTH, tag_kind, validate_tags
+from endless_moe.models.tags import (
+    SERIES_TAG,
+    TAG_MAX_LENGTH,
+    TAGS_MAX_COUNT,
+    tag_kind,
+    validate_tags,
+)
 
 # in degrees. 15 to 60 are too close to the colors of `spoiler` and `nsfw`
 TAG_HUES: tuple[int, ...] = (0, *range(75, 360, 15))
 TAG_DESCRIPTION_MAX_LENGTH = 200
+# can't be listed or added to posts, and neither can its sub-tags
+RESERVED_ROOT = "domain"
+
+type Blocked = Literal["retired", "mod_only"]
 
 
 def validate_listed_path(path: str) -> None:
@@ -20,8 +31,8 @@ def validate_listed_path(path: str) -> None:
     root = path.split(".", 1)[0]
     if tag_kind(root) is not None:
         raise ValueError(f'"{root}" is built in and can\'t be listed.')
-    if root == "domain":
-        raise ValueError('"domain" is reserved.')
+    if root == RESERVED_ROOT:
+        raise ValueError(f'"{RESERVED_ROOT}" is reserved.')
     # listed tags get converted to `ltree` paths for matching. punctuation is lost there, so two
     # different tags could become the same path
     if not all(c.isalpha() or c.isdecimal() or c in " ." for c in path):
@@ -70,20 +81,66 @@ class TagList:
         paths = (".".join(parts[:end]) for end in range(len(parts), 0, -1))
         return [self._by_path[path] for path in paths if path in self._by_path]
 
-    def error(self, tag: str, *, may_add_mod_only: bool) -> str | None:
-        """Explain why a normalized tag can't be added to a post. None if it can."""
+    def closest_parent(self, tag: str) -> ListedTag | None:
+        """Get the closest listed parent. The tag itself doesn't count."""
+        return next((listed for listed in self._listed_on_path(tag) if listed.path != tag), None)
+
+    def blocked(self, path: str, *, may_add_any: bool) -> Blocked | None:
+        """
+        Get why a listed tag shouldn't be offered, counting its parents.
+
+        `may_add_any` is for users who can add any tag to posts. Retired tags aren't offered to
+        them either.
+        """
+        listed = self._listed_on_path(path)
+        if any(parent.retired_at is not None for parent in listed):
+            return "retired"
+        if not may_add_any and any(parent.mod_only for parent in listed):
+            return "mod_only"
+        return None
+
+    def error(self, tag: str) -> str | None:
+        """
+        Explain why a normalized tag can't be added to a post. None if it can.
+
+        Users who can add any tag aren't bound by this.
+        """
         if tag_kind(tag) is not None:
             return None
         listed = self._listed_on_path(tag)
-        if not listed or any(parent.retired_at is not None for parent in listed):
+        blocked = self.blocked(tag, may_add_any=False)
+        if not listed or blocked == "retired":
             return f'Tag "{tag}" isn\'t on the tag list.'
         closest = listed[0]
         if closest.path != tag and not closest.any_subtag:
             subtag = tag.removeprefix(f"{closest.path}.")
             return f'"{closest.path}" has no sub-tag "{subtag}".'
-        if not may_add_mod_only and any(parent.mod_only for parent in listed):
+        if blocked == "mod_only":
             return f'Only moderators can add the tag "{tag}".'
         return None
+
+    def input_data(self, *, may_add_any: bool) -> dict[str, object]:
+        """
+        Build the JSON data that tag fields use for suggestions, colors and messages.
+
+        Retired tags are included because posts can still have them.
+        """
+        return {
+            "any_tag": may_add_any,
+            "max_count": TAGS_MAX_COUNT,
+            "max_length": TAG_MAX_LENGTH,
+            "title_parent": SERIES_TAG,
+            "tags": [
+                {
+                    "path": tag.path,
+                    "description": tag.description,
+                    "hue": self.hue(tag.path),
+                    "any_subtag": tag.any_subtag,
+                    "blocked": self.blocked(tag.path, may_add_any=may_add_any),
+                }
+                for tag in self.tags
+            ],
+        }
 
     def hue(self, tag: str) -> int | None:
         """Get the hue of a tag or of its closest parent that has one."""

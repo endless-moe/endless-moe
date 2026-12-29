@@ -28,3 +28,35 @@
 {{ caller() }}
 {% endif %}
 {%- endmacro %}
+
+{#
+  the tags field of a form, with its label, hint and error. the element ids start with `prefix` and
+  end with `suffix`, which can be empty.
+  `kind` is "post", "grant" for a grant holder's form on another user's post, or "comment".
+  `saved` has the tags that the post or comment already has, which can differ from `value` after a
+  refused form. `pinned` has the ones its author can't remove. `titles` has the series titles to
+  offer as spoiler tags. scripts read these from the data attributes, one per line.
+  import with context. it reads tags_max_count and tag_max_length
+#}
+{% macro tag_field(prefix, suffix, value, error, kind="post", saved=[], pinned=[], titles=[]) -%}
+{% set end = "-" ~ suffix if suffix else "" %}
+{% set id = prefix ~ end %}
+{% set hint_id = prefix ~ "-hint" ~ end %}
+{% set pinned_id = prefix ~ "-pinned" ~ end %}
+{% set error_id = prefix ~ "-error" ~ end %}
+{% set described = [hint_id] + ([pinned_id] if pinned else []) + ([error_id] if error else []) %}
+<div class="form-group">
+  <label class="form-label" for="{{ id }}">Tags{% if kind != "grant" %} <span class="form-optional">(optional)</span>{% endif %}</label>
+  <tag-input data-kind="{{ kind }}"
+    {%- if saved %} data-saved="{{ saved | join("\n") }}"{% endif %}
+    {%- if pinned %} data-pinned="{{ pinned | join("\n") }}"{% endif %}
+    {%- if titles %} data-titles="{{ titles | join("\n") }}"{% endif %}>
+    <textarea class="form-input" id="{{ id }}" name="tags" rows="{{ 2 if kind == "comment" else 4 }}"
+      aria-describedby="{{ described | join(" ") }}"{% if error %} aria-invalid="true"{% endif %}>{{ value }}</textarea>
+  </tag-input>
+  {# CSS shows one of the two spans, depending on whether the tag-input script runs #}
+  <p class="form-hint" id="{{ hint_id }}">{% if kind == "comment" %}Only spoiler and NSFW tags. {% endif %}<span class="tag-hint-lines">One per line, up to</span><span class="tag-hint-chips">Up to</span> {{ tags_max_count }}, each at most {{ tag_max_length }} characters. {% if kind == "grant" %}Added tags can't be removed by the author, and removed tags can't be added back by them.{% else %}Use "." for sub-tags, e.g. <i>{{ "spoiler.spice and wolf" if kind == "comment" else "spoiler.frieren" }}</i>.{% endif %}</p>
+  {% if pinned %}<p class="form-hint tag-hint-pinned" id="{{ pinned_id }}">Added by a moderator and can't be removed: {{ pinned | join(", ") }}.</p>{% endif %}
+  {% if error %}<p class="form-error" id="{{ error_id }}">{{ error }}</p>{% endif %}
+</div>
+{%- endmacro %}

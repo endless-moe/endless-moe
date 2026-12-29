@@ -1,6 +1,7 @@
 {# part of the submit page. htmx requests get only this -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}
+{% from "macros/tags.html" import tag_field with context -%}
 {% macro field_error(name) -%}
   {% if errors[name] %}<p class="form-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
 {%- endmacro -%}
@@ -27,15 +28,7 @@
   {{ markdown_field("text", "text-error", "Text", values.text, errors.text, text_max_length, 8, false,
     preview_html or "", optional=true) }}
 
-  <div class="form-group">
-    <label class="form-label" for="tags">Tags <span class="form-optional">(optional)</span></label>
-    {# invalid() would leave out the hint #}
-    <textarea class="form-input" id="tags" name="tags" rows="4"
-      aria-describedby="tags-hint{% if errors.tags %} tags-error{% endif %}"
-      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="tags-hint">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.frieren</i>.</p>
-    {{ field_error("tags") }}
-  </div>
+  {{ tag_field("tags", "", values.tags, errors.tags) }}
 
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">Submit</button>

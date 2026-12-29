@@ -50,10 +50,7 @@ def test_markdown_field_attrs() -> None:
 def test_markdown_field_preview_on_open() -> None:
     html = _field(preview_on_open=True)
 
-    assert (
-        "hx-trigger=\"input changed delay:500ms, toggle[newState=='open'] from:'closest details'\""
-        in html
-    )
+    assert "hx-trigger=\"input changed delay:500ms, toggle once from:'closest details'\"" in html
 
 
 def test_markdown_field_optional_not_required() -> None:

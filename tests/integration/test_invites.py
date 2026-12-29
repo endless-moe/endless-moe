@@ -139,7 +139,7 @@ def test_generate_without_invites_refused(
 
     response = client.post("/invites")
 
-    # the refusal rolls back, so this checks that the page can still render afterwards
+    # the refusal ends the transaction, so this checks that the page can still render afterwards
     assert response.status_code == 422
     assert "You have no invites remaining." in response.text
     assert f'<a href="/user/{b}">Your posts</a>' in response.text

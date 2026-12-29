@@ -30,6 +30,7 @@ from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.reports import ReportService
 from endless_moe.services.tag_list import TagListService
+from endless_moe.services.tag_suggestions import TagSuggestService
 from endless_moe.services.users import UserService
 
 
@@ -211,6 +212,15 @@ def get_tag_list_service(session: DbSession) -> TagListService:
 
 
 TagListServiceDep = Annotated[TagListService, Depends(get_tag_list_service)]
+
+
+def get_tag_suggest_service(
+    session: DbSession, redis: RedisClient, settings: AppSettings
+) -> TagSuggestService:
+    return TagSuggestService(session, redis, settings)
+
+
+TagSuggestServiceDep = Annotated[TagSuggestService, Depends(get_tag_suggest_service)]
 
 
 async def current_viewer(

@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     report_user_limit: int = 100
     # Markdown previews per user per minute, not per hour
     preview_user_limit: int = 60
+    # tag suggestions fetched per user per minute, not per hour
+    tag_suggest_user_limit: int = 120
     # recovery email confirm links sent per user
     email_confirm_send_limit: int = 5
     # password reset requests per client network

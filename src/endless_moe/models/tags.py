@@ -5,6 +5,8 @@ from typing import Literal
 
 TAG_MAX_LENGTH = 200
 TAGS_MAX_COUNT = 10
+# sub-tags of this one are titles, e.g. "series.frieren"
+SERIES_TAG = "series"
 
 type TagKind = Literal["spoiler", "nsfw"]
 
@@ -40,6 +42,11 @@ def tag_kind(tag: str) -> TagKind | None:
 
 def concealing_tags(tags: list[str]) -> list[str]:
     return [tag for tag in tags if tag_kind(tag) is not None]
+
+
+def series_titles(tags: list[str]) -> list[str]:
+    prefix = f"{SERIES_TAG}."
+    return [tag.removeprefix(prefix) for tag in tags if tag.startswith(prefix)]
 
 
 def covers(post_tags: list[str], comment_tags: list[str]) -> bool:

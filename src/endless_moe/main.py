@@ -34,6 +34,7 @@ from endless_moe.routers import (
     posts,
     preferences,
     previews,
+    tags,
     user_settings,
     users,
     utility,
@@ -90,6 +91,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(item_moderation.router)
     app.include_router(groups.router)
     app.include_router(previews.router)
+    app.include_router(tags.router)
     app.include_router(users.router)
     app.include_router(mod_log.router)
     app.include_router(mod_notes.router)

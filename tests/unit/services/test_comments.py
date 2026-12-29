@@ -1046,6 +1046,7 @@ async def test_edit_comment_adds_other_tag(
 
     assert caught.value.errors == {"tags": "Comments can only have spoiler and NSFW tags."}
     assert caught.value.values == {"text": "new words", "tags": "spoiler\nnews"}
+    assert caught.value.saved_tags == ["spoiler"]
     assert comment.tags == ["spoiler"]
     session.commit.assert_not_awaited()
 

@@ -5,8 +5,9 @@
   in the preview body. a newer request replaces an older one. errors don't swap. htmx-forms.js shows
   their text in the status line and the body keeps its last render.
   `preview_html` is the first preview, rendered by the server. `preview_on_open` also requests one
-  when the enclosing <details> opens, for an edit form that has text but no preview yet. CSS hides
-  the preview while the body is empty.
+  the first time the enclosing <details> opens, for an edit form that has text but no preview yet.
+  its trigger can't have a [filter] because htmx evaluates those as code, which the
+  Content-Security-Policy blocks. CSS hides the preview while the body is empty.
   hx-ignore keeps htmx from acting on the user-written HTML in the body
 #}
 {% macro markdown_field(id, error_id, label, value, error, maxlength, rows, required, preview_html, optional=false, preview_on_open=false) -%}
@@ -15,7 +16,7 @@
   <textarea class="form-input" id="{{ id }}" name="text" rows="{{ rows }}"{% if required %} required{% endif %}
     maxlength="{{ maxlength }}"
     {% if error %}aria-invalid="true" aria-describedby="{{ error_id }}"{% endif %}
-    hx-post="/preview/markdown" hx-trigger="input changed delay:500ms{% if preview_on_open %}, toggle[newState=='open'] from:'closest details'{% endif %}" hx-sync="this:replace"
+    hx-post="/preview/markdown" hx-trigger="input changed delay:500ms{% if preview_on_open %}, toggle once from:'closest details'{% endif %}" hx-sync="this:replace"
     hx-target="#{{ id }}-preview-body" hx-swap="innerHTML" hx-status:4xx="swap:none" hx-status:5xx="swap:none"
     data-preview-status="{{ id }}-preview-status">{{ value }}</textarea>
   {% if error %}<p class="form-error" id="{{ error_id }}">{{ error }}</p>{% endif %}

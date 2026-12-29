@@ -145,7 +145,7 @@ def test_invite_pages_show_mod_tools_link(
     holder = register()
     _grant(admin_client, holder.username, "post.edit_tags")
 
-    # refused because the user has no invites. the refusal rolls back before the page renders
+    # refused because the user has no invites. the transaction ends before the page renders
     refused = holder.client.post("/invites")
     assert refused.status_code == 422
     assert MOD_TOOLS_LINK in refused.text

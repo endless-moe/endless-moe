@@ -5,7 +5,7 @@
 #}
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
-{% from "macros/tags.html" import concealed, tag_list with context %}
+{% from "macros/tags.html" import concealed, tag_field, tag_list with context %}
 {% from "posts/_post_macros.html" import edited_marker, edit_versions, official_label, source_control %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
 {% from "reports/_report_macros.html" import report_control %}
@@ -25,36 +25,24 @@
   {% if parent_slug %}<input type="hidden" name="parent" value="{{ parent_slug }}">{% endif %}
   {{ markdown_field("text-" ~ suffix, "text-error-" ~ suffix, "Comment", values.text, errors.text,
     text_max_length, 5, true, preview_html) }}
-  <div class="form-group">
-    <label class="form-label" for="tags-{{ suffix }}">Tags <span class="form-optional">(optional)</span></label>
-    {# own aria attributes: the hint and the error both describe this field #}
-    <textarea class="form-input" id="tags-{{ suffix }}" name="tags" rows="2"
-      aria-describedby="tags-hint-{{ suffix }}{% if errors.tags %} tags-error-{{ suffix }}{% endif %}"
-      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="tags-hint-{{ suffix }}">Only spoiler and NSFW tags. One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
-    {% if errors.tags %}<p class="form-error" id="tags-error-{{ suffix }}">{{ errors.tags }}</p>{% endif %}
-  </div>
+  {{ tag_field("tags", suffix, values.tags, errors.tags, kind="comment", titles=series_titles) }}
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">{% if parent_slug %}Reply{% else %}Comment{% endif %}</button>
   </div>
 </form>
 {% endmacro %}
 
-{# the author's edit form. with htmx, a saved edit replaces the comment's .comment-itself #}
-{% macro comment_edit_form(action, slug, values, errors, preview_html) -%}
+{#
+  the author's edit form. with htmx, a saved edit replaces the comment's .comment-itself.
+  `saved_tags` has the comment's tags. `values` has the submitted ones after a refused edit
+#}
+{% macro comment_edit_form(action, slug, saved_tags, values, errors, preview_html) -%}
 <form id="edit-form-{{ slug }}" method="post" action="{{ action }}#edit-form-{{ slug }}" class="edit-form"
   {{ form_attrs(action) }} novalidate>
   {{ markdown_field("edit-text-" ~ slug, "edit-text-error-" ~ slug, "Comment", values.text,
     errors.text, text_max_length, 5, true, preview_html, preview_on_open=true) }}
-  <div class="form-group">
-    <label class="form-label" for="edit-tags-{{ slug }}">Tags <span class="form-optional">(optional)</span></label>
-    {# own aria attributes: the hint and the error both describe this field #}
-    <textarea class="form-input" id="edit-tags-{{ slug }}" name="tags" rows="2"
-      aria-describedby="edit-tags-hint-{{ slug }}{% if errors.tags %} edit-tags-error-{{ slug }}{% endif %}"
-      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="edit-tags-hint-{{ slug }}">Only spoiler and NSFW tags. One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
-    {% if errors.tags %}<p class="form-error" id="edit-tags-error-{{ slug }}">{{ errors.tags }}</p>{% endif %}
-  </div>
+  {{ tag_field("edit-tags", slug, values.tags, errors.tags, kind="comment", saved=saved_tags,
+    titles=series_titles) }}
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">Save</button>
   </div>
@@ -209,7 +197,7 @@
   {% set edit_refused = submitted_edit if submitted_edit and submitted_edit["target"] == comment.slug else none %}
   <details class="edit-control" name="actions-{{ comment.slug }}"{% if edit_refused %} open{% endif %}>
     <summary>Edit</summary>
-    {{ comment_edit_form(comments_url ~ "/" ~ comment.slug ~ "/edit", comment.slug,
+    {{ comment_edit_form(comments_url ~ "/" ~ comment.slug ~ "/edit", comment.slug, comment.tags,
       edit_refused["values"] if edit_refused else {"text": comment.text, "tags": comment.tags | join("\n")},
       edit_refused["errors"] if edit_refused else {},
       edit_refused["preview_html"] if edit_refused else "") }}

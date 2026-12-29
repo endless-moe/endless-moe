@@ -77,6 +77,8 @@ def test_banned_page() -> None:
     # there's no conversation about this ban to link to
     assert '<a href="/messages/mods">Message the moderators</a>' in response.text
     assert "Conversation with the moderators" not in response.text
+    # the tag list isn't loaded here
+    assert "tag-list-data" not in response.text
 
 
 def test_not_allowed_page_carries_notice() -> None:

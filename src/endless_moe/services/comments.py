@@ -57,11 +57,18 @@ class CommentInvalid(Exception):
 
 
 class CommentEditInvalid(Exception):
-    """`errors` maps form fields to messages. `values` refills the form."""
+    """
+    `errors` maps form fields to messages. `values` refills the form.
 
-    def __init__(self, slug: str, values: dict[str, str], errors: dict[str, str]) -> None:
+    `saved_tags` are the comment's tags from before the edit.
+    """
+
+    def __init__(
+        self, slug: str, saved_tags: list[str], values: dict[str, str], errors: dict[str, str]
+    ) -> None:
         super().__init__(f"comment edit invalid: {', '.join(errors)}")
         self.slug = slug
+        self.saved_tags = saved_tags
         self.values = values
         self.errors = errors
 
@@ -235,7 +242,7 @@ class CommentService:
                 errors["tags"] = tag_error
         if normalized_text is None or errors:
             values = {"text": normalized_text or "", "tags": "\n".join(tag_list)}
-            raise CommentEditInvalid(comment.slug, values, errors)
+            raise CommentEditInvalid(comment.slug, comment.tags, values, errors)
 
         text_changed = normalized_text != comment.text
         if not text_changed and tag_list == comment.tags:

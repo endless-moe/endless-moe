@@ -237,7 +237,9 @@ def test_grant_edit_invalid_htmx(
 ) -> None:
     log_in(make_viewer(Grant.ALL))
     post_service.edit_post_by_grant.side_effect = PostEditInvalid(
-        make_post(), {"tags": "typed", "reason": "my reason"}, {"tags": "Bad tags."}
+        make_post(tags=["old"]),
+        {"tags": "typed", "reason": "my reason"},
+        {"tags": "Bad tags."},
     )
 
     response = client.post(GRANT_EDIT_URL, data={"tags": "typed"}, headers={**HTMX, **headers})
@@ -245,6 +247,7 @@ def test_grant_edit_invalid_htmx(
     assert response.status_code == 422
     assert response.text.lstrip().startswith(f'<form id="{form_id}"')
     assert f'id="{tags_id}"' in response.text
+    assert '<tag-input data-kind="grant" data-saved="old">' in response.text
     assert 'hx-post="/~anime/abc123/mod-edit"' in response.text
     assert ">typed</textarea>" in response.text
     assert "Bad tags." in response.text
@@ -318,7 +321,7 @@ def test_grant_edit_control_fields(
     tags: bool,
 ) -> None:
     log_in(make_viewer(grant))
-    post = make_post(title="NGNL season 2 announced", tags=["a", "b"])
+    post = make_post(title="NGNL season 2 announced", tags=["a", "b"], pinned_tags=["a"])
     post_service.post.return_value = post
 
     section = _grant_section(client.get(post.url_path).text)
@@ -330,6 +333,8 @@ def test_grant_edit_control_fields(
     assert ('value="NGNL season 2 announced"' in section) is title
     assert ('name="tags"' in section) is tags
     assert (">a\nb</textarea>" in section) is tags
+    # holders can remove pinned tags, so those aren't marked
+    assert ('<tag-input data-kind="grant" data-saved="a\nb">' in section) is tags
     assert 'name="reason"' in section
     assert "Shown in the moderation log, not the post log." in section
 

@@ -35,6 +35,7 @@ from endless_moe.deps import (
     get_report_service,
     get_session,
     get_tag_list_service,
+    get_tag_suggest_service,
     get_user_service,
 )
 from endless_moe.login_cookie import cookie_name
@@ -60,6 +61,7 @@ from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.reports import ReportService
 from endless_moe.services.tag_list import TagListService
+from endless_moe.services.tag_suggestions import TagSuggestService
 from endless_moe.services.users import UserService
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
@@ -145,6 +147,7 @@ def test_get_service_with_session(
         (get_post_service, PostService),
         (get_preview_service, PreviewService),
         (get_report_service, ReportService),
+        (get_tag_suggest_service, TagSuggestService),
         (get_user_service, UserService),
     ],
 )

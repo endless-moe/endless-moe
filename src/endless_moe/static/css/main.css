@@ -893,23 +893,23 @@ details.post-preview[open]:not(.concealed) > summary {
   border: 1px solid var(--border);
 }
 
-.post-tags li.tag-spoiler,
-.post-tags li.tag-nsfw,
-.post-tags li[class*="tag-hue-"] {
+:is(.post-tags li, .tag-suggestion-name).tag-spoiler,
+:is(.post-tags li, .tag-suggestion-name).tag-nsfw,
+:is(.post-tags li, .tag-suggestion-name)[class*="tag-hue-"] {
   border-color: var(--tag-color);
   background: var(--tag-color);
   color: var(--badge-foreground);
 }
 
-.post-tags li.tag-spoiler {
+:is(.post-tags li, .tag-suggestion-name).tag-spoiler {
   --tag-color: var(--tag-spoiler);
 }
 
-.post-tags li.tag-nsfw {
+:is(.post-tags li, .tag-suggestion-name).tag-nsfw {
   --tag-color: var(--tag-nsfw);
 }
 
-.post-tags li[class*="tag-hue-"] {
+:is(.post-tags li, .tag-suggestion-name)[class*="tag-hue-"] {
   --tag-color: oklch(var(--tag-lightness) var(--tag-chroma) var(--tag-hue));
 }
 
@@ -2002,6 +2002,153 @@ textarea.form-input {
 
 .form-hint {
   margin: 0.2rem 0 0;
+}
+
+tag-input {
+  display: block;
+}
+
+.tag-hint-chips {
+  display: none;
+}
+
+/* the browser only defines tag-input if its script runs */
+tag-input:defined ~ .form-hint .tag-hint-chips {
+  display: inline;
+}
+
+tag-input:defined ~ .form-hint .tag-hint-lines,
+tag-input:defined ~ .tag-hint-pinned {
+  display: none;
+}
+
+/* .form-input's display value would override the hidden attribute */
+tag-input > textarea[hidden] {
+  display: none;
+}
+
+/* contains the visually hidden status line */
+tag-input:defined {
+  position: relative;
+}
+
+.tag-input-chips {
+  margin: 0.3rem 0 0;
+}
+
+.tag-input-chips:empty,
+.tag-input-problems:empty {
+  display: none;
+}
+
+.tag-input-chips li {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  min-height: 24px;
+}
+
+.tag-input-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tag-input-chips button {
+  flex: none;
+  min-width: 24px;
+  min-height: 24px;
+  margin-right: -0.3rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* the chip's text color, since --primary can be too close to the chip's own color */
+.tag-input-chips button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+/* after the hue rules, which also set the border color */
+.tag-input-chips li.tag-invalid {
+  border: 2px solid var(--error);
+}
+
+.tag-input-chips li.tag-warning {
+  border: 2px solid var(--attention);
+}
+
+.tag-input-problems,
+.tag-input-limit {
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.tag-problem-error,
+.tag-input-limit {
+  color: var(--error);
+}
+
+.tag-problem-warning {
+  color: var(--attention);
+}
+
+/* above the field, so it doesn't cover the submit button. tag-input.js sets --space-above to the
+   part of the window that's above the field */
+.tag-suggestions {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  max-height: clamp(6rem, var(--space-above), 16rem);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  background: var(--background);
+  border: 1px solid var(--border);
+  list-style: none;
+  font-size: 0.8rem;
+}
+
+.tag-suggestions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.1rem 0.5rem;
+  min-height: 24px;
+  padding: 0.2rem 0.4rem;
+  cursor: pointer;
+}
+
+.tag-suggestions li:hover,
+.tag-suggestions li[aria-selected="true"] {
+  background: var(--background-secondary);
+}
+
+.tag-suggestions li[aria-selected="true"] {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.tag-suggestion-name {
+  padding: 0 0.3rem;
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.tag-suggestion-description {
+  color: var(--foreground-secondary);
+  overflow-wrap: anywhere;
 }
 
 .invite-list {
