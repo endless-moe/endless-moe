@@ -210,7 +210,7 @@ def test_logged_in_private(headers_client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["css/main.css", "js/htmx-4.0.0.min.js", "js/htmx-forms.js", "js/auto-submit.js"],
+    ["css/main.css", "js/htmx-4.0.2.min.js", "js/htmx-forms.js", "js/auto-submit.js"],
 )
 def test_app_static_has_security_headers(path: str) -> None:
     response = TestClient(app).get(f"/static/{path}")
