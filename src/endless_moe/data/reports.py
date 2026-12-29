@@ -69,7 +69,8 @@ async def get_reason(
     """
     Get a reason, including retired ones.
 
-    With `lock`, the row stays locked until the transaction ends.
+    With `lock`, the row stays locked until the transaction ends. Its values are read again even if
+    the session already had the reason.
     """
     slug = slug.lower()
     # skip the query when the input can't be a slug. Postgres rejects text containing NUL
@@ -77,7 +78,7 @@ async def get_reason(
         return None
     query = select(ReportReason).where(ReportReason.slug == slug)
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update().execution_options(populate_existing=True)
     return await session.scalar(query)
 
 

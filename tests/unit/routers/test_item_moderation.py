@@ -1031,20 +1031,16 @@ def test_moderate_post_origin(
 
 
 @pytest.mark.parametrize(
-    ("back", "headers"),
+    "headers",
     [
-        ("", referer("/~anime/abc123")),
-        ("", referer("/~anime/abc123/some_title")),
-        ("", referer("//evil.example")),
-        ("", referer("/\\evil")),
-        ("", referer("/~anime?sort=junk")),
-        ("", {"referer": "https://evil.example/"}),
-        ("", {"referer": "http://user@testserver/"}),
-        ("", {"referer": "http://testserver.evil.example/~anime"}),
-        # Referer isn't used if `back` is set but not accepted
-        ("//evil.example", referer("/~anime?sort=new")),
-        ("item", referer("/~anime?sort=new")),
-        ("mail-cv2abc34", {}),
+        referer("/~anime/abc123"),
+        referer("/~anime/abc123/some_title"),
+        referer("//evil.example"),
+        referer("/\\evil"),
+        referer("/~anime?sort=junk"),
+        {"referer": "https://evil.example/"},
+        {"referer": "http://user@testserver/"},
+        {"referer": "http://testserver.evil.example/~anime"},
     ],
 )
 def test_moderate_post_origin_ignored(
@@ -1052,13 +1048,12 @@ def test_moderate_post_origin_ignored(
     log_in: Callable[[Viewer], Viewer],
     moderation_service: MagicMock,
     post: Post,
-    back: str,
     headers: dict[str, str],
 ) -> None:
     log_in(make_viewer(Grant.POST_REMOVE))
     moderation_service.set_post_removed.return_value = post
 
-    response = client.post("/~anime/abc123/mod/remove", data={"back": back}, headers=headers)
+    response = client.post("/~anime/abc123/mod/remove", headers=headers)
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path

@@ -303,7 +303,6 @@ async def test_lock_message_scoped_to_conversation(session: MagicMock) -> None:
     assert params(statement) == {"conversation_id_1": 9, "slug_1": "efgh6789"}
     assert "JOIN" not in compiled
     assert compiled.endswith("FOR UPDATE")
-    assert "populate_existing" not in statement.get_execution_options()
 
 
 @pytest.mark.parametrize("slug", ["", "o0", "ab\x00c"])

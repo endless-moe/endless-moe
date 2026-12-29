@@ -185,7 +185,6 @@ async def moderate_post(
     group: FormStr = "",
     # only used by `distinguish`
     as_: Annotated[str, Form(alias="as")] = DistinguishedAs.MODERATOR,
-    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -236,7 +235,7 @@ async def moderate_post(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    page = page_origin(request, back)
+    page = page_origin(request)
     if page is not None and page.kind in LISTING_KINDS and is_htmx(request):
         return await listing_item_response(
             request,
@@ -282,7 +281,6 @@ async def moderate_comment(
     reason: FormStr = "",
     # only used by `distinguish`
     as_: Annotated[str, Form(alias="as")] = DistinguishedAs.MODERATOR,
-    back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
@@ -341,7 +339,7 @@ async def moderate_comment(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    page = page_origin(request, back)
+    page = page_origin(request)
     on_entry_page = page is not None and page.kind in COMMENT_ENTRY_KINDS
     # other pages, such as the report queue, have no comment for htmx to swap
     if (

@@ -1,12 +1,13 @@
 """Invite codes, how many each user can create and who invited whom."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.config import Settings
 from endless_moe.data.audit_events import record_audit_event
+from endless_moe.data.bans import banned_user_ids
 from endless_moe.data.invites import (
     count_invitees,
     count_live_invite_codes,
@@ -73,6 +74,12 @@ class InviteService:
             raise Banned
         # locked so concurrent requests are counted one at a time and can't exceed the allowance
         locked = await lock_user(self.session, actor.id)
+        # checked again because a ban deletes unused codes while it holds this lock. a code created
+        # after that would outlive the ban
+        if await banned_user_ids(self.session, {locked.id}, now=datetime.now(UTC)):
+            # releases the lock so it isn't held while the caller renders the error
+            await self.session.rollback()
+            raise Banned
         if not locked.is_admin:
             live = await count_live_invite_codes(
                 self.session, user_id=locked.id, expiry=self.expiry

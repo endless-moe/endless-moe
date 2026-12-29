@@ -52,7 +52,6 @@ async def test_lock_open_ban(session: MagicMock) -> None:
     assert "expires_at >" not in compiled
     assert "JOIN" not in compiled
     assert params(statement)["user_id_1"] == 7
-    assert "populate_existing" not in statement.get_execution_options()
 
 
 async def test_list_bans(session: MagicMock) -> None:

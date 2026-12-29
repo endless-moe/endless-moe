@@ -6,7 +6,7 @@ itself isn't stored, so someone who can read Valkey still can't log in with what
 expires `LOGIN_SESSION_TTL` after login, even if it's being used.
 
 `sessions-user:<user_id>` is the set of the user's session digests. It's used to end all of a user's
-other sessions. Sessions created before this set was added aren't in it.
+other sessions.
 """
 
 from datetime import timedelta

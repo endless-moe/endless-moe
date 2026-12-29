@@ -627,9 +627,7 @@ async def test_request_reset_rate_limited_username(
 def test_outgoing_mail_repr_redacts() -> None:
     mail = OutgoingMail(to=EMAIL, subject="Subject", body="Body")
 
-    assert EMAIL not in repr(mail)
-    assert "<redacted>" in repr(mail)
-    assert "Subject" in repr(mail)
+    assert repr(mail) == "OutgoingMail(to=<redacted>, subject='Subject', body=<redacted>)"
 
 
 async def test_send_reset_mail(service: RecoveryService, mailer: MagicMock) -> None:

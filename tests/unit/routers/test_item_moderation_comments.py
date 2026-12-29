@@ -217,48 +217,44 @@ def test_moderate_comment_origin_htmx(
     assert "hx-retarget" not in response.headers
 
 
-# `back` and request headers that lead back to the comment
-DEFAULT_ORIGINS: list[tuple[str, dict[str, str]]] = [
-    ("", referer("/~anime/abc123")),
-    ("", referer("/~anime/abc123/some_title")),
-    ("", {}),
-    ("", {"referer": "http://evil.example/mod/reports"}),
-    ("reports", referer("/mod/reports")),
-    ("mail-cv2abc34", {}),
+# request headers that lead back to the comment
+DEFAULT_ORIGINS: list[dict[str, str]] = [
+    referer("/~anime/abc123"),
+    referer("/~anime/abc123/some_title"),
+    {},
+    {"referer": "http://evil.example/mod/reports"},
 ]
 
 
-@pytest.mark.parametrize(("back", "headers"), DEFAULT_ORIGINS)
+@pytest.mark.parametrize("headers", DEFAULT_ORIGINS)
 def test_moderate_comment_origin_default(
     client: TestClient,
     log_in: Callable[[Viewer], Viewer],
     moderation_service: MagicMock,
     post: Post,
-    back: str,
     headers: dict[str, str],
 ) -> None:
     log_in(make_viewer(Grant.COMMENT_REMOVE))
     moderation_service.set_comment_removed.return_value = make_comment(slug="cmt123")
 
-    response = client.post(f"{MOD_URL}/remove", data={"back": back}, headers=headers)
+    response = client.post(f"{MOD_URL}/remove", headers=headers)
 
     assert response.status_code == 303
     assert response.headers["location"] == f"{post.url_path}#comment-cmt123"
 
 
-@pytest.mark.parametrize(("back", "headers"), DEFAULT_ORIGINS)
+@pytest.mark.parametrize("headers", DEFAULT_ORIGINS)
 def test_moderate_comment_origin_default_htmx(
     client: TestClient,
     log_in: Callable[[Viewer], Viewer],
     moderation_service: MagicMock,
     post: Post,
-    back: str,
     headers: dict[str, str],
 ) -> None:
     log_in(make_viewer(Grant.COMMENT_REMOVE))
     moderation_service.set_comment_removed.return_value = make_comment(slug="cmt123")
 
-    response = client.post(f"{MOD_URL}/remove", data={"back": back}, headers={**HTMX, **headers})
+    response = client.post(f"{MOD_URL}/remove", headers={**HTMX, **headers})
 
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-cmt123 > .comment-itself"

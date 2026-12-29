@@ -127,7 +127,7 @@ async def test_scrub_email_hashes(session: MagicMock) -> None:
         "UPDATE audit_events SET details=(audit_events.details - %(details_1)s::VARCHAR) "
         "WHERE audit_events.action = %(action_1)s::VARCHAR "
         "AND audit_events.created_at < %(created_at_1)s::TIMESTAMP WITH TIME ZONE "
-        "AND audit_events.details ? %(details_2)s::VARCHAR"
+        "AND (audit_events.details ->> %(details_2)s::TEXT) IS NOT NULL"
     )
     assert params(statement) == {
         "details_1": "old_hash",
