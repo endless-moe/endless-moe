@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -42,6 +43,7 @@ def test_front_page_logged_out(client: TestClient, post_service: MagicMock) -> N
     sidebar = page_part(text, '<aside id="sidebar" popover>', "</aside>")
     assert '<a href="/groups">Browse groups</a>' in sidebar
     assert "sidebar-subscriptions" not in text
+    assert "tag-list-data" not in text
     post_service.front_page.assert_awaited_once_with(
         None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None
     )
@@ -62,6 +64,33 @@ def test_front_page_logged_in(
     assert '<a class="logged-in-user-username" href="/user/MyUser">MyUser</a>' in text
     assert "group-info" not in text
     assert "ban-notice" not in text
+
+
+@pytest.mark.parametrize(
+    ("viewer", "may_add_any"), [(make_viewer(), False), (make_viewer(Grant.EDIT_TAGS), True)]
+)
+def test_tag_list_data(
+    client: TestClient,
+    log_in: Callable[[Viewer], Viewer],
+    tag_list_service: MagicMock,
+    viewer: Viewer,
+    may_add_any: bool,
+) -> None:
+    log_in(viewer)
+    tag_list = TagList(
+        [
+            make_listed_tag(path="ama", mod_only=True),
+            make_listed_tag(path="ask", hue=240, description='</script><b>"it\'s" & more'),
+        ]
+    )
+    tag_list_service.tag_list.return_value = tag_list
+
+    text = client.get("/").text
+
+    start = '<script type="application/json" id="tag-list-data">'
+    # ends at the first closing tag, so this fails if the description's tag isn't escaped
+    data = json.loads(page_part(text, start, "</script>").removeprefix(start))
+    assert data == tag_list.input_data(may_add_any=may_add_any)
 
 
 @pytest.mark.parametrize("query", ["", "?period=3d"])

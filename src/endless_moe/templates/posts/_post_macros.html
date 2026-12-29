@@ -1,6 +1,6 @@
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
-{% from "macros/tags.html" import tag_list %}
+{% from "macros/tags.html" import tag_field, tag_list with context %}
 {% from "mod/_mod_note_macros.html" import mod_note_badge with context %}
 
 {#
@@ -68,16 +68,7 @@
   {% endif %}
   {{ markdown_field("edit-text-post", "edit-text-error-post", "Text", values.text, errors.text,
     text_max_length, 8, false, preview_html, optional=true, preview_on_open=true) }}
-  <div class="form-group">
-    <label class="form-label" for="edit-tags-post">Tags <span class="form-optional">(optional)</span></label>
-    {# own aria attributes: the hint and the error both describe this field #}
-    <textarea class="form-input" id="edit-tags-post" name="tags" rows="4"
-      aria-describedby="edit-tags-hint-post{% if post.pinned_tags %} edit-tags-pinned-post{% endif %}{% if errors.tags %} edit-tags-error-post{% endif %}"
-      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="edit-tags-hint-post">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.frieren</i>.</p>
-    {% if post.pinned_tags %}<p class="form-hint" id="edit-tags-pinned-post">Added by a moderator and can't be removed: {{ post.pinned_tags | join(", ") }}.</p>{% endif %}
-    {% if errors.tags %}<p class="form-error" id="edit-tags-error-post">{{ errors.tags }}</p>{% endif %}
-  </div>
+  {{ tag_field("edit-tags", "post", values.tags, errors.tags, saved=post.tags, pinned=post.pinned_tags) }}
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">Save</button>
   </div>
@@ -93,16 +84,7 @@
 {% macro post_tags_form(post, action, values, errors, key, back=none) -%}
 <form id="tags-form-{{ key }}" method="post" action="{{ action }}" class="edit-form"
   {{ form_attrs(action) }} novalidate>
-  <div class="form-group">
-    <label class="form-label" for="change-tags-{{ key }}">Tags <span class="form-optional">(optional)</span></label>
-    {# own aria attributes: the hint and the error both describe this field #}
-    <textarea class="form-input" id="change-tags-{{ key }}" name="tags" rows="4"
-      aria-describedby="change-tags-hint-{{ key }}{% if post.pinned_tags %} change-tags-pinned-{{ key }}{% endif %}{% if errors.tags %} change-tags-error-{{ key }}{% endif %}"
-      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="change-tags-hint-{{ key }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.frieren</i>.</p>
-    {% if post.pinned_tags %}<p class="form-hint" id="change-tags-pinned-{{ key }}">Added by a moderator and can't be removed: {{ post.pinned_tags | join(", ") }}.</p>{% endif %}
-    {% if errors.tags %}<p class="form-error" id="change-tags-error-{{ key }}">{{ errors.tags }}</p>{% endif %}
-  </div>
+  {{ tag_field("change-tags", key, values.tags, errors.tags, saved=post.tags, pinned=post.pinned_tags) }}
   {% if back %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
   <div class="form-buttons">
     <button class="btn btn-primary" type="submit">Save</button>
@@ -117,7 +99,7 @@
   `back` is the page the action came from. it's only set when a refused form is shown on the post
   page without htmx, so that the next submit still returns there
 #}
-{% macro post_grant_form(action, values, errors, show_title, show_tags, key="post", back=none) -%}
+{% macro post_grant_form(post, action, values, errors, show_title, show_tags, key="post", back=none) -%}
 <form id="grant-edit-form-{{ key }}" method="post" action="{{ action }}" class="edit-form"
   {{ form_attrs(action) }} novalidate>
   {% if show_title %}
@@ -130,15 +112,7 @@
   </div>
   {% endif %}
   {% if show_tags %}
-  <div class="form-group">
-    <label class="form-label" for="grant-tags-{{ key }}">Tags</label>
-    {# own aria attributes: the hint and the error both describe this field #}
-    <textarea class="form-input" id="grant-tags-{{ key }}" name="tags" rows="4"
-      aria-describedby="grant-tags-hint-{{ key }}{% if errors.tags %} grant-tags-error-{{ key }}{% endif %}"
-      {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="grant-tags-hint-{{ key }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Added tags can't be removed by the author, and removed tags can't be added back by them.</p>
-    {% if errors.tags %}<p class="form-error" id="grant-tags-error-{{ key }}">{{ errors.tags }}</p>{% endif %}
-  </div>
+  {{ tag_field("grant-tags", key, values.tags, errors.tags, kind="grant", saved=post.tags) }}
   {% endif %}
   <div class="form-group">
     <label class="form-label" for="grant-reason-{{ key }}">Reason <span class="form-optional">(optional)</span></label>

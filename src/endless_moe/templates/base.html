@@ -21,6 +21,7 @@
   <meta name="htmx-config" content='{"prefix":""}'>
   <script src="{{ url_for('static', path='js/htmx-4.0.2.min.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/htmx-forms.js') }}" defer></script>
+  <script src="{{ url_for('static', path='js/tag-input.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/comment-tree.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/spoilers.js') }}" defer></script>
   <script src="{{ url_for('static', path='js/auto-submit.js') }}" defer></script>
@@ -129,5 +130,9 @@
     <li>{{ page_width_control(viewer, device_page_width, page_width_labels, next_path, auto_submit=true) }}</li>
   </ul>
 </footer>
+{# the tag fields read this. error pages can have a viewer but no tag list #}
+{% if viewer and request.state.tag_list %}
+<script type="application/json" id="tag-list-data">{{ request.state.tag_list.input_data(may_add_any=viewer.may("post.edit_tags")) | tojson }}</script>
+{% endif %}
 </body>
 </html>

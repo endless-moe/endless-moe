@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, exists, func, or_, select, tuple_, update
+from sqlalchemy import CursorResult, String, delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -344,6 +344,50 @@ async def list_user_posts(
     if len(rows) > limit:
         return UserPostPage(rows[:limit], TimeCursor(rows[limit - 1].created_at), prev_before)
     return UserPostPage(rows, None, prev_before)
+
+
+async def list_subtags_in_use(
+    session: AsyncSession,
+    *,
+    parent: str,
+    text: str,
+    exclude: Collection[str],
+    max_length: int,
+    limit: int,
+) -> list[str]:
+    """
+    List the sub-tags of `parent` that contain `text`, from posts that aren't deleted or removed.
+
+    They come without the `parent.` prefix. The ones starting with `text` are first, then the most
+    used. An empty `text` matches all of them.
+
+    `exclude` has whole tags to leave out together with their sub-tags. `max_length` is for the
+    part after the prefix.
+    """
+    prefix = f"{parent}."
+    used = (
+        select(func.unnest(Post.tags, type_=String).label("tag"))
+        .where(Post.deleted_at.is_(None), Post.removed_at.is_(None))
+        .subquery("used")
+    )
+    tag = used.c.tag
+    subtag = func.substr(tag, len(prefix) + 1, type_=String)
+    query = (
+        select(tag)
+        .where(
+            tag.startswith(prefix, autoescape=True),
+            subtag.contains(text, autoescape=True),
+            func.length(subtag) <= max_length,
+            # one condition per excluded tag. the "." keeps "video.old" from matching "video.older"
+            *(~or_(tag == path, tag.startswith(f"{path}.", autoescape=True)) for path in exclude),
+        )
+        # grouping by `subtag` would fail. its bound parameters get new numbers in ORDER BY, so
+        # Postgres wouldn't see the two as the same expression
+        .group_by(tag)
+        .order_by(subtag.startswith(text, autoescape=True).desc(), func.count().desc(), tag)
+        .limit(limit)
+    )
+    return [found.removeprefix(prefix) for found in await session.scalars(query)]
 
 
 async def refresh_post_activity(session: AsyncSession, post_ids: Collection[int]) -> None:

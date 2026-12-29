@@ -13,7 +13,7 @@ from endless_moe.models.post import (
     Post,
 )
 from endless_moe.models.report import ReportReason
-from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
+from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT, series_titles
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bookmarks import BookmarkService, BookmarkState
@@ -44,6 +44,8 @@ def comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> d
         "post_path": post.url_path,
         # a comment isn't gated for tags that the post's gate covers
         "post_tags": post.tags,
+        # offered as spoiler tags in the comment forms
+        "series_titles": series_titles(post.tags) if post.visible_to(viewer) else [],
         "comments_open": post.deleted_at is None
         and not (viewer is not None and viewer.banned)
         and (post.locked_at is None or (viewer is not None and viewer.may(Grant.POST_LOCK))),

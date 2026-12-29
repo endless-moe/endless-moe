@@ -5,7 +5,7 @@ import unicodedata
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.tag_list import list_listed_tags
-from endless_moe.models.listed_tag import TagList
+from endless_moe.models.listed_tag import RESERVED_ROOT, TagList
 from endless_moe.models.tags import tag_kind
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
@@ -19,6 +19,7 @@ def normalize_tags(raw: str) -> list[str]:
     around and inside each part are removed.
     """
     tags: list[str] = []
+    # normalizeTag in static/js/tag-input.js has to do the same to each line
     for line in raw.splitlines():
         folded = unicodedata.normalize("NFKC", line).lower().replace("_", " ")
         parts = [" ".join(part.split()) for part in folded.split(".")]
@@ -36,14 +37,16 @@ async def added_post_tags_error(
     """
     Explain why `actor` can't change a post's tags from `old` to `new`. None if they can.
 
-    Tags in `old` stay valid even if they aren't on the tag list anymore.
+    Tags in `old` stay valid even if they aren't on the tag list anymore. Holders of
+    `Grant.EDIT_TAGS` can add any tag that isn't under `RESERVED_ROOT`.
     """
     added = [tag for tag in new if tag not in old]
+    if actor.may(Grant.EDIT_TAGS):
+        added = [tag for tag in added if tag.split(".", 1)[0] == RESERVED_ROOT]
     if not added:
         return None
     tag_list = TagList(await list_listed_tags(session))
-    may_add_mod_only = actor.may(Grant.EDIT_TAGS)
-    errors = (tag_list.error(tag, may_add_mod_only=may_add_mod_only) for tag in added)
+    errors = (tag_list.error(tag) for tag in added)
     return next((error for error in errors if error is not None), None)
 
 

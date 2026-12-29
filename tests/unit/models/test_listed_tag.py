@@ -9,6 +9,7 @@ from endless_moe.models import Base, ListedTag
 from endless_moe.models.listed_tag import (
     TAG_DESCRIPTION_MAX_LENGTH,
     TAG_HUES,
+    Blocked,
     TagList,
     validate_listed_path,
 )
@@ -32,37 +33,117 @@ def tag_list() -> TagList:
             make_listed_tag(path="series", any_subtag=True),
             make_listed_tag(path="video", retired_at=RETIRED_AT),
             make_listed_tag(path="video.amv"),
+            make_listed_tag(path="old", mod_only=True, retired_at=RETIRED_AT),
         ]
     )
 
 
 @pytest.mark.parametrize(
-    ("tag", "may_add_mod_only", "error"),
+    ("tag", "error"),
     [
-        ("ask", False, None),
-        ("ask.survey", False, None),
-        ("ask.foo", False, '"ask" has no sub-tag "foo".'),
-        ("ask.survey.foo", False, '"ask.survey" has no sub-tag "foo".'),
-        ("foo", True, 'Tag "foo" isn\'t on the tag list.'),
-        ("asking", False, 'Tag "asking" isn\'t on the tag list.'),
-        ("series.re:zero", False, None),
-        ("series.a.b", False, None),
-        ("video", True, 'Tag "video" isn\'t on the tag list.'),
-        ("video.amv", True, 'Tag "video.amv" isn\'t on the tag list.'),
-        ("event", False, None),
-        ("event.awards", False, 'Only moderators can add the tag "event.awards".'),
-        ("event.awards", True, None),
-        ("ama.live", False, 'Only moderators can add the tag "ama.live".'),
-        ("ama.live", True, None),
-        ("spoiler", False, None),
-        ("spoiler.frieren", False, None),
-        ("nsfw.gore", False, None),
+        ("ask", None),
+        ("ask.survey", None),
+        ("ask.foo", '"ask" has no sub-tag "foo".'),
+        ("ask.survey.foo", '"ask.survey" has no sub-tag "foo".'),
+        ("foo", 'Tag "foo" isn\'t on the tag list.'),
+        ("asking", 'Tag "asking" isn\'t on the tag list.'),
+        ("series.re:zero", None),
+        ("series.a.b", None),
+        ("video", 'Tag "video" isn\'t on the tag list.'),
+        ("video.amv", 'Tag "video.amv" isn\'t on the tag list.'),
+        ("event", None),
+        ("event.awards", 'Only moderators can add the tag "event.awards".'),
+        ("ama.live", 'Only moderators can add the tag "ama.live".'),
+        ("spoiler", None),
+        ("spoiler.frieren", None),
+        ("nsfw.gore", None),
     ],
 )
-def test_tag_list_error(
-    tag_list: TagList, tag: str, may_add_mod_only: bool, error: str | None
+def test_tag_list_error(tag_list: TagList, tag: str, error: str | None) -> None:
+    assert tag_list.error(tag) == error
+
+
+@pytest.mark.parametrize(
+    ("path", "may_add_any", "blocked"),
+    [
+        ("ask", False, None),
+        ("video", False, "retired"),
+        ("video.amv", True, "retired"),
+        ("ama", False, "mod_only"),
+        ("ama.live", False, "mod_only"),
+        ("ama.live", True, None),
+        ("old", False, "retired"),
+    ],
+)
+def test_tag_list_blocked(
+    tag_list: TagList, path: str, may_add_any: bool, blocked: Blocked | None
 ) -> None:
-    assert tag_list.error(tag, may_add_mod_only=may_add_mod_only) == error
+    assert tag_list.blocked(path, may_add_any=may_add_any) == blocked
+
+
+@pytest.mark.parametrize(
+    ("tag", "parent"),
+    [
+        ("series.", "series"),
+        ("series.a.b", "series"),
+        ("ask.survey", "ask"),
+        ("ask.survey.x", "ask.survey"),
+        ("ask", None),
+        ("x.y", None),
+    ],
+)
+def test_tag_list_closest_parent(tag_list: TagList, tag: str, parent: str | None) -> None:
+    expected = None if parent is None else tag_list.get(parent)
+    assert tag_list.closest_parent(tag) is expected
+
+
+@pytest.mark.parametrize(("may_add_any", "ama_blocked"), [(False, "mod_only"), (True, None)])
+def test_tag_list_input_data(may_add_any: bool, ama_blocked: Blocked | None) -> None:
+    tag_list = TagList(
+        [
+            make_listed_tag(path="ask", hue=240, description="A question"),
+            make_listed_tag(path="ask.survey"),
+            make_listed_tag(path="ama", mod_only=True),
+            make_listed_tag(path="series", any_subtag=True, retired_at=RETIRED_AT),
+        ]
+    )
+
+    assert tag_list.input_data(may_add_any=may_add_any) == {
+        "any_tag": may_add_any,
+        "max_count": 10,
+        "max_length": 200,
+        "title_parent": "series",
+        "tags": [
+            {
+                "path": "ama",
+                "description": None,
+                "hue": None,
+                "any_subtag": False,
+                "blocked": ama_blocked,
+            },
+            {
+                "path": "ask",
+                "description": "A question",
+                "hue": 240,
+                "any_subtag": False,
+                "blocked": None,
+            },
+            {
+                "path": "ask.survey",
+                "description": None,
+                "hue": 240,
+                "any_subtag": False,
+                "blocked": None,
+            },
+            {
+                "path": "series",
+                "description": None,
+                "hue": None,
+                "any_subtag": True,
+                "blocked": "retired",
+            },
+        ],
+    }
 
 
 @pytest.mark.parametrize(

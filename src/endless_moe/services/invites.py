@@ -77,16 +77,18 @@ class InviteService:
         # checked again because a ban deletes unused codes while it holds this lock. a code created
         # after that would outlive the ban
         if await banned_user_ids(self.session, {locked.id}, now=datetime.now(UTC)):
-            # releases the lock so it isn't held while the caller renders the error
-            await self.session.rollback()
+            # releases the lock so it isn't held while the caller renders the error. a rollback
+            # would too but it would also expire the tag list that the page uses
+            await self.session.commit()
             raise Banned
         if not locked.is_admin:
             live = await count_live_invite_codes(
                 self.session, user_id=locked.id, expiry=self.expiry
             )
             if live >= locked.invites_available:
-                # releases the lock so it isn't held while the caller renders the error
-                await self.session.rollback()
+                # releases the lock so it isn't held while the caller renders the error. a rollback
+                # would too but it would also expire the tag list that the page uses
+                await self.session.commit()
                 raise NoInvitesLeft
         invite = await create_invite_code(self.session, user_id=locked.id)
         record_audit_event(

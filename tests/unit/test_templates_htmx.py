@@ -60,7 +60,8 @@ def test_base_loads_htmx(client: TestClient) -> None:
     assert """<meta name="htmx-config" content='{"prefix":""}'>""" in text
     htmx = text.index('<script src="http://testserver/static/js/htmx-4.0.2.min.js" defer>')
     forms = text.index('<script src="http://testserver/static/js/htmx-forms.js" defer>')
-    assert text.index('<meta name="htmx-config"') < htmx < forms
+    tag_input = text.index('<script src="http://testserver/static/js/tag-input.js" defer>')
+    assert text.index('<meta name="htmx-config"') < htmx < forms < tag_input
 
 
 def test_form_attrs() -> None:

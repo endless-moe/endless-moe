@@ -145,7 +145,7 @@ async def test_generate_banned_while_waiting_for_lock(
     order = MagicMock()
     order.attach_mock(calls.lock_user, "lock_user")
     order.attach_mock(calls.banned_user_ids, "banned")
-    order.attach_mock(session.rollback, "rollback")
+    order.attach_mock(session.commit, "commit")
 
     with pytest.raises(Banned):
         await service.generate(make_viewer(id=7), ORIGIN)
@@ -154,11 +154,11 @@ async def test_generate_banned_while_waiting_for_lock(
         call.lock_user(session, 7),
         call.banned(session, {7}, now=ANY),
         # releases the lock on the user row
-        call.rollback(),
+        call.commit(),
     ]
     calls.create_invite_code.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
-    session.commit.assert_not_awaited()
+    session.rollback.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("available", "live"), [(0, 0), (1, 1)])
@@ -179,8 +179,9 @@ async def test_generate_none_left(
     calls.create_invite_code.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
     # releases the lock on the user row
-    session.rollback.assert_awaited_once()
-    session.commit.assert_not_awaited()
+    session.commit.assert_awaited_once()
+    # a rollback would expire the tag list that the page uses
+    session.rollback.assert_not_awaited()
 
 
 async def test_generate_admin_ignores_allowance(

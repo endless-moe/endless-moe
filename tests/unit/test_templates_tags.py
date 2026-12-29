@@ -24,6 +24,14 @@ def _concealed(tags: list[str], viewer: Viewer | None, author_id: int) -> str:
     return template.render(tags=tags, author_id=author_id, request=request)
 
 
+def _tag_field(**overrides: object) -> str:
+    args = {"prefix": "tags", "suffix": "post", "value": "", "error": None} | overrides
+    template = templates.env.from_string(
+        '{% from "macros/tags.html" import tag_field with context %}{{ tag_field(**args) }}'
+    )
+    return template.render(args=args, tags_max_count=10, tag_max_length=200)
+
+
 def test_tag_list_classes() -> None:
     html = _tag_list(["spoiler.a", "nsfw", "ask"])
 
@@ -96,3 +104,84 @@ def test_tag_label_escaped() -> None:
     html = _concealed(["spoiler.<b>"], None, 1)
     assert "Spoiler: &lt;b&gt;" in html
     assert "<b>" not in html
+
+
+def test_tag_field_plain() -> None:
+    html = _tag_field(value="ask\n<b>")
+
+    assert '<label class="form-label" for="tags-post">Tags <span class="form-optional">' in html
+    assert '<tag-input data-kind="post">' in html
+    assert '<textarea class="form-input" id="tags-post" name="tags" rows="4"' in html
+    assert 'aria-describedby="tags-hint-post"' in html
+    assert ">ask\n&lt;b&gt;</textarea>" in html
+    assert "aria-invalid" not in html
+    assert "tags-pinned" not in html
+    assert "tags-error" not in html
+
+
+def test_tag_field_all_parts() -> None:
+    html = _tag_field(
+        error="Bad <i>.",
+        saved=["ask", "ama", 'series."><b>'],
+        pinned=["ask", "ama"],
+        titles=["frieren", "yes, no, or maybe?"],
+    )
+
+    assert (
+        '<tag-input data-kind="post" data-saved="ask\nama\nseries.&#34;&gt;&lt;b&gt;"'
+        ' data-pinned="ask\nama" data-titles="frieren\nyes, no, or maybe?">'
+    ) in html
+    assert (
+        'aria-describedby="tags-hint-post tags-pinned-post tags-error-post" aria-invalid="true"'
+    ) in html
+    assert (
+        '<p class="form-hint tag-hint-pinned" id="tags-pinned-post">'
+        "Added by a moderator and can't be removed: ask, ama.</p>"
+    ) in html
+    assert '<p class="form-error" id="tags-error-post">Bad &lt;i&gt;.</p>' in html
+    assert "<b>" not in html
+
+
+def test_tag_field_empty_suffix() -> None:
+    html = _tag_field(suffix="", error="Bad.")
+
+    assert 'for="tags"' in html
+    assert 'id="tags" name="tags"' in html
+    assert 'aria-describedby="tags-hint tags-error"' in html
+    assert 'id="tags-hint"' in html
+    assert 'id="tags-error"' in html
+
+
+@pytest.mark.parametrize(
+    ("kind", "optional", "rows", "start", "end"),
+    [
+        ("post", True, 4, "", 'Use "." for sub-tags, e.g. <i>spoiler.frieren</i>.'),
+        (
+            "grant",
+            False,
+            4,
+            "",
+            "Added tags can't be removed by the author, and removed tags can't be added back by"
+            " them.",
+        ),
+        (
+            "comment",
+            True,
+            2,
+            "Only spoiler and NSFW tags. ",
+            'Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.',
+        ),
+    ],
+)
+def test_tag_field_kinds(kind: str, optional: bool, rows: int, start: str, end: str) -> None:
+    html = _tag_field(kind=kind)
+
+    assert f'<tag-input data-kind="{kind}">' in html
+    assert ("(optional)" in html) is optional
+    assert f'rows="{rows}"' in html
+    assert (
+        f'<p class="form-hint" id="tags-hint-post">{start}'
+        '<span class="tag-hint-lines">One per line, up to</span>'
+        '<span class="tag-hint-chips">Up to</span>'
+        f" 10, each at most 200 characters. {end}</p>"
+    ) in html

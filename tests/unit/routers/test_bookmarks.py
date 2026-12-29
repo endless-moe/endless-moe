@@ -328,6 +328,22 @@ def test_bookmarks_comment_on_hidden_post(
     assert "<p>Great news</p>" in entry
 
 
+def test_bookmarks_own_comment_on_removed_post(
+    client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, comment_service: MagicMock
+) -> None:
+    post = make_post(tags=["series.frieren"], removed_at=HIDDEN_AT)
+    comment = make_comment(slug="cmt123", post=post, user=make_user(id=logged_in.id))
+    _comment_page(bookmark_service, [comment])
+    comment_service.comment_html.return_value = "<p>Great news</p>"
+
+    text = client.get("/bookmarks?type=comment").text
+
+    assert 'id="edit-tags-cmt123"' in _entry(text)
+    # the post's tags are hidden
+    assert "data-titles" not in text
+    assert "frieren" not in text.replace("<i>spoiler.frieren</i>", "")
+
+
 def test_bookmarks_hidden_comment(
     client: TestClient, logged_in: Viewer, bookmark_service: MagicMock, comment_service: MagicMock
 ) -> None:

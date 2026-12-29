@@ -197,6 +197,7 @@ async def edit_comment(
                     **context,
                     "action": f"{context['comments_url']}/{error.slug}/edit",
                     "slug": error.slug,
+                    "saved_tags": error.saved_tags,
                     "values": error.values,
                     "errors": error.errors,
                     "preview_html": preview_html,

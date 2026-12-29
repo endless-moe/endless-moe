@@ -19,6 +19,7 @@ from endless_moe.data.posts import (
     get_post,
     list_post_edits,
     list_posts,
+    list_subtags_in_use,
     list_user_posts,
     normalize_link,
     normalize_text,
@@ -683,6 +684,41 @@ async def test_purge_post_edits(session: MagicMock) -> None:
         "DELETE FROM post_edits WHERE post_edits.created_at < %(created_at_1)s"
     )
     assert params(statement) == {"created_at_1": before}
+
+
+async def test_list_subtags_in_use(session: MagicMock) -> None:
+    session.scalars.return_value = ["series.100% a", "series.series.b"]
+
+    subtags = await list_subtags_in_use(
+        session,
+        parent="series",
+        text="100%_a",
+        exclude=["series.old_x"],
+        max_length=193,
+        limit=8,
+    )
+
+    assert subtags == ["100% a", "series.b"]
+    statement = session.scalars.await_args.args[0]
+    compiled = _plain_sql(statement)
+    assert (
+        "FROM (SELECT unnest(posts.tags) AS tag FROM posts"
+        " WHERE posts.deleted_at IS NULL AND posts.removed_at IS NULL) AS used"
+        " WHERE (used.tag LIKE"
+    ) in compiled
+    assert "AND length(substr(used.tag, " in compiled
+    assert "AND NOT (used.tag = " in compiled
+    assert "GROUP BY used.tag ORDER BY (substr(used.tag, " in compiled
+    assert "DESC, count(*) DESC, used.tag LIMIT" in compiled
+    bound = list(params(statement).values())
+    assert "series." in bound
+    # once to filter and once to sort
+    assert bound.count("100/%/_a") == 2
+    assert "series.old_x" in bound
+    # its sub-tags
+    assert "series.old/_x." in bound
+    assert 193 in bound
+    assert 8 in bound
 
 
 async def test_refresh_post_activity_locks_then_updates(session: MagicMock) -> None:

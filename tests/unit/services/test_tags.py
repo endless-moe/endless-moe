@@ -63,8 +63,7 @@ def test_normalize_tags(raw: str, tags: list[str]) -> None:
         (MEMBER, ["foo"], ["foo", "news"], None),
         (MEMBER, ["ama"], ["ama", "news"], None),
         (LIST_EDITOR, [], ["ama"], 'Only moderators can add the tag "ama".'),
-        (TAGGER, [], ["ama"], None),
-        (TAGGER, [], ["foo"], 'Tag "foo" isn\'t on the tag list.'),
+        (TAGGER, [], ["foo", "domain.x"], 'Tag "domain.x" isn\'t on the tag list.'),
     ],
 )
 async def test_added_post_tags_error(
@@ -79,11 +78,25 @@ async def test_added_post_tags_error(
     calls.list_listed_tags.assert_awaited_once_with(session)
 
 
-@pytest.mark.parametrize("new", [[], ["foo"], ["ama", "foo"]])
-async def test_added_post_tags_error_nothing_added(
-    session: MagicMock, calls: SimpleNamespace, new: list[str]
+@pytest.mark.parametrize(
+    ("actor", "old", "new"),
+    [
+        (MEMBER, ["foo", "ama"], []),
+        (MEMBER, ["foo", "ama"], ["foo"]),
+        (MEMBER, ["foo", "ama"], ["ama", "foo"]),
+        (TAGGER, [], ["ama"]),
+        (TAGGER, [], ["foo"]),
+        (TAGGER, ["domain.x"], ["domain.x", "foo"]),
+    ],
+)
+async def test_added_post_tags_error_nothing_to_check(
+    session: MagicMock,
+    calls: SimpleNamespace,
+    actor: Viewer,
+    old: list[str],
+    new: list[str],
 ) -> None:
-    assert await added_post_tags_error(session, actor=MEMBER, old=["foo", "ama"], new=new) is None
+    assert await added_post_tags_error(session, actor=actor, old=old, new=new) is None
     calls.list_listed_tags.assert_not_awaited()
 
 

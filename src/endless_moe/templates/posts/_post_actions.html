@@ -155,12 +155,12 @@
 <details class="grant-edit-control" name="{{ group }}"{% if submitted_grant_edit %} open{% endif %}>
   <summary>Change tags or title</summary>
   {% if submitted_grant_edit %}
-  {{ post_grant_form(path ~ "/mod-edit",
+  {{ post_grant_form(post, path ~ "/mod-edit",
     submitted_grant_edit["values"], submitted_grant_edit["errors"],
     "title" in submitted_grant_edit["values"], "tags" in submitted_grant_edit["values"], key,
     submitted_grant_edit["back"]) }}
   {% else %}
-  {{ post_grant_form(path ~ "/mod-edit",
+  {{ post_grant_form(post, path ~ "/mod-edit",
     {"title": post.title, "tags": post.tags | join("\n"), "reason": ""}, {}, grant_title, grant_tags, key) }}
   {% endif %}
 </details>

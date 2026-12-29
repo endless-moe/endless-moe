@@ -6,6 +6,7 @@ from endless_moe.models.tags import (
     concealing_tags,
     covers,
     gate_label,
+    series_titles,
     tag_kind,
     validate_tags,
 )
@@ -79,6 +80,10 @@ def test_tag_kind(tag: str, kind: str | None) -> None:
 
 def test_concealing_tags_keeps_order() -> None:
     assert concealing_tags(["nsfw", "frieren", "spoiler.a"]) == ["nsfw", "spoiler.a"]
+
+
+def test_series_titles() -> None:
+    assert series_titles(["series.frieren", "series", "ask", "series.a.b"]) == ["frieren", "a.b"]
 
 
 @pytest.mark.parametrize(
