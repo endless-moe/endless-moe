@@ -96,20 +96,22 @@ def test_tag_edit_pins_and_bars(
     admin_client: httpx2.Client, register: Callable[[], Member]
 ) -> None:
     author, holder = register(), register()
-    post_path = _new_post(author.client, f"Grants post {secrets.token_hex(4)}", "news\nx")
+    post_path = _new_post(author.client, f"Grants post {secrets.token_hex(4)}", "news\nmerch")
     admin_client.post(f"/user/{holder.username}/grants", data={"grants": "post.edit_tags"})
 
     edited = holder.client.post(
-        f"{_slugless(post_path)}/mod-edit", data={"tags": "x\nspoilers", "reason": "marked"}
+        f"{_slugless(post_path)}/mod-edit", data={"tags": "merch\nspoilers", "reason": "marked"}
     )
     assert edited.status_code == 303
 
     # refused in the grace period too because pins and bars always apply to the author
-    dropped = author.client.post(f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "x"})
+    dropped = author.client.post(
+        f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "merch"}
+    )
     assert dropped.status_code == 422
     assert "Tag &#34;spoiler&#34; was added by a moderator" in dropped.text
     re_added = author.client.post(
-        f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "x\nspoilers\nnews"}
+        f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "merch\nspoilers\nnews"}
     )
     assert re_added.status_code == 422
     assert "Tag &#34;news&#34; was removed by a moderator" in re_added.text
@@ -143,7 +145,7 @@ def test_grant_removed_refuses_open_form(
     admin_client: httpx2.Client, register: Callable[[], Member]
 ) -> None:
     author, holder = register(), register()
-    post_path = _new_post(author.client, f"Grants post {secrets.token_hex(4)}", "x")
+    post_path = _new_post(author.client, f"Grants post {secrets.token_hex(4)}", "news")
     admin_client.post(f"/user/{holder.username}/grants", data={"grants": "post.edit_tags"})
     assert "/mod-edit" in holder.client.get(post_path).text
 

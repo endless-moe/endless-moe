@@ -24,6 +24,9 @@
   --tag-nsfw: light-dark(#c62828, #b3261e);
   --background-mixed: color-mix(in srgb, var(--background), var(--background-secondary));
   --badge-foreground: #fff;
+  /* shared by every hue in TAG_HUES. --badge-foreground needs a contrast of 4.5:1 on all of them */
+  --tag-lightness: 0.52;
+  --tag-chroma: 0.12;
 
   --main-max-width: 50rem;
   --text-max-width: 48rem;
@@ -136,6 +139,7 @@
   --moderator-text: var(--official-moderator);
   --official-admin: #fe8019;
   --badge-foreground: #282828;
+  --tag-lightness: 0.76;
 }
 
 :root[data-theme="alucard"] {
@@ -181,6 +185,7 @@
   --moderator-text: var(--official-moderator);
   --official-admin: #ffb86c;
   --badge-foreground: #282a36;
+  --tag-lightness: 0.76;
 }
 
 :root[data-width="wide"] {
@@ -513,6 +518,16 @@ body:has(#sidebar:popover-open) > :not(#sidebar) {
 
 .form-input[aria-invalid="true"] {
   border-color: var(--error);
+}
+
+/* still read by screen readers */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .form-error {
@@ -879,7 +894,8 @@ details.post-preview[open]:not(.concealed) > summary {
 }
 
 .post-tags li.tag-spoiler,
-.post-tags li.tag-nsfw {
+.post-tags li.tag-nsfw,
+.post-tags li[class*="tag-hue-"] {
   border-color: var(--tag-color);
   background: var(--tag-color);
   color: var(--badge-foreground);
@@ -891,6 +907,91 @@ details.post-preview[open]:not(.concealed) > summary {
 
 .post-tags li.tag-nsfw {
   --tag-color: var(--tag-nsfw);
+}
+
+.post-tags li[class*="tag-hue-"] {
+  --tag-color: oklch(var(--tag-lightness) var(--tag-chroma) var(--tag-hue));
+}
+
+/* one class for each hue in TAG_HUES because the Content-Security-Policy blocks inline styles */
+.tag-hue-0 {
+  --tag-hue: 0;
+}
+
+.tag-hue-75 {
+  --tag-hue: 75;
+}
+
+.tag-hue-90 {
+  --tag-hue: 90;
+}
+
+.tag-hue-105 {
+  --tag-hue: 105;
+}
+
+.tag-hue-120 {
+  --tag-hue: 120;
+}
+
+.tag-hue-135 {
+  --tag-hue: 135;
+}
+
+.tag-hue-150 {
+  --tag-hue: 150;
+}
+
+.tag-hue-165 {
+  --tag-hue: 165;
+}
+
+.tag-hue-180 {
+  --tag-hue: 180;
+}
+
+.tag-hue-195 {
+  --tag-hue: 195;
+}
+
+.tag-hue-210 {
+  --tag-hue: 210;
+}
+
+.tag-hue-225 {
+  --tag-hue: 225;
+}
+
+.tag-hue-240 {
+  --tag-hue: 240;
+}
+
+.tag-hue-255 {
+  --tag-hue: 255;
+}
+
+.tag-hue-270 {
+  --tag-hue: 270;
+}
+
+.tag-hue-285 {
+  --tag-hue: 285;
+}
+
+.tag-hue-300 {
+  --tag-hue: 300;
+}
+
+.tag-hue-315 {
+  --tag-hue: 315;
+}
+
+.tag-hue-330 {
+  --tag-hue: 330;
+}
+
+.tag-hue-345 {
+  --tag-hue: 345;
 }
 
 /* a spoiler or NSFW gate, closed until the viewer opens it */
@@ -2219,7 +2320,7 @@ textarea.form-input {
   font-size: 0.8rem;
 }
 
-/* the report reasons page */
+/* rows of the report reasons and tags pages */
 .report-reason-rows {
   margin: 0 0 1.5rem;
   padding-left: 0;
@@ -2244,6 +2345,62 @@ textarea.form-input {
   gap: 0.6rem;
   margin-top: 0.6rem;
   font-size: 0.8rem;
+}
+
+/* the tags page. sub-tags are indented under their parent */
+.tag-row-1 {
+  margin-left: 1rem;
+}
+
+.tag-row-2 {
+  margin-left: 2rem;
+}
+
+.tag-row-3 {
+  margin-left: 3rem;
+}
+
+.tag-row-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.2rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.tag-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+/* a color sample, or a radio button that looks like one */
+.tag-swatch {
+  flex: none;
+  display: block;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  appearance: none;
+  background: oklch(var(--tag-lightness) var(--tag-chroma) var(--tag-hue));
+  /* forced colors would replace the background */
+  forced-color-adjust: none;
+}
+
+input.tag-swatch {
+  cursor: pointer;
+}
+
+.tag-swatch:checked {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.tag-swatch:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .report-entry-actions {

@@ -2,16 +2,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from endless_moe.models.listed_tag import TagList
 from endless_moe.models.viewer import Viewer
 from endless_moe.templating import templates
-from tests.unit.builders import make_viewer
+from tests.unit.builders import make_listed_tag, make_viewer
 
 
-def _tag_list(tags: list[str]) -> str:
+def _tag_list(tags: list[str], listed: TagList | None = None) -> str:
     template = templates.env.from_string(
-        '{% from "macros/tags.html" import tag_list %}{{ tag_list(tags) }}'
+        '{% from "macros/tags.html" import tag_list %}{{ tag_list(tags, listed) }}'
     )
-    return template.render(tags=tags)
+    return template.render(tags=tags, listed=listed)
 
 
 def _concealed(tags: list[str], viewer: Viewer | None, author_id: int) -> str:
@@ -24,12 +25,29 @@ def _concealed(tags: list[str], viewer: Viewer | None, author_id: int) -> str:
 
 
 def test_tag_list_classes() -> None:
-    html = _tag_list(["spoiler.a", "nsfw", "frieren"])
+    html = _tag_list(["spoiler.a", "nsfw", "ask"])
 
     assert '<ul class="post-tags">' in html
     assert '<li class="tag-spoiler">spoiler.a</li>' in html
     assert '<li class="tag-nsfw">nsfw</li>' in html
-    assert "<li>frieren</li>" in html
+    assert "<li>ask</li>" in html
+
+
+def test_tag_list_hues() -> None:
+    listed = TagList(
+        [
+            make_listed_tag(path="ask", hue=255),
+            make_listed_tag(path="humor", hue=0),
+            make_listed_tag(path="series", any_subtag=True),
+        ]
+    )
+
+    html = _tag_list(["ask.survey", "humor", "series.x", "spoiler.a"], listed)
+
+    assert '<li class="tag-hue-255">ask.survey</li>' in html
+    assert '<li class="tag-hue-0">humor</li>' in html
+    assert "<li>series.x</li>" in html
+    assert '<li class="tag-spoiler">spoiler.a</li>' in html
 
 
 def test_tag_list_empty_renders_nothing() -> None:

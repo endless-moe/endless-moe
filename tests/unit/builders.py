@@ -4,7 +4,7 @@ from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import TypedDict, Unpack
 
-from endless_moe.models import Comment, CommentEdit, Group, Post, User
+from endless_moe.models import Comment, CommentEdit, Group, ListedTag, Post, User
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
 from endless_moe.services.comment_tree import build_tree, flatten_tree
@@ -79,6 +79,17 @@ class CommentFields(TypedDict, total=False):
     post_id: int
     user: User
     user_id: int
+
+
+class ListedTagFields(TypedDict, total=False):
+    id: int
+    slug: str
+    path: str
+    description: str | None
+    hue: int | None
+    any_subtag: bool
+    mod_only: bool
+    retired_at: datetime | None
 
 
 class LogEntryFields(TypedDict, total=False):
@@ -181,6 +192,21 @@ def make_thread(
     live = [c for c in comments if c.deleted_at is None and c.removed_at is None]
     tokens = flatten_tree(build_tree(list(comments), html, edits))
     return Thread(text_html, tokens, len(live))
+
+
+def make_listed_tag(**values: Unpack[ListedTagFields]) -> ListedTag:
+    """Return the listed tag `ask`. It has no color and anyone can add it."""
+    defaults: ListedTagFields = {
+        "id": 1,
+        "slug": "ab12",
+        "path": "ask",
+        "description": None,
+        "hue": None,
+        "any_subtag": False,
+        "mod_only": False,
+        "retired_at": None,
+    }
+    return ListedTag(**(defaults | values))
 
 
 def make_log_entry(**values: Unpack[LogEntryFields]) -> LogEntry:

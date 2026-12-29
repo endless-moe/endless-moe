@@ -114,7 +114,7 @@ async def test_submit_top_level(
     order.attach_mock(calls.notify_comment, "notify_comment")
     order.attach_mock(session.commit, "commit")
 
-    comment = await _submit(service, post, text="one\r\ntwo\r\n", tags="Spoiler\r\nFrieren")
+    comment = await _submit(service, post, text="one\r\ntwo\r\n", tags="NSFW\r\nSpoilers.Frieren")
 
     assert comment is calls.create_comment.return_value
     calls.get_comment.assert_not_awaited()
@@ -124,7 +124,7 @@ async def test_submit_top_level(
         user_id=7,
         parent=None,
         text="one\ntwo",
-        tags=["spoiler", "frieren"],
+        tags=["nsfw", "spoiler.frieren"],
     )
     calls.list_group_paths.assert_awaited_once_with(session)
     assert order.mock_calls == [
@@ -186,12 +186,12 @@ async def test_submit_blank_text(
     calls.get_comment.return_value = make_comment(slug="k3x9qa")
 
     with pytest.raises(CommentInvalid) as caught:
-        await _submit(service, post, parent_slug="K3X9QA", text=text, tags="a")
+        await _submit(service, post, parent_slug="K3X9QA", text=text, tags="NSFW")
 
     # the parent's stored slug, not the submitted one
     assert caught.value.parent_slug == "k3x9qa"
     assert caught.value.errors == {"text": BLANK_TEXT}
-    assert caught.value.values == {"text": "", "tags": "a"}
+    assert caught.value.values == {"text": "", "tags": "nsfw"}
     calls.create_comment.assert_not_awaited()
     calls.notify_comment.assert_not_awaited()
     session.commit.assert_not_awaited()
@@ -210,6 +210,18 @@ async def test_submit_collects_errors(
     assert caught.value.values["tags"] == "\n".join(f"tag {n}" for n in range(11))
     calls.create_comment.assert_not_awaited()
     calls.notify_comment.assert_not_awaited()
+
+
+async def test_submit_other_tag(
+    service: CommentService, session: MagicMock, calls: SimpleNamespace, post: Post
+) -> None:
+    with pytest.raises(CommentInvalid) as caught:
+        await _submit(service, post, tags="Spoiler\nNews")
+
+    assert caught.value.errors == {"tags": "Comments can only have spoiler and NSFW tags."}
+    assert caught.value.values == {"text": "Hi", "tags": "spoiler\nnews"}
+    calls.create_comment.assert_not_awaited()
+    session.commit.assert_not_awaited()
 
 
 async def test_submit_on_deleted_post(
@@ -971,11 +983,11 @@ async def test_edit_comment_tags_only_after_grace(
     comment = _own_comment(age=AFTER_GRACE)
     calls.get_comment.return_value = comment
 
-    await _edit_comment(service, post, text="old words", tags="Frieren")
+    await _edit_comment(service, post, text="old words", tags="Spoiler.Frieren")
 
     calls.add_comment_edit.assert_called_once()
     assert comment.edited_at is None
-    assert comment.tags == ["frieren"]
+    assert comment.tags == ["spoiler.frieren"]
     assert comment.text_html == "<p>stored</p>"
     calls.render_markdown.assert_not_called()
     calls.sync_comment_mentions.assert_not_awaited()
@@ -1002,11 +1014,11 @@ async def test_edit_comment_blank(
     calls.get_comment.return_value = _own_comment(age=AFTER_GRACE)
 
     with pytest.raises(CommentEditInvalid) as caught:
-        await _edit_comment(service, post, text=" \n ", tags="Frieren")
+        await _edit_comment(service, post, text=" \n ", tags="Spoiler.Frieren")
 
     assert caught.value.slug == "k3x9qa"
     assert caught.value.errors == {"text": BLANK_TEXT}
-    assert caught.value.values == {"text": "", "tags": "frieren"}
+    assert caught.value.values == {"text": "", "tags": "spoiler.frieren"}
     session.commit.assert_not_awaited()
 
 
@@ -1021,6 +1033,34 @@ async def test_edit_comment_collects_errors(
 
     assert set(caught.value.errors) == {"text", "tags"}
     session.commit.assert_not_awaited()
+
+
+async def test_edit_comment_adds_other_tag(
+    service: CommentService, session: MagicMock, calls: SimpleNamespace, post: Post
+) -> None:
+    comment = _own_comment(age=AFTER_GRACE)
+    calls.get_comment.return_value = comment
+
+    with pytest.raises(CommentEditInvalid) as caught:
+        await _edit_comment(service, post, tags="spoiler\nNews")
+
+    assert caught.value.errors == {"tags": "Comments can only have spoiler and NSFW tags."}
+    assert caught.value.values == {"text": "new words", "tags": "spoiler\nnews"}
+    assert comment.tags == ["spoiler"]
+    session.commit.assert_not_awaited()
+
+
+async def test_edit_comment_keeps_other_tag(
+    service: CommentService, session: MagicMock, calls: SimpleNamespace, post: Post
+) -> None:
+    comment = _own_comment(age=AFTER_GRACE, tags=["news"])
+    calls.get_comment.return_value = comment
+
+    await _edit_comment(service, post, tags="news")
+
+    assert comment.text == "new words"
+    assert comment.tags == ["news"]
+    session.commit.assert_awaited_once_with()
 
 
 async def test_edit_comment_unknown(

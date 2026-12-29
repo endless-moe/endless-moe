@@ -31,7 +31,7 @@
     <textarea class="form-input" id="tags-{{ suffix }}" name="tags" rows="2"
       aria-describedby="tags-hint-{{ suffix }}{% if errors.tags %} tags-error-{{ suffix }}{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="tags-hint-{{ suffix }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
+    <p class="form-hint" id="tags-hint-{{ suffix }}">Only spoiler and NSFW tags. One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
     {% if errors.tags %}<p class="form-error" id="tags-error-{{ suffix }}">{{ errors.tags }}</p>{% endif %}
   </div>
   <div class="form-buttons">
@@ -52,7 +52,7 @@
     <textarea class="form-input" id="edit-tags-{{ slug }}" name="tags" rows="2"
       aria-describedby="edit-tags-hint-{{ slug }}{% if errors.tags %} edit-tags-error-{{ slug }}{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>
-    <p class="form-hint" id="edit-tags-hint-{{ slug }}">One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
+    <p class="form-hint" id="edit-tags-hint-{{ slug }}">Only spoiler and NSFW tags. One per line, up to {{ tags_max_count }}, each at most {{ tag_max_length }} characters. Use "." for sub-tags, e.g. <i>spoiler.spice and wolf</i>.</p>
     {% if errors.tags %}<p class="form-error" id="edit-tags-error-{{ slug }}">{{ errors.tags }}</p>{% endif %}
   </div>
   <div class="form-buttons">

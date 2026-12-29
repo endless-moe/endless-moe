@@ -34,9 +34,11 @@ from endless_moe.deps import (
     get_redis,
     get_report_service,
     get_session,
+    get_tag_list_service,
     get_user_service,
 )
 from endless_moe.login_cookie import cookie_name
+from endless_moe.models.listed_tag import TagList
 from endless_moe.models.user_grant import Grant
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
@@ -57,6 +59,7 @@ from endless_moe.services.preferences import PreferenceService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.reports import ReportService
+from endless_moe.services.tag_list import TagListService
 from endless_moe.services.users import UserService
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
@@ -123,6 +126,7 @@ def test_get_mailer_returns_app_mailer() -> None:
         (get_modmail_service, ModmailService),
         (get_notification_service, NotificationService),
         (get_preference_service, PreferenceService),
+        (get_tag_list_service, TagListService),
     ],
 )
 def test_get_service_with_session(
@@ -217,6 +221,7 @@ def services() -> SimpleNamespace:
         bans=reused_autospec(BanService),
         notifications=reused_autospec(NotificationService),
         groups=reused_autospec(GroupService),
+        tag_lists=reused_autospec(TagListService),
     )
     services.conversations.unread_count.return_value = 3
     services.notifications.unread_count.return_value = 4
@@ -225,6 +230,7 @@ def services() -> SimpleNamespace:
     services.bans.conversation_slug.return_value = "convaaaa"
     services.groups.subscribed_paths.return_value = frozenset({"anime"})
     services.groups.move_targets.return_value = ["anime", "manga"]
+    services.tag_lists.tag_list.return_value = TagList([])
     return services
 
 
@@ -245,6 +251,7 @@ async def test_current_viewer_member(
     assert viewer_request.state.unread_notifications == 4
     services.groups.subscribed_paths.assert_awaited_once_with(viewer)
     assert viewer_request.state.subscribed_groups == frozenset({"anime"})
+    assert viewer_request.state.tag_list is services.tag_lists.tag_list.return_value
     # these need a grant
     services.modmail.unread_count.assert_not_called()
     assert viewer_request.state.unread_modmail == 0
@@ -272,6 +279,7 @@ async def test_current_viewer_logged_out(
     assert viewer_request.state.unread_notifications == 0
     services.groups.subscribed_paths.assert_not_called()
     assert viewer_request.state.subscribed_groups == frozenset()
+    assert viewer_request.state.tag_list is services.tag_lists.tag_list.return_value
     services.modmail.unread_count.assert_not_called()
     assert viewer_request.state.unread_modmail == 0
     services.reports.open_count.assert_not_called()

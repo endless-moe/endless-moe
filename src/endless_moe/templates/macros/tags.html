@@ -1,7 +1,10 @@
-{# a post's or comment's tags. spoiler and NSFW tags get their own colour #}
-{% macro tag_list(tags) -%}
+{#
+  a post's or comment's tags. spoiler and NSFW tags get their own colour. `listed` is the TagList
+  that colours the other tags. without it they stay plain
+#}
+{% macro tag_list(tags, listed=none) -%}
 {% if tags %}
-<ul class="post-tags">{% for tag in tags %}{% set kind = tag_kind(tag) %}<li{% if kind %} class="tag-{{ kind }}"{% endif %}>{{ tag }}</li>{% endfor %}</ul>
+<ul class="post-tags">{% for tag in tags %}{% set kind = tag_kind(tag) %}{% set hue = listed.hue(tag) if listed else none %}<li{% if kind %} class="tag-{{ kind }}"{% elif hue is not none %} class="tag-hue-{{ hue }}"{% endif %}>{{ tag }}</li>{% endfor %}</ul>
 {% endif %}
 {%- endmacro %}
 

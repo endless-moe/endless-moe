@@ -289,6 +289,7 @@ def test_comment_logged_in(
     assert 'for="text-cmt123"' in section
     assert 'for="tags-cmt123"' in section
     assert 'aria-describedby="tags-hint-cmt123"' in section
+    assert 'id="tags-hint-cmt123">Only spoiler and NSFW tags. One per line' in section
     assert preview_body(section, "text-post") == ""
     assert preview_body(section, "text-cmt123") == ""
     assert '<details class="comment-reply" name="actions-cmt123">' in section
@@ -359,6 +360,7 @@ def test_own_comment(
     assert '<details class="comment-reply" name="actions-cmt123">' in section
     assert 'action="/~anime/abc123/comments/cmt123/edit#edit-form-cmt123"' in section
     assert ">x\ny</textarea>" in section
+    assert 'id="edit-tags-hint-cmt123">Only spoiler and NSFW tags. One per line' in section
     # the stored HTML can't be used here because it would repeat the comment's element ids
     assert preview_body(section, "edit-text-cmt123") == ""
     assert "from:'closest details'" in section

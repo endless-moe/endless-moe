@@ -323,6 +323,30 @@ def _actors(entries: list[LogEntry]) -> list[str | None]:
             id="move",
         ),
         pytest.param("post_moved", {}, "moved the post", id="move-purged"),
+        pytest.param(
+            "tag_added",
+            {"path": "ask.survey"},
+            'added the tag "ask.survey"',
+            id="listed-tag-added",
+        ),
+        pytest.param(
+            "tag_edited",
+            {"path": "ask.survey"},
+            'edited the tag "ask.survey"',
+            id="listed-tag-edited",
+        ),
+        pytest.param(
+            "tag_retired",
+            {"path": "ask.survey"},
+            'retired the tag "ask.survey"',
+            id="listed-tag-retired",
+        ),
+        pytest.param(
+            "tag_restored",
+            {"path": "ask.survey"},
+            'restored the tag "ask.survey"',
+            id="listed-tag-restored",
+        ),
         pytest.param("post_retired", {}, "post_retired", id="unknown-action"),
     ],
 )

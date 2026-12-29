@@ -147,6 +147,14 @@ def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
             return f'retired the report reason "{details.get("label", "")}"'
         case ModAction.REPORT_REASON_RESTORED:
             return f'restored the report reason "{details.get("label", "")}"'
+        case ModAction.TAG_ADDED:
+            return f'added the tag "{details.get("path", "")}"'
+        case ModAction.TAG_EDITED:
+            return f'edited the tag "{details.get("path", "")}"'
+        case ModAction.TAG_RETIRED:
+            return f'retired the tag "{details.get("path", "")}"'
+        case ModAction.TAG_RESTORED:
+            return f'restored the tag "{details.get("path", "")}"'
         case _:
             return action
 

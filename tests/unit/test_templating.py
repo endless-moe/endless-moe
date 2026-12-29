@@ -148,6 +148,15 @@ def test_page_width_tampered_cookie_not_rendered() -> None:
                 ModTab("Log", "/mod/log"),
                 ModTab("Modmail", "/mod/mail", "/mod/mail/", "unread_modmail"),
                 ModTab("Reports", "/mod/reports", "/mod/reports/", "open_reports"),
+                ModTab("Tags", "/mod/tags", "/mod/tags/"),
+                ModTab("Moderators", "/moderators"),
+            ],
+        ),
+        (
+            make_viewer(Grant.TAGS_MANAGE),
+            [
+                ModTab("Log", "/mod/log"),
+                ModTab("Tags", "/mod/tags", "/mod/tags/"),
                 ModTab("Moderators", "/moderators"),
             ],
         ),
@@ -163,7 +172,7 @@ def test_page_width_tampered_cookie_not_rendered() -> None:
             [ModTab("Log", "/mod/log"), ModTab("Moderators", "/moderators")],
         ),
     ],
-    ids=["admin", "modmail", "edit tags"],
+    ids=["admin", "tags", "modmail", "edit tags"],
 )
 def test_mod_tabs(viewer: Viewer, tabs: list[ModTab]) -> None:
     assert mod_tabs(viewer) == tabs
@@ -177,6 +186,8 @@ def test_mod_tabs(viewer: Viewer, tabs: list[ModTab]) -> None:
         ("/mod/mail/abc123", "/mod/mail"),
         ("/mod/reports/reasons", "/mod/reports"),
         ("/mod/reports/reply/x", "/mod/reports"),
+        ("/mod/tags", "/mod/tags"),
+        ("/mod/tags/ab12", "/mod/tags"),
         ("/moderators", "/moderators"),
         ("/mod/logx", None),
     ],

@@ -28,6 +28,7 @@ def test_grant_values() -> None:
         "distinguish",
         "post.restricted",
         "post.move",
+        "tags.manage",
     ]
 
 
@@ -48,6 +49,7 @@ def test_grant_labels_in_form_order() -> None:
         (Grant.DISTINGUISH, "Distinguish"),
         (Grant.POST_RESTRICTED, "Post in restricted groups"),
         (Grant.POST_MOVE, "Move posts"),
+        (Grant.TAGS_MANAGE, "Edit the tag list"),
     ]
 
 

@@ -59,6 +59,10 @@ class AuditAction(StrEnum):
     COMMENT_DISTINGUISHED = "comment_distinguished"
     COMMENT_UNDISTINGUISHED = "comment_undistinguished"
     POST_MOVED = "post_moved"
+    TAG_ADDED = "tag_added"
+    TAG_EDITED = "tag_edited"
+    TAG_RETIRED = "tag_retired"
+    TAG_RESTORED = "tag_restored"
 
 
 # deleted after `Settings.audit_delete_after`. other actions are kept

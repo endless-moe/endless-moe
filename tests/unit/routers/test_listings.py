@@ -10,13 +10,14 @@ from fastapi.testclient import TestClient
 from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.models import Group, Post
+from endless_moe.models.listed_tag import TagList
 from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import GroupListing
 from endless_moe.services.reports import ItemReports
-from tests.unit.builders import make_post, make_user, make_viewer
+from tests.unit.builders import make_listed_tag, make_post, make_user, make_viewer
 from tests.unit.routers.pages import (
     ITEM_START,
     LISTING_BACK,
@@ -74,8 +75,13 @@ def test_front_page_without_subscriptions(
     assert "No posts" not in text
 
 
-def test_front_page_link_post(client: TestClient, post_service: MagicMock) -> None:
-    post = make_post(link="https://www.example.com/news", tags=["spoilers.cross game", "season 2"])
+def test_front_page_link_post(
+    client: TestClient, post_service: MagicMock, tag_list_service: MagicMock
+) -> None:
+    tag_list_service.tag_list.return_value = TagList([make_listed_tag(path="news", hue=75)])
+    post = make_post(
+        link="https://www.example.com/news", tags=["spoilers.cross game", "season 2", "news"]
+    )
     post_service.front_page.return_value = PostPage([post], None)
 
     text = client.get("/").text
@@ -86,6 +92,7 @@ def test_front_page_link_post(client: TestClient, post_service: MagicMock) -> No
     assert '<a href="/~anime">~anime</a>' in text
     assert "<li>spoilers.cross game</li>" in text
     assert "<li>season 2</li>" in text
+    assert '<li class="tag-hue-75">news</li>' in text
     assert "SomeOne" in text
     assert 'datetime="2026-10-18T12:00:00+00:00"' in text
     assert "post-preview" not in text

@@ -43,12 +43,12 @@ def test_post_log_shows_tag_edit(
     admin_client: httpx2.Client, register: Callable[[], Member], client: httpx2.Client
 ) -> None:
     author, holder = register(), register()
-    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "news\nx")
+    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "news\nmerch")
     _grant(admin_client, holder.username, "post.edit_tags")
     reason = f"marked {secrets.token_hex(4)}"
 
     edited = holder.client.post(
-        f"{_slugless(post_path)}/mod-edit", data={"tags": "x\nspoilers", "reason": reason}
+        f"{_slugless(post_path)}/mod-edit", data={"tags": "merch\nspoilers", "reason": reason}
     )
     assert edited.status_code == 303
 
@@ -71,20 +71,23 @@ def test_author_tag_edit_logged_after_grace(
 ) -> None:
     author = register().client
     title = f"Log post {secrets.token_hex(4)}"
-    post_path = _new_post(author, title, "a")
+    post_path = _new_post(author, title, "humor")
     edit_url = f"{_slugless(post_path)}/edit"
 
-    assert author.post(edit_url, data={"text": "Hi", "tags": "a\nb"}).status_code == 303
+    assert author.post(edit_url, data={"text": "Hi", "tags": "humor\nwriting"}).status_code == 303
     assert "Post log" not in author.get(post_path).text
 
     # the grace period started before this sleep, so it's over afterwards
     time.sleep(EDIT_GRACE_SECONDS)
-    assert author.post(edit_url, data={"text": "Hi", "tags": "a\nb\nc"}).status_code == 303
+    assert (
+        author.post(edit_url, data={"text": "Hi", "tags": "humor\nwriting\nvideo"}).status_code
+        == 303
+    )
 
     log = _flat(_post_log(author.get(post_path).text))
     assert "Post log (1)" in log
     assert "(OP)" in log
-    assert "added tag &#39;c&#39;" in log
+    assert "added tag &#39;video&#39;" in log
     assert title not in admin_client.get("/mod/log").text
 
 
@@ -116,13 +119,13 @@ def test_purge_blanks_log_values(
 
 def test_mod_log_partial_grant(admin_client: httpx2.Client, register: Callable[[], Member]) -> None:
     author, tagger, titler, member = register(), register(), register(), register()
-    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "a")
+    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "humor")
     _grant(admin_client, tagger.username, "post.edit_tags")
     _grant(admin_client, titler.username, "post.edit_title")
     title = f"Retitled {secrets.token_hex(4)}"
     mod_edit = f"{_slugless(post_path)}/mod-edit"
     assert titler.client.post(mod_edit, data={"title": title}).status_code == 303
-    assert tagger.client.post(mod_edit, data={"tags": "a\nb"}).status_code == 303
+    assert tagger.client.post(mod_edit, data={"tags": "humor\nwriting"}).status_code == 303
 
     tagger_view = tagger.client.get("/mod/log")
     assert tagger_view.status_code == 200
@@ -222,10 +225,10 @@ def test_redact_refused_for_moderator(
     admin_client: httpx2.Client, register: Callable[[], Member]
 ) -> None:
     author, holder = register(), register()
-    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "a")
+    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "humor")
     _grant(admin_client, holder.username, "all")
     assert (
-        holder.client.post(f"{_slugless(post_path)}/mod-edit", data={"tags": "b"}).status_code
+        holder.client.post(f"{_slugless(post_path)}/mod-edit", data={"tags": "writing"}).status_code
         == 303
     )
     entry = _redact_slugs(admin_client.get(post_path).text)[0]
@@ -233,15 +236,15 @@ def test_redact_refused_for_moderator(
     assert "redact-control" not in holder.client.get(post_path).text
 
     assert holder.client.post(f"/mod/post-log/{entry}/redact").status_code == 403
-    assert "added tag &#39;b&#39;" in _post_log(admin_client.get(post_path).text)
+    assert "added tag &#39;writing&#39;" in _post_log(admin_client.get(post_path).text)
 
 
 def test_redact_twice(admin_client: httpx2.Client, register: Callable[[], Member]) -> None:
     author, holder = register(), register()
-    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "a")
+    post_path = _new_post(author.client, f"Log post {secrets.token_hex(4)}", "humor")
     _grant(admin_client, holder.username, "post.edit_tags")
     assert (
-        holder.client.post(f"{_slugless(post_path)}/mod-edit", data={"tags": "b"}).status_code
+        holder.client.post(f"{_slugless(post_path)}/mod-edit", data={"tags": "writing"}).status_code
         == 303
     )
     entry = _redact_slugs(admin_client.get(post_path).text)[0]

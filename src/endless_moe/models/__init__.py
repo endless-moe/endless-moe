@@ -24,6 +24,7 @@ from endless_moe.models.group_listing_default import GroupListingDefault
 from endless_moe.models.group_subscription import GroupSubscription
 from endless_moe.models.ignore import PostIgnore
 from endless_moe.models.invite_code import InviteCode
+from endless_moe.models.listed_tag import ListedTag
 from endless_moe.models.mod_action import ModActionEntry
 from endless_moe.models.mod_note import ModNote
 from endless_moe.models.notification import Notification
@@ -53,6 +54,7 @@ __all__ = [
     "GroupSubscription",
     "IdMixin",
     "InviteCode",
+    "ListedTag",
     "Message",
     "ModActionEntry",
     "ModNote",
