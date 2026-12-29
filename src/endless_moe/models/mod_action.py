@@ -55,6 +55,10 @@ class ModAction(StrEnum):
     COMMENT_DISTINGUISHED = "comment_distinguished"
     COMMENT_UNDISTINGUISHED = "comment_undistinguished"
     POST_MOVED = "post_moved"
+    TAG_ADDED = "tag_added"
+    TAG_EDITED = "tag_edited"
+    TAG_RETIRED = "tag_retired"
+    TAG_RESTORED = "tag_restored"
 
 
 # the grant needed to see an action in the mod log
@@ -88,6 +92,10 @@ MOD_LOG_GRANT: dict[ModAction, Grant] = {
     ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
     ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
     ModAction.POST_MOVED: Grant.POST_MOVE,
+    ModAction.TAG_ADDED: Grant.TAGS_MANAGE,
+    ModAction.TAG_EDITED: Grant.TAGS_MANAGE,
+    ModAction.TAG_RETIRED: Grant.TAGS_MANAGE,
+    ModAction.TAG_RESTORED: Grant.TAGS_MANAGE,
 }
 
 

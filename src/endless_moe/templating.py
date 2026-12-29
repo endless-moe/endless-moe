@@ -84,6 +84,8 @@ def mod_tabs(viewer: Viewer) -> list[ModTab]:
         tabs.append(ModTab("Modmail", "/mod/mail", "/mod/mail/", "unread_modmail"))
     if viewer.may(Grant.REPORTS):
         tabs.append(ModTab("Reports", "/mod/reports", "/mod/reports/", "open_reports"))
+    if viewer.may(Grant.TAGS_MANAGE):
+        tabs.append(ModTab("Tags", "/mod/tags", "/mod/tags/"))
     tabs.append(ModTab("Moderators", "/moderators"))
     return tabs
 

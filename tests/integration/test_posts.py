@@ -82,7 +82,7 @@ def test_post_page(member: httpx2.Client) -> None:
         member,
         title=title,
         text="<b>hi</b>\r\nsecond line\r\n\r\n**bold** ~anime/wiki ~no_such_group",
-        tags="Spoilers . Frieren\r\nseason_2\r\n",
+        tags="Spoilers . Frieren\r\nSeries . season_2\r\n",
     ).headers["location"]
 
     page = member.get(location)
@@ -94,7 +94,7 @@ def test_post_page(member: httpx2.Client) -> None:
     assert '<a href="/~anime/wiki" rel="nofollow ugc">~anime/wiki</a>' in page.text
     assert " ~no_such_group</p>" in page.text
     assert '<li class="tag-spoiler">spoiler.frieren</li>' in page.text
-    assert "<li>season 2</li>" in page.text
+    assert "<li>series.season 2</li>" in page.text
 
 
 def test_non_ascii_title_redirect_followed(member: httpx2.Client) -> None:

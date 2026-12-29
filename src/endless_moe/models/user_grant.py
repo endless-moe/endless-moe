@@ -24,6 +24,7 @@ class Grant(StrEnum):
     DISTINGUISH = "distinguish"
     POST_RESTRICTED = "post.restricted"
     POST_MOVE = "post.move"
+    TAGS_MANAGE = "tags.manage"
 
 
 # in the admin form's checkbox order
@@ -43,6 +44,7 @@ GRANT_LABELS: dict[Grant, str] = {
     Grant.DISTINGUISH: "Distinguish",
     Grant.POST_RESTRICTED: "Post in restricted groups",
     Grant.POST_MOVE: "Move posts",
+    Grant.TAGS_MANAGE: "Edit the tag list",
 }
 
 

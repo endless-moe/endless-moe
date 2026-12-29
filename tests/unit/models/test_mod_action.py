@@ -51,6 +51,10 @@ def test_action_values() -> None:
         "comment_distinguished",
         "comment_undistinguished",
         "post_moved",
+        "tag_added",
+        "tag_edited",
+        "tag_retired",
+        "tag_restored",
     ]
 
 
@@ -85,6 +89,10 @@ def test_mod_log_grant() -> None:
         ModAction.COMMENT_DISTINGUISHED: Grant.DISTINGUISH,
         ModAction.COMMENT_UNDISTINGUISHED: Grant.DISTINGUISH,
         ModAction.POST_MOVED: Grant.POST_MOVE,
+        ModAction.TAG_ADDED: Grant.TAGS_MANAGE,
+        ModAction.TAG_EDITED: Grant.TAGS_MANAGE,
+        ModAction.TAG_RETIRED: Grant.TAGS_MANAGE,
+        ModAction.TAG_RESTORED: Grant.TAGS_MANAGE,
     }
     assert set(MOD_LOG_GRANT) == set(ModAction)
 

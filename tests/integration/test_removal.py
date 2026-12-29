@@ -79,7 +79,7 @@ def _post_log(html: str) -> str:
 
 def test_removed_post_matrix(cast: Cast, client: httpx2.Client) -> None:
     title = f"Removal {secrets.token_hex(4)}"
-    tag = f"tag-{secrets.token_hex(3)}"
+    tag = f"series.tag-{secrets.token_hex(3)}"
     post_path = _new_post(cast.a.client, title, tag)
     page = _slugless(post_path)
 

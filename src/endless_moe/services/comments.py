@@ -35,7 +35,7 @@ from endless_moe.services.comment_tree import (
     visit_marks,
 )
 from endless_moe.services.notifications import notify_comment, sync_comment_mentions
-from endless_moe.services.tags import normalize_tags
+from endless_moe.services.tags import added_comment_tags_error, normalize_tags
 
 BLANK_TEXT = "Comments can't be blank."
 
@@ -150,6 +150,10 @@ class CommentService:
             validate_tags(tag_list)
         except ValueError as error:
             errors["tags"] = str(error)
+        else:
+            tag_error = added_comment_tags_error(old=[], new=tag_list)
+            if tag_error is not None:
+                errors["tags"] = tag_error
         if normalized_text is None or errors:
             values = {"text": normalized_text or "", "tags": "\n".join(tag_list)}
             raise CommentInvalid(None if parent is None else parent.slug, values, errors)
@@ -225,6 +229,10 @@ class CommentService:
             validate_tags(tag_list)
         except ValueError as error:
             errors["tags"] = str(error)
+        else:
+            tag_error = added_comment_tags_error(old=comment.tags, new=tag_list)
+            if tag_error is not None:
+                errors["tags"] = tag_error
         if normalized_text is None or errors:
             values = {"text": normalized_text or "", "tags": "\n".join(tag_list)}
             raise CommentEditInvalid(comment.slug, values, errors)

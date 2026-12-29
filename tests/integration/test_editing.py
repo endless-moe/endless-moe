@@ -142,10 +142,10 @@ def test_edit_post_tags(register: Callable[[], Member]) -> None:
     tags_url = f"{_slugless(post_path)}/tags"
 
     assert other.post(tags_url, data={"tags": "theirs"}).status_code == 403
-    response = author.post(tags_url, data={"tags": "Frieren\nnews"})
+    response = author.post(tags_url, data={"tags": "series.Frieren\nmerch"})
     assert response.status_code == 303
     assert response.headers["location"] == post_path
-    assert "<li>frieren</li><li>news</li>" in author.get(post_path).text
+    assert "<li>series.frieren</li><li>merch</li>" in author.get(post_path).text
 
 
 def test_edit_not_author(register: Callable[[], Member]) -> None:

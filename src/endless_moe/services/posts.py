@@ -68,7 +68,7 @@ from endless_moe.models.user import User
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.notifications import notify_post, sync_post_mentions
-from endless_moe.services.tags import normalize_tags
+from endless_moe.services.tags import added_post_tags_error, normalize_tags
 
 POSTS_PER_PAGE = 25
 
@@ -180,12 +180,16 @@ def _locked_tag_error(post: Post, tags: list[str]) -> str | None:
     return None
 
 
-def _own_tags_error(post: Post, tags: list[str]) -> str | None:
+async def _own_tags_error(
+    session: AsyncSession, actor: Viewer, post: Post, tags: list[str]
+) -> str | None:
     try:
         validate_tags(tags)
     except ValueError as error:
         return str(error)
-    return _locked_tag_error(post, tags)
+    return _locked_tag_error(post, tags) or await added_post_tags_error(
+        session, actor=actor, old=post.tags, new=tags
+    )
 
 
 async def _record_own_tags_edit(
@@ -231,6 +235,10 @@ class PostService:
         normalized_text = normalize_text(text)
         tag_list = normalize_tags(tags)
         normalized_link, errors = _validate(title, normalize_link(link), normalized_text, tag_list)
+        if "tags" not in errors:
+            tag_error = await added_post_tags_error(self.session, actor=actor, old=[], new=tag_list)
+            if tag_error is not None:
+                errors["tags"] = tag_error
         if errors:
             values = {
                 "title": title,
@@ -308,7 +316,7 @@ class PostService:
         _, errors = _validate(new_title, None, normalized_text, None)
         if new_title != post.title and not grace and not actor.may(Grant.EDIT_TITLE):
             errors["title"] = title_locked(self.settings.edit_grace)
-        tag_error = _own_tags_error(post, tag_list)
+        tag_error = await _own_tags_error(self.session, actor, post, tag_list)
         if tag_error is not None:
             errors["tags"] = tag_error
         if errors:
@@ -362,7 +370,7 @@ class PostService:
         if post.user_id != actor.id:
             raise NotPostAuthor(post.slug)
         tag_list = normalize_tags(tags)
-        tag_error = _own_tags_error(post, tag_list)
+        tag_error = await _own_tags_error(self.session, actor, post, tag_list)
         if tag_error is not None:
             raise PostEditInvalid(post, {"tags": "\n".join(tag_list)}, {"tags": tag_error})
         if tag_list == post.tags:
@@ -420,6 +428,12 @@ class PostService:
                 validate_tags(tag_list)
             except ValueError as error:
                 errors["tags"] = str(error)
+            else:
+                tag_error = await added_post_tags_error(
+                    self.session, actor=actor, old=post.tags, new=tag_list
+                )
+                if tag_error is not None:
+                    errors["tags"] = tag_error
         try:
             normalized_reason = validate_reason(reason)
         except ValueError as error:

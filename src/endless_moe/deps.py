@@ -29,6 +29,7 @@ from endless_moe.services.preferences import PreferenceService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import RecoveryService
 from endless_moe.services.reports import ReportService
+from endless_moe.services.tag_list import TagListService
 from endless_moe.services.users import UserService
 
 
@@ -205,6 +206,13 @@ def get_group_service(session: DbSession) -> GroupService:
 GroupServiceDep = Annotated[GroupService, Depends(get_group_service)]
 
 
+def get_tag_list_service(session: DbSession) -> TagListService:
+    return TagListService(session)
+
+
+TagListServiceDep = Annotated[TagListService, Depends(get_tag_list_service)]
+
+
 async def current_viewer(
     request: Request,
     auth: Auth,
@@ -215,6 +223,7 @@ async def current_viewer(
     bans: BanServiceDep,
     notifications: NotificationServiceDep,
     groups: GroupServiceDep,
+    tag_lists: TagListServiceDep,
 ) -> Viewer | None:
     """
     Get the logged-in user. Sessions of deleted users count as logged out.
@@ -242,6 +251,7 @@ async def current_viewer(
     request.state.move_targets = (
         await groups.move_targets(viewer) if viewer and viewer.may(Grant.POST_MOVE) else []
     )
+    request.state.tag_list = await tag_lists.tag_list()
     return viewer
 
 

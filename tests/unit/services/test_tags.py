@@ -1,6 +1,33 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 
-from endless_moe.services.tags import normalize_tags
+from endless_moe.models.user_grant import Grant
+from endless_moe.models.viewer import Viewer
+from endless_moe.services import tags as tags_module
+from endless_moe.services.tags import (
+    added_comment_tags_error,
+    added_post_tags_error,
+    normalize_tags,
+)
+from tests.unit.builders import make_listed_tag, make_viewer
+from tests.unit.mocks import patch_calls
+
+MEMBER = make_viewer()
+TAGGER = make_viewer(Grant.EDIT_TAGS)
+# can change the tag list but can't add mod-only tags to posts
+LIST_EDITOR = make_viewer(Grant.TAGS_MANAGE)
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    calls = patch_calls(monkeypatch, tags_module, "list_listed_tags")
+    calls.list_listed_tags.return_value = [
+        make_listed_tag(path="news"),
+        make_listed_tag(path="ama", mod_only=True),
+    ]
+    return calls
 
 
 @pytest.mark.parametrize(
@@ -25,3 +52,50 @@ from endless_moe.services.tags import normalize_tags
 )
 def test_normalize_tags(raw: str, tags: list[str]) -> None:
     assert normalize_tags(raw) == tags
+
+
+@pytest.mark.parametrize(
+    ("actor", "old", "new", "error"),
+    [
+        (MEMBER, [], ["news", "spoiler"], None),
+        (MEMBER, [], ["news", "foo", "ama"], 'Tag "foo" isn\'t on the tag list.'),
+        (MEMBER, [], ["ama", "foo"], 'Only moderators can add the tag "ama".'),
+        (MEMBER, ["foo"], ["foo", "news"], None),
+        (MEMBER, ["ama"], ["ama", "news"], None),
+        (LIST_EDITOR, [], ["ama"], 'Only moderators can add the tag "ama".'),
+        (TAGGER, [], ["ama"], None),
+        (TAGGER, [], ["foo"], 'Tag "foo" isn\'t on the tag list.'),
+    ],
+)
+async def test_added_post_tags_error(
+    session: MagicMock,
+    calls: SimpleNamespace,
+    actor: Viewer,
+    old: list[str],
+    new: list[str],
+    error: str | None,
+) -> None:
+    assert await added_post_tags_error(session, actor=actor, old=old, new=new) == error
+    calls.list_listed_tags.assert_awaited_once_with(session)
+
+
+@pytest.mark.parametrize("new", [[], ["foo"], ["ama", "foo"]])
+async def test_added_post_tags_error_nothing_added(
+    session: MagicMock, calls: SimpleNamespace, new: list[str]
+) -> None:
+    assert await added_post_tags_error(session, actor=MEMBER, old=["foo", "ama"], new=new) is None
+    calls.list_listed_tags.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "error"),
+    [
+        ([], [], None),
+        ([], ["spoiler", "spoiler.frieren", "nsfw"], None),
+        ([], ["spoiler", "news"], "Comments can only have spoiler and NSFW tags."),
+        (["news"], ["news", "nsfw"], None),
+        (["news"], ["news", "merch"], "Comments can only have spoiler and NSFW tags."),
+    ],
+)
+def test_added_comment_tags_error(old: list[str], new: list[str], error: str | None) -> None:
+    assert added_comment_tags_error(old=old, new=new) == error

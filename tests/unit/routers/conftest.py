@@ -23,9 +23,11 @@ from endless_moe.deps import (
     get_post_service,
     get_preview_service,
     get_report_service,
+    get_tag_list_service,
 )
 from endless_moe.main import app
 from endless_moe.models import Group, Post
+from endless_moe.models.listed_tag import TagList
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.auth import AuthService
 from endless_moe.services.bans import BanService
@@ -45,6 +47,7 @@ from endless_moe.services.posts import GroupListing, PostService
 from endless_moe.services.previews import PreviewService
 from endless_moe.services.recovery import EmailStatus, RecoveryService
 from endless_moe.services.reports import QueuePage, ReportService
+from endless_moe.services.tag_list import TagListService
 from endless_moe.services.users import UserService
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
@@ -178,6 +181,14 @@ def group_service() -> MagicMock:
 
 
 @pytest.fixture
+def tag_list_service() -> MagicMock:
+    mock = reused_autospec(TagListService)
+    mock.tag_list.return_value = TagList([])
+    mock.manage.return_value = TagList([])
+    return mock
+
+
+@pytest.fixture
 def invite_service() -> MagicMock:
     return reused_autospec(InviteService)
 
@@ -225,6 +236,7 @@ def client(
     group_service: MagicMock,
     invite_service: MagicMock,
     grant_service: MagicMock,
+    tag_list_service: MagicMock,
 ) -> Iterator[TestClient]:
     app.dependency_overrides[get_auth] = lambda: auth
     app.dependency_overrides[get_group_service] = lambda: group_service
@@ -243,6 +255,7 @@ def client(
     app.dependency_overrides[get_ignore_service] = lambda: ignore_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_grant_service] = lambda: grant_service
+    app.dependency_overrides[get_tag_list_service] = lambda: tag_list_service
     yield TestClient(app, follow_redirects=False)
     app.dependency_overrides.clear()
 

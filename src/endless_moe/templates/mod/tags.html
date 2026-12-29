@@ -1,0 +1,94 @@
+{% extends "mod/_base.html" %}
+
+{% block title %}Tags{% endblock %}
+
+{#
+  `suffix` keeps ids unique on the page. `fields` has the current values. `field_errors` maps form
+  fields to messages. it's empty unless this form was refused
+#}
+{% macro tag_fields(suffix, fields, is_subtag, field_errors) %}
+<div class="form-group">
+  <label class="form-label" for="description-{{ suffix }}">Description <span class="form-optional">(optional)</span></label>
+  <input class="form-input" id="description-{{ suffix }}" name="description" type="text"
+    value="{{ fields.description or '' }}" maxlength="{{ description_max_length }}"
+    {% if field_errors.description %}aria-invalid="true" aria-describedby="description-error-{{ suffix }}"{% endif %}>
+  {% if field_errors.description %}<p class="form-error" id="description-error-{{ suffix }}">{{ field_errors.description }}</p>{% endif %}
+</div>
+<fieldset class="form-group form-choice"{% if field_errors.hue %} aria-describedby="hue-error-{{ suffix }}"{% endif %}>
+  <legend class="form-label">Color</legend>
+  <div class="form-check">
+    <input id="hue-{{ suffix }}-none" name="hue" type="radio" value=""{% if fields.hue is not defined or fields.hue is none %} checked{% endif %}>
+    <label for="hue-{{ suffix }}-none">{{ "Same as parent" if is_subtag else "None" }}</label>
+  </div>
+  <div class="tag-swatches">
+    {% for hue in hues %}
+    <div>
+      <input class="tag-swatch tag-hue-{{ hue }}" id="hue-{{ suffix }}-{{ hue }}" name="hue" type="radio" value="{{ hue }}"{% if fields.hue == hue %} checked{% endif %}>
+      <label class="visually-hidden" for="hue-{{ suffix }}-{{ hue }}">Hue {{ hue }}</label>
+    </div>
+    {% endfor %}
+  </div>
+  {% if field_errors.hue %}<p class="form-error" id="hue-error-{{ suffix }}">{{ field_errors.hue }}</p>{% endif %}
+</fieldset>
+<div class="form-group">
+  <div class="form-check">
+    <input id="any_subtag-{{ suffix }}" name="any_subtag" type="checkbox" value="1"{% if fields.any_subtag %} checked{% endif %}>
+    <label for="any_subtag-{{ suffix }}">Accept any sub-tag</label>
+  </div>
+  <div class="form-check">
+    <input id="mod_only-{{ suffix }}" name="mod_only" type="checkbox" value="1"{% if fields.mod_only %} checked{% endif %}>
+    <label for="mod_only-{{ suffix }}">Moderators only</label>
+  </div>
+</div>
+{% endmacro %}
+
+{% block mod_content %}
+<p>Retired tags can't be added to posts. Posts that already have one keep it.</p>
+
+<ol class="report-reason-rows">
+  {% for tag in tag_list.tags %}
+  {% set action = "/mod/tags/" ~ tag.slug %}
+  {% set depth = tag.path.count(".") %}
+  {% set hue = tag_list.hue(tag.path) %}
+  {% set hue_parent = tag_list.hue_parent(tag.path) if tag.hue is none else none %}
+  {% set retired_parent = tag_list.retired_parent(tag.path) %}
+  {% set refused = refused_slug == tag.slug %}
+  <li class="report-reason-row tag-row-{{ [depth, 3] | min }}" id="tag-{{ tag.slug }}">
+    <h2 class="tag-row-heading">
+      {{ tag.path }}
+      {% if hue is not none %}<span class="tag-swatch tag-hue-{{ hue }}"></span>{% endif %}
+    </h2>
+    {% if hue_parent %}<p class="form-hint">Color from {{ hue_parent }}</p>{% endif %}
+    {% if tag.retired_at %}<p class="retired-label">Retired</p>{% endif %}
+    {% if retired_parent %}<p class="retired-label">Retired with {{ retired_parent }}</p>{% endif %}
+    <form method="post" action="{{ action }}" aria-label="{{ tag.path }}" novalidate>
+      {{ tag_fields(tag.slug, values if refused else tag, depth > 0, errors if refused else {}) }}
+      <button class="btn btn-primary" type="submit">Save</button>
+    </form>
+    <div class="report-reason-actions">
+      {% if tag.retired_at %}
+      <form method="post" action="{{ action }}/restore"><button class="btn" type="submit">Restore</button></form>
+      {% else %}
+      <form method="post" action="{{ action }}/retire"><button class="btn" type="submit">Retire</button></form>
+      {% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+
+<h2>Add a tag</h2>
+{% set add_values = values if refused_slug is none else {} %}
+{% set add_errors = errors if refused_slug is none else {} %}
+<form method="post" action="/mod/tags" novalidate>
+  <div class="form-group">
+    <label class="form-label" for="path-new">Tag</label>
+    <input class="form-input" id="path-new" name="path" type="text" value="{{ add_values.path or '' }}"
+      required maxlength="{{ path_max_length }}" autocapitalize="none"
+      aria-describedby="path-hint-new{% if add_errors.path %} path-error-new{% endif %}"{% if add_errors.path %} aria-invalid="true"{% endif %}>
+    <p class="form-hint" id="path-hint-new">Use "." for sub-tags, e.g. <i>ask.survey</i>. Tags can't be renamed later.</p>
+    {% if add_errors.path %}<p class="form-error" id="path-error-new">{{ add_errors.path }}</p>{% endif %}
+  </div>
+  {{ tag_fields("new", add_values, true, add_errors) }}
+  <button class="btn btn-primary" type="submit">Add</button>
+</form>
+{% endblock %}
