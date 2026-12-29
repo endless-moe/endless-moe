@@ -1,16 +1,16 @@
 # cron runner for the purge service. each architecture has a stage pinned to its release checksum,
 # and only the one TARGETARCH picks is downloaded
 FROM scratch AS supercronic-amd64
-ADD --checksum=sha256:cc232108374e8e2b537045f2d5eaa1229f619db314c3ba6a14d38b35dc0aa123 --chmod=755 \
-    https://github.com/aptible/supercronic/releases/download/v0.2.51/supercronic-linux-amd64 /supercronic
+ADD --checksum=sha256:e618162b8c48b42027460defcfebf68349011c99c65e263a9965623a035be48f --chmod=755 \
+    https://github.com/aptible/supercronic/releases/download/v0.2.52/supercronic-linux-amd64 /supercronic
 
 FROM scratch AS supercronic-arm64
-ADD --checksum=sha256:4ae22576a78223d8ccdf5f3b3660a5cbb5288416bf0ca96afc4a36d195932b94 --chmod=755 \
-    https://github.com/aptible/supercronic/releases/download/v0.2.51/supercronic-linux-arm64 /supercronic
+ADD --checksum=sha256:24b5a952bd025cb4d49f900b9c68e3d7c525e155296b08457cb9bc6514be2a1d --chmod=755 \
+    https://github.com/aptible/supercronic/releases/download/v0.2.52/supercronic-linux-arm64 /supercronic
 
 FROM supercronic-${TARGETARCH} AS supercronic
 
-FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS build
+FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS build
 
 # in order: precompile .pyc for faster startup, copy out of the cache mount since hardlinks can't
 # cross it, and use the base image's python so the venv works in the run stage
@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     uv sync --locked --no-install-project --no-dev
 
-FROM python:3.14-slim-bookworm AS run
+FROM python:3.15-slim-trixie AS run
 
 RUN useradd --system --no-create-home app
 

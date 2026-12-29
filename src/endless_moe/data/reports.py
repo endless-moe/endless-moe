@@ -182,7 +182,9 @@ async def close_reports_on_user_content(session: AsyncSession, *, user: User, at
     )
 
 
-def _open_items(*, see_removed_posts: bool, see_removed_comments: bool) -> Select[Any]:
+def _open_items(
+    *, see_removed_posts: bool, see_removed_comments: bool
+) -> Select[Any, Any, Any, str]:
     """Build the query for items with open reports. Deleted items are left out."""
     grouped = (
         select(Report.post_id, Report.comment_id, func.max(Report.id).label("latest_id"))

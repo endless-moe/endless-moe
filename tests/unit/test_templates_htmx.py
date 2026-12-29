@@ -53,7 +53,7 @@ def test_base_loads_htmx(client: TestClient) -> None:
     text = client.get("/login").text
 
     assert """<meta name="htmx-config" content='{"prefix":""}'>""" in text
-    htmx = text.index('<script src="http://testserver/static/js/htmx-4.0.0.min.js" defer>')
+    htmx = text.index('<script src="http://testserver/static/js/htmx-4.0.2.min.js" defer>')
     forms = text.index('<script src="http://testserver/static/js/htmx-forms.js" defer>')
     assert text.index('<meta name="htmx-config"') < htmx < forms
 

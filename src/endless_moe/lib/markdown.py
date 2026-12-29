@@ -23,7 +23,6 @@ from markdown_it.rules_block.paragraph import paragraph
 from markdown_it.rules_block.table import table
 from markdown_it.rules_core import StateCore
 from markdown_it.rules_inline import StateInline
-from markdown_it.rules_inline.linkify import SCHEME_RE
 from markdown_it.rules_inline.state_inline import Delimiter
 from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
@@ -36,6 +35,8 @@ from endless_moe.lib.usernames import USERNAME_PATTERN
 MAX_NESTING = 20
 
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+# the scheme of a bare link, matched against the text before its `://`
+_LINK_SCHEME = re.compile(r"(?<![a-z0-9.+-])[a-z][a-z0-9.+-]*$", re.IGNORECASE)
 _ALIGN_STYLE = re.compile(r"^text-align:(left|center|right)$")
 
 # the sanitizer allows exactly what the renderer emits
@@ -221,9 +222,11 @@ def _linkify(state: StateInline, silent: bool) -> bool:
     # silent mode leaves `state.pending` empty, so markdown-it's own rule never matches there
     if silent or state.linkLevel > 0 or not state.src.startswith("://", pos):
         return False
-    if not (match := SCHEME_RE.search(state.pending)):
+    # searching all of `state.pending` at every `://` is slow on long text. 11 characters is more
+    # than any scheme linkify knows
+    if not (match := _LINK_SCHEME.search(state.pending[-11:])):
         return False
-    proto = match[1]
+    proto = match[0]
     assert state.md.linkify is not None
     if not (link := state.md.linkify.match_at_start(state.src[pos - len(proto) :])):
         return False
