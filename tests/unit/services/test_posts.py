@@ -770,11 +770,11 @@ async def test_delete_post(
 
     assert await service.delete_post(actor=VIEWER, slug="ABC12") is post
 
-    # a concurrent report waits for the delete, then sees the post deleted
+    # the lock makes a concurrent report wait and then see the post as deleted
     calls.get_post.assert_awaited_once_with(session, "ABC12", lock=True)
     assert post.deleted_at is not None
     assert not post.admin_deleted
-    # only the post's own id is given: reports on its comments stay open
+    # only passes the post's own id because reports on its comments stay open
     assert order.mock_calls == [
         call.close_open_reports(
             session, post_id=3, outcome=ReportOutcome.DELETED, closed_by_id=None, at=post.deleted_at
@@ -796,7 +796,7 @@ async def test_delete_post_unknown(
     ("deleted_at", "error", "message"),
     [
         (None, NotPostAuthor, "not the author of post abc12"),
-        # not found, not a refusal that confirms it exists
+        # `NotPostAuthor` would confirm that it exists
         (DELETED_AT, PostNotFound, "no post ABC12"),
     ],
     ids=["live", "deleted"],
@@ -890,7 +890,7 @@ async def test_edit_post_text_after_grace(
 ) -> None:
     post = _own_post(age=AFTER_GRACE)
     calls.get_post.return_value = post
-    # the text the post held when the version was saved
+    # the post's text when the version was saved
     saved: list[str | None] = []
     calls.add_post_edit.side_effect = lambda *_, **__: saved.append(post.text)
     order = MagicMock()
@@ -978,7 +978,7 @@ async def test_edit_post_tags_only_after_grace(
         ),
         call.commit(),
     ]
-    # the post log records the tag change
+    # tag changes go in the post log instead
     calls.add_post_edit.assert_not_called()
     assert post.edited_at is None
     # an author's own edit isn't a moderation action
@@ -1144,7 +1144,7 @@ async def test_edit_post_unknown(
     [
         (8, None, NotPostAuthor, "not the author of post abc12"),
         (7, DELETED_AT, PostNotFound, "no post ABC12"),
-        # not found for everyone, not a refusal that confirms it exists
+        # `NotPostAuthor` would confirm that it exists
         (8, DELETED_AT, PostNotFound, "no post ABC12"),
     ],
     ids=["not author", "deleted", "deleted not author"],
@@ -1182,7 +1182,7 @@ async def test_record_visit(
 
     assert await service.record_visit(make_post(id=3, slug="abc12"), VIEWER) == previous
 
-    # recorded visit_lookback (default 5 seconds) early
+    # `visit_lookback` is 5 seconds by default
     assert order.mock_calls == [
         call.record_post_visit(session, user_id=7, post_id=3, at=frozen_now - timedelta(seconds=5)),
         call.commit(),
@@ -1374,7 +1374,6 @@ async def test_edit_post_reorder_no_log(
 
     await _edit_post(service, text="old words", tags="b\na")
 
-    # saved, with no log entry and no version
     assert post.tags == ["b", "a"]
     calls.record_post_log_entry.assert_not_awaited()
     calls.add_post_edit.assert_not_called()
@@ -1417,7 +1416,7 @@ async def test_edit_post_tags_after_grace(
         ),
         call.commit(),
     ]
-    # a tag change alone isn't a version and isn't marked edited
+    # a tag change alone doesn't mark the post as edited
     calls.add_post_edit.assert_not_called()
     assert post.edited_at is None
     assert post.text_html == "<p>stored</p>"

@@ -1,4 +1,4 @@
-"""Reports and report reasons: reporting, closing, the queue's items, purge."""
+"""Reports, report reasons and the items in the report queue."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,10 +37,11 @@ class ReportReasonNotFound(NotFound):
 
 @dataclass(frozen=True)
 class OpenItem:
-    """A post or comment with open reports, and its newest open report."""
+    """A post or comment with open reports."""
 
     post_id: int | None
     comment_id: int | None
+    # the newest open report
     latest_id: int
     latest_slug: str
 
@@ -49,8 +50,10 @@ async def list_reasons(
     session: AsyncSession, *, include_retired: bool, lock: bool = False
 ) -> list[ReportReason]:
     """
-    Return the reasons by `position`; retired ones only with `include_retired`. With `lock`,
-    their rows are locked until the transaction ends and reloaded.
+    List reasons in the order the report form shows them.
+
+    With `lock`, their rows stay locked until the transaction ends. Their values are read again even
+    if the session already had the reasons.
     """
     query = select(ReportReason).order_by(ReportReason.position, ReportReason.id)
     if not include_retired:
@@ -64,11 +67,12 @@ async def get_reason(
     session: AsyncSession, slug: str, *, lock: bool = False
 ) -> ReportReason | None:
     """
-    Return the reason with `slug`, case-insensitively, retired or not. With `lock`, its row is
-    locked until the transaction ends.
+    Get a reason, including retired ones.
+
+    With `lock`, the row stays locked until the transaction ends.
     """
     slug = slug.lower()
-    # as in data.posts.get_post
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     query = select(ReportReason).where(ReportReason.slug == slug)
@@ -81,10 +85,10 @@ async def create_reason(
     session: AsyncSession, *, label: str, description: str | None
 ) -> ReportReason:
     """
-    Insert a reason after the last one; `id` and `slug` are set on the returned row.
+    Add a reason after the last one.
 
-    Every reason's row is locked first, until the transaction ends, so that concurrent adds
-    and moves read the last position one at a time.
+    Every existing reason stays locked until the transaction ends. Without that, two reasons added
+    at once could get the same position.
     """
     await session.execute(select(ReportReason.id).with_for_update())
     next_position = select(func.coalesce(func.max(ReportReason.position), 0) + 1).scalar_subquery()
@@ -103,11 +107,10 @@ async def create_report(
     reasons: list[ReportReason],
 ) -> Report:
     """
-    Insert a report and a choice row per reason; `id`, `slug` and `reasons` are set on the
-    returned row.
+    Add a report with its reasons loaded.
 
-    Raises `IntegrityError` on one of `OPEN_REPORT_UNIQUE_INDEXES` if the reporter already has
-    an open report on the item.
+    Fails with an `IntegrityError` on one of `OPEN_REPORT_UNIQUE_INDEXES` if the reporter already
+    has an open report on the item.
     """
     report = await insert_with_slug(
         session,
@@ -129,7 +132,6 @@ async def create_report(
 async def has_open_report(
     session: AsyncSession, *, reporter_id: int, post_id: int | None, comment_id: int | None
 ) -> bool:
-    """Return whether user `reporter_id` has an open report on the post or the comment."""
     item = Report.post_id == post_id if post_id is not None else Report.comment_id == comment_id
     query = select(
         exists().where(Report.reporter_id == reporter_id, Report.closed_at.is_(None), item)
@@ -146,7 +148,7 @@ async def close_open_reports(
     closed_by_id: int | None,
     at: datetime,
 ) -> int:
-    """Close the open reports on the post or the comment; return how many."""
+    """Close the open reports on a post or comment and return how many."""
     item = Report.post_id == post_id if post_id is not None else Report.comment_id == comment_id
     result = await session.execute(
         update(Report)
@@ -159,8 +161,10 @@ async def close_open_reports(
 
 async def close_reports_on_user_content(session: AsyncSession, *, user: User, at: datetime) -> None:
     """
-    Close the open reports on `user`'s posts and comments not yet deleted as `DELETED`, with
-    no closer. Call before marking that content deleted.
+    Close the open reports on a user's posts and comments with the outcome `DELETED`.
+
+    Call it before marking the posts and comments as deleted because it skips deleted ones.
+    `closed_by_id` stays NULL.
     """
     live_posts = select(Post.id).where(Post.user_id == user.id, Post.deleted_at.is_(None))
     live_comments = select(Comment.id).where(
@@ -178,10 +182,7 @@ async def close_reports_on_user_content(session: AsyncSession, *, user: User, at
 
 
 def _open_items(*, see_removed_posts: bool, see_removed_comments: bool) -> Select[Any]:
-    """
-    Return a query for the items with open reports, each with its newest open report's id and
-    slug; deleted items and, unless allowed, removed ones left out.
-    """
+    """Build the query for items with open reports. Deleted items are left out."""
     grouped = (
         select(Report.post_id, Report.comment_id, func.max(Report.id).label("latest_id"))
         .where(Report.closed_at.is_(None))
@@ -214,13 +215,13 @@ async def list_open_items(
     before_id: int | None,
 ) -> list[OpenItem]:
     """
-    Return up to `limit` items with open reports, the one with the newest open report first.
+    List items with open reports, sorted by newest open report.
 
-    With `after_id`, only items whose newest open report's id is below it. With `before_id`,
-    only items whose newest open report's id is above it: the `limit` nearest to it, still
-    newest first. Deleted items are left out; so are removed posts unless
-    `see_removed_posts`, and removed comments unless `see_removed_comments`. A comment's post
-    doesn't affect it.
+    `after_id` and `before_id` are report ids. Give only one. `after_id` lists items whose newest
+    open report is older than that report. `before_id` lists the closest items whose newest open
+    report is newer.
+
+    Deleted items are left out. A comment is still listed if its post is removed or deleted.
     """
     query = _open_items(
         see_removed_posts=see_removed_posts, see_removed_comments=see_removed_comments
@@ -244,7 +245,7 @@ async def list_open_items(
 async def count_open_items(
     session: AsyncSession, *, see_removed_posts: bool, see_removed_comments: bool
 ) -> int:
-    """Return how many items `list_open_items` would list over every page."""
+    """Count the items `list_open_items` lists across all pages."""
     items = _open_items(
         see_removed_posts=see_removed_posts, see_removed_comments=see_removed_comments
     ).subquery()
@@ -253,9 +254,10 @@ async def count_open_items(
 
 async def list_item_reports(session: AsyncSession, items: list[OpenItem]) -> list[Report]:
     """
-    Return every report, open and closed, on `items`, newest first, with `reporter`, `reasons`,
-    and `post` (group, author, remover) or `comment` (author, remover, and its post with group)
-    loaded.
+    List every report on the items, newest first, including closed ones.
+
+    Reports come with their reporter, reasons and item. Posts have their group, author and remover
+    loaded. Comments have their author, remover and post loaded, but the post only has its group.
     """
     post_ids = sorted({item.post_id for item in items if item.post_id is not None})
     comment_ids = sorted({item.comment_id for item in items if item.comment_id is not None})
@@ -285,8 +287,9 @@ async def list_item_reports(session: AsyncSession, items: list[OpenItem]) -> lis
 
 async def list_post_reports(session: AsyncSession, post_id: int) -> list[Report]:
     """
-    Return every report, open and closed, on post `post_id` and on its comments, newest first,
-    with `reporter`, `reasons` and `comment` loaded.
+    List every report on a post and its comments, newest first, including closed ones.
+
+    Reports come with their reporter, reasons and comment.
     """
     post_comments = select(Comment.id).where(Comment.post_id == post_id)
     query = (
@@ -304,8 +307,9 @@ async def list_post_reports(session: AsyncSession, post_id: int) -> list[Report]
 
 async def list_reports_for_posts(session: AsyncSession, post_ids: list[int]) -> list[Report]:
     """
-    Return every report, open and closed, on the posts `post_ids` themselves (not their
-    comments), newest first, with `reporter` and `reasons` loaded.
+    List every report on the posts, newest first, including closed ones.
+
+    Reports on their comments aren't included. Reports come with their reporter and reasons.
     """
     query = (
         select(Report)
@@ -317,9 +321,13 @@ async def list_reports_for_posts(session: AsyncSession, post_ids: list[int]) -> 
 
 
 async def report_id_for_cursor(session: AsyncSession, slug: str) -> int | None:
-    """Return the id of the report with `slug`, case-insensitively, open or closed."""
+    """
+    Get the id of a report used as a page cursor.
+
+    Closed reports are found too. The report can be closed after the page linking here was served.
+    """
     slug = slug.lower()
-    # as in data.posts.get_post
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     return await session.scalar(select(Report.id).where(Report.slug == slug))
@@ -327,14 +335,15 @@ async def report_id_for_cursor(session: AsyncSession, slug: str) -> int | None:
 
 async def get_report(session: AsyncSession, slug: str, *, lock: bool = False) -> Report | None:
     """
-    Return the report with `slug`, case-insensitively, with `reporter`, `reasons`, `post` with
-    its group, and `comment` with its post and group loaded.
+    Get a report with its reporter, reasons and item loaded.
 
-    With `lock`, the report's row is locked until the transaction ends, and the returned report
-    has the row's current values even if the session already held it.
+    Posts come with their group. Comments come with their post and its group.
+
+    With `lock`, the report's row stays locked until the transaction ends. Its values are read again
+    even if the session already had the report.
     """
     slug = slug.lower()
-    # as in data.posts.get_post
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     query = select(Report).where(Report.slug == slug)
@@ -353,7 +362,7 @@ async def get_report(session: AsyncSession, slug: str, *, lock: bool = False) ->
 
 
 async def blank_purged_report_text(session: AsyncSession) -> int:
-    """Erase the text of reports on purged posts and comments; return how many."""
+    """Erase the text of reports on purged posts and comments and return how many."""
     # a purged post has a NULL title and a purged comment NULL text
     purged_posts = select(Post.id).where(Post.title.is_(None))
     purged_comments = select(Comment.id).where(Comment.text.is_(None))

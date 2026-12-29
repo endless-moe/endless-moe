@@ -1,7 +1,7 @@
 """
-Comment threads as trees, and the flat token list the post template renders them from.
+Comment trees and the flat list of tokens the post template renders them from.
 
-The functions iterate with explicit stacks: a reply chain can be deeper than Python's
+These functions use stacks instead of recursion because a reply chain can be deeper than Python's
 recursion limit.
 """
 
@@ -14,22 +14,22 @@ from typing import Literal
 from endless_moe.models.comment import Comment
 from endless_moe.models.comment_edit import CommentEdit
 
-# deepest rendered nesting; deeper comments render flat at this depth with a "Reply to" link
+# deeper comments render flat at this depth with a "Reply to" link
 MAX_NESTING_DEPTH = 100
 
 
-# eq=False: nodes compare by identity; field comparison would walk the whole tree
+# eq=False because comparing fields would walk the whole tree
 @dataclass(eq=False)
 class CommentNode:
     comment: Comment
-    # None when the comment is hidden from the viewer: render the placeholder
+    # None if hidden from the viewer. a placeholder is rendered instead
     text_html: str | None
-    # true depth; top-level is 0
+    # 0 for top-level comments. can be more than MAX_NESTING_DEPTH
     depth: int = 0
-    # repr=False: parent and replies refer to each other
+    # repr=False because parent and replies refer to each other
     parent: CommentNode | None = field(default=None, repr=False)
     replies: list[CommentNode] = field(default_factory=list, repr=False)
-    # saved earlier versions, newest first; only filled in for admins
+    # earlier versions, newest first. always empty for non-admins
     edits: list[CommentEdit] = field(default_factory=list, repr=False)
 
 
@@ -39,11 +39,10 @@ def build_tree(
     edits: Mapping[int, list[CommentEdit]] | None = None,
 ) -> list[CommentNode]:
     """
-    Return the top-level nodes of `comments`, each level in input order.
+    Nest comments under their parents and return the top-level ones.
 
-    `text_html` and `edits` are keyed by comment id; a comment missing from `edits` gets none.
-    Every `parent_id` must be the id of a comment in `comments`. A reply listed before its
-    parent still nests under it.
+    Every level keeps the order of `comments`. Each reply's parent has to be in there too but can
+    come after it. `text_html` and `edits` are keyed by comment id.
     """
     edits = edits or {}
     nodes = {c.id: CommentNode(c, text_html[c.id], edits=edits.get(c.id, [])) for c in comments}
@@ -68,12 +67,12 @@ def prune_hidden(
     roots: list[CommentNode], keep: AbstractSet[int] = frozenset()
 ) -> list[CommentNode]:
     """
-    Remove every hidden node with no visible node below it, except those whose comment id is
-    in `keep`; return the remaining roots.
+    Remove hidden comments unless a visible one is below them. Return the remaining roots.
 
-    Hidden means `text_html is None`. Order is kept. Changes the nodes' `replies` in place.
+    `keep` has ids of hidden comments to treat as visible. The nodes' `replies` are changed in
+    place.
     """
-    # pre-order: every node comes before its descendants, so reversed, after them
+    # parents come before their replies, so reversed() gets replies first
     order: list[CommentNode] = []
     stack = list(roots)
     while stack:
@@ -93,7 +92,7 @@ class TreeToken:
     kind: Literal["comment_start", "replies_start", "replies_end", "comment_end"]
     # set on comment_start only
     node: CommentNode | None = None
-    # comment_start: rendered depth, min(true depth, max_depth)
+    # comment_start: rendered depth, at most max_depth
     # replies_start: rendered depth of the comments the list holds
     depth: int = 0
     # the rest are set on comment_start only
@@ -117,13 +116,11 @@ def visit_marks(
     roots: list[CommentNode], *, since: datetime, viewer_id: int, collapse: bool
 ) -> tuple[set[int], set[int]]:
     """
-    Return the ids of the comments under `roots` that are new since `since`, and of those to
-    render collapsed.
+    Return the ids of new comments and the ids of comments to collapse.
 
-    New: created after `since`, not by `viewer_id`, visible (`text_html` not None), and
-    neither deleted nor removed. When `collapse` is true and something is new, the new
-    comments and their ancestors stay open; every other comment that is top-level or
-    replies to an open comment is collapsed. Otherwise nothing is collapsed.
+    The viewer's own comments never count as new. With `collapse`, new comments and their
+    ancestors stay open and every other branch is collapsed at its top comment. If there are only
+    old comments, they all stay open.
     """
     nodes: list[CommentNode] = []
     stack = list(roots)
@@ -146,7 +143,7 @@ def visit_marks(
     open_nodes: set[CommentNode] = set()
     for walk in new_nodes:
         current: CommentNode | None = walk
-        # stops at the first node already open: its ancestors are open too
+        # stops at a node that's already open because its ancestors are too
         while current is not None and current not in open_nodes:
             open_nodes.add(current)
             current = current.parent
@@ -166,15 +163,13 @@ def flatten_tree(
     collapsed: AbstractSet[int] = frozenset(),
 ) -> list[TreeToken]:
     """
-    Return the tree under `roots` as pre-order tokens, for markup without template recursion.
+    Turn the tree into a flat list of tokens so the template doesn't need recursion.
 
-    A comment above `max_depth` with replies wraps them in `replies_start` and `replies_end`
-    between its `comment_start` and `comment_end`. A comment at `max_depth` renders without
-    nested replies; its descendants follow it in pre-order at `max_depth`, each with
-    `reply_to` set to its parent. A `comment_start` whose comment id is in `new` or
-    `collapsed` has that flag set.
+    Replies go between `replies_start` and `replies_end`, before their parent's `comment_end`.
+    Everything below a comment at `max_depth` comes after its `comment_end` instead, at the same
+    depth and with `reply_to` set. `new` and `collapsed` are comment ids.
     """
-    # pre-order: every node comes before its descendants, so reversed, after them
+    # parents come before their replies, so reversed() gets replies first
     order: list[CommentNode] = []
     stack_nodes = list(roots)
     while stack_nodes:

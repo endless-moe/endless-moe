@@ -25,20 +25,18 @@ class PostLogAction(StrEnum):
     POST_MOVED = "post_moved"
 
 
-# an admin may blank the details of these
+# admins can erase the details of these
 REDACTABLE_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
     {PostLogAction.POST_TAGS_EDITED, PostLogAction.POST_TITLE_EDITED}
 )
 
-# the actor of these is named to every viewer; an author's own edits are among them. Every
-# other action's actor shows as "a moderator" to viewers who are neither admins nor holders of
-# the action's grant (`MOD_LOG_GRANT`).
+# everyone can see who did these. for other actions it's only admins and mods with the grant from
+# `MOD_LOG_GRANT`, and the rest see "a moderator"
 NAMED_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
     {PostLogAction.POST_TAGS_EDITED, PostLogAction.POST_TITLE_EDITED}
 )
 
-# the actor of these is named to every viewer when the actor wrote the item; otherwise as for
-# any action outside `NAMED_POST_LOG_ACTIONS`
+# everyone can see who did these if it was the post's author
 AUTHOR_NAMED_POST_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
     {
         PostLogAction.POST_DISTINGUISHED,
@@ -53,13 +51,10 @@ COMMENT_DISTINGUISH_LOG_ACTIONS: frozenset[PostLogAction] = frozenset(
 
 class PostLogEntry(IdMixin, SlugMixin, Base):
     """
-    One change to a post or one of its comments, shown publicly in the post's log: by its
-    author after the edit grace period, by a grant-holder, or by an author distinguishing their
-    own post or comment. Rows are appended; only redaction and the purge change one afterwards.
+    An entry in a post's public log. The author's own edits in the grace period aren't logged.
 
-    Doesn't include IP or user agent or a reason: the table is shown to users. A change by
-    someone other than the author, and any distinguish or move action, also has a `mod_actions`
-    row linking to this one, which holds the reason.
+    Mod actions also have a `mod_actions` row that links here. The reason is only there because
+    everyone can see these rows.
     """
 
     __tablename__ = "post_log_entries"
@@ -69,12 +64,11 @@ class PostLogEntry(IdMixin, SlugMixin, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
     actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # the comment acted on, for comment actions
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
-    # a `PostLogAction` value; no check constraint, so adding an action only needs enum update
+    # a `PostLogAction` value. no CHECK so adding one doesn't need a migration
     action: Mapped[str] = mapped_column(String)
-    # `old` and `new` values, or `as` for distinguish actions; emptied by redaction and the
-    # post's purge (not a comment's)
+    # `old` and `new` values or `as` for distinguish actions. erased by a redaction or when the post
+    # is purged
     details: Mapped[dict[str, object]] = mapped_column(JSONB, server_default=text("'{}'"))
     redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     redacted_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))

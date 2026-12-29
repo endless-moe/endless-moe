@@ -113,7 +113,7 @@ def mod_note_service() -> MagicMock:
 def ban_service() -> MagicMock:
     mock = reused_autospec(BanService)
     mock.markers.return_value = set()
-    # current_viewer renders the slug in a banned user's notice
+    # `current_viewer` loads this for the banned user's notice
     mock.conversation_slug.return_value = None
     return mock
 
@@ -121,7 +121,7 @@ def ban_service() -> MagicMock:
 @pytest.fixture
 def conversation_service() -> MagicMock:
     mock = reused_autospec(ConversationService)
-    # current_viewer renders the count in the header; the autospec default is a truthy mock
+    # `current_viewer` loads this for the header. the autospec default is a mock, which is truthy
     mock.unread_count.return_value = 0
     return mock
 
@@ -129,7 +129,7 @@ def conversation_service() -> MagicMock:
 @pytest.fixture
 def modmail_service() -> MagicMock:
     mock = reused_autospec(ModmailService)
-    # current_viewer renders the count in the header for holders
+    # `current_viewer` loads this for viewers with the modmail grant
     mock.unread_count.return_value = 0
     return mock
 
@@ -138,7 +138,7 @@ def modmail_service() -> MagicMock:
 def notification_service() -> MagicMock:
     mock = reused_autospec(NotificationService)
     mock.page.return_value = NotificationPage([], [], None)
-    # current_viewer renders the count in the header; the autospec default is a truthy mock
+    # `current_viewer` loads this for the header. the autospec default is a mock, which is truthy
     mock.unread_count.return_value = 0
     return mock
 
@@ -150,7 +150,7 @@ def report_service() -> MagicMock:
     mock.queue.return_value = QueuePage([], None)
     mock.item_reports.return_value = {}
     mock.listing_reports.return_value = {}
-    # current_viewer renders the count in the header for holders
+    # `current_viewer` loads this for viewers with the reports grant
     mock.open_count.return_value = 0
     return mock
 
@@ -189,17 +189,13 @@ def grant_service() -> MagicMock:
 
 @pytest.fixture
 def user_service() -> MagicMock:
-    """Return a mock `UserService`; `client` doesn't use it unless a test file overrides that."""
+    """Return a mock `UserService`. Test files have to override `client` to use it."""
     return reused_autospec(UserService)
 
 
 @pytest.fixture
 def recovery_service() -> MagicMock:
-    """
-    Return a mock `RecoveryService` with live links, for an account without a recovery email.
-
-    `client` doesn't use it unless a test file overrides that.
-    """
+    """Return a mock `RecoveryService`. Test files have to override `client` to use it."""
     mock = reused_autospec(RecoveryService)
     mock.request_password_reset.return_value = None
     mock.reset_token_live.return_value = True
@@ -253,7 +249,7 @@ def client(
 
 @pytest.fixture
 def post(post: Post, post_service: MagicMock) -> Post:
-    """Return `make_post`'s post with every default, which `post_service.post` returns."""
+    """Return `make_post`'s default post. `post_service.post` returns it too."""
     post_service.post.return_value = post
     return post
 

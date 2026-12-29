@@ -8,7 +8,7 @@ import httpx2
 from tests.integration.conftest import Member
 
 ROLE = '<dd class="user-role"><a href="/moderators">'
-# the stack's edit grace period; defaults to compose.yaml's
+# has to match the stack. the default is the value in compose.yaml
 EDIT_GRACE_SECONDS = float(os.environ.get("EDIT_GRACE_SECONDS", "3"))
 
 
@@ -104,7 +104,7 @@ def test_tag_edit_pins_and_bars(
     )
     assert edited.status_code == 303
 
-    # inside the grace period too: the author's edits are checked against pins and bars
+    # refused in the grace period too because pins and bars always apply to the author
     dropped = author.client.post(f"{_slugless(post_path)}/edit", data={"text": "Hi", "tags": "x"})
     assert dropped.status_code == 422
     assert "Tag &#34;spoiler&#34; was added by a moderator" in dropped.text

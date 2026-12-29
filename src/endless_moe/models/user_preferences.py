@@ -48,19 +48,19 @@ PAGE_WIDTH_LABELS: dict[PageWidth, str] = {
 
 
 class UserPreferences(Base):
-    """A user's account-wide view preferences, one column each; no row means every default."""
+    """A user's account-wide view preferences. Users without a row have the defaults."""
 
     __tablename__ = "user_preferences"
 
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
     )
-    # a `Theme` value; no check constraint, so adding a theme only needs an enum update
+    # a `Theme` value. no CHECK so adding one doesn't need a migration
     theme: Mapped[str] = mapped_column(String, server_default=Theme.SYSTEM.value)
-    # a `PageWidth` value; no check constraint, so adding a width only needs an enum update
+    # a `PageWidth` value. no CHECK so adding one doesn't need a migration
     page_width: Mapped[str] = mapped_column(String, server_default=PageWidth.NARROW.value)
     collapse_old_comments: Mapped[bool] = mapped_column(server_default=true())
-    # a `PostSort` and a `ListingPeriod` value, what home opens with, and groups without their
-    # own default; no check constraints, so adding a value only needs an enum update
+    # what home and groups without their own default open with. a `PostSort` and a `ListingPeriod`
+    # value. no CHECK so adding one doesn't need a migration
     home_sort: Mapped[str] = mapped_column(String, server_default=PostSort.ACTIVITY.value)
     home_period: Mapped[str] = mapped_column(String, server_default=ListingPeriod.ALL.value)

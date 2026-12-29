@@ -1,4 +1,4 @@
-"""Reading the post log and the moderation log, and redacting post log entries."""
+"""The public log of each post and the moderation log."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -42,11 +42,10 @@ def _quoted_tags(tags: list[str]) -> str:
 
 def describe(action: str, details: dict[str, object], *, redacted: bool) -> str:
     """
-    Return the log text for `action` with `details`, after the actor's name.
+    Write the text that follows the actor's name in either log.
 
-    Serves both logs: post log and moderation log actions share their strings. A tag or title
-    action with `redacted` or empty `details` (redacted or purged) is described without values,
-    and so is a move with empty `details` (purged).
+    `details` is empty if the entry was redacted or its post was purged. The text then leaves out
+    the values.
     """
     match action:
         case PostLogAction.POST_TAGS_EDITED | PostLogAction.POST_TITLE_EDITED:
@@ -159,30 +158,31 @@ class LogEntry:
     slug: str
     created_at: datetime
     action: str
-    # None: shown as "a moderator", for a post log viewer without the action's grant
+    # None if the viewer can't see who did it, which is shown as "a moderator"
     actor: User | None
-    # the actor wrote the post; only set in the post log, and never with an unnamed actor
+    # True if the actor wrote the post. always False in the mod log and when `actor` is None
     is_op: bool
     description: str
-    # the moderator's reason; always None in the post log, which is public
+    # always None in the post log because it's public
     reason: str | None
-    # the post log entry an admin may redact from this line; None once redacted
+    # the post log entry that admins can redact here. None if it can't be or already was. set for
+    # every viewer so the template has to check for an admin
     redact_slug: str | None
-    # the post acted on, when the viewer may see it; always None in the post log
+    # always None in the post log. in the mod log it can be a removed post the viewer can't see, so
+    # the template has to check before showing its title
     post: Post | None
     target_user: User | None
-    # the comment acted on, for comment actions
     comment: Comment | None = None
-    # the conversation a ban started, on a `user_banned` line for a holder of the modmail grant
+    # the conversation a ban started. None if the viewer can't read modmail
     conversation_slug: str | None = None
 
 
 @dataclass(frozen=True)
 class ModLogPage:
     entries: list[LogEntry]
-    # the `after` value for the next page; None on the last page
+    # None on the last page
     next_after: str | None
-    # the `before` value for the previous page; None on the first page
+    # None on the first page
     prev_before: str | None = None
 
 
@@ -192,16 +192,14 @@ class ModLogService:
 
     async def post_log(self, post: Post, viewer: Viewer | None) -> list[LogEntry]:
         """
-        Return `post`'s log, newest first.
+        Get a post's log, newest first.
 
-        Empty without a query when the post is purged, or deleted and `viewer` isn't an admin.
-        The actor of an entry outside `NAMED_POST_LOG_ACTIONS` is `None` unless `viewer` is an
-        admin or holds the action's grant (`MOD_LOG_GRANT`), or the entry is an
-        `AUTHOR_NAMED_POST_LOG_ACTIONS` or `COMMENT_DISTINGUISH_LOG_ACTIONS` one by the author of
-        the post or comment acted on. On a removed post `viewer` can't see,
-        `NAMED_POST_LOG_ACTIONS` and `AUTHOR_NAMED_POST_LOG_ACTIONS` entries are left out: they
-        hold the title and tags, or name the author. An entry about a comment `viewer` can't see
-        is left out.
+        Empty if the post is purged. Only admins can see the log of a deleted post. Entries about
+        comments the viewer can't see are left out.
+
+        Everyone can see who did an action in `NAMED_POST_LOG_ACTIONS`. For the rest it's only
+        admins and mods with the grant for that action. The exception is an author distinguishing
+        their own post or comment or moving their own post, which everyone can see.
         """
         if post.title is None or (
             post.deleted_at is not None and not (viewer is not None and viewer.is_admin)
@@ -211,13 +209,14 @@ class ModLogService:
         entries = []
         for row in await list_post_log(self.session, post.id):
             named_action = row.action in NAMED_POST_LOG_ACTIONS
+            # these show the title and tags or name the author, which are hidden with the post
             if hidden and (named_action or row.action in AUTHOR_NAMED_POST_LOG_ACTIONS):
                 continue
             comment = row.comment
             if comment is not None and not comment.visible_to(viewer):
                 continue
-            # post log actions share their strings with ModAction; None for a stored value no
-            # longer in ModAction, whose actor only admins see
+            # post log actions have the same values in `ModAction`. None if the stored action no
+            # longer exists, and then only admins see the actor
             grant = MOD_LOG_GRANT.get(cast(ModAction, row.action))
             item_author_id = comment.user_id if comment is not None else post.user_id
             named = (
@@ -237,7 +236,7 @@ class ModLogService:
                     created_at=row.created_at,
                     action=row.action,
                     actor=row.actor if named else None,
-                    # not on a post `viewer` can't see: it would name the post's author
+                    # on a post the viewer can't see, this would reveal the author
                     is_op=named and not hidden and row.actor_id == post.user_id,
                     description=describe(
                         row.action, row.details, redacted=row.redacted_at is not None
@@ -255,15 +254,9 @@ class ModLogService:
 
     async def mod_log(self, viewer: Viewer, after: str | None, before: str | None) -> ModLogPage:
         """
-        Return a page of the moderation log, newest first, starting after the row with slug
-        `after` or ending before the row with slug `before`.
+        List the moderation log, newest first. Mods only see the actions their grants cover.
 
-        Admins and holders of `Grant.ALL` see every action; others see the actions their
-        grants show (`MOD_LOG_GRANT`); a banned viewer, none. Raises `NotAllowed` when that's
-        none, and `ModActionNotFound` for an unknown `after` or `before`. An action with a post
-        log entry is described from the entry's values; a redaction describes itself. A
-        `user_banned` line carries the slug of the conversation the ban started, for a holder of
-        `Grant.MODMAIL`.
+        `after` and `before` are mod action slugs.
         """
         if not may_view_mod_log(viewer):
             raise NotAllowed
@@ -288,7 +281,8 @@ class ModLogService:
         )
         entries = []
         for row in rows:
-            # a redaction's linked entry is the one it blanked, not its own description
+            # details of a public action are on its post log entry. a redaction instead links to the
+            # entry it blanked
             linked = row.post_log_entry if row.action != ModAction.LOG_REDACTED else None
             if linked is not None:
                 description = describe(
@@ -331,13 +325,9 @@ class ModLogService:
         self, *, actor: Viewer, slug: str, reason: str, origin: Origin
     ) -> PostLogEntry:
         """
-        Blank the values of the post log entry with `slug`; return it with its post loaded.
+        Permanently erase the details of a post log entry.
 
-        The caller checks that `actor` is an admin. Raises `ValueError` for an invalid
-        `reason`, before anything is written, and `PostLogEntryNotFound` for an unknown slug
-        or an action outside `REDACTABLE_POST_LOG_ACTIONS`. Writes a `log_redacted` row
-        holding `reason` and an audit event naming that row. An entry already redacted is
-        returned as it is, with nothing written.
+        The caller has to check that `actor` is an admin.
         """
         normalized_reason = validate_reason(reason)
         entry = await lock_post_log_entry(self.session, slug)

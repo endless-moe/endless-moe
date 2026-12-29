@@ -1,4 +1,4 @@
-"""Bookmarking posts and comments, and the viewer's bookmark state for rendered items."""
+"""Bookmarks on posts and comments."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -29,7 +29,7 @@ from endless_moe.services.posts import POSTS_PER_PAGE
 
 @dataclass(frozen=True)
 class BookmarkState:
-    """Which of a page's posts and comments the viewer has bookmarked, by id."""
+    """Ids of the posts and comments on a page that the viewer has bookmarked."""
 
     post_ids: frozenset[int] = frozenset()
     comment_ids: frozenset[int] = frozenset()
@@ -37,47 +37,38 @@ class BookmarkState:
 
 @dataclass(frozen=True)
 class BookmarkPostPage:
-    """
-    One page of the viewer's bookmarked posts. `next_after` is the next page's cursor, `None`
-    on the last page; `prev_before` is the previous page's cursor, `None` on the first page;
-    `new_comments` maps post ids to the viewer's new comment counts, posts without new comments
-    left out; `state` marks every listed post bookmarked.
-    """
-
     posts: list[Post]
+    # None on the last page
     next_after: TimeCursor | None
+    # how many new comments each post has, by post id. posts without any are left out
     new_comments: dict[int, int]
+    # has every post on the page
     state: BookmarkState
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
 @dataclass(frozen=True)
 class BookmarkCommentPage:
-    """
-    One page of the viewer's bookmarked comments. `next_after` is the next page's cursor,
-    `None` on the last page; `prev_before` is the previous page's cursor, `None` on the first
-    page; `state` marks every listed comment bookmarked.
-    """
-
     comments: list[Comment]
+    # None on the last page
     next_after: TimeCursor | None
+    # has every comment on the page
     state: BookmarkState
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
 @dataclass(frozen=True)
 class BookmarkItemPage:
-    """
-    One page of the viewer's bookmarked posts and comments. `next_after` is the next page's
-    cursor, `None` on the last page; `prev_before` is the previous page's cursor, `None` on the
-    first page; `new_comments` maps post ids to the viewer's new comment counts, posts without
-    new comments left out; `state` marks every listed item bookmarked.
-    """
-
     items: list[Post | Comment]
+    # None on the last page
     next_after: TimeCursor | None
+    # how many new comments each post has, by post id. posts without any are left out
     new_comments: dict[int, int]
+    # has every item on the page
     state: BookmarkState
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
@@ -86,12 +77,7 @@ class BookmarkService:
         self.session = session
 
     async def bookmark_post(self, actor: Viewer, slug: str) -> Post:
-        """
-        Bookmark the post with `slug` for `actor` and return it; bookmarking it again keeps the
-        first bookmark's time.
-
-        Raises `PostNotFound` for an unknown post and a post `actor` can't see.
-        """
+        """Bookmark a post. Bookmarking it again keeps the time of the first bookmark."""
         post = await get_post(self.session, slug)
         if post is None or not post.visible_to(actor):
             raise PostNotFound(slug)
@@ -103,10 +89,9 @@ class BookmarkService:
 
     async def unbookmark_post(self, actor: Viewer, slug: str) -> Post:
         """
-        Remove `actor`'s bookmark of the post with `slug`, if any, and return the post; accepted
-        on a post `actor` can't see, so a hidden post can leave the list.
+        Remove the bookmark on a post, if there is one.
 
-        Raises `PostNotFound` for an unknown post.
+        This works on posts the user can't see so they can be cleared from the bookmark list.
         """
         post = await get_post(self.session, slug)
         if post is None:
@@ -116,12 +101,7 @@ class BookmarkService:
         return post
 
     async def bookmark_comment(self, actor: Viewer, post: Post, slug: str) -> Comment:
-        """
-        Bookmark the comment on `post` with `slug` for `actor` and return it with its author
-        and remover loaded; bookmarking it again keeps the first bookmark's time.
-
-        Raises `CommentNotFound` for an unknown comment and a comment `actor` can't see.
-        """
+        """Bookmark a comment. Bookmarking it again keeps the time of the first bookmark."""
         comment = await get_comment(self.session, post, slug, with_users=True)
         if comment is None or not comment.visible_to(actor):
             raise CommentNotFound(slug)
@@ -133,11 +113,9 @@ class BookmarkService:
 
     async def unbookmark_comment(self, actor: Viewer, post: Post, slug: str) -> Comment:
         """
-        Remove `actor`'s bookmark of the comment on `post` with `slug`, if any, and return the
-        comment with its author and remover loaded; accepted on a comment `actor` can't see,
-        so a hidden comment can leave the list.
+        Remove the bookmark on a comment, if there is one.
 
-        Raises `CommentNotFound` for an unknown comment.
+        This works on comments the user can't see so they can be cleared from the bookmark list.
         """
         comment = await get_comment(self.session, post, slug, with_users=True)
         if comment is None:
@@ -149,10 +127,7 @@ class BookmarkService:
     async def posts_page(
         self, viewer: Viewer, after: TimeCursor | None, before: TimeCursor | None
     ) -> BookmarkPostPage:
-        """
-        Return a page of `viewer`'s bookmarked posts, newest bookmark first, starting after
-        `after` or ending before `before`.
-        """
+        """List the viewer's bookmarked posts, newest bookmark first."""
         page = await list_bookmarked_posts(
             self.session, user_id=viewer.id, limit=POSTS_PER_PAGE, after=after, before=before
         )
@@ -169,10 +144,7 @@ class BookmarkService:
     async def comments_page(
         self, viewer: Viewer, after: TimeCursor | None, before: TimeCursor | None
     ) -> BookmarkCommentPage:
-        """
-        Return a page of `viewer`'s bookmarked comments, newest bookmark first, starting after
-        `after` or ending before `before`.
-        """
+        """List the viewer's bookmarked comments, newest bookmark first."""
         page = await list_bookmarked_comments(
             self.session, user_id=viewer.id, limit=POSTS_PER_PAGE, after=after, before=before
         )
@@ -186,10 +158,7 @@ class BookmarkService:
     async def items_page(
         self, viewer: Viewer, after: TimeCursor | None, before: TimeCursor | None
     ) -> BookmarkItemPage:
-        """
-        Return a page of `viewer`'s bookmarked posts and comments, newest bookmark first,
-        starting after `after` or ending before `before`.
-        """
+        """List the viewer's bookmarked posts and comments together, newest bookmark first."""
         page = await list_bookmarked_items(
             self.session, user_id=viewer.id, limit=POSTS_PER_PAGE, after=after, before=before
         )
@@ -211,10 +180,7 @@ class BookmarkService:
         posts: Iterable[Post] = (),
         comments: Iterable[Comment] = (),
     ) -> BookmarkState:
-        """
-        Return which of `posts` and `comments` `viewer` has bookmarked; empty for a logged-out
-        viewer.
-        """
+        """Get which of these posts and comments the viewer has bookmarked."""
         if viewer is None:
             return BookmarkState()
         post_ids = await list_bookmarked_post_ids(

@@ -1,4 +1,4 @@
-"""Grant operations: admins set other users' grants from the user page."""
+"""Users' grants and the moderator roster."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,10 +27,9 @@ _ROLE_ORDER = {"Admin": 0, "Moderator": 1, "Trusted user": 2}
 
 @dataclass(frozen=True, slots=True)
 class RosterEntry:
-    """One row of the moderator roster; `grants` holds display labels."""
-
     user: User
     role: str
+    # display labels. empty for admins and only the `Grant.ALL` label for anyone who holds that
     grants: list[str]
     banned: bool
 
@@ -43,16 +42,15 @@ class GrantService:
         self, *, actor: Viewer, username: str, grants: set[Grant], origin: Origin
     ) -> User:
         """
-        Make `grants` the site-wide grants of the user named `username`; return them.
+        Replace a user's site-wide grants and log each one that was added or removed.
 
-        The caller checks that `actor` is an admin. `Grant.ALL` among `grants` is stored alone.
-        Raises `UserNotFound` if the target doesn't exist and `NotAllowed` if the target is an
-        admin. Each grant added or removed gets a `mod_actions` row and an audit event naming
-        that row; when the set is unchanged, nothing is written.
+        The caller has to check that `actor` is an admin.
         """
+        # locked so a concurrent change waits instead of comparing against outdated grants
         target = await lock_user_by_username(self.session, username)
         if target is None:
             raise UserNotFound(username)
+        # admins already have every grant
         if target.is_admin:
             raise NotAllowed
         if Grant.ALL in grants:
@@ -61,7 +59,7 @@ class GrantService:
             self.session, user_id=target.id, grants=grants, granted_by_id=actor.id
         )
         if not added and not removed:
-            # ends the transaction, releasing the row lock; rollback would expire `target`
+            # releases the lock. a rollback would too but it would also expire `target`
             await self.session.commit()
             return target
         changes = [(ModAction.GRANT_ADDED, AuditAction.GRANT_ADDED, grant) for grant in added] + [
@@ -87,15 +85,13 @@ class GrantService:
         return target
 
     async def site_grants(self, user: User) -> frozenset[str]:
-        """Return the site-wide grant values of `user`; writes nothing."""
         return await list_user_grants(self.session, user.id)
 
     async def roster(self, viewer: Viewer) -> list[RosterEntry]:
         """
-        Return the admins and site-wide grant holders, by role then username.
+        List admins and users with site-wide grants, sorted by role and then username.
 
-        Banned holders are listed only for an admin `viewer`. An admin's entry has an empty
-        grants list, and a `Grant.ALL` holder's lists only that one.
+        Only admins can see the ones who are banned.
         """
         holders = await list_site_grant_holders(self.session)
         banned = await banned_user_ids(
@@ -106,7 +102,7 @@ class GrantService:
             if user.id in banned and not viewer.is_admin:
                 continue
             role = role_label(is_admin=user.is_admin, grants=grants)
-            # the query returns only undeleted admins and holders: each has a username and a role
+            # always set because the query leaves out deleted users and ones without a role
             assert role is not None and user.username is not None
             if user.is_admin:
                 labels = []

@@ -44,7 +44,7 @@ LOCKED_AT = datetime(2026, 11, 19, 9, 0, tzinfo=UTC)
 
 
 def _chain(length: int) -> list[Comment]:
-    # comment n replies to comment n - 1; sharing the post and user keeps long chains fast
+    # each comment replies to the previous one. sharing the post and user keeps long chains fast
     post, user = make_post(), make_user(username="SomeOne")
     return [
         make_comment(id=n, slug=f"c{n}", parent_id=n - 1 if n else None, post=post, user=user)
@@ -53,13 +53,13 @@ def _chain(length: int) -> list[Comment]:
 
 
 class _Page(HTMLParser):
-    """Records every id, and each comment's attributes and enclosing articles and lists."""
+    """Records all element ids and the attributes and ancestors of each comment."""
 
     def __init__(self) -> None:
         super().__init__()
         self.ids: list[str] = []
         self.comments: dict[str, dict[str, str | None]] = {}
-        # per comment id: the ids or classes of the articles and lists around it, outermost first
+        # per comment id, the ids or classes of the articles and lists around it, outermost first
         self.enclosing: dict[str, list[str]] = {}
         self._open: list[str] = []
 
@@ -109,7 +109,6 @@ def test_tree_nests(client: TestClient, comment_service: MagicMock, post: Post) 
 
 
 def test_collapsed_count_copy(client: TestClient, comment_service: MagicMock, post: Post) -> None:
-    # a > a1; b > b1, b2 > b2x
     comment_service.thread.return_value = make_thread(
         make_comment(id=1, slug="a"),
         make_comment(id=2, slug="a1", parent_id=1),
@@ -242,7 +241,6 @@ def test_comment_logged_out(client: TestClient, comment_service: MagicMock, post
     text = client.get(post.url_path).text
     section = comments_section(text)
 
-    # after the comment count, in its row
     heading = page_part(section, '<div class="comments-heading">', '<p class="comments-concealed"')
     controls = (
         '<div class="comment-tree-controls" hidden>'
@@ -255,7 +253,7 @@ def test_comment_logged_out(client: TestClient, comment_service: MagicMock, post
         '<details class="comment-itself" open>\n'
         '  <summary class="comment-header"><span class="comment-toggle" aria-hidden="true"></span>'
     ) in section
-    # user pages 404 when logged out
+    # not a link because user pages are a 404 when logged out
     assert '<span class="comment-author">SomeOne</span>' in section
     assert (
         f'<a class="time-link" href="{post.url_path}#comment-cmt123">'
@@ -264,7 +262,6 @@ def test_comment_logged_out(client: TestClient, comment_service: MagicMock, post
     assert "<li>spoilers.frieren</li><li>joke</li>" in section
     assert '<div class="post-text" hx-ignore>' in text
     assert '<div class="comment-text" hx-ignore><p><strong>x</strong></p></div>' in section
-    # the permalink is first in the row
     actions = section[section.index('<div class="actions">') :]
     lines = [line.strip() for line in actions.splitlines()[1:] if line.strip()]
     assert lines[0] == (
@@ -282,7 +279,6 @@ def test_comment_logged_out(client: TestClient, comment_service: MagicMock, post
 def test_comment_logged_in(
     client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
 ) -> None:
-    # by someone else
     comment_service.thread.return_value = make_thread(
         make_comment(slug="cmt123", user=make_user(id=3, username="SomeOne"))
     )
@@ -296,13 +292,12 @@ def test_comment_logged_in(
     assert preview_body(section, "text-post") == ""
     assert preview_body(section, "text-cmt123") == ""
     assert '<details class="comment-reply" name="actions-cmt123">' in section
-    # the author's controls
+    # only the author gets these
     assert "/comments/cmt123/edit" not in section
     assert "edit-control" not in section
     assert "/comments/cmt123/delete" not in section
     assert "Delete this comment" not in section
     assert "delete-control" not in section
-    # the post and the comment are unlocked
     assert "locked-label" not in section
 
 
@@ -324,7 +319,7 @@ def test_comment_with_reply_logged_in(
     assert '<input type="hidden" name="parent" value="a1">' in section
     # the top-level form comes after the tree
     assert section.rindex("<form") > section.rindex("</ol>")
-    # the others are the comments' Report forms
+    # one per comment and the top-level one
     assert section.count('class="comment-form"') == 3
     assert section.count(f'hx-post="{COMMENTS_URL}" hx-target="this"') == 3
     assert section.count('hx-status:201="swap:none"') == 3
@@ -358,13 +353,13 @@ def test_own_comment(
 
     section = comments_section(client.get(post.url_path).text)
 
-    # one group per comment: opening one control closes the other
+    # opening one of these closes the others because they have the same name
     assert '<details class="edit-control" name="actions-cmt123">' in section
     assert '<details class="delete-control" name="actions-cmt123">' in section
     assert '<details class="comment-reply" name="actions-cmt123">' in section
     assert 'action="/~anime/abc123/comments/cmt123/edit#edit-form-cmt123"' in section
     assert ">x\ny</textarea>" in section
-    # the stored HTML has the comment's element ids; a copy in the preview would repeat them
+    # the stored HTML can't be used here because it would repeat the comment's element ids
     assert preview_body(section, "edit-text-cmt123") == ""
     assert "from:'closest details'" in section
     assert 'action="/~anime/abc123/comments/cmt123/delete"' in section
@@ -454,7 +449,6 @@ def test_comment_distinguished_mark(
     author = '<span class="comment-author">SomeOne</span>'
     mark = f'<span class="official-label official-{value}">{label}</span>'
     assert first.index(author) < first.index(mark)
-    # the author's other comment looks like anyone's
     assert '<details class="comment-itself" open>' in second
     assert "official" not in second
 
@@ -536,7 +530,7 @@ def test_deleted_comment(
 def test_deleted_comment_admin(
     client: TestClient, admin: Viewer, comment_service: MagicMock, post: Post
 ) -> None:
-    # the admin's own, which would have their controls if it weren't deleted
+    # the admin's own comment, so only the deletion hides its edit and delete controls
     gone = make_comment(
         id=1,
         slug="a",
@@ -559,7 +553,6 @@ def test_deleted_comment_admin(
     assert '<details class="edit-versions" name="mod-a">' in section
     assert "edit-control" not in section
     assert "delete-control" not in section
-    # admins can't reply to deleted comments either
     assert 'class="comment-reply"' not in section
     assert 'name="parent" value="a"' not in section
 
@@ -690,7 +683,7 @@ def test_removed_comment(
     assert "secret" not in section
     assert "off topic" not in section
     assert "ModName" not in section
-    # the reply is still shown, and only the hidden comment can't be replied to
+    # only the removed comment can't be replied to
     assert 'name="parent" value="a"' not in section
     assert 'name="parent" value="a1"' in section
 
@@ -786,7 +779,7 @@ def test_deleted_post_comment_delete_control(
 
     section = comments_section(client.get(post.url_path).text)
 
-    # the comment's author can still delete it; only new comments are refused
+    # a deleted post only refuses new comments
     assert 'action="/~anime/abc123/comments/cmt123/delete"' in section
     assert "Delete this comment" in section
     assert "comment-reply" not in section
@@ -1154,7 +1147,7 @@ def test_comment(
 ) -> None:
     comment_service.submit.return_value = make_comment(slug="new123")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post("/~manga/abc123/comments", data=data)
 
     assert response.status_code == 303
@@ -1267,7 +1260,7 @@ def test_comment_htmx_reply_created(
     assert response.status_code == 201
     page = _parse(response.text)
     assert list(page.comments) == ["comment-new123"]
-    # depth 0 whatever the comment's place in the tree; the next page load renders it there
+    # always 0 here. the next page load renders it at its real depth
     assert page.comments["comment-new123"]["data-comment-depth"] == "0"
     assert "comment-reply-to" not in response.text
     form = response.text[response.text.rindex("<form") :]
@@ -1345,7 +1338,7 @@ def test_delete_comment(
 ) -> None:
     comment_service.delete_comment.return_value = make_comment(slug="cmt123")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post("/~manga/abc123/comments/CMT123/delete")
 
     assert response.status_code == 303
@@ -1386,7 +1379,7 @@ def test_edit_comment(
         slug="cmt123", user=make_user(id=logged_in.id)
     )
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post(
         "/~manga/abc123/comments/CMT123/edit", data={"text": "words", "tags": "a"}
     )
@@ -1425,7 +1418,7 @@ def test_edit_comment_htmx(
     assert 'hx-get="/~anime/abc123/comments/cmt123/source"' in response.text
     assert 'id="edit-form-cmt123"' in response.text
     assert 'id="comment-form-cmt123"' in response.text
-    # versions show to admins on page loads
+    # only admins see earlier versions and only after a page load
     assert "edit-versions" not in response.text
     assert "<article" not in response.text
     assert "comment-tree-item" not in response.text
@@ -1444,7 +1437,7 @@ def test_edit_comment_htmx_reads_post_tags(
 
     assert response.status_code == 200
     assert '<li class="tag-spoiler">spoiler.oshi no ko</li>' in response.text
-    # the viewer wrote the comment
+    # comments aren't gated for their author
     assert 'class="concealed' not in response.text
 
 
@@ -1463,7 +1456,6 @@ def test_edit_comment_htmx_from_entry_page(
 
     response = client.post(EDIT_URL, data={"text": "new words"}, headers={**HTMX, **referer(page)})
 
-    # the entry's comment is swapped in place, as on the post page
     assert response.status_code == 200
     assert response.headers["hx-retarget"] == "#comment-cmt123 > .comment-itself"
     assert "<p>new words</p>" in response.text
@@ -1538,7 +1530,7 @@ def test_comment_source_htmx(
 ) -> None:
     comment_service.comment_source.return_value = "**hi** <script>x</script>"
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.get("/~manga/abc123/comments/CMT123/source", headers=HTMX)
 
     assert response.status_code == 200

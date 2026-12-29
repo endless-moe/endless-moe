@@ -1,4 +1,4 @@
-"""Adding, listing, deleting and summarizing mod notes about users, for the mod notes grant."""
+"""Mod notes about users."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -38,25 +38,25 @@ GENERAL_NEEDS_TEXT = "General notes need text."
 
 
 class ModNoteInvalid(Exception):
-    """A note's text was refused; carries what the form needs to show it again."""
+    """
+    `errors` maps form fields to messages. `values` refills the form.
+
+    `subject` is the user the note is about.
+    """
 
     def __init__(self, subject: User, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(errors)
         self.subject = subject
-        # keys: type, text, post, comment
         self.values = values
-        # key: text
         self.errors = errors
 
 
 @dataclass(frozen=True)
 class ModNoteView:
-    """One note in a user's note history."""
-
     note: ModNote
-    # the post or comment the note was written from, when the viewer may see it
+    # link to the post or comment the note was written from. None if the viewer can't see it
     item_url: str | None
-    # "[deleted]" or "[removed]" for an item the viewer can't see; None otherwise
+    # "[deleted]" or "[removed]" if the viewer can't see the item
     item_hidden: str | None
     deletable: bool
 
@@ -67,7 +67,7 @@ class ModNoteSummary:
 
     total: int
     latest_type: str
-    # the stored value when it's no longer a `ModNoteType`
+    # same as `latest_type` if that's no longer a `ModNoteType`
     latest_label: str
     latest_text: str | None
     latest_at: datetime
@@ -89,15 +89,10 @@ class ModNoteService:
         origin: Origin,
     ) -> ModNote:
         """
-        Add a note by `actor` about the user named `username`, written from the post with
-        `post_slug` or that post's comment with `comment_slug` when given; return it with
-        `subject`, `post` (with its group) and `comment` loaded.
+        Add a note about a user. Only general notes need text.
 
-        Raises `NotAllowed` unless `actor` holds `Grant.USER_MOD_NOTES`; `UserNotFound` for an
-        unknown or deleted user; `PostNotFound` / `CommentNotFound` for an unknown item, an
-        item by another user, an item `actor` can't see, and a comment without its post;
-        `ModNoteInvalid` for invalid text, or no text on a general note. Writes a `mod_actions`
-        row holding the type and the note's id, and an audit event naming that row.
+        `post_slug` and `comment_slug` are the item the note was written from, which has to be the
+        user's own. A comment needs its post's slug too.
         """
         if not actor.may(Grant.USER_MOD_NOTES):
             raise NotAllowed(f"note refused on user {username}")
@@ -168,12 +163,7 @@ class ModNoteService:
         return note
 
     async def history(self, viewer: Viewer, username: str) -> tuple[User, list[ModNoteView]]:
-        """
-        Return the user named `username` and the notes about them, newest first.
-
-        Raises `NotAllowed` unless `viewer` holds `Grant.USER_MOD_NOTES`, and `UserNotFound` for an
-        unknown or deleted user.
-        """
+        """Get a user and the notes about them, newest first."""
         if not viewer.may(Grant.USER_MOD_NOTES):
             raise NotAllowed(f"notes refused on user {username}")
         subject = await get_user_by_username(self.session, username)
@@ -208,14 +198,7 @@ class ModNoteService:
         return subject, views
 
     async def delete(self, *, actor: Viewer, username: str, slug: str, origin: Origin) -> User:
-        """
-        Delete the note with `slug` about the user named `username`; return that user.
-
-        Raises `NotAllowed` unless `actor` holds `Grant.USER_MOD_NOTES`; `UserNotFound` for an
-        unknown or deleted user; `ModNoteNotFound` for an unknown note; `NotAllowed` unless
-        `actor` wrote the note or is an admin. Writes a `mod_actions` row holding the note's
-        type, and an audit event naming that row.
-        """
+        """Delete a note and return the user it was about. Only admins can delete another mod's."""
         if not actor.may(Grant.USER_MOD_NOTES):
             raise NotAllowed(f"note delete refused on user {username}")
         subject = await get_user_by_username(self.session, username)
@@ -249,9 +232,9 @@ class ModNoteService:
         self, viewer: Viewer | None, user_ids: set[int]
     ) -> dict[int, ModNoteSummary]:
         """
-        Return the note summary of each of `user_ids` that has notes, keyed by user id.
+        Get note summaries keyed by user id. Users without notes are left out.
 
-        Empty, without a query, unless `viewer` holds `Grant.USER_MOD_NOTES`.
+        Empty if the viewer can't see mod notes.
         """
         if viewer is None or not viewer.may(Grant.USER_MOD_NOTES):
             return {}
@@ -269,5 +252,4 @@ class ModNoteService:
         }
 
     async def summary(self, viewer: Viewer, user_id: int) -> ModNoteSummary | None:
-        """Return user `user_id`'s note summary as `summaries` does; `None` without notes."""
         return (await self.summaries(viewer, {user_id})).get(user_id)

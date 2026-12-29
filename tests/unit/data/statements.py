@@ -1,4 +1,4 @@
-"""Rendering of the statements that data functions pass to the session, and results for them."""
+"""Helpers for reading the statements that data functions run and for mocking their results."""
 
 from typing import Any
 from unittest.mock import MagicMock, create_autospec
@@ -11,7 +11,7 @@ _DIALECT = postgresql.dialect()  # type: ignore[no-untyped-call]
 
 def sql(statement: Any, *, literal_binds: bool = False) -> str:
     """
-    Return `statement` as PostgreSQL, with each run of whitespace collapsed to one space.
+    Return `statement` as PostgreSQL on one line with single spaces.
 
     `literal_binds` writes the bound values into the SQL instead of placeholders.
     """
@@ -28,7 +28,7 @@ def params(statement: Any) -> dict[str, Any]:
 
 
 def executed(session: MagicMock, index: int = -1) -> Any:
-    """Return the statement of the `index`th `session.execute` call, by default the last."""
+    """Return the statement of a `session.execute` call, by default the last one."""
     return session.execute.await_args_list[index].args[0]
 
 

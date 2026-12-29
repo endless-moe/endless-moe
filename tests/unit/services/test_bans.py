@@ -100,7 +100,7 @@ def service(session: MagicMock) -> BanService:
 def _set_items(
     calls: SimpleNamespace, post: dict[str, Any] | None, comment: dict[str, Any] | None
 ) -> None:
-    """Have the service find post 3 and comment 11 by the target; `None` leaves one unknown."""
+    """Make the service find post 3 and comment 11 by the target. One that's None isn't found."""
     target = make_user(id=TARGET_ID)
     if post is not None:
         calls.get_post.return_value = make_post(**{"id": 3, "user": target, **post})
@@ -335,7 +335,6 @@ async def test_ban_temporary(
     calls.list_group_paths.assert_awaited_once_with(session)
     calls.render_markdown.assert_called_once_with(text, "message-msgaaaaa", ["anime"])
     assert calls.create_message.return_value.text_html == "<p>rendered</p>"
-    # one time for the ban, its conversation and message, and the read mark
     now = calls.create_team_conversation.await_args.kwargs["at"]
     assert calls.create_message.await_args.kwargs["at"] == now
     assert calls.mark_team_read.await_args.kwargs["at"] == now
@@ -376,7 +375,7 @@ _QUOTE = "Message from the moderators:\n\n"
             f"Your account is banned permanently.\n\n{_SUMMARY}\n\n"
             f"{_QUOTE}> First line.\n> \n> Second\tline.",
         ),
-        # a message at its limit with the most lines, each quoted, still fits a message's text
+        # the longest message with the most lines. quoting every line still fits the text limit
         (
             None,
             None,
@@ -764,7 +763,7 @@ async def test_conversation_slug_banned(
 
 
 async def test_conversation_slug_not_banned(service: BanService, calls: SimpleNamespace) -> None:
-    # an expired ban never reaches the Viewer: load_viewer selects only a ban in force
+    # also covers expired bans because `load_viewer` only sets active ones
     assert await service.conversation_slug(make_viewer()) is None
     calls.team_conversation_slugs_for_bans.assert_not_awaited()
 

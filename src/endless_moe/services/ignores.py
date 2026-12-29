@@ -1,4 +1,4 @@
-"""Ignoring posts, and the viewer's ignored posts among rendered ones."""
+"""Ignored posts."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -22,16 +22,12 @@ from endless_moe.services.posts import POSTS_PER_PAGE
 
 @dataclass(frozen=True)
 class IgnorePage:
-    """
-    One page of the viewer's ignored posts. `next_after` is the next page's cursor, `None` on
-    the last page; `prev_before` is the previous page's cursor, `None` on the first page;
-    `new_comments` maps post ids to the viewer's new comment counts, posts without new comments
-    left out.
-    """
-
     posts: list[Post]
+    # None on the last page
     next_after: TimeCursor | None
+    # how many new comments each post has, by post id. posts without any are left out
     new_comments: dict[int, int]
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
@@ -40,12 +36,7 @@ class IgnoreService:
         self.session = session
 
     async def ignore_post(self, actor: Viewer, slug: str) -> Post:
-        """
-        Ignore the post with `slug` for `actor` and return it; ignoring it again keeps the
-        first ignore's time.
-
-        Raises `PostNotFound` for an unknown post and a post `actor` can't see.
-        """
+        """Ignore a post. Ignoring it again keeps the time it was first ignored."""
         post = await get_post(self.session, slug)
         if post is None or not post.visible_to(actor):
             raise PostNotFound(slug)
@@ -55,10 +46,9 @@ class IgnoreService:
 
     async def unignore_post(self, actor: Viewer, slug: str) -> Post:
         """
-        Remove `actor`'s ignore of the post with `slug`, if any, and return the post; accepted
-        on a post `actor` can't see, so a hidden post can leave the list.
+        Stop ignoring a post, if it was ignored.
 
-        Raises `PostNotFound` for an unknown post.
+        This works on posts the user can't see so they can be cleared from the ignored list.
         """
         post = await get_post(self.session, slug)
         if post is None:
@@ -70,10 +60,7 @@ class IgnoreService:
     async def page(
         self, viewer: Viewer, after: TimeCursor | None, before: TimeCursor | None
     ) -> IgnorePage:
-        """
-        Return a page of `viewer`'s ignored posts, newest ignore first, starting after `after`
-        or ending before `before`.
-        """
+        """List the viewer's ignored posts, most recently ignored first."""
         page = await list_ignored_posts(
             self.session, user_id=viewer.id, limit=POSTS_PER_PAGE, after=after, before=before
         )
@@ -83,7 +70,7 @@ class IgnoreService:
         return IgnorePage(page.posts, page.next_after, new_comments, page.prev_before)
 
     async def ignored(self, viewer: Viewer | None, posts: Iterable[Post]) -> frozenset[int]:
-        """Return the ids of those of `posts` `viewer` ignored; empty for a logged-out viewer."""
+        """Get the ids of the posts in `posts` that the viewer ignored."""
         if viewer is None:
             return frozenset()
         return frozenset(

@@ -88,7 +88,7 @@ async def test_list_post_log_orders(session: MagicMock) -> None:
     compiled = sql(statement)
     assert "WHERE post_log_entries.post_id = " in compiled
     assert "JOIN users" in compiled
-    # the comment, for comment entries; other entries have none
+    # only comment entries have a comment
     assert "LEFT OUTER JOIN comments" in compiled
     assert "LEFT OUTER JOIN users" not in compiled
     assert compiled.endswith("ORDER BY post_log_entries.created_at DESC, post_log_entries.id DESC")
@@ -131,7 +131,7 @@ async def test_blank_purged_post_log(session: MagicMock) -> None:
         "WHERE post_log_entries.post_id IN (SELECT posts.id FROM posts WHERE posts.title IS NULL)"
         in compiled
     )
-    # rows already blank aren't rewritten or counted
+    # skips rows that are already blank
     assert "AND post_log_entries.details != %(details_1)s::JSONB" in compiled
     assert "reason" not in compiled
     bound = params(statement)

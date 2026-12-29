@@ -1,4 +1,4 @@
-"""Hashing is slow by design (~50-100ms each), so keep hash count per test minimal."""
+"""Each hash takes ~50-100ms, so tests should make as few as possible."""
 
 import pytest
 from argon2 import PasswordHasher, Type
@@ -29,7 +29,7 @@ async def test_verify_wrong_secret_fails() -> None:
 
 
 async def test_hash_salted_per_call() -> None:
-    # per-hash salt: a shared one would make equal secrets visibly equal in the column
+    # with a shared salt, equal secrets would have equal hashes in the database
     assert await hash_secret(SECRET) != await hash_secret(SECRET)
 
 
@@ -38,38 +38,38 @@ async def test_hash_argon2id() -> None:
 
 
 def test_hasher_parameters_pinned() -> None:
-    # fails when a library upgrade changes a default; update these values to adopt it
+    # fails when a library upgrade changes a default. update these values to accept the change
     assert _hasher.type is Type.ID
     assert _hasher.time_cost == 3
-    assert _hasher.memory_cost == 65536  # KiB, so 64 MiB
+    assert _hasher.memory_cost == 65536  # in KiB
     assert _hasher.parallelism == 4
     assert _hasher.hash_len == 32
     assert _hasher.salt_len == 16
-    # a version bump marks every stored hash as needing rehash
+    # a new version makes every stored hash need a rehash
     assert ARGON2_VERSION == 19
-    # _is_oversized counts utf-8 bytes; must match the encoding the hasher uses
+    # _is_oversized counts bytes in the same encoding
     assert _hasher.encoding == "utf-8"
 
 
 async def test_verify_unparseable_hash_fails() -> None:
-    # raises InvalidHashError, which is not a VerificationError
+    # argon2's InvalidHashError isn't a VerificationError
     assert await verify_secret(secret=SECRET, hashed="not a hash at all") is False
 
 
 async def test_verify_non_ascii_hash_fails() -> None:
-    # verify ASCII-encodes the hash first, raising UnicodeEncodeError before InvalidHashError
+    # argon2 encodes the hash as ASCII before parsing it, so this is a UnicodeEncodeError
     assert await verify_secret(secret=SECRET, hashed="$argon2id$v=19$café") is False
 
 
 async def test_verify_unencodable_secret_fails() -> None:
-    # a lone surrogate fails utf-8 encoding inside the size check
+    # a lone surrogate can't be encoded as utf-8
     hashed = await hash_secret(SECRET)
 
     assert await verify_secret(secret="\ud800", hashed=hashed) is False
 
 
 def _hash_with_weaker_parameters(secret: str) -> str:
-    # stands in for a row written under an older config; cheap to keep the test fast
+    # like a hash stored before the parameters were raised. low values keep the test fast
     return PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(secret)
 
 
@@ -105,7 +105,7 @@ async def test_size_limit_counts_bytes() -> None:
 
 
 async def test_verify_oversized_fails() -> None:
-    # no stored hash can come from an oversized secret, and raising would be a 500 on demand
+    # if this raised, anyone could cause a 500 with a long password
     hashed = await hash_secret(SECRET)
 
     assert await verify_secret(secret="a" * (MAX_SECRET_BYTES + 1), hashed=hashed) is False
@@ -114,11 +114,11 @@ async def test_verify_oversized_fails() -> None:
 @pytest.mark.parametrize(
     ("secret", "normalized"),
     [
-        ("cafe\u0301", "caf\u00e9"),  # decomposed accent composes
-        ("\uff50\uff41\uff53\uff53", "pass"),  # fullwidth, e.g. from a Japanese IME
+        ("cafe\u0301", "caf\u00e9"),  # separate accent is combined
+        ("\uff50\uff41\uff53\uff53", "pass"),  # fullwidth, such as from a Japanese IME
         ("\ufb01x", "fix"),  # ligature
         ("\u00a0a\u3000", " a "),  # non-ASCII spaces become ASCII
-        ("caf\u00e9", "caf\u00e9"),  # already normal is untouched
+        ("caf\u00e9", "caf\u00e9"),  # already normalized
     ],
 )
 def test_normalize_secret_nfkc(secret: str, normalized: str) -> None:
@@ -132,7 +132,7 @@ async def test_verify_matches_across_normal_forms() -> None:
 
 
 async def test_size_limit_counts_normalized_bytes() -> None:
-    # U+FDFA is 3 bytes but normalizes to 18 characters (33 bytes)
+    # U+FDFA is 3 bytes and normalizes to 33
     expands = "\ufdfa" * 40
     assert len(expands.encode("utf-8")) < MAX_SECRET_BYTES
 

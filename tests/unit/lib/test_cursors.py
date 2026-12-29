@@ -28,11 +28,11 @@ def test_time_cursor_epoch() -> None:
         "+12",
         "1.5",
         "١٢",
-        # past datetime's year 9999
+        # after year 9999, the last one datetime supports
         "999999999999999999",
-        # past timedelta's range
+        # too large for timedelta
         "9" * 20,
-        # past int()'s digit limit
+        # more digits than int() accepts
         "9" * 4301,
     ],
 )

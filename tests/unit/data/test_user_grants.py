@@ -60,7 +60,7 @@ async def test_replace_same_set_writes_nothing(session: MagicMock) -> None:
 
     session.delete.assert_not_awaited()
     session.add.assert_not_called()
-    # the held row keeps who granted it
+    # still says who granted it first
     assert tags.granted_by_id == 1
 
 

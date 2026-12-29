@@ -1,5 +1,3 @@
-"""Users' bookmarked posts and comments: adding, deleting and looking them up."""
-
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,47 +17,38 @@ from endless_moe.models.post import Post
 
 @dataclass(frozen=True)
 class BookmarkedPostPage:
-    """
-    One page of a user's bookmarked posts, newest bookmark first. `next_after` is the position
-    of the last post on this page, `None` when this is the last page. `prev_before` is the
-    position of the first post, `None` on the first page.
-    """
-
+    # newest bookmark first
     posts: list[Post]
+    # None on the last page
     next_after: TimeCursor | None
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
 @dataclass(frozen=True)
 class BookmarkedCommentPage:
-    """
-    One page of a user's bookmarked comments, newest bookmark first. `next_after` is the
-    position of the last comment on this page, `None` when this is the last page. `prev_before`
-    is the position of the first comment, `None` on the first page.
-    """
-
+    # newest bookmark first
     comments: list[Comment]
+    # None on the last page
     next_after: TimeCursor | None
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
 @dataclass(frozen=True)
 class BookmarkedItemPage:
-    """
-    One page of a user's bookmarked posts and comments, newest bookmark first. `next_after` is
-    the position of the last item on this page, `None` when this is the last page. `prev_before`
-    is the position of the first item, `None` on the first page.
-    """
-
+    # newest bookmark first
     items: list[Post | Comment]
+    # None on the last page
     next_after: TimeCursor | None
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
 async def add_post_bookmark(
     session: AsyncSession, *, user_id: int, post_id: int, at: datetime
 ) -> None:
-    """Bookmark post `post_id` for user `user_id` at `at`; an existing one stays as is."""
+    """Bookmark a post. If it's already bookmarked, the old bookmark keeps its time."""
     await session.execute(
         insert(PostBookmark)
         .values(user_id=user_id, post_id=post_id, created_at=at)
@@ -68,7 +57,6 @@ async def add_post_bookmark(
 
 
 async def delete_post_bookmark(session: AsyncSession, *, user_id: int, post_id: int) -> None:
-    """Delete user `user_id`'s bookmark of post `post_id`, if there is one."""
     await session.execute(
         delete(PostBookmark).where(PostBookmark.user_id == user_id, PostBookmark.post_id == post_id)
     )
@@ -77,7 +65,7 @@ async def delete_post_bookmark(session: AsyncSession, *, user_id: int, post_id: 
 async def add_comment_bookmark(
     session: AsyncSession, *, user_id: int, comment_id: int, at: datetime
 ) -> None:
-    """Bookmark comment `comment_id` for user `user_id` at `at`; an existing one stays as is."""
+    """Bookmark a comment. If it's already bookmarked, the old bookmark keeps its time."""
     await session.execute(
         insert(CommentBookmark)
         .values(user_id=user_id, comment_id=comment_id, created_at=at)
@@ -86,7 +74,6 @@ async def add_comment_bookmark(
 
 
 async def delete_comment_bookmark(session: AsyncSession, *, user_id: int, comment_id: int) -> None:
-    """Delete user `user_id`'s bookmark of comment `comment_id`, if there is one."""
     await session.execute(
         delete(CommentBookmark).where(
             CommentBookmark.user_id == user_id, CommentBookmark.comment_id == comment_id
@@ -97,7 +84,7 @@ async def delete_comment_bookmark(session: AsyncSession, *, user_id: int, commen
 async def list_bookmarked_post_ids(
     session: AsyncSession, *, user_id: int, post_ids: Collection[int]
 ) -> set[int]:
-    """Return those of `post_ids` that user `user_id` has bookmarked."""
+    """Return which of `post_ids` the user has bookmarked."""
     if not post_ids:
         return set()
     return set(
@@ -112,7 +99,7 @@ async def list_bookmarked_post_ids(
 async def list_bookmarked_comment_ids(
     session: AsyncSession, *, user_id: int, comment_ids: Collection[int]
 ) -> set[int]:
-    """Return those of `comment_ids` that user `user_id` has bookmarked."""
+    """Return which of `comment_ids` the user has bookmarked."""
     if not comment_ids:
         return set()
     return set(
@@ -125,7 +112,6 @@ async def list_bookmarked_comment_ids(
 
 
 async def delete_user_bookmarks(session: AsyncSession, *, user_id: int) -> None:
-    """Delete every post and comment bookmark of user `user_id`."""
     await session.execute(delete(PostBookmark).where(PostBookmark.user_id == user_id))
     await session.execute(delete(CommentBookmark).where(CommentBookmark.user_id == user_id))
 
@@ -139,13 +125,13 @@ async def list_bookmarked_posts(
     before: TimeCursor | None,
 ) -> BookmarkedPostPage:
     """
-    Return up to `limit` posts user `user_id` bookmarked, with group, author and remover
-    loaded, ordered by bookmark time descending, ties by post id descending. Removed and
-    deleted posts are included. With `after`, only bookmarks made before its time; two
-    bookmarks made in the same microsecond can straddle a page break, and the later page
-    then skips one of them. With `before`, in place of `after`, the `limit` bookmarks made after
-    its time nearest to it; when fewer than `limit + 1` bookmarks come after it, the first page
-    is returned instead.
+    List a page of a user's bookmarked posts, newest bookmark first.
+
+    Group, author and remover are loaded. Removed and deleted posts are included.
+
+    Give only one of `after` and `before`. `after` lists older bookmarks than its time and `before`
+    lists the closest newer ones. Bookmarks made at exactly that time are left out. If `limit`
+    bookmarks or fewer are newer than `before`, the first page is returned.
     """
     query = (
         select(Post, PostBookmark.created_at)
@@ -190,10 +176,13 @@ async def list_bookmarked_comments(
     before: TimeCursor | None,
 ) -> BookmarkedCommentPage:
     """
-    Return up to `limit` comments user `user_id` bookmarked, with author, remover and post
-    (with its group, author and remover) loaded, ordered by bookmark time descending, ties by
-    comment id descending. Removed and deleted comments are included. With `after` or `before`,
-    paged as in `list_bookmarked_posts`.
+    List a page of a user's bookmarked comments, newest bookmark first.
+
+    `COMMENT_ENTRY_RELATIONS` are loaded. Removed and deleted comments are included.
+
+    Give only one of `after` and `before`. `after` lists older bookmarks than its time and `before`
+    lists the closest newer ones. Bookmarks made at exactly that time are left out. If `limit`
+    bookmarks or fewer are newer than `before`, the first page is returned.
     """
     query = (
         select(Comment, CommentBookmark.created_at)
@@ -238,10 +227,14 @@ async def list_bookmarked_items(
     before: TimeCursor | None,
 ) -> BookmarkedItemPage:
     """
-    Return up to `limit` posts and comments user `user_id` bookmarked, loaded as in
-    `list_bookmarked_posts` and `list_bookmarked_comments`, ordered by bookmark time descending,
-    ties by posts first, then by id descending. Removed and deleted items are included. With
-    `after` or `before`, paged as in `list_bookmarked_posts`.
+    List a page of a user's bookmarked posts and comments together, newest bookmark first.
+
+    Posts come with their group, author and remover. Comments come with `COMMENT_ENTRY_RELATIONS`.
+    Removed and deleted items are included.
+
+    Give only one of `after` and `before`. `after` lists older bookmarks than its time and `before`
+    lists the closest newer ones. Bookmarks made at exactly that time are left out. If `limit`
+    bookmarks or fewer are newer than `before`, the first page is returned.
     """
     posts = select(
         literal_column("'post'", String).label("kind"),
@@ -259,8 +252,8 @@ async def list_bookmarked_items(
     if before is not None:
         posts = posts.where(PostBookmark.created_at > before.at)
         comments = comments.where(CommentBookmark.created_at > before.at)
-    # 'post' sorts after 'comment', so descending puts posts first. A `before` page reads
-    # backwards from the cursor; its rows are put back in display order below.
+    # 'post' sorts after 'comment' so descending order puts posts first in a tie. a `before` page
+    # reads backwards from its cursor, then is put back in display order
     order: list[UnaryExpression[Any]] = [
         literal_column(name).asc() if before is not None else literal_column(name).desc()
         for name in ("created_at", "kind", "id")

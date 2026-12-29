@@ -35,8 +35,9 @@ def _parse_listing(
     sort: str | None, period: str | None, after: str | None, before: str | None
 ) -> ListingView | None:
     """
-    Return the requested view, `None` when the URL has neither `sort` nor `period`. With one
-    given, a missing one is activity or all time, whatever default the viewer saved.
+    Get the view from the URL, or None if it has neither `sort` nor `period`.
+
+    If only one is given, the other is activity or all time instead of the viewer's saved default.
     """
     # the site never writes both cursors in one link
     if after is not None and before is not None:
@@ -86,7 +87,7 @@ async def _listing_page(
             "has_subgroups": has_subgroups,
             "submit_group": group,
             "mod_note_summaries": summaries,
-            # None: no Report control, for a logged-out or banned viewer
+            # None hides the Report control
             "report_reasons": await report_service.form_reasons()
             if viewer is not None and not viewer.banned
             else None,

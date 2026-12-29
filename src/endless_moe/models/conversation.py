@@ -30,7 +30,7 @@ TEAM_NAME = "Moderation team"
 
 
 class TeamState(StrEnum):
-    """A team conversation's state, shared by every holder of the modmail grant."""
+    """A team conversation's state. It's the same for every mod."""
 
     NEW = "new"
     IN_PROGRESS = "in_progress"
@@ -46,13 +46,13 @@ TEAM_STATE_LABELS: dict[TeamState, str] = {
 
 
 class TeamKind(StrEnum):
-    """How a holder sent a message in a team conversation."""
+    """How a mod sent a message in a team conversation."""
 
-    # shown to the user as from the team, without the holder's name
+    # shown to the user as from the team, without the mod's name
     TEAM = "team"
-    # shown to the user as from the team, with the holder's name
+    # shown to the user as from the team, with the mod's name
     TEAM_NAMED = "team_named"
-    # shown to holders only
+    # only shown to mods
     PRIVATE_NOTE = "private_note"
 
 
@@ -61,7 +61,7 @@ PUBLIC_TEAM_KINDS: frozenset[TeamKind] = frozenset({TeamKind.TEAM, TeamKind.TEAM
 
 
 def validate_subject(value: str) -> None:
-    """Raise `ValueError` if `value` is not a legal subject. Checks only; trim before calling."""
+    """Check a subject that's already trimmed."""
     if not value.strip():
         raise ValueError("Subjects can't be blank.")
     if len(value) > SUBJECT_MAX_LENGTH:
@@ -72,40 +72,37 @@ def validate_subject(value: str) -> None:
 
 class Conversation(IdMixin, SlugMixin, Base):
     """
-    A private conversation with a subject; its participants and messages are separate rows.
+    A conversation between two users or between a user and the mod team.
 
-    Account deletion with "Delete them all" sets `subject_deleted_at` on the conversations
-    the user started, except those the user started for the moderation team; the purge then
-    empties `subject`.
-
-    A team conversation has a `team_state`, one user-side participant row, and one `is_team`
-    participant row per holder who has opened it. It may carry one reference: a post, a
-    comment, a ban, or a report.
+    A team conversation has one participant row for the user and an `is_team` row for each mod who
+    opened it.
     """
 
     __tablename__ = "conversations"
 
-    # 32^8 is about 1 trillion; a collision only lengthens that one slug
+    # 32^8 is about 1 trillion. a collision only makes that one slug longer
     slug_length = 8
 
-    # plain text; NULL only after being purged
+    # plain text. NULL only after being purged
     subject: Mapped[str | None] = mapped_column(String(SUBJECT_MAX_LENGTH))
     creator_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # the newest message's creation time; deleting a message leaves it
+    # when the newest message was sent, even if it was deleted since. private notes don't count
     last_activity_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # set when the user who started it deletes their account and messages. the purge then erases
+    # `subject`. not set if they started it as a mod
     subject_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # a `TeamState` value; NULL for a conversation between two users
+    # a `TeamState` value. NULL for a conversation between two users
     team_state: Mapped[str | None] = mapped_column(String)
-    # the report a holder answered by starting this team conversation with its reporter
+    # the report a mod answered by starting this conversation with its reporter
     report_id: Mapped[int | None] = mapped_column(
         ForeignKey("reports.id", ondelete="RESTRICT"), index=True
     )
-    # the ban that started this team conversation with the banned user
+    # the ban that started this conversation
     ban_id: Mapped[int | None] = mapped_column(ForeignKey("bans.id", ondelete="RESTRICT"))
-    # the post or comment its author appealed in this team conversation
+    # the post or comment that its author appealed
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="RESTRICT"))
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
 
@@ -130,14 +127,13 @@ class Conversation(IdMixin, SlugMixin, Base):
             "id",
             postgresql_where=sql_text("team_state IS NOT NULL"),
         ),
-        # one conversation per ban
         Index(
             "uq_conversations_ban_id",
             "ban_id",
             unique=True,
             postgresql_where=sql_text("ban_id IS NOT NULL"),
         ),
-        # one appeal conversation per item; only its author can appeal
+        # an item can only be appealed once
         Index(
             "uq_conversations_post_id",
             "post_id",
@@ -155,10 +151,10 @@ class Conversation(IdMixin, SlugMixin, Base):
 
 class ConversationParticipant(IdMixin, Base):
     """
-    One side of a conversation, holding that side's read state.
+    A user in a conversation and when they last read it.
 
-    An `is_team` row holds one modmail holder's read state in a team conversation; it doesn't
-    make the conversation one of that user's own.
+    `is_team` rows are for mods who opened a team conversation. It doesn't show up in their own
+    messages.
     """
 
     __tablename__ = "conversation_participants"
@@ -167,14 +163,14 @@ class ConversationParticipant(IdMixin, Base):
         ForeignKey("conversations.id", ondelete="RESTRICT")
     )
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
-    # when this participant last opened the conversation; NULL until then
+    # NULL if they haven't opened it yet
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_team: Mapped[bool] = mapped_column(server_default=false())
 
-    # async sessions can't lazy-load; "raise" makes a missing eager load fail at the access
+    # async sessions can't lazy-load. "raise" makes a missing eager load fail at the access
     user: Mapped[User] = relationship(lazy="raise")
 
-    # a holder who wrote to the team from their own account has a row on each side
+    # a mod who wrote to the team as a user has a row on each side
     __table_args__ = (UniqueConstraint("conversation_id", "user_id", "is_team"),)
 
 
@@ -187,12 +183,12 @@ class Message(IdMixin, SlugMixin, SoftDeleteMixin, Base):
         ForeignKey("conversations.id", ondelete="RESTRICT")
     )
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
-    # Markdown source; NULL only after being purged
+    # Markdown source. NULL only after being purged
     text: Mapped[str | None] = mapped_column(Text)
     # `text` rendered when sent
     text_html: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # a `TeamKind` value for a message a holder sent for the team; NULL for one sent as oneself
+    # a `TeamKind` value if a mod sent it for the team. NULL if the author sent it as themselves
     team_kind: Mapped[str | None] = mapped_column(String)
 
     author: Mapped[User] = relationship(lazy="raise")
@@ -208,5 +204,5 @@ class Message(IdMixin, SlugMixin, SoftDeleteMixin, Base):
 
     @property
     def markdown_id_prefix(self) -> str:
-        """Prefix for element ids in the rendered text, unique per message."""
+        """Prefix that keeps element ids in the rendered text unique on the page."""
         return f"message-{self.slug}"

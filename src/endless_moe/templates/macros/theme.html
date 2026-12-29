@@ -1,7 +1,7 @@
 {#
-posts to /preferences/theme, which redirects back to next_path. With auto_submit the select
-submits on change (auto-submit.js), with a Save button only for pages without scripts; the
-account button needs a separate click, so only the form without auto_submit has it.
+  posts to /preferences/theme, which redirects back to `next_path`.
+  with `auto_submit`, auto-submit.js submits the form when the select changes. only pages without
+  scripts get a Save button then. the account button is left out because it needs its own click
 -#}
 {% macro theme_control(viewer, device_theme, theme_labels, next_path, auto_submit=false) -%}
 <form class="theme-control" method="post" action="/preferences/theme">

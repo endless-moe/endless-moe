@@ -36,7 +36,7 @@
       {% if message.deleted %}
       <div class="message-text message-deleted">[deleted]</div>
       {% else %}
-      {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+      {# the Markdown renderer also drops hx- attributes from this user-written HTML #}
       <div class="message-text" hx-ignore>{{ message.text_html | safe }}</div>
       {% endif %}
     </article>

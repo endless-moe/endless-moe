@@ -10,16 +10,12 @@ type TagKind = Literal["spoiler", "nsfw"]
 
 
 def _tag_character(c: str) -> bool:
-    # letters, marks, numbers, punctuation, symbols; the only whitespace is a plain space
+    # letters, marks, numbers, punctuation and symbols. a plain space is the only whitespace
     return c == " " or unicodedata.category(c)[0] in "LMNPS"
 
 
 def validate_tags(tags: list[str]) -> None:
-    """
-    Raise `ValueError` if `tags` breaks a tag rule; the message names the first offending tag.
-
-    Checks only; `services.tags.normalize_tags` lowercases, trims and dedupes before this.
-    """
+    """Check tags that already went through `services.tags.normalize_tags`."""
     if len(tags) > TAGS_MAX_COUNT:
         raise ValueError(f"At most {TAGS_MAX_COUNT} tags.")
     for tag in tags:
@@ -32,7 +28,7 @@ def validate_tags(tags: list[str]) -> None:
 
 
 def tag_kind(tag: str) -> TagKind | None:
-    """Return the concealing kind of `tag` from its first `.`-segment, or `None`."""
+    """Get the kind of a spoiler or NSFW tag or of its sub-tags. None for any other tag."""
     match tag.split(".", 1)[0]:
         case "spoiler":
             return "spoiler"
@@ -43,16 +39,14 @@ def tag_kind(tag: str) -> TagKind | None:
 
 
 def concealing_tags(tags: list[str]) -> list[str]:
-    """Return the tags in `tags` that have a concealing kind, in input order."""
     return [tag for tag in tags if tag_kind(tag) is not None]
 
 
 def covers(post_tags: list[str], comment_tags: list[str]) -> bool:
     """
-    Return whether a post with `post_tags` covers a comment with `comment_tags`.
+    Check whether a post's spoiler and NSFW tags include all of a comment's.
 
-    A comment with a bare `spoiler` tag is never covered. Otherwise it is covered when every
-    concealing tag on it is also on the post; a comment with no concealing tags is covered.
+    A comment with a bare `spoiler` tag is never covered, even if the post has it too.
     """
     if "spoiler" in comment_tags:
         return False
@@ -61,11 +55,9 @@ def covers(post_tags: list[str], comment_tags: list[str]) -> bool:
 
 def gate_label(tags: list[str]) -> str:
     """
-    Return the gate summary label for the concealing tags `tags`, e.g. "Spoiler: a, b · NSFW".
+    Summarize spoiler and NSFW tags for a gate, e.g. "Spoiler: a, b · NSFW".
 
-    Each kind shows its sub-tags in input order, or its bare name when it has none; a bare tag
-    alongside sub-tags adds "+ general", since the content may go beyond the named sub-tags.
-    Spoiler comes before NSFW.
+    A bare tag next to sub-tags adds "+ general" because the content may go beyond the sub-tags.
     """
     sections: list[str] = []
     for kind, name in (("spoiler", "Spoiler"), ("nsfw", "NSFW")):

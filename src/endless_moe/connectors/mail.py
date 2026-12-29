@@ -1,8 +1,8 @@
 """
-Outgoing mail: the `Mailer` interface and the backends `Settings.mail_backend` selects.
+Outgoing mail. `Settings.mail_backend` selects the backend.
 
-Recipients are plaintext email addresses, which are never stored or logged: no backend logs
-`to`, and `MailFailed` never carries it.
+Email addresses are never stored or logged as plain text. Backends must not log `to` or put it in an
+exception.
 """
 
 import logging
@@ -17,28 +17,26 @@ logger = logging.getLogger(__name__)
 
 
 class MailFailed(Exception):
-    """A message wasn't sent. Carries no recipient."""
-
     def __init__(self) -> None:
         super().__init__("mail send failed")
 
 
 class Mailer(Protocol):
     async def send(self, *, to: str, subject: str, body: str) -> None:
-        """Send a plain-text message to `to`; raises `MailFailed` if it isn't sent."""
+        """Send a plain-text message. `MailFailed` means it wasn't sent."""
         ...
 
     async def aclose(self) -> None:
-        """Release connections; called once at shutdown."""
+        """Release connections at shutdown."""
         ...
 
 
 class ConsoleMailer:
     """
-    Prints each message to stdout instead of sending it; local development only.
+    Prints messages instead of sending them. Only for local development.
 
-    Uses `print`, not logging, so messages reach `docker compose logs` without logging config;
-    the integration tests read links from there. The recipient is printed as `<redacted>`.
+    Uses `print` so messages reach `docker compose logs` without any logging config. The integration
+    tests read links from there.
     """
 
     async def send(self, *, to: str, subject: str, body: str) -> None:
@@ -52,7 +50,7 @@ class ConsoleMailer:
 
 
 class NoneMailer:
-    """Refuses every message: the backend used when no provider is configured."""
+    """Refuses every message. Used when no mail provider is configured."""
 
     async def send(self, *, to: str, subject: str, body: str) -> None:
         raise MailFailed
@@ -65,8 +63,8 @@ class ResendMailer:
     """
     Sends through Resend's HTTP API (https://resend.com/docs/api-reference/emails/send-email).
 
-    Failures are logged with the status code and Resend's error `name` only: error messages may
-    contain the recipient, so the response body and `message` are never logged. No retries.
+    Failed messages aren't retried. Only the status code and Resend's error `name` are logged
+    because the rest of the response can contain the recipient.
     """
 
     def __init__(
@@ -103,9 +101,8 @@ class ResendMailer:
 
 
 def create_mailer(settings: Settings) -> Mailer:
-    """Build the backend `settings.mail_backend` names."""
     if settings.mail_backend == "resend":
-        # set: the settings validator requires it for "resend"
+        # the settings validator requires it for "resend"
         api_key = cast(SecretStr, settings.resend_api_key)
         return ResendMailer(api_key=api_key.get_secret_value(), sender=settings.mail_sender)
     if settings.mail_backend == "console":

@@ -8,7 +8,7 @@ import pytest
 
 from tests.integration.conftest import BASE_URL, Member
 
-# random per run: the account outlives the run, and may be on a deployed stack
+# random because the account outlives the run and can be on a deployed stack
 PASSWORD = secrets.token_urlsafe(18)
 SEED_GROUP_PATHS = (
     "anime",

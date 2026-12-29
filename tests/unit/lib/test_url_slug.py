@@ -30,7 +30,7 @@ def test_max_length_kept() -> None:
 
 
 def test_cut_at_last_separator() -> None:
-    # "word_" * 30: separators at 4, 9, ..., 99, so the cut keeps 20 words
+    # 20 words and the separators between them are 99 characters
     assert title_url_slug("word " * 30) == "_".join(["word"] * 20)
 
 
@@ -44,5 +44,5 @@ def test_hard_cut_without_separator() -> None:
 
 @pytest.mark.parametrize("title", ["_source", "__source__", " _x", "_", "Source"])
 def test_title_url_slug_never_leading_underscore(title: str) -> None:
-    # the post Source route is /~group/slug/_source, so no title slug may be "_source"
+    # /~group/slug/_source is the source page, so "_source" can't be a title slug
     assert not title_url_slug(title).startswith("_")

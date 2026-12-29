@@ -23,7 +23,7 @@ class _Result:
 
 
 class FakeSession:
-    """Records insert statements; the first `collisions` of them return no row."""
+    """Records insert statements. The first `collisions` of them don't return a row."""
 
     def __init__(self, collisions: int) -> None:
         self.collisions = collisions
@@ -93,7 +93,7 @@ async def test_only_slug_conflicts_are_absorbed() -> None:
 
 
 def test_engine_hides_bound_parameters() -> None:
-    # creating an engine does not connect
+    # this doesn't connect
     engine = create_engine("postgresql+asyncpg://user:pass@localhost/db")
 
     assert engine.sync_engine.hide_parameters is True

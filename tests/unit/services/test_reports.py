@@ -245,7 +245,6 @@ async def test_submit_banned(
             {"text": "Details can't contain line breaks or control characters."},
             ["spam"],
         ),
-        # both errors at once
         (
             ["zzzz"],
             "x" * 501,
@@ -275,7 +274,7 @@ async def test_submit_invalid(
 async def test_submit_retired_reason(
     service: ReportService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    # retired while the form was open: no longer among the offered reasons
+    # retired while the form was open
     calls.list_reasons.return_value = [ABUSE]
 
     with pytest.raises(ReportInvalid) as info:
@@ -419,7 +418,7 @@ async def test_submit_unique_violation(
         await _submit(service, comment_slug="k3x9qa")
 
     assert info.value.errors == {"form": ALREADY_REPORTED}
-    # inside a savepoint, rolled back alone
+    # only the savepoint is rolled back
     session.begin_nested.assert_called_once_with()
     session.rollback.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
@@ -462,10 +461,7 @@ async def test_submit_below_limit(service: ReportService, calls: SimpleNamespace
 
 
 def _report(report_id: int, **values: Any) -> Report:
-    """
-    Return an open report for spam by "user<id>"; `post_id` and `comment_id` follow `post` and
-    `comment`.
-    """
+    """Return an open report for spam by "user<id>". Its ids follow `post` and `comment`."""
     post, comment = values.get("post"), values.get("comment")
     defaults: dict[str, Any] = {
         "slug": f"rep{report_id:05d}",
@@ -688,7 +684,7 @@ async def test_queue_passes_removal_sight(
 
 
 def _queue_reports(count: int) -> list[Report]:
-    """`count` reports, newest first, each on its own post."""
+    """Return `count` reports on separate posts, newest first."""
     return [_report(100 - n, post=make_post(id=n + 1)) for n in range(count)]
 
 
@@ -969,7 +965,6 @@ async def test_listing_reports_groups_by_post(
     # one query for the whole page
     calls.list_reports_for_posts.assert_awaited_once_with(session, [3, 4, 5])
     calls.team_conversation_slugs_for_reports.assert_awaited_once_with(session, {9, 8, 5})
-    # a post without reports is absent
     assert set(result) == {3, 4}
     assert [view.slug for view in result[3].open] == ["rep00008"]
     assert [view.slug for view in result[3].closed] == ["rep00005"]
@@ -1026,7 +1021,6 @@ async def test_item_reports_groups_by_item(
 
     calls.list_post_reports.assert_awaited_once_with(session, 3)
     calls.team_conversation_slugs_for_reports.assert_awaited_once_with(session, {9, 8, 6, 5})
-    # a comment without reports is absent
     assert set(result) == {"post", "k3x9qa"}
     assert [view.slug for view in result["post"].open] == ["rep00008"]
     assert [view.slug for view in result["post"].closed] == ["rep00005"]

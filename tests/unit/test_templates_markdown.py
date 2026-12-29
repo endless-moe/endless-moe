@@ -70,7 +70,7 @@ def test_markdown_field_preview_html() -> None:
 
 
 def test_markdown_field_empty_preview() -> None:
-    # nothing between the tags, so :empty hides the container
+    # the CSS hides the container with :empty, which even whitespace would break
     assert 'id="t-preview-body" hx-ignore></div>' in _field()
 
 

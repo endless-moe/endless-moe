@@ -94,7 +94,7 @@ def test_grant_edit(
     holder = log_in(make_viewer(Grant.ALL))
     post_service.edit_post_by_grant.return_value = make_post(title="New")
 
-    # the group in the URL is ignored: the post is found by slug
+    # the group in the URL isn't checked
     response = client.post(
         "/~manga/ABC123/mod-edit", data={"title": "New", "tags": "a\nb", "reason": "why"}
     )
@@ -223,7 +223,7 @@ def test_grant_edit_htmx_listing_tags_gate(
     ("headers", "form_id", "tags_id"),
     [
         ({}, "grant-edit-form-post", "grant-tags-post"),
-        # the swapped form stays on the listing, whose URL a resubmit sends as Referer
+        # listings have a form per post, so the ids include the slug
         (referer(LISTING_BACK), "grant-edit-form-post-abc123", "grant-tags-post-abc123"),
     ],
 )
@@ -542,7 +542,7 @@ def test_mod_menu_own_post_admin(
     assert _distinguish_form("distinguish", "moderator", "Distinguish as moderator") in tools
     assert _distinguish_form("distinguish", "admin", "Distinguish as admin") in tools
     assert "mod/delete" not in text
-    # the author's own control
+    # the author's delete
     assert 'action="/~anime/abc123/delete"' in text
 
 
@@ -554,7 +554,7 @@ def test_mod_menu_distinguish_absent(
     grants: tuple[Grant, ...],
     author_id: int,
 ) -> None:
-    # a holder on someone else's post; the author without the grant
+    # a holder on someone else's post, then an author without the grant
     log_in(make_viewer(*grants))
     post = make_post(user=make_user(id=author_id))
     post_service.post.return_value = post
@@ -622,7 +622,7 @@ def test_mod_menu_note_control_on_visible_removed_post(
     ("grant", "control", "word"),
     [
         (Grant.POST_REMOVE, "/~anime/abc123/mod/restore", "Restore"),
-        # a lock-holder can't see the removed post, and can still lock it
+        # holders of only the lock grant can't see the removed post but can still lock it
         (Grant.POST_LOCK, "/~anime/abc123/mod/lock", "Lock comments"),
     ],
 )
@@ -657,7 +657,7 @@ def test_mod_menu_absent_on_hidden_removed_post(
     comment_service: MagicMock,
     grant: Grant,
 ) -> None:
-    # the holder lacks the remove grant
+    # neither grant shows the holder a removed post
     log_in(make_viewer(grant))
     post = make_post(removed_at=DELETED_AT, removal_reason="spam")
     post_service.post.return_value = post
@@ -687,7 +687,7 @@ def test_mod_menu_deleted_post(
     text = client.get(post.url_path).text
 
     assert 'class="post-mod-menu"' not in text
-    # a deleted post's comments are closed, locked or not
+    # comments on a deleted post are closed anyway, so the lock isn't mentioned
     assert "Comments are locked." not in text
     assert "/mod/move" not in text
     assert "/mod/move" not in listing_row(client, post_service, post)
@@ -704,7 +704,7 @@ def test_mod_menu_deleted_post_admin(
     author_id: int,
     distinguished_as: DistinguishedAs | None,
 ) -> None:
-    # someone else's distinguished post, and the admin's own
+    # someone else's distinguished post, then the admin's own
     post = make_post(
         user=make_user(id=author_id),
         distinguished_as=distinguished_as,
@@ -716,7 +716,6 @@ def test_mod_menu_deleted_post_admin(
 
     text = client.get(post.url_path).text
 
-    # an admin still sees the deleted post's content
     assert "<p>text</p>" in text
     tools = mod_tools(text)
     assert POST_NOTE_CONTROL in tools
@@ -856,7 +855,6 @@ def test_moderate_post(
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
-    # the only call to the service
     assert moderation_service.mock_calls == [
         getattr(call, method)(actor=holder, slug="ABC123", reason="spam", origin=ORIGIN, **state)
     ]
@@ -870,7 +868,7 @@ def test_moderate_post_delete(
     response = client.post("/~manga/ABC123/mod/delete", data={"reason": "illegal"})
 
     assert response.status_code == 303
-    # slugless now that it's deleted
+    # a deleted post's path has no title
     assert response.headers["location"] == "/~anime/abc123"
     assert moderation_service.mock_calls == [
         call.admin_delete_post(actor=admin, slug="ABC123", reason="illegal", origin=ORIGIN)
@@ -1043,7 +1041,7 @@ def test_moderate_post_origin(
         ("", {"referer": "https://evil.example/"}),
         ("", {"referer": "http://user@testserver/"}),
         ("", {"referer": "http://testserver.evil.example/~anime"}),
-        # a non-empty back that fails gives no origin, never the Referer's
+        # Referer isn't used if `back` is set but not accepted
         ("//evil.example", referer("/~anime?sort=new")),
         ("item", referer("/~anime?sort=new")),
         ("mail-cv2abc34", {}),
@@ -1229,7 +1227,7 @@ def test_moderate_post_htmx_listing_distinguish(
 
     assert '<span class="official-label official-moderator">' in text
     assert "Undistinguish" in text
-    # the author's delete, tags and undistinguish forms
+    # the item also has the author's delete and tags forms
     assert 'name="back"' not in text
 
 
@@ -1240,7 +1238,7 @@ def test_moderate_post_htmx_listing_without_referer(
     moderation_service.set_post_distinguished.return_value = make_post(
         distinguished_as=DistinguishedAs.MODERATOR
     )
-    # a stripped Referer: htmx's own page URL picks the listing item swap
+    # Referer can be stripped, but htmx also sends the page's URL itself
     headers = {**HTMX, "hx-current-url": "http://testserver/~anime?sort=new"}
 
     text = listing_item(client.post("/~anime/abc123/mod/distinguish", headers=headers))
@@ -1294,7 +1292,7 @@ def test_moderate_post_htmx_from_ignored(
 # moving
 
 
-# the post page's URL before the move is an origin too: the redirect goes to the new one
+# the move changes the post page's URL, so it can't return to the one in Referer
 @pytest.mark.parametrize("headers", [{}, referer("/~anime/abc123/ngnl_season_2_announced")])
 def test_move_post(
     client: TestClient,

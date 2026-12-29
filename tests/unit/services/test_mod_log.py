@@ -446,7 +446,7 @@ async def test_post_log_purged_post(service: ModLogService, calls: SimpleNamespa
         (None, [None, None, "Helper"]),
         (make_viewer(), [None, None, "Helper"]),
         (AUTHOR, [None, None, "Helper"]),
-        # each action is named only for its own grant
+        # each grant only shows who did its own action
         (make_viewer(Grant.POST_REMOVE), ["Helper", None, "Helper"]),
         (make_viewer(Grant.ALL), ["Helper", "Helper", "Helper"]),
         (ADMIN, ["Helper", "Helper", "Helper"]),
@@ -509,7 +509,7 @@ async def test_post_log_op_mark_needs_actor(
 async def test_post_log_unknown_action(
     service: ModLogService, calls: SimpleNamespace, post: Post, viewer: Viewer, actor: str | None
 ) -> None:
-    # an action outside the named set, and with no grant, is named for admins only
+    # only admins see who did an action the code doesn't know
     calls.list_post_log.return_value = [_log_row(action="retired_action")]
 
     assert _actors(await service.post_log(post, viewer)) == [actor]
@@ -679,7 +679,8 @@ async def test_post_log_removed_post(
 async def test_post_log_op_mark_on_removed_post(
     service: ModLogService, calls: SimpleNamespace, viewer: Viewer | None, is_op: bool
 ) -> None:
-    # the post's author distinguished their own comment: "(OP)" would name the post's author
+    # the post's author distinguished their own comment, so "(OP)" would reveal who wrote the
+    # removed post
     post = make_post(removed_at=AT)
     calls.list_post_log.return_value = [
         _log_row(
@@ -845,7 +846,7 @@ async def test_mod_log_reads_entry_values(
         post=post,
         target_user=post.user,
     )
-    # the reason is the moderator's, on the row itself, and stays after redaction
+    # redaction keeps the moderator's reason
     assert second.description == "changed the title (details removed by an admin)"
     assert second.reason == "Typo"
     assert second.redact_slug is None

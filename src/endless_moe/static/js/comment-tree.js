@@ -1,23 +1,19 @@
 // Client side of the comment tree. Delegated from `document`.
 //
-// Kept in step with the articles' data attributes:
-// - the "N replies" count a collapsed comment shows in its header, from
-//   `data-comment-descendants`
-// - a Hide replies / Show replies button in the actions row of a comment with nested replies,
-//   from `data-comment-replies`
+// Added to each comment from its article's data attributes:
+// - the "N replies" count in the header of a collapsed comment, from `data-comment-descendants`
+// - the Hide replies / Show replies button in the actions row, from `data-comment-replies`
 //
 // After htmx changes the tree:
 // - a new comment (the `comment:inserted` event from htmx-forms.js) adds one to every
 //   ancestor's count
-// - a swapped-in `.comment-itself` (an edit or a moderation action) gets its article's count
-//   and button back
+// - a swapped-in `.comment-itself` (an edit or a moderation action) gets its count and button back
 //
-// Controls that need JS: Expand all and Collapse replies beside the comment count (hidden in the
-// markup, shown here once the tree has comments), and the Hide/Show replies buttons.
+// Expand all and Collapse replies are hidden in the markup and shown here once the tree has
+// comments.
 //
-// A link to a comment on this page (`#comment-<slug>`, such as from the post log), a history
-// step to one, and a page load with one in the URL open the comment and every collapsed comment
-// above it.
+// Following a link to a comment on this page (`#comment-<slug>`), going back or forward to one, or
+// loading the page with one in the URL opens the comment and every collapsed comment above it.
 "use strict";
 
 // the details of the comment's direct replies
@@ -27,7 +23,7 @@ function directReplies(article) {
   );
 }
 
-// Show replies when every direct reply is closed, else Hide replies
+// the button says "Show replies" only when every direct reply is closed
 function labelRepliesToggle(article) {
   const button = article.querySelector(
     ":scope > .comment-itself > .actions > .comment-replies-toggle",
@@ -39,8 +35,7 @@ function labelRepliesToggle(article) {
   button.textContent = allClosed ? "Show replies" : "Hide replies";
 }
 
-// puts, updates or removes the count at the end of the comment's header and the replies button
-// in its actions row
+// adds, updates or removes the comment's count and replies button
 function refreshComment(article) {
   const itself = article.querySelector(":scope > .comment-itself");
   const summary = itself.querySelector(":scope > summary");
@@ -82,7 +77,7 @@ function refreshComment(article) {
   labelRepliesToggle(article);
 }
 
-// opens the comment and the comments it is nested under
+// also opens the comments it's nested under
 function openComment(article) {
   while (article) {
     article.querySelector(":scope > .comment-itself").open = true;
@@ -90,7 +85,7 @@ function openComment(article) {
   }
 }
 
-// the comment article a fragment names, if it is on the page
+// the comment a URL fragment names, if it's on the page
 function fragmentComment(hash) {
   if (!hash.startsWith("#comment-")) {
     return null;
@@ -107,7 +102,7 @@ for (const article of document.querySelectorAll("article.comment")) {
   refreshComment(article);
 }
 
-// the browser scrolls to the fragment before this runs, and can't scroll into a closed details
+// the browser already tried to scroll to the fragment, but it can't scroll into a closed details
 const loadTarget = fragmentComment(location.hash);
 if (loadTarget) {
   openComment(loadTarget);
@@ -115,8 +110,7 @@ if (loadTarget) {
 }
 
 document.addEventListener("click", (event) => {
-  // before the browser scrolls to the target; clicking a link to the current fragment doesn't
-  // fire hashchange
+  // hashchange isn't enough because a link to the current fragment doesn't fire it
   const link = event.target.closest("a[href]");
   if (link && link.pathname === location.pathname && link.search === location.search) {
     const target = fragmentComment(link.hash);
@@ -147,7 +141,7 @@ document.addEventListener("click", (event) => {
   }
 });
 
-// toggle doesn't bubble; a reply opening or closing relabels its parent's button
+// toggle doesn't bubble, so this listens in the capture phase
 document.addEventListener(
   "toggle",
   (event) => {
@@ -170,12 +164,12 @@ window.addEventListener("hashchange", () => {
 });
 
 document.addEventListener("comment:inserted", (event) => {
-  // the post's first comment shows them
+  // they're hidden until the post has a comment
   for (const controls of document.querySelectorAll(".comment-tree-controls")) {
     controls.hidden = false;
   }
   let ancestor = event.target.parentElement.closest("article.comment");
-  // the first ancestor is the parent, which may have gained its first reply and so its button
+  // this may be the parent's first reply, which adds its replies button
   while (ancestor) {
     ancestor.dataset.commentDescendants = Number(ancestor.dataset.commentDescendants) + 1;
     refreshComment(ancestor);

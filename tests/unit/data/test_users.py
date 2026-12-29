@@ -50,13 +50,11 @@ NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
 
 
 class _ViewerUserRow(NamedTuple):
-    """Stands in for the user row `load_viewer` reads."""
-
     id: int = 7
     username: str = "MyUser"
     is_admin: bool = False
     deleted_at: datetime | None = None
-    # preference columns: all None when the user has no preferences row
+    # these are all None if the user doesn't have a preferences row
     theme: str | None = None
     page_width: str | None = None
     collapse_old_comments: bool | None = None
@@ -65,21 +63,17 @@ class _ViewerUserRow(NamedTuple):
 
 
 class _ViewerBanRow(NamedTuple):
-    """Stands in for the ban row `load_viewer` reads."""
-
     id: int
     expires_at: datetime | None
 
 
 class _EmailHashRow(NamedTuple):
-    """Stands in for the result row `get_email_hash` reads."""
-
     id: int
     email_hash: str | None
 
 
 def _integrity_error(cause: Exception) -> IntegrityError:
-    # matches the asyncpg dialect: driver exception at .orig.__cause__, not .orig
+    # SQLAlchemy's asyncpg dialect puts the driver's exception at .orig.__cause__
     wrapper = Exception("wrapped by the asyncpg dialect")
     wrapper.__cause__ = cause
     return IntegrityError("INSERT ...", {}, wrapper)
@@ -106,7 +100,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 @pytest.fixture
 def session(session: MagicMock) -> MagicMock:
-    # autospec returns a truthy MagicMock by default; start with "no row found"
+    # without this, every lookup would find a MagicMock
     session.scalar.return_value = None
     session.get.return_value = None
     return session
@@ -117,7 +111,7 @@ async def _create(session: MagicMock, username: str = "MyUser") -> User:
 
 
 def test_lookup_folds_case_on_both_sides() -> None:
-    # exact match: anything else can't use the lower(username) index
+    # has to match the expression of the index on lower(username) to use it
     assert sql(_by_username("MyUser"), literal_binds=True) == "lower(users.username) = 'myuser'"
 
 
@@ -150,7 +144,7 @@ async def test_username_is_taken(session: MagicMock, found: int | None, taken: b
 async def test_username_is_taken_folds_case_in_sql(session: MagicMock) -> None:
     await username_is_taken(session, "MyUser")
 
-    # bound, not literal: literal_binds can't render the hash's bytes
+    # checks the parameters because literal_binds can't render the hash's bytes
     assert "lower(users.username) = " in sql(session.scalar.await_args.args[0])
     assert "myuser" in params(session.scalar.await_args.args[0]).values()
 
@@ -161,7 +155,7 @@ async def test_username_is_taken_reserved(session: MagicMock, username: str) -> 
 
     assert await username_is_taken(session, username)
 
-    # one query: either a user holds the name, or its hash is reserved
+    # one query checks both users and reserved names
     session.scalar.assert_awaited_once()
     compiled = sql(session.scalar.await_args.args[0])
     assert "SELECT (EXISTS (SELECT users.id" in compiled
@@ -228,7 +222,7 @@ async def test_create_invalid_username_skips_db(session: MagicMock, calls: Simpl
 
 
 def test_unique_index_name_matches_model() -> None:
-    # a rename on one side alone turns duplicate registrations into 500s
+    # if these differ, registering a taken username is a 500
     assert USERNAME_UNIQUE_INDEX in {i.name for i in Base.metadata.tables["users"].indexes}
 
 
@@ -284,7 +278,7 @@ async def test_get_users_by_usernames_excludes_deleted(session: MagicMock) -> No
     await get_users_by_usernames(session, ["MyUser"])
 
     compiled = sql(session.scalars.await_args.args[0], literal_binds=True)
-    # a deleted account's username is NULL, so the one condition can't match it
+    # deleted users have a NULL username, so this never matches them
     assert compiled.endswith("FROM users WHERE lower(users.username) IN ('myuser')")
 
 
@@ -345,7 +339,7 @@ async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
         "a" * PASSWORD_MIN_LENGTH,
         "pass word",
         "\u00e9" * 512,
-        "\ufb01" * (PASSWORD_MIN_LENGTH // 2),  # ligature: half the length until normalized
+        "\ufb01" * (PASSWORD_MIN_LENGTH // 2),  # ligature, half the length before normalizing
     ],
 )
 def test_validate_password_accepts(password: str) -> None:
@@ -360,7 +354,7 @@ def test_validate_password_accepts(password: str) -> None:
         "a" * (MAX_SECRET_BYTES + 1),
         "\u00e9" * 513,
         "password\ud800",
-        "\ufdfa" * 40,  # under the byte limit until normalized
+        "\ufdfa" * 40,  # under the byte limit before normalizing
     ],
 )
 def test_validate_password_rejects(password: str) -> None:
@@ -397,7 +391,7 @@ def account(session: MagicMock) -> User:
 
 
 def test_dummy_hash_uses_current_parameters() -> None:
-    # otherwise an unknown username verifies faster than a known one
+    # with cheaper parameters, unknown usernames would answer faster and reveal which ones exist
     assert not needs_rehash(_DUMMY_HASH)
 
 
@@ -408,7 +402,7 @@ async def test_authenticate_correct_password(
 
     assert await _authenticate(session) is account
     calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed="stored-hash")
-    # the hash has the current parameters, so it stays
+    # only outdated hashes are replaced
     calls.hash_secret.assert_not_awaited()
     assert account.password_hash == "stored-hash"
 
@@ -424,7 +418,7 @@ async def test_authenticate_wrong_password(
 async def test_authenticate_unknown_user_verifies_dummy(
     session: MagicMock, calls: SimpleNamespace
 ) -> None:
-    # an unknown username costs the same as a wrong password
+    # without this, a faster answer would reveal that the username doesn't exist
     assert await _authenticate(session) is None
     calls.verify_secret.assert_awaited_once_with(secret="mai waifu", hashed=_DUMMY_HASH)
 
@@ -538,7 +532,7 @@ async def test_find_user_by_email_wrong_email(
 async def test_find_user_by_email_no_hash(
     session: MagicMock, calls: SimpleNamespace, email_account: User
 ) -> None:
-    # also the deleted-user case: deletion clears the hash
+    # deleted users don't have one either
     email_account.email_hash = None
     calls.verify_secret.return_value = True
 
@@ -611,7 +605,7 @@ async def test_load_viewer_no_ban(session: MagicMock, calls: SimpleNamespace) ->
 @pytest.mark.parametrize(
     ("row", "expected"),
     [
-        # no preferences row
+        # doesn't have a preferences row
         (
             _ViewerUserRow(),
             Preferences(
@@ -621,7 +615,7 @@ async def test_load_viewer_no_ban(session: MagicMock, calls: SimpleNamespace) ->
         (_ViewerUserRow(theme="dark"), Preferences(theme=Theme.DARK)),
         (_ViewerUserRow(page_width="full"), Preferences(page_width=PageWidth.FULL)),
         (_ViewerUserRow(collapse_old_comments=False), Preferences(collapse_old_comments=False)),
-        # a value no longer offered
+        # values that aren't offered anymore
         (_ViewerUserRow(theme="retired"), Preferences(theme=Theme.SYSTEM)),
         (_ViewerUserRow(page_width="huge"), Preferences(page_width=PageWidth.NARROW)),
     ],
@@ -644,9 +638,9 @@ async def test_load_viewer_preferences(
             _ViewerUserRow(home_sort="new", home_period="7d"),
             ListingView(PostSort.NEW, ListingPeriod.WEEK),
         ),
-        # no preferences row
+        # doesn't have a preferences row
         (_ViewerUserRow(), ListingView()),
-        # a value no longer offered falls back alone
+        # only the value that isn't offered anymore falls back
         (
             _ViewerUserRow(home_sort="votes", home_period="7d"),
             ListingView(PostSort.ACTIVITY, ListingPeriod.WEEK),

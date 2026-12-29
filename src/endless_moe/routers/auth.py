@@ -44,7 +44,6 @@ def _register_page(
     form_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
         "auth/_register_form.html" if is_htmx(request) else "auth/register.html",
@@ -71,7 +70,6 @@ def _login_page(
     error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
         "auth/_login_form.html" if is_htmx(request) else "auth/login.html",
@@ -185,8 +183,7 @@ async def logout(request: Request, auth: Auth, settings: AppSettings) -> Respons
     await auth.log_out(read_login_token(request, settings), request_origin(request))
     response = _home()
     clear_login_cookie(response, settings)
-    # logged-in pages are already no-store; this also drops any Chrome keeps in its
-    # back/forward cache
+    # Chrome can keep logged-in pages in its back/forward cache even though they're no-store
     response.headers["clear-site-data"] = '"cache"'
     return response
 
@@ -198,7 +195,6 @@ def _reset_request_page(
     form_error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
         (
@@ -219,7 +215,6 @@ def _reset_page(
     end_other_sessions: bool = True,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    # htmx requests get the form alone, to swap in place
     return templates.TemplateResponse(
         request,
         "auth/_password_reset_form.html" if is_htmx(request) else "auth/password_reset.html",
@@ -242,7 +237,7 @@ def _reset_link_expired_page(request: Request) -> HTMLResponse:
     )
 
 
-# logged-in users may reset too: these routes don't redirect them
+# logged-in users can use these routes too
 @router.get("/password-reset")
 async def password_reset_request_form(request: Request) -> HTMLResponse:
     return _reset_request_page(request)
@@ -268,14 +263,14 @@ async def request_password_reset(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         )
         return rate_limited(page, error)
-    # sent after the response, so a match takes no longer to answer than a miss
+    # sent after the response because the extra time would reveal that the email matched
     if mail is not None:
         background_tasks.add_task(recovery_service.send_reset_mail, mail)
-    # one page for every outcome
+    # the same page either way so it doesn't reveal whether the email matched
     return see_other(request, "/password-reset/sent")
 
 
-# before the token route, which would otherwise take "sent" as a token
+# before the token route, which would take "sent" as a token
 @router.get("/password-reset/sent")
 async def password_reset_sent(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "auth/password_reset_sent.html")
@@ -285,7 +280,7 @@ async def password_reset_sent(request: Request) -> HTMLResponse:
 async def password_reset_form(
     request: Request, token: str, recovery_service: RecoveryServiceDep
 ) -> HTMLResponse:
-    # GET changes nothing: mail scanners prefetch links
+    # this only checks the token because mail scanners open links
     if not await recovery_service.reset_token_live(token):
         return _reset_link_expired_page(request)
     return _reset_page(request, token)
@@ -311,8 +306,7 @@ async def reset_password(
             origin=request_origin(request),
         )
     except PasswordResetExpired:
-        # htmx doesn't swap a 410; loading the link again shows the expired page, as the
-        # token is gone
+        # htmx doesn't swap a 410. loading the link again shows the expired page
         if is_htmx(request):
             return see_other(request, request.url.path)
         return _reset_link_expired_page(request)

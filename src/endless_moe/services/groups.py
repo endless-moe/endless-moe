@@ -1,7 +1,4 @@
-"""
-Subscribing to groups, the viewer's subscribed groups, their listing defaults, and the groups they
-may move posts to.
-"""
+"""Group subscriptions, listing defaults and the groups that posts can be moved to."""
 
 from datetime import UTC, datetime
 
@@ -28,10 +25,9 @@ class GroupService:
 
     async def subscribe(self, actor: Viewer, path: str) -> Group:
         """
-        Subscribe `actor` to the group at `path`, leaving its subgroups out, and return the
-        group; subscribing again keeps the first subscription's time.
+        Subscribe to a group but not its subgroups.
 
-        Raises `GroupNotFound` for an unknown group.
+        Subscribing again keeps the time of the first subscription.
         """
         group = await get_group(self.session, path)
         if group is None:
@@ -43,12 +39,7 @@ class GroupService:
         return group
 
     async def unsubscribe(self, actor: Viewer, path: str) -> Group:
-        """
-        Remove `actor`'s subscription to the group at `path`, if any, and return the group;
-        subscriptions to its subgroups stay.
-
-        Raises `GroupNotFound` for an unknown group.
-        """
+        """Unsubscribe from a group. Subscriptions to its subgroups stay."""
         group = await get_group(self.session, path)
         if group is None:
             raise GroupNotFound(path)
@@ -57,12 +48,7 @@ class GroupService:
         return group
 
     async def set_listing_default(self, actor: Viewer, path: str, view: ListingView) -> Group:
-        """
-        Save `view` as what the group at `path` opens with for `actor`, leaving its subgroups out,
-        and return the group.
-
-        Raises `GroupNotFound` for an unknown group.
-        """
+        """Save the view a group opens with for this user. Its subgroups aren't affected."""
         group = await get_group(self.session, path)
         if group is None:
             raise GroupNotFound(path)
@@ -73,12 +59,7 @@ class GroupService:
         return group
 
     async def clear_listing_default(self, actor: Viewer, path: str) -> Group:
-        """
-        Remove `actor`'s default for the group at `path`, if any, and return the group, which
-        then follows their home default.
-
-        Raises `GroupNotFound` for an unknown group.
-        """
+        """Remove the user's default for a group. It then follows their home default."""
         group = await get_group(self.session, path)
         if group is None:
             raise GroupNotFound(path)
@@ -87,14 +68,14 @@ class GroupService:
         return group
 
     async def subscribed_paths(self, viewer: Viewer | None) -> frozenset[str]:
-        """Return the paths of the groups `viewer` subscribes to; empty for a logged-out viewer."""
         if viewer is None:
             return frozenset()
         return frozenset(await list_subscribed_group_paths(self.session, user_id=viewer.id))
 
     async def move_targets(self, viewer: Viewer) -> list[str]:
         """
-        Return the paths of the groups `viewer` may post in, in path order: the ones a holder of
-        `Grant.POST_MOVE` may move posts to. The grant itself isn't checked.
+        List the paths of the groups that the viewer can move posts to, in path order.
+
+        These are the groups they may post in. The caller has to check for `Grant.POST_MOVE`.
         """
         return [group.path for group in await list_groups(self.session) if group.may_post(viewer)]

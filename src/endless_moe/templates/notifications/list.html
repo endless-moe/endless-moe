@@ -31,8 +31,8 @@
   {% if comment %}{{ tag_list(comment.tags) }}{% endif %}
   {% if entry.content_html %}
   {#
-    Gated as on the post page. A comment's gate: the post's gate (see Post.entry_gate_tags),
-    plus the comment's tags unless the post covers them.
+    a comment is gated by the post's tags too. its own tags aren't needed when the post's tags cover
+    them
   #}
   {% if comment %}
   {% set post_tags = entry.post.entry_gate_tags(viewer) %}
@@ -44,13 +44,13 @@
   {% set gate_author = entry.post.user_id %}
   {% endif %}
   {% call concealed(gate_tags, gate_author) %}
-  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  {# the Markdown renderer also drops hx- attributes from this user-written HTML #}
   <div class="notification-text comment-text{% if comment and comment.distinguished_as %} official official-{{ comment.distinguished_as }}{% endif %}" hx-ignore>{{ entry.content_html | safe }}</div>
   {% endcall %}
   {% endif %}
   <div class="actions">
     <a class="permalink" href="{{ entry.url }}">Link</a>
-    {# by slug only: url_path can end in a title slug #}
+    {# not url_path, which can end in a title #}
     {% set post_url = "/~" ~ entry.post.group.path ~ "/" ~ entry.post.slug %}
     {% if comment %}
     {% set bookmarked = comment.id in bookmarks.comment_ids %}

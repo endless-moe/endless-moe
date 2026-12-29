@@ -360,7 +360,7 @@ def test_notification_comment_on_hidden_post_gated(
 
     gate = _gate(client.get("/notifications").text)
 
-    # the post page hides a removed post's sub-tags
+    # no sub-tag because the post is removed
     assert '<span class="concealed-label">Spoiler</span>' in gate
     assert "<p>Nice reply</p>" in gate
 

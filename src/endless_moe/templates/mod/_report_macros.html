@@ -1,12 +1,9 @@
-{#
-  Reports as holders of the reports grant see them: the queue (mod/reports.html) and, from the
-  item page, the Report control.
-#}
+{# reports as holders of the reports grant see them, in the queue and in an item's Report control #}
 
 {#
-  services.reports.ReportView items, newest first; closed ones show their outcome.
-  modmail: whether the viewer holds the modmail grant; then open reports get Reply, and every
-  report links the conversations started in reply.
+  `views` are services.reports.ReportView items, newest first. `modmail` is whether the viewer has
+  the modmail grant. with it, open reports get a Reply link and every report links the conversations
+  started from it
 #}
 {% macro report_list(views, modmail=false) %}
 <ol class="report-list">
@@ -36,10 +33,10 @@
 {% endmacro %}
 
 {#
-  Remove or Lock in a queue entry: a plain form to the item's own moderation route, which
-  reads the page it came from (the queue or a team conversation) out of Referer and redirects
-  back there. path ends in "/mod/"; entry_id is post-<slug> or comment-<slug>, unique on the
-  page.
+  a moderation action in the report queue or a team conversation. the item's own moderation route
+  uses Referer to return to this page.
+  `path` ends in "/mod/". `entry_id` is post-<slug> or comment-<slug> and keeps ids unique on the
+  page
 #}
 {% macro queue_mod_control(path, action, word, entry_id) %}
 <details class="mod-control">
@@ -55,9 +52,9 @@
 {% endmacro %}
 
 {#
-  Move in a post's queue entry: a plain form, as in queue_mod_control. current_group: the path
-  of the group the post is in, left out of the choices. Import with context: reads
-  request.state.move_targets.
+  moves a post from the report queue. the item's own moderation route uses Referer to return to this
+  page. `current_group` is the path of the group the post is in, which isn't offered.
+  import with context. it reads request.state.move_targets
 #}
 {% macro queue_move_control(path, current_group, entry_id) %}
 <details class="mod-control">

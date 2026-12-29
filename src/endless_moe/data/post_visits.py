@@ -15,10 +15,11 @@ async def record_post_visit(
     session: AsyncSession, *, user_id: int, post_id: int, at: datetime
 ) -> datetime | None:
     """
-    Record user `user_id` visiting post `post_id` at `at`, keeping the visit it replaces as the
-    previous one; return that previous visit's time, or `None` for a first visit.
+    Record a visit to a post and return the time of the one before it.
+
+    None if this is the user's first visit.
     """
-    # in DO UPDATE, PostVisit.visited_at is the existing row's value
+    # in DO UPDATE, PostVisit.visited_at is still the value from before the update
     return await session.scalar(
         insert(PostVisit)
         .values(user_id=user_id, post_id=post_id, visited_at=at)
@@ -34,8 +35,9 @@ async def get_previous_post_visit(
     session: AsyncSession, *, user_id: int, post_id: int
 ) -> datetime | None:
     """
-    Return the time of user `user_id`'s visit to post `post_id` before their last one; `None`
-    if they have visited once or never.
+    Get the time of a user's second to last visit to a post.
+
+    None if they've visited it once or never.
     """
     return await session.scalar(
         select(PostVisit.previous_visited_at).where(
@@ -48,9 +50,10 @@ async def count_new_comments(
     session: AsyncSession, *, user_id: int, post_ids: Collection[int]
 ) -> dict[int, int]:
     """
-    Return, per post in `post_ids`, how many comments by other users were posted since user
-    `user_id`'s last visit and are neither deleted nor removed. Posts never visited, and posts
-    with none, are left out.
+    Count the comments posted since the user's last visit to each post, keyed by post id.
+
+    Their own comments and deleted or removed ones don't count. Posts without new comments and
+    posts the user never visited are left out.
     """
     if not post_ids:
         return {}
@@ -73,12 +76,11 @@ async def count_new_comments(
 
 
 async def delete_user_post_visits(session: AsyncSession, *, user_id: int) -> None:
-    """Delete every visit row of user `user_id`."""
     await session.execute(delete(PostVisit).where(PostVisit.user_id == user_id))
 
 
 async def delete_old_post_visits(session: AsyncSession, *, before: datetime) -> int:
-    """Delete visit rows last visited before `before`; return how many."""
+    """Delete visits to posts the user last visited before `before` and return how many."""
     result = await session.execute(
         delete(PostVisit)
         .where(PostVisit.visited_at < before)

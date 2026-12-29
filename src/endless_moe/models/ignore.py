@@ -7,7 +7,7 @@ from endless_moe.models.base import Base
 
 
 class PostIgnore(Base):
-    """A post a user ignored; one row per user and post. Seen only by that user."""
+    """An ignored post. Only the user who ignored it can see that."""
 
     __tablename__ = "post_ignores"
 

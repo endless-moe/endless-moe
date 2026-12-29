@@ -7,10 +7,7 @@ from endless_moe.models.base import Base
 
 
 class PostVisit(Base):
-    """
-    A user's last visit to a post's page; one row per user and post. `previous_visited_at` is
-    the visit before it, `None` after the first.
-    """
+    """A user's last visit to a post's page and the one before it."""
 
     __tablename__ = "post_visits"
 
@@ -21,6 +18,7 @@ class PostVisit(Base):
         ForeignKey("posts.id", ondelete="RESTRICT"), primary_key=True
     )
     visited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # NULL if they've only visited once
     previous_visited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("ix_post_visits_visited_at", "visited_at"),)

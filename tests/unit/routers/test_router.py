@@ -104,7 +104,7 @@ def reached() -> Iterator[list[str]]:
     """
     Return a list that gets the name of each endpoint a request to the real app reaches.
 
-    The dependency every page's router runs first records it and ends the request with a 404.
+    The endpoint doesn't run because `current_viewer` records the name and ends with a 404.
     """
     names: list[str] = []
 
@@ -157,7 +157,7 @@ def _request(headers: dict[str, str], method: str = "POST") -> Request:
         ("POST", {"HX-Request": "true"}, True),
         ("POST", {}, False),
         ("POST", {"HX-Request": "false"}, False),
-        # only POST responses change shape, so GET responses don't need Vary: HX-Request
+        # GET routes with a fragment for htmx check the header themselves
         ("GET", {"HX-Request": "true"}, False),
     ],
 )
@@ -269,7 +269,7 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/mod/mail/cv2abc34?x=1", PageOrigin("/mod/mail/cv2abc34", OriginKind.MAIL)),
     ("/~anime/abc123?after=abc123", _POST),
     ("/mod/log?sort=new", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
-    # a value the page wouldn't accept, or a key it reads given twice
+    # values the page doesn't accept and repeated keys
     ("/~anime?sort=junk", None),
     ("/~anime?period=1y", None),
     ("/~anime?all_subgroups=0", None),
@@ -278,7 +278,7 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/~anime?sort=new&sort=old", None),
     ("/~anime?after=x%20y", None),
     ("/~anime?before=x%20y", None),
-    # a post slug, the user page's cursor before the time cursor
+    # user pages use time cursors instead of post slugs
     ("/user/SomeOne?after=abc123", None),
     ("/user/SomeOne?before=abc123", None),
     ("/user/SomeOne?type=all", None),
@@ -305,7 +305,7 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/groups/", None),
     ("/~anime/ABC123", None),
     ("/~anime/abc123/", None),
-    # a slug never spells "submit"
+    # slugs can't contain u or i
     ("/~anime/submit", None),
     ("/~anime/abc123/comments/xyz", None),
     ("/user/SomeOne/invite-tree", None),
@@ -345,10 +345,10 @@ def _current_url(url: str) -> dict[str, str]:
         ({}, "modlog", None),
         ({}, "mail-cv2abc34", None),
         ({}, "http://[::1", None),
-        # `back` is used over the Referer, even when it's off the allowlist
+        # `back` wins over Referer even if it's not accepted
         (referer("/~anime"), "/mod/log", PageOrigin("/mod/log", OriginKind.MOD_LOG)),
         (referer("/~anime"), "/settings", None),
-        # htmx sends the page's URL itself, used without a Referer
+        # htmx sends the page's URL itself. it's only used without a Referer
         (
             _current_url("http://testserver/~anime?sort=new&utm=x"),
             "",

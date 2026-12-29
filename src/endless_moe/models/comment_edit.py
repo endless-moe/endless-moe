@@ -10,9 +10,9 @@ from endless_moe.models.base import Base, IdMixin
 
 class CommentEdit(IdMixin, Base):
     """
-    A comment's text and tags as they were before one edit; admins see these until the purge.
+    A comment's text and tags from before an edit. Only admins can see these.
 
-    Edits inside the edit grace period don't create a row.
+    Edits in the grace period aren't saved.
     """
 
     __tablename__ = "comment_edits"

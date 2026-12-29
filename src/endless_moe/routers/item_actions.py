@@ -70,13 +70,15 @@ async def _report(
     back: str = "",
 ) -> Response:
     """
-    Report the post or the comment, answering both report routes. A report sent without htmx
-    returns to its origin (see `page_origin`) unless that's the post page.
+    Report a post, or a comment if `comment_slug` is set.
+
+    Without htmx, a sent report returns to the page it came from. If that's the post page or
+    unknown, the post page is shown with a confirmation.
     """
-    # slugs are lowercase; the service finds the item case-insensitively
+    # the service accepts any case but stored slugs are lowercase
     target = comment_slug.lower() if comment_slug is not None else "post"
     page = page_origin(request, back)
-    # the htmx fragments' ids: the post's form on a listing ends in its key, post-<slug>
+    # the form's element ids end in this. listings have a form per post, so it includes the slug
     suffix = (
         f"post-{post_slug.lower()}"
         if target == "post" and page is not None and page.kind in LISTING_KINDS
@@ -113,7 +115,6 @@ async def _report(
                 request, "reports/_report_sent.html", {"suffix": suffix}
             )
         else:
-            # the refused form alone, to swap in place; it posts back to this route
             response = templates.TemplateResponse(
                 request,
                 "reports/_report_form.html",
@@ -141,7 +142,7 @@ async def _report(
             ignore_service,
             settings,
             post,
-            # a resubmit's Referer is this route's URL; the form carries the origin instead
+            # the form carries the origin because a resubmit's Referer would be this route
             submitted_report={
                 "target": target,
                 "back": page.url if page is not None else None,
@@ -167,12 +168,12 @@ async def report_post(
     post_slug: str,
     reasons: Annotated[list[str] | None, Form()] = None,
     text: FormStr = "",
-    # written by a refused report's page without htmx; see page_origin
+    # set by the form that's shown again after a refused report
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     return await _report(
         request,
         viewer,
@@ -208,12 +209,12 @@ async def report_comment(
     comment_slug: str,
     reasons: Annotated[list[str] | None, Form()] = None,
     text: FormStr = "",
-    # written by a refused report's page without htmx; see page_origin
+    # set by the form that's shown again after a refused report
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     return await _report(
         request,
         viewer,
@@ -237,9 +238,9 @@ def _bookmark_toggled(
     request: Request, viewer: Viewer, post: Post, *, bookmarked: bool
 ) -> Response:
     """
-    Answer a post's bookmark toggle: with htmx the opposite button, swapped in place, or an
-    empty body after unbookmarking a post `viewer` can't see, which can't be bookmarked again;
-    without htmx, back to the page the form was on (see `page_origin`), else to the post.
+    Return the opposite button for htmx or redirect to the page the form was on.
+
+    htmx gets an empty body if `viewer` can't see the post because they can't bookmark it again.
     """
     if is_htmx(request):
         if not post.visible_to(viewer):
@@ -247,7 +248,7 @@ def _bookmark_toggled(
         return templates.TemplateResponse(
             request,
             "bookmarks/_bookmark_toggle.html",
-            # by slug only: url_path can end in a title slug
+            # not url_path, which can end in a title
             {"url": f"/~{post.group.path}/{post.slug}", "bookmarked": bookmarked},
         )
     page = page_origin(request)
@@ -263,7 +264,7 @@ async def bookmark_post(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await bookmark_service.bookmark_post(viewer, post_slug)
     return _bookmark_toggled(request, viewer, post, bookmarked=True)
 
@@ -277,16 +278,16 @@ async def unbookmark_post(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await bookmark_service.unbookmark_post(viewer, post_slug)
     return _bookmark_toggled(request, viewer, post, bookmarked=False)
 
 
 def _ignore_toggled(request: Request, viewer: Viewer, post: Post, *, ignored: bool) -> Response:
     """
-    Answer a post's ignore toggle: with htmx the opposite button, swapped in place, or an empty
-    body after unignoring a post `viewer` can't see, which can't be ignored again; without
-    htmx, back to the page the form was on (see `page_origin`), else to the post.
+    Return the opposite button for htmx or redirect to the page the form was on.
+
+    htmx gets an empty body if `viewer` can't see the post because they can't ignore it again.
     """
     if is_htmx(request):
         if not post.visible_to(viewer):
@@ -294,7 +295,7 @@ def _ignore_toggled(request: Request, viewer: Viewer, post: Post, *, ignored: bo
         return templates.TemplateResponse(
             request,
             "ignores/_ignore_toggle.html",
-            # by slug only: url_path can end in a title slug
+            # not url_path, which can end in a title
             {"url": f"/~{post.group.path}/{post.slug}", "ignored": ignored},
         )
     page = page_origin(request)
@@ -310,7 +311,7 @@ async def ignore_post(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await ignore_service.ignore_post(viewer, post_slug)
     return _ignore_toggled(request, viewer, post, ignored=True)
 
@@ -324,7 +325,7 @@ async def unignore_post(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await ignore_service.unignore_post(viewer, post_slug)
     return _ignore_toggled(request, viewer, post, ignored=False)
 
@@ -333,10 +334,9 @@ def _comment_bookmark_toggled(
     request: Request, viewer: Viewer, post: Post, comment: Comment, *, bookmarked: bool
 ) -> Response:
     """
-    Answer a comment's bookmark toggle: with htmx the opposite button, swapped in place, or an
-    empty body after unbookmarking a comment `viewer` can't see, which can't be bookmarked
-    again; without htmx, back to the page the form was on (see `page_origin`), at the comment
-    on the post page, else to the comment on its post.
+    Return the opposite button for htmx or redirect to the page the form was on.
+
+    htmx gets an empty body if `viewer` can't see the comment because they can't bookmark it again.
     """
     if is_htmx(request):
         if not comment.visible_to(viewer):
@@ -344,7 +344,7 @@ def _comment_bookmark_toggled(
         return templates.TemplateResponse(
             request,
             "bookmarks/_bookmark_toggle.html",
-            # by slug only: url_path can end in a title slug
+            # not url_path, which can end in a title
             {
                 "url": f"/~{post.group.path}/{post.slug}/comments/{comment.slug}",
                 "bookmarked": bookmarked,
@@ -369,7 +369,7 @@ async def bookmark_comment(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -388,7 +388,7 @@ async def unbookmark_comment(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     post = await post_service.post(post_slug)
     if post is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)

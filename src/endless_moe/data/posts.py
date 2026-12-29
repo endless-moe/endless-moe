@@ -1,8 +1,4 @@
-"""
-Post input normalization, creation, deletion, purging, and listing and post page queries.
-
-Also the versions edits save: adding, listing and purging them.
-"""
+"""Posts, their listings and the versions that edits save."""
 
 import re
 from collections.abc import Collection
@@ -27,8 +23,8 @@ from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
 
-# Post's relationships are lazy="raise"; every query that returns posts loads them. Inner
-# joins for group and author: both foreign keys are NOT NULL.
+# every query that returns posts has to load these because the relationships are lazy="raise".
+# group_id and user_id are never NULL so those two can be inner joins
 _RELATIONS = (
     joinedload(Post.group, innerjoin=True),
     joinedload(Post.user, innerjoin=True),
@@ -45,7 +41,7 @@ _SORT_COLUMNS = {
     PostSort.COMMENTS: Post.comment_count,
 }
 
-# RFC 3986 scheme followed by "://"; a bare "://" check also matches inside a query string
+# an RFC 3986 scheme and "://". looking for "://" alone would also match inside a query string
 _SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
@@ -57,36 +53,27 @@ class PostNotFound(NotFound):
 
 @dataclass(frozen=True)
 class PostPage:
-    """
-    One page of a listing.
-
-    `next_after` is the slug of the last post on this page; passing it as `list_posts`'
-    `after` returns the next page. `None` when this is the last page. `prev_before` is the slug
-    of the first post, for `list_posts`' `before`; `None` on the first page. `new_comments` maps
-    post ids to the viewer's new comment counts; posts without new comments are left out.
-    """
-
     posts: list[Post]
+    # the last post's slug or None on the last page
     next_after: str | None
+    # number of comments new to the viewer by post id. posts without any are left out
     new_comments: dict[int, int] = field(default_factory=dict)
+    # the first post's slug or None on the first page
     prev_before: str | None = None
 
 
 @dataclass(frozen=True)
 class UserPostPage:
-    """
-    One page of a user's posts, newest first. `next_after` is the position of the last post on
-    this page, `None` when this is the last page. `prev_before` is the position of the first
-    post, `None` on the first page.
-    """
-
+    # newest first
     posts: list[Post]
+    # None on the last page
     next_after: TimeCursor | None
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
 def normalize_link(raw: str) -> str | None:
-    """Return `raw` trimmed, with `https://` added when it has no scheme; `None` if empty."""
+    """Trim a link and add `https://` if it has no scheme. A blank link becomes None."""
     link = raw.strip()
     if not link:
         return None
@@ -94,7 +81,7 @@ def normalize_link(raw: str) -> str | None:
 
 
 def normalize_text(raw: str) -> str | None:
-    """Return `raw` with `\\n` line breaks and no trailing whitespace; `None` if blank."""
+    """Normalize line breaks and drop trailing whitespace. Blank text becomes None."""
     # browsers submit textareas with \r\n
     text = raw.replace("\r\n", "\n").replace("\r", "\n").rstrip()
     return text or None
@@ -110,7 +97,6 @@ async def create_post(
     text: str | None,
     tags: list[str],
 ) -> Post:
-    """Insert a post by user `user_id`; `group` is set on it as already loaded."""
     post = await insert_with_slug(
         session,
         Post,
@@ -126,7 +112,6 @@ async def create_post(
 
 
 async def delete_user_posts(session: AsyncSession, *, user: User, at: datetime) -> None:
-    """Mark every post by `user` not already deleted as deleted at `at`."""
     await session.execute(
         update(Post).where(Post.user_id == user.id, Post.deleted_at.is_(None)).values(deleted_at=at)
     )
@@ -134,10 +119,9 @@ async def delete_user_posts(session: AsyncSession, *, user: User, at: datetime) 
 
 async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int:
     """
-    Erase the content and removal reason of posts deleted before `before` and not purged yet;
-    return how many.
+    Erase the content of posts deleted before `before` and return how many.
 
-    The rows stay. Every live post has a title, so a NULL title marks a purged one.
+    The rows stay. Only purged posts have a NULL title.
     """
     result = await session.execute(
         update(Post)
@@ -158,34 +142,33 @@ async def purge_deleted_posts(session: AsyncSession, *, before: datetime) -> int
 
 async def get_post(session: AsyncSession, slug: str, *, lock: bool = False) -> Post | None:
     """
-    Return the post with `slug`, case-insensitively, with its group, author and remover loaded.
+    Get a post with its group, author and remover loaded.
 
-    With `lock`, the post's row is locked until the transaction ends, and the returned post has
-    the row's current values even if the session already held it.
+    With `lock`, the row stays locked until the transaction ends. Its values are read again even if
+    the session already had the post.
     """
     slug = slug.lower()
-    # skips the query when the input can't be a slug, including input with NUL, which
-    # Postgres rejects in text parameters
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     query = select(Post).where(Post.slug == slug).options(*_RELATIONS)
     if lock:
-        # Locked by its own query, before the joins. A locking query that waits for another
-        # transaction rechecks the changed post against the group and user rows it had already
-        # joined: a post moved meanwhile wouldn't match its old group's row, so it wouldn't be
-        # found, and one removed meanwhile would come back without its remover.
+        # locked by its own query, without the joins. a locking query that waits for another
+        # transaction checks the changed post against the group and user rows it joined before the
+        # wait. a post moved in that time wouldn't be found because its old group no longer matches.
+        # one removed in that time would come back without its remover
         await session.execute(select(Post.id).where(Post.slug == slug).with_for_update())
         query = query.execution_options(populate_existing=True)
     return await session.scalar(query)
 
 
 def add_post_edit(session: AsyncSession, post: Post, *, at: datetime) -> None:
-    """Save `post`'s current text and tags as a version replaced at `at`; call before changing."""
+    """Save the current text and tags as a version replaced at `at`. Call before changing them."""
     session.add(PostEdit(post_id=post.id, created_at=at, text=post.text, tags=list(post.tags)))
 
 
 async def list_post_edits(session: AsyncSession, post: Post) -> list[PostEdit]:
-    """Return the saved versions of `post`, newest first."""
+    """List a post's saved versions, newest first."""
     query = (
         select(PostEdit)
         .where(PostEdit.post_id == post.id)
@@ -195,7 +178,7 @@ async def list_post_edits(session: AsyncSession, post: Post) -> list[PostEdit]:
 
 
 async def purge_post_edits(session: AsyncSession, *, before: datetime) -> int:
-    """Delete post versions replaced before `before`; return how many."""
+    """Delete post versions replaced before `before` and return how many."""
     result = await session.execute(
         delete(PostEdit)
         .where(PostEdit.created_at < before)
@@ -218,23 +201,19 @@ async def list_posts(
     ignored_by: int | None = None,
 ) -> PostPage:
     """
-    Return up to `limit` posts ordered by `sort`, with group, author and remover loaded; removed
-    posts are left out unless `include_removed`, and deleted posts unless
-    `include_admin_deleted` and an admin deleted them (purged or not). Posts their author
-    deleted are left out for every viewer.
+    List a page of posts with group, author and remover loaded.
 
-    With `group_ids`, only posts in those groups; an empty collection gives an empty page, whatever
-    the cursor. `after` is a post slug, case-insensitive: the page starts with the post
-    ordered right after it, deleted or removed or not. `before`, given in place of `after`, is
-    one too: the page ends with the post ordered right before it. When fewer than `limit + 1`
-    posts come before it, the first page is returned instead.
-    `sort` orders by last activity, comment count or creation time, descending, except `OLD`,
-    which is creation time ascending. Ties break on `id` in the same direction, so every post
-    has one position. When the cursor post's `last_activity_at` or `comment_count` changed since
-    the previous page was served, the next page starts from its new position, so posts can
-    repeat or be skipped. With `since`, only posts created at or after it.
-    With `ignored_by`, posts that user ignored are left out.
-    Raises `PostNotFound` for an unknown `after` or `before`.
+    Posts deleted by their author are always left out. `include_admin_deleted` adds the ones an
+    admin deleted, even if they're purged. `group_ids` limits the page to those groups. An empty
+    collection gives an empty page and None means every group.
+
+    `after` and `before` are post slugs. Give only one. The page starts right after the `after` post
+    or ends right before the `before` post. If `limit` posts or fewer come before the `before` post,
+    the first page is returned.
+
+    Ties are ordered by id in the same direction as `sort` so that every post has one position. The
+    cursor post moves if its activity or comment count changed after its page was served. The next
+    page starts from the new position, which can repeat or skip posts.
     """
     if group_ids is not None and not group_ids:
         return PostPage([], None)
@@ -269,9 +248,9 @@ async def list_posts(
     if cursor_slug is not None:
         slug = cursor_slug.lower()
         cursor = None
-        # the cursor post may have been deleted, removed or ignored since the page linking here
-        # was served; in each case, its position is where the page starts
-        # as in get_post
+        # finds deleted, removed and ignored posts too. that can happen to the cursor post after the
+        # page linking here was served and its position still works
+        # skip the query when the input can't be a slug. Postgres rejects text containing NUL
         if is_slug(slug):
             cursor = (
                 await session.execute(
@@ -315,12 +294,14 @@ async def list_user_posts(
     include_hidden: bool,
 ) -> UserPostPage:
     """
-    Return up to `limit` posts by user `user_id`, with group, author and remover loaded,
-    ordered by creation time descending, ties by id descending. Removed posts and posts an
-    admin deleted are included only with `include_hidden`; posts their author deleted are left
-    out. With `after`, only posts created before its time. With `before`, in place of `after`,
-    the `limit` posts created after its time nearest to it; when fewer than `limit + 1` posts
-    come after it, the first page is returned instead.
+    List a page of a user's posts, newest first, with group, author and remover loaded.
+
+    `include_hidden` adds removed posts and those an admin deleted. Posts the user deleted are
+    always left out.
+
+    Give only one of `after` and `before`. `after` lists older posts than its time and
+    `before` lists the closest newer ones. Posts created at exactly that time are left out. If
+    `limit` posts or fewer are newer than `before`, the first page is returned.
     """
     query = (
         select(Post)
@@ -367,15 +348,15 @@ async def list_user_posts(
 
 async def refresh_post_activity(session: AsyncSession, post_ids: Collection[int]) -> None:
     """
-    Recompute `comment_count` and `last_activity_at` of the posts in `post_ids` from their
-    comments.
+    Recompute `comment_count` and `last_activity_at` from the posts' comments.
 
-    Every path that changes a comment's visibility (creating, deleting, removing or restoring
-    one) must call it, in the same transaction. Locks the post rows, in id order, before the
-    recompute; callers hold their comment row locks first.
+    Call it in the same transaction as any change that shows or hides a comment. Lock the comments
+    before calling. Taking the locks in another order could deadlock with other callers.
     """
     if not post_ids:
         return
+    # locked in id order so that two calls that share posts can't deadlock. the update can't take
+    # these locks itself because after waiting for one it would miss comments committed meanwhile
     ids = sorted(post_ids)
     await session.execute(
         select(Post.id).where(Post.id.in_(ids)).order_by(Post.id).with_for_update(key_share=True)

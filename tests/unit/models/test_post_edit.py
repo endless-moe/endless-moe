@@ -22,6 +22,6 @@ def test_foreign_key_restrict_indexed(table: str, column: str, target: str) -> N
 
 
 def test_post_edit_text_nullable() -> None:
-    # posts may not have text; live comment text is never NULL
+    # link posts can have no text but comments always have some
     assert Base.metadata.tables["post_edits"].c.text.nullable is True
     assert Base.metadata.tables["comment_edits"].c.text.nullable is False

@@ -15,8 +15,6 @@ from tests.unit.data.statements import executed, params, sql
 
 
 class _DefaultRow(NamedTuple):
-    """Stands in for the row `get_group_listing_default` reads."""
-
     sort: str
     period: str
 
@@ -54,7 +52,7 @@ async def test_set_group_listing_default(session: MagicMock) -> None:
     [
         (_DefaultRow("new", "7d"), ListingView(PostSort.NEW, ListingPeriod.WEEK)),
         (None, None),
-        # values no longer offered
+        # values that aren't offered anymore
         (_DefaultRow("votes", "7d"), None),
         (_DefaultRow("new", "1y"), None),
     ],

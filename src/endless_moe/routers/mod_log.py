@@ -51,7 +51,6 @@ async def redact_post_log_entry(
         )
     except ValueError as error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    # see page_origin; else back to the post
     page = page_origin(request)
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)

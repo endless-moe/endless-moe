@@ -1,4 +1,4 @@
-"""Moderation log rows: recording and listing."""
+"""Entries in the mod log."""
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +29,6 @@ async def record_mod_action(
     reason: str | None = None,
     details: dict[str, object] | None = None,
 ) -> ModActionEntry:
-    """Insert a moderation log row; `id` and `slug` are set on the returned row."""
     return await insert_with_slug(
         session,
         ModActionEntry,
@@ -53,17 +52,18 @@ async def list_mod_actions(
     before: str | None,
 ) -> tuple[list[ModActionEntry], str | None, str | None]:
     """
-    Return up to `limit` rows, newest first, the slug to pass as `after` for the next page
-    (`None` on the last page) and the slug to pass as `before` for the previous page (`None`
-    on the first page).
+    List a page of mod log entries, newest first with ties ordered by id.
 
-    `actions` limits the rows to those actions; `None` means every action. `after` is a row's
-    slug, case-insensitive: the page starts with the row ordered right after it, whether or
-    not `actions` includes it. `before`, given in place of `after`, is one too: the page ends
-    with the row ordered right before it; when fewer than `limit + 1` come before it, the first
-    page is returned instead. Ties on `created_at` break on `id`. Raises `ModActionNotFound`
-    for an unknown `after` or `before`. Loads actor, target user, post with its group and
-    author, the linked post log entry, and the comment.
+    Returns the entries, the `after` slug for the next page and the `before` slug for the previous
+    page. The slugs are None on the last and first page.
+
+    Entries come with their actor, target user, comment and post log entry. Posts have their group
+    and author loaded. `actions` limits the page to those actions and None means every action.
+
+    `after` and `before` are entry slugs. Give only one. The page starts right after the `after`
+    entry or ends right before the `before` entry. That entry's own action doesn't have to be in
+    `actions`. If `limit` entries or fewer come before the `before` entry, the first page is
+    returned.
     """
     # one extra row tells whether a next page exists
     query = (
@@ -85,7 +85,7 @@ async def list_mod_actions(
     if cursor_slug is not None:
         slug = cursor_slug.lower()
         cursor = None
-        # as in data.posts.get_post
+        # skip the query when the input can't be a slug. Postgres rejects text containing NUL
         if is_slug(slug):
             cursor = (
                 await session.execute(

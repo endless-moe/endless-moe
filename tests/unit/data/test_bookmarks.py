@@ -156,7 +156,6 @@ async def test_list_bookmarked_posts_first_page(session: MagicMock) -> None:
     # removed and deleted posts stay listed
     assert "removed_at IS NULL" not in compiled
     assert "deleted_at IS NULL" not in compiled
-    # group, author and remover are loaded
     assert "JOIN groups AS groups_1" in compiled
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in compiled
     assert params(statement)["user_id_1"] == 7
@@ -187,7 +186,7 @@ async def test_list_bookmarked_posts_after(session: MagicMock) -> None:
 
     assert page == BookmarkedPostPage([], None)
     statement = executed(session)
-    # the position is the time alone, so it holds after the entry there is unbookmarked
+    # the cursor is only a time, so it still works after the bookmark it came from is deleted
     compiled = sql(statement)
     assert (
         "WHERE post_bookmarks.user_id = %(user_id_1)s::BIGINT AND post_bookmarks.created_at < "
@@ -219,7 +218,6 @@ async def test_list_bookmarked_comments_first_page(session: MagicMock) -> None:
     # removed and deleted comments stay listed
     assert "removed_at IS NULL" not in compiled
     assert "deleted_at IS NULL" not in compiled
-    # author, remover, and the post with its group, author and remover are loaded
     assert "JOIN posts AS posts_1 ON posts_1.id = comments.post_id" in compiled
     assert "JOIN groups AS groups_1 ON groups_1.id = posts_1.group_id" in compiled
     assert "JOIN users AS users_1 ON users_1.id = posts_1.user_id" in compiled
@@ -278,7 +276,7 @@ async def test_list_bookmarked_items(session: MagicMock) -> None:
     session.execute.return_value = result_rows(*rows)
     post = make_post(id=5, slug="p5")
     comments = [make_comment(id=11, slug="c11xxx"), make_comment(id=12, slug="c12xxx")]
-    # loaded in an order of the database's choosing
+    # the database can return these in any order
     session.scalars.side_effect = [[post], comments]
 
     page = await list_bookmarked_items(session, user_id=7, limit=3, after=None, before=None)
@@ -391,7 +389,7 @@ def _at(minute: int) -> datetime:
 
 
 async def test_list_bookmarked_posts_before(session: MagicMock) -> None:
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     posts = [make_post(slug=f"p{n}") for n in range(3, 6)]
     session.execute.return_value = result_rows(*[(post, _at(n)) for n, post in enumerate(posts, 3)])
 
@@ -480,7 +478,7 @@ async def test_list_bookmarked_comments_after_sets_prev(session: MagicMock) -> N
 
 
 async def test_list_bookmarked_items_before(session: MagicMock) -> None:
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     session.execute.return_value = result_rows(
         ("post", 3, _at(3)), ("comment", 14, _at(4)), ("post", 5, _at(5))
     )

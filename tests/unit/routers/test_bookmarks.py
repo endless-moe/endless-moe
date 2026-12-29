@@ -238,7 +238,7 @@ def test_bookmarks_removed_post_author_sees_it(
 @pytest.mark.parametrize(
     ("viewer", "author_id", "label"),
     [
-        # named only to the author and holders of post.remove, as on the post page
+        # only the author and holders of post.remove see that an admin deleted it
         (MEMBER, 9, "Deleted"),
         (MEMBER, 7, "Deleted by an admin"),
         (ADMIN, 9, "Deleted by an admin"),
@@ -324,7 +324,7 @@ def test_bookmarks_comment_on_hidden_post(
 
     assert f'Comment on {placeholder} in <a href="/~anime">~anime</a>' in entry
     assert "NGNL" not in entry
-    # judged apart from its post: the comment is visible
+    # a hidden post doesn't hide the comment
     assert "<p>Great news</p>" in entry
 
 
@@ -400,7 +400,7 @@ def test_bookmarks_comment_gate_hidden_post(
 
     entry = _entry(client.get("/bookmarks?type=comment").text)
 
-    # the post page hides a removed post's sub-tags
+    # no sub-tag because the post is removed
     assert '<span class="concealed-label">Spoiler · NSFW</span>' in entry
 
 
@@ -556,7 +556,7 @@ def test_bookmarks_pagination(
     next: TimeCursor | None,
     navs: list[str],
 ) -> None:
-    # every tab has a page with these cursors; `query` picks the tab
+    # all tabs have the same cursors. `query` picks the tab
     _item_page(bookmark_service, [make_post()], next_after=next, prev_before=prev)
     _page(bookmark_service, [make_post()], next_after=next, prev_before=prev)
     _comment_page(bookmark_service, [make_comment()], next_after=next, prev_before=prev)

@@ -112,7 +112,7 @@ async def test_preview_matches_render(
 async def test_form_preview(
     service: PreviewService, calls: SimpleNamespace, text: str, normalized: str
 ) -> None:
-    # not rate limited: renders at most once per refused submit
+    # not rate limited because it renders at most once per submit
     assert await service.form_preview(text) == "<p>html</p>"
 
     calls.render_markdown.assert_called_once_with(normalized, "preview", {"anime"})

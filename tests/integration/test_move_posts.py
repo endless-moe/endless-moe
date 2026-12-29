@@ -98,7 +98,7 @@ def test_move_back(cast: Cast, client: httpx2.Client) -> None:
     title = _title()
     old = _new_post(cast.a.client, title)
     new = _move(cast.b.client, old, "manga").headers["location"]
-    # both redirects are seen by one client, as by a browser
+    # one client follows both redirects, like a browser would
     assert client.get(old, follow_redirects=True).url.path == httpx2.URL(BASE_URL + new).path
 
     assert _move(cast.b.client, new, "anime").headers["location"] == old

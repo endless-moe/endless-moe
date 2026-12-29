@@ -172,7 +172,6 @@ async def test_list_notifications_loads_relations(session: MagicMock) -> None:
     await list_unread_notifications(session, 7)
 
     compiled = sql(session.scalars.await_args.args[0])
-    # the comment with its author and its post with the group; the post with its group and author
     comment_join = re.search(
         r"LEFT OUTER JOIN \(comments AS (\w+) ([^()]*)\) ON \1\.id = notifications\.comment_id",
         compiled,
@@ -198,7 +197,7 @@ async def test_list_notifications_filters_hidden(session: MagicMock) -> None:
     await list_unread_notifications(session, 7)
 
     compiled = sql(session.scalars.await_args.args[0])
-    # a comment item must itself be neither deleted nor removed; the comment's post may be
+    # checks only the comment itself. its post can be deleted or removed
     assert re.search(
         r"EXISTS \(SELECT 1 FROM comments WHERE comments\.id = notifications\.comment_id"
         r" AND comments\.deleted_at IS NULL AND comments\.removed_at IS NULL\)",
@@ -225,7 +224,7 @@ async def test_count_matches_list_filter(session: MagicMock) -> None:
     list_sql = sql(session.scalars.await_args.args[0])
     assert count_sql.startswith("SELECT count(*) AS count_1 FROM notifications WHERE ")
     where = count_sql.removeprefix("SELECT count(*) AS count_1 FROM notifications ")
-    # joinedload adds joins and a new alias numbering only to the list; the filter is shared
+    # both queries have the same filter. the joins are taken out because only the list has them
     assert where in re.sub(r"LEFT OUTER JOIN .*? WHERE ", "WHERE ", list_sql).split(" ORDER BY")[0]
 
 
@@ -299,7 +298,7 @@ async def test_list_read_cursor_past_the_end(session: MagicMock) -> None:
 
 async def test_list_read_before(session: MagicMock) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(created_at=CREATED, id=9))
-    # oldest first, as the reversed query returns them
+    # the reversed query returns the oldest first
     session.scalars.return_value = [
         Notification(slug="a3"),
         Notification(slug="a2"),

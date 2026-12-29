@@ -57,8 +57,8 @@ async def test_list_subtree_group_ids(session: MagicMock) -> None:
     ids = await list_subtree_group_ids(session, path="light_novels", subscribed_by=None)
 
     assert ids == [4, 6]
-    # "_" is a LIKE wildcard; escaped, it only matches a literal underscore. The trailing
-    # "." keeps "anime" from matching "animation".
+    # "_" is a wildcard in LIKE unless it's escaped. the "." at the end keeps "anime" from matching
+    # "animation"
     assert sql(session.scalars.await_args.args[0], literal_binds=True) == (
         "SELECT groups.id FROM groups "
         "WHERE groups.path = 'light_novels' "
@@ -72,7 +72,7 @@ async def test_list_subtree_group_ids_subscribed_by(session: MagicMock) -> None:
     ids = await list_subtree_group_ids(session, path="a", subscribed_by=7)
 
     assert ids == [4]
-    # each descendant is matched against its own subscription, so ~a.b.c counts without ~a.b
+    # each group needs its own subscription. ~a.b.c can be subscribed without ~a.b
     assert sql(session.scalars.await_args.args[0], literal_binds=True) == (
         "SELECT groups.id FROM groups "
         "WHERE groups.path = 'a' "

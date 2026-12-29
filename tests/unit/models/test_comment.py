@@ -33,7 +33,7 @@ def test_markdown_id_prefix() -> None:
 
 
 def test_relationships_never_lazy_load() -> None:
-    # async sessions can't lazy-load; a missing eager load must fail loudly
+    # async sessions can't lazy-load. with "raise", a query that forgot to load one fails clearly
     relationships = Comment.__mapper__.relationships
     assert relationships["post"].lazy == "raise"
     assert relationships["user"].lazy == "raise"
@@ -82,7 +82,7 @@ def test_same_post_parent_fk() -> None:
     )
     assert [e.target_fullname for e in fk.elements] == ["comments.post_id", "comments.id"]
     assert fk.ondelete == "RESTRICT"
-    # parent_id has only the composite foreign key
+    # only the composite foreign key
     assert len(_comments().c.parent_id.foreign_keys) == 1
 
 

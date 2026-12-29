@@ -1,7 +1,6 @@
 {#
-  A user's bans, for holders of the "user.ban" grant: the active ban with the unban form, the ban
-  form, and earlier bans, each linked to the conversation it started for holders of "modmail".
-  history: services.bans.BanHistory. Plain forms; each reloads the page.
+  a user's bans, for holders of the "user.ban" grant. `history` is a services.bans.BanHistory.
+  holders of "modmail" also get links to the ban conversations
 -#}
 {% extends "base.html" %}
 {% from "mod/_log_macros.html" import log_actor with context %}
@@ -14,7 +13,7 @@
 <time datetime="{{ at.isoformat() }}">{{ at.strftime('%Y-%m-%d %H:%M UTC') }}</time>
 {%- endmacro %}
 
-{# the post or comment the ban was issued from; a placeholder when the viewer can't see it #}
+{# the post or comment the ban was issued from, or a placeholder if the viewer can't see it #}
 {% macro ban_item(ban) -%}
 {% set viewer = request.state.viewer %}
 {% if ban.post %}
@@ -119,7 +118,7 @@
       </div>
       {% if values.post %}<input type="hidden" name="post" value="{{ values.post }}">{% endif %}
       {% if values.comment %}<input type="hidden" name="comment" value="{{ values.comment }}">{% endif %}
-      {# the page the Ban link was on (see routers.page_origin), returned to after the ban #}
+      {# the page the Ban link was on, to return to after the ban #}
       {% if values.back %}<input type="hidden" name="back" value="{{ values.back }}">{% endif %}
       <button class="btn btn-danger" type="submit">{{ "Replace ban" if active else "Ban" }}</button>
     </form>

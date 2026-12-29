@@ -98,7 +98,7 @@ def test_column_types() -> None:
     assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in ddl
     assert "type VARCHAR NOT NULL" in ddl
     assert "text VARCHAR(1000)," in ddl
-    # adding a type needs no migration
+    # a new type can be added without a migration
     assert "CHECK" not in ddl
 
 

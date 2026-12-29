@@ -1,5 +1,8 @@
 {% from "mod/_log_macros.html" import log_entry with context %}
-{# rendered with no entries too, so an out-of-band swap (oob) has a target; empty then, for :empty in main.css #}
+{#
+  rendered without entries too because an out-of-band swap needs a target. it has to be completely
+  empty then for :empty in main.css
+#}
 <section id="post-log" class="post-log"{% if oob %} hx-swap-oob="true"{% endif %}>
   {%- if post_log %}
   <details>

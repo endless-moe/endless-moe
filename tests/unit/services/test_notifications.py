@@ -245,7 +245,7 @@ async def test_mentioned_users(
 
 @pytest.mark.parametrize(
     "linked",
-    # the lookup finds only one of the names; the limit counts all
+    # only Carol exists, but unknown names count toward the limit too
     [_names(MENTION_LIMIT + 1), ["carol", *_names(MENTION_LIMIT)]],
     ids=["unknown", "one-known"],
 )
@@ -407,7 +407,7 @@ def _row(
     )
 
 
-# `before` can reach the start of the read ones, which serves the first page
+# a `before` page that reaches the start shows the full first page instead
 @pytest.mark.parametrize("before", [None, "n0000002"], ids=["no-cursor", "before-reaches-start"])
 async def test_page_first(
     service: NotificationService, session: MagicMock, calls: SimpleNamespace, before: str | None

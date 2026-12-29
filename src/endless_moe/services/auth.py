@@ -1,11 +1,9 @@
 """
-Registration, login, logout, and password change: the operations the auth routes perform.
+Registration, login, logout and password changes.
 
-Each operation commits its own work; the user and session primitives it calls don't.
-
-Login and registration are rate limited per client network (`client_network`). Failed logins
-are also limited per client network and username, and per username from every client. Counts
-are checked before any password hashing: each hash or verify costs an Argon2 pass.
+Login and registration are rate limited per client network (`client_network`). Failed logins are
+also limited per username, both on a single network and across all of them.
+Limits are checked before any hashing because each hash or verify costs an Argon2 pass.
 """
 
 import logging
@@ -73,10 +71,9 @@ INVITE_CODE_INVALID = "That invite code isn't valid."
 
 class RegistrationInvalid(Exception):
     """
-    Registration refused; `errors` maps form field names to messages.
+    `errors` maps form fields to messages. The other fields refill the form.
 
-    `username`, `invite_code`, and `email_note` are the submitted values, stripped, for
-    re-rendering the form. The email isn't carried: it's never put back into the page.
+    The email isn't included because it's never put back into the page.
     """
 
     def __init__(
@@ -90,7 +87,7 @@ class RegistrationInvalid(Exception):
 
 
 class PasswordChangeInvalid(Exception):
-    """Password change refused; `errors` maps form field names to messages."""
+    """`errors` maps form fields to messages."""
 
     def __init__(self, errors: dict[str, str]) -> None:
         super().__init__(f"password change invalid: {', '.join(errors)}")
@@ -99,7 +96,7 @@ class PasswordChangeInvalid(Exception):
 
 class Registration(NamedTuple):
     user: User
-    # None when no email was given; False when the confirm mail wasn't sent
+    # None if no email was given. False if the confirm link couldn't be sent
     confirmation_sent: bool | None
 
 
@@ -133,23 +130,10 @@ class AuthService:
         origin: Origin,
     ) -> Registration:
         """
-        Create a user subscribed to every group, redeem `invite_code`, and commit both.
+        Create an account subscribed to every group and use up the invite code.
 
-        Raises `RegistrationInvalid` with only the invite code error if the code isn't live,
-        without checking the other fields; otherwise with every field error. Redeeming takes
-        one from the creator's `invites_available`, unless the creator is an admin.
-
-        `email` is optional (blank after stripping means none). When given, its confirm link
-        is mailed after the commit; a failed send leaves the registration in place and is
-        reported as `confirmation_sent=False`.
-
-        The code is locked only after the password is hashed, so the lock isn't held through
-        the hash; a code redeemed or expired in between is refused as invalid.
-
-        Every attempt counts toward the client's limit, refused ones included; past it, raises
-        `RateLimited` without checking the code or the fields.
-
-        Records a `register` audit event only when the user is created.
+        The other fields aren't checked if the invite code is invalid. `email` is optional. The
+        account is kept even if the confirm link can't be sent.
         """
         await self._count_client_attempt(
             "register", client_network(origin.ip or ""), self.settings.register_ip_limit
@@ -173,15 +157,17 @@ class AuthService:
             validated_note = validate_email_note(email_note)
         except ValueError as error:
             errors["email_note"] = str(error)
-        # taken name will return before trying to hash password
+        # checked before hashing so a taken name doesn't cost an Argon2 pass
         if not errors and await username_is_taken(self.session, username):
             errors["username"] = str(UsernameTaken(username))
         if errors:
             raise RegistrationInvalid(username, invite_code, errors, email_note)
 
+        # hashed before the lock, so the lock isn't held through the hash
         password_hash = await hash_secret(password)
         invite = await lock_live_invite_code(self.session, code=code, expiry=expiry)
         if invite is None:
+            # used or expired since the first check
             raise RegistrationInvalid(username, invite_code, invite_error, email_note)
         try:
             user = await create_user(self.session, username=username, password_hash=password_hash)
@@ -225,22 +211,18 @@ class AuthService:
         self, *, username: str, password: str, old_token: str | None, origin: Origin
     ) -> str | None:
         """
-        Return a new login session token, or `None` if the credentials are wrong.
+        Return a new login session token. None means the credentials are wrong.
 
-        Ends the session `old_token` names. Always issuing a new token prevents session
-        fixation: a token someone else set in the browser before login never becomes valid.
+        The token is always new to prevent session fixation. A token someone else set in the
+        browser before login never becomes valid.
 
-        Raises `RateLimited`, without verifying the password, past the client's attempt limit
-        or either failure limit. The failure that reaches the client's limit for a username
-        locks that client out of it for `login_failure_lockout_minutes`. The per-username limit is
-        high, so one client can't lock an account's owner out: it reaches its own attempt
-        limit first.
-
-        Records a `login` or `login_failed` audit event once the password has been checked.
+        Too many failures for a username lock the client's network out of it for
+        `login_failure_lockout_minutes`. The limit across all networks is high so that one client
+        can't lock an account's owner out. It reaches its own attempt limit first.
         """
         network = client_network(origin.ip or "")
         await self._count_client_attempt("login", network, self.settings.login_ip_limit)
-        # same handling as registration, so the password verifies as it was hashed
+        # registration strips usernames too
         username = username.strip()
         # usernames are case-insensitive, so every case variant shares a count
         username_lower = username.lower()
@@ -267,7 +249,7 @@ class AuthService:
             await self.session.commit()
             return None
         record_audit_event(self.session, action=AuditAction.LOGIN, origin=origin, actor_id=user.id)
-        # also persists a rehash from authenticate
+        # also saves the new hash if `authenticate` rehashed the password
         await self.session.commit()
 
         if old_token is not None:
@@ -275,7 +257,6 @@ class AuthService:
         return await create_login_session(self.redis, user.id)
 
     async def log_out(self, token: str | None, origin: Origin) -> None:
-        """End the session `token` names, recording a `logout` event if it named a user."""
         if token is None:
             return
         user_id = await login_session_user_id(self.redis, token)
@@ -298,18 +279,13 @@ class AuthService:
         origin: Origin,
     ) -> str:
         """
-        Set `actor`'s password, commit, and return a new login session token for them.
+        Change the user's password and return a new login session token.
 
-        Raises `RateLimited`, checking nothing, once the user has failed `reauth_failure_limit`
-        current-password checks in the window, a count shared with the other settings forms
-        that check the current password. Raises `PasswordChangeInvalid` with the new password
-        errors, or else for a wrong current password, which counts as a failure. The new
-        password may equal the current one.
+        The new password may equal the current one. Wrong passwords share a limit with the other
+        settings forms that ask for the current password.
 
-        Records a `password_changed` audit event, ends the session `old_token` names, and with
-        `end_other_sessions` every other session of the user. Clears the username's login
-        failure counts from every client and from this client's network, and cancels any live
-        password reset and any pending recovery email.
+        Clears the username's failed login counts overall and for this network. Lockouts on other
+        networks stay.
         """
         failures = rate_limit_key("reauth-failure", str(actor.id))
         await self._check_failures(failures, self.settings.reauth_failure_limit)
@@ -367,8 +343,8 @@ class AuthService:
         """
         Return the user `token` logs in as.
 
-        A session whose user is gone or deleted counts as none: account deletion ends only the
-        deleting request's session.
+        None if their account was deleted. Deletion only ends the session it was requested from,
+        so the account's other sessions can still exist.
         """
         if token is None:
             return None

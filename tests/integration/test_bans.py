@@ -37,12 +37,11 @@ def cast(admin_client: httpx2.Client, register: Callable[[], Member]) -> Cast:
 
 
 def _flat(html: str) -> str:
-    """Return `html` with each run of whitespace made one space."""
     return " ".join(html.split())
 
 
 def _without_times(html: str) -> str:
-    """Return `html` with the text of each <time> element dropped: ages change between loads."""
+    """Drop the text of <time> elements because ages change between loads."""
     return re.sub(r"(<time[^>]*>)[^<]*(</time>)", r"\1\2", html)
 
 
@@ -59,7 +58,7 @@ def _slugless(post_path: str) -> str:
 
 
 def _new_comment(client: httpx2.Client, post_path: str, text: str = "A comment") -> str:
-    """Comment on the post and return the comment's slug."""
+    """Post a comment and return its slug."""
     response = client.post(f"{_slugless(post_path)}/comments", data={"text": text})
     assert response.status_code == 303
     return response.headers["location"].rpartition("#comment-")[2]
@@ -131,13 +130,13 @@ def test_banned_cannot(admin_client: httpx2.Client, cast: Cast) -> None:
             assert BANNED_PAGE in response.text
             assert NOTICE in response.text
 
-    # nothing was written
+    # none of it was saved
     assert marker not in c.client.get(post_path).text
     assert marker not in c.client.get(conversation).text
     assert marker not in c.client.get(f"/user/{a.username}").text
     assert marker not in c.client.get("/messages").text
     assert _codes(a.client) == []
-    # a grant route: the ordinary 403, which still carries the notice
+    # routes that need a grant give the ordinary 403 page, which still has the notice
     removal = a.client.post(f"{post_url}/mod/remove", data={"reason": ""})
     assert removal.status_code == 403
     assert BANNED_PAGE not in removal.text
@@ -159,14 +158,12 @@ def test_banned_can(cast: Cast) -> None:
     )
     _banned(cast.b.client, a.username, reason="internal words")
 
-    # pages, each with the notice
     paths = ("/", post_path, "/messages", conversation, "/settings/account", f"/user/{a.username}")
     for path in paths:
         page = a.client.get(path)
         assert page.status_code == 200, path
         assert NOTICE in page.text
         assert "internal words" not in page.text
-    # editing their own post locks it, reloading the author with their ban
     edited = a.client.post(f"{post_url}/edit", data={"text": "Edited words"})
     assert edited.status_code == 303
     assert NOTICE in a.client.get(post_path).text
@@ -355,7 +352,7 @@ def test_marker_needs_grant(admin_client: httpx2.Client, cast: Cast) -> None:
     user_page = f"/user/{cast.a.username}"
     assert marker in cast.b.client.get(user_page).text
     assert marker not in cast.c.client.get(user_page).text
-    # bylines carry no marker; the ban's mod note shows there for holders of "Mod notes"
+    # bylines never have the marker. holders of "Mod notes" see the ban's mod note there instead
     assert marker not in cast.b.client.get(post_path).text
     assert cast.c.client.get(f"/mod/bans/{cast.a.username}").status_code == 403
 

@@ -30,12 +30,11 @@ def cast(admin_client: httpx2.Client, register: Callable[[], Member]) -> Cast:
 
 
 def _flat(html: str) -> str:
-    """Return `html` with each run of whitespace made one space."""
     return " ".join(html.split())
 
 
 def _to_team(member: Member, text: str = "Why was my post removed?") -> tuple[str, str]:
-    """Start a conversation from `member` to the team; return its slug and subject."""
+    """Start a conversation with the team and return its slug and subject."""
     subject = f"Question {secrets.token_hex(4)}"
     response = member.client.post("/messages/mods", data={"subject": subject, "text": text})
     assert response.status_code == 303
@@ -48,7 +47,7 @@ def _team_reply(holder: Member, slug: str, text: str, kind: str = "team") -> Non
 
 
 def _modmail_count(member: Member) -> int:
-    """Return the unread count beside `member`'s Modmail link; the link must be there."""
+    """Return the unread count beside `member`'s Modmail link, which has to be there."""
     match = re.search(
         r'<a href="/mod/mail">Modmail</a>'
         r'(?: <span class="unread-count unread-count-mod">(\d+)</span>)?',

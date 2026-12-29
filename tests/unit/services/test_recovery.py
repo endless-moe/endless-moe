@@ -535,7 +535,7 @@ async def test_request_reset_no_match(
 
     assert await _request_reset(service, username=" MyUser ", email=email) is None
 
-    # the same work as for a match
+    # the same queries as for a match, so timing doesn't reveal whether the email is right
     assert order.mock_calls == [
         call.count_attempt(redis, RESET_IP_KEY),
         call.count_attempt(redis, RESET_USERNAME_KEY),
@@ -819,7 +819,7 @@ async def test_reset_password_expired(
 async def test_reset_token_single_use(
     service: RecoveryService, session: MagicMock, calls: SimpleNamespace, hashed: MagicMock
 ) -> None:
-    # live at the peek, taken by another request before this one
+    # another request used the token after this one checked it
     calls.take_password_reset.return_value = None
 
     with pytest.raises(PasswordResetExpired):

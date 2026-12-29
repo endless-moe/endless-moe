@@ -36,14 +36,14 @@ def test_slug_unique_indexed_required() -> None:
 
 
 def test_slug_unbounded() -> None:
-    # a VARCHAR(n) cap would reject slugs grown past slug_length on collision
+    # slugs get longer than slug_length after collisions, which VARCHAR(n) would reject
     slug_type = Base.metadata.tables["widgets"].c.slug.type
     assert isinstance(slug_type, String)
     assert slug_type.length is None
 
 
 def test_missing_slug_length_fails_at_definition() -> None:
-    # separate registry so the failed model never lands in Base.metadata
+    # a separate base keeps the failed model out of Base.metadata
     class ThrowawayBase(DeclarativeBase):
         metadata = MetaData(naming_convention=NAMING_CONVENTION)
 

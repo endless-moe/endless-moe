@@ -166,7 +166,7 @@ async def test_reserve_username(session: MagicMock, calls: SimpleNamespace) -> N
     assert "INSERT INTO reserved_usernames" in str(compiled)
     assert "ON CONFLICT DO NOTHING RETURNING reserved_usernames.name_hash" in str(compiled)
     assert compiled.params == {"name_hash": username_hash("endless_moe"), "reason": "reserved"}
-    # no name, in plain or hashed form
+    # the event leaves out the name and its hash
     assert order.mock_calls == [
         call.record(session, action=AuditAction.USERNAME_RESERVED, origin=None),
         call.commit(),
@@ -174,7 +174,7 @@ async def test_reserve_username(session: MagicMock, calls: SimpleNamespace) -> N
 
 
 async def test_reserve_username_again(session: MagicMock, calls: SimpleNamespace) -> None:
-    # already reserved: ON CONFLICT DO NOTHING, so `scalar` returns None
+    # `scalar` returns None when ON CONFLICT DO NOTHING skips the insert
     session.scalar.return_value = None
 
     await reserve_username(session, username="Endless_Moe")

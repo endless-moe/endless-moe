@@ -18,20 +18,20 @@ def security_headers(*, is_local: bool) -> dict[str, str]:
     """
     Return the headers `SecurityHeaders` adds.
 
-    `is_local` leaves out the ones that need HTTPS: `upgrade-insecure-requests` would rewrite
-    asset URLs to an HTTPS server that doesn't exist, and HSTS would pin localhost to HTTPS
-    for every local project.
+    Local development leaves out the ones that need HTTPS. `upgrade-insecure-requests` would send
+    asset requests to an HTTPS server that doesn't exist. HSTS would pin localhost to HTTPS for
+    every local project.
     """
-    # only first-party resources; no inline scripts or styles
+    # only first-party resources. inline scripts and styles are blocked
     csp = [
         "default-src 'self'",
         "base-uri 'none'",
         "form-action 'self'",
-        "frame-ancestors 'none'",  # no framing, so no clickjacking
+        "frame-ancestors 'none'",  # prevents clickjacking
         "object-src 'none'",
     ]
     headers = {
-        # opener pages lose their handle on this window, cutting off window-based cross-site leaks
+        # a page on another site that opens this one can't use the window for cross-site leaks
         "cross-origin-opener-policy": "same-origin",
         # other sites can't load these responses as subresources (img, script, no-cors fetch)
         "cross-origin-resource-policy": "same-origin",
@@ -52,16 +52,15 @@ class CrossOriginProtection:
     """
     Reject unsafe-method requests that a browser marks as cross-origin.
 
-    `Sec-Fetch-Site` is sent by all major browsers since 2023; without it, `Origin` is compared
-    with `Host`. A request with neither header comes from a non-browser client or an old browser
-    and is allowed: the login cookie is SameSite=Lax, so a cross-site POST from such a browser
-    arrives without it. Lax still sends the cookie on requests from a subdomain, and on
-    cross-site top-level GETs, which pass unchecked here; this app's GET routes must never
-    change state.
+    All major browsers have sent `Sec-Fetch-Site` since 2023. Without it, `Origin` is compared with
+    `Host`. A request with neither comes from a non-browser client or an old browser and is allowed.
+    The login cookie is SameSite=Lax, so an old browser doesn't send it on a cross-site POST.
 
-    WebSocket connections aren't checked: they're a separate ASGI scope type, and browsers
-    open them cross-origin without the same-origin policy applying. A WebSocket endpoint must
-    compare `Origin` with `Host` itself before accepting the connection.
+    Lax still sends the cookie on requests from a subdomain and on cross-site top-level GETs. GETs
+    aren't checked here, so GET routes must never change state.
+
+    WebSocket connections aren't checked and browsers open them cross-origin. A WebSocket endpoint
+    must compare `Origin` with `Host` itself before accepting the connection.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -76,7 +75,6 @@ class CrossOriginProtection:
 
 
 def is_allowed(method: str, headers: Headers) -> bool:
-    """Return whether a request may proceed, judged by its method and fetch headers."""
     if method in SAFE_METHODS:
         return True
     match headers.get("sec-fetch-site"):
@@ -84,7 +82,7 @@ def is_allowed(method: str, headers: Headers) -> bool:
             return True
         case None:
             pass
-        case _:  # "cross-site" or "same-site"; subdomains are separate origins
+        case _:  # "cross-site" or "same-site". subdomains are separate origins
             return False
     origin = headers.get("origin")
     if origin is None:
@@ -97,8 +95,8 @@ class NulRejection:
     """
     Reject requests with a NUL character in the path or query string, percent-encoded or not.
 
-    Postgres text can't hold NUL, so a path or query parameter containing one fails any query it
-    reaches. Form fields aren't checked here; services validate them before querying.
+    Postgres text can't hold NUL, so a parameter containing one fails any query it reaches. Form
+    fields aren't checked here because services validate them.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -119,18 +117,19 @@ def has_nul(path: str, query_string: bytes) -> bool:
 
 class SecurityHeaders:
     """
-    Add `security_headers` to every response, keeping any value a response sets itself.
+    Add `security_headers` to every response. Headers that a response sets itself are kept.
 
-    Content-Security-Policy is omitted for paths in `csp_exempt_paths`, which is meant for
-    pages that load third-party scripts like FastAPI's Swagger UI. Responses to a logged-in
-    user (per `request.state.viewer`) default to `Cache-Control: private, no-store`, so no cache
-    keeps a copy and back after logout re-fetches the logged-out page; `private` is for old proxies
-    that ignore `no-store`.
+    Paths in `csp_exempt_paths` don't get a Content-Security-Policy. They're meant for pages that
+    load third-party scripts like FastAPI's Swagger UI.
 
-    Unhandled-exception 500s don't get these headers: Starlette's ServerErrorMiddleware sits
-    outside all added middleware and sends them directly. The default plain-text 500 doesn't
-    need them, but a 500 page that shows the user does; wrapping the whole app in this class,
-    rather than adding it with `add_middleware`, puts it outside ServerErrorMiddleware.
+    Responses to a logged-in user get `Cache-Control: private, no-store` by default. Caches don't
+    keep a copy and the back button after logout doesn't show the old page. `private` is for old
+    proxies that ignore `no-store`.
+
+    500s from unhandled exceptions don't get these headers because Starlette's ServerErrorMiddleware
+    is outside all added middleware. The default plain-text 500 doesn't need them. A 500 page that
+    shows the user would, and then this class has to wrap the whole app instead of being added with
+    `add_middleware`.
     """
 
     def __init__(
@@ -142,7 +141,7 @@ class SecurityHeaders:
     ) -> None:
         self.app = app
         self.csp_exempt_paths = frozenset(csp_exempt_paths)
-        # called per response, not here: settings can't load before the environment is set
+        # called per response because settings can't load before the environment is set
         self.settings = settings
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -157,7 +156,7 @@ class SecurityHeaders:
                     if name == "content-security-policy" and scope["path"] in self.csp_exempt_paths:
                         continue
                     headers.setdefault(name, value)
-                # read at response time: current_viewer sets it while the app runs
+                # read here because current_viewer sets it while the app runs
                 if scope.get("state", {}).get("viewer") is not None:
                     headers.setdefault("cache-control", "private, no-store")
             await send(message)

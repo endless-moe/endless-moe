@@ -1,7 +1,7 @@
 """
-The page width cookie's name and attributes, and the page width a request renders with.
+The page width cookie and the page width a request renders with.
 
-Setting and clearing share the attributes: browsers ignore a clear whose name or path differs.
+Browsers ignore a clear if its name or path differs from the cookie's.
 """
 
 from typing import Literal
@@ -18,7 +18,7 @@ SAME_SITE: Literal["lax"] = "lax"
 
 
 def device_page_width(request: Request) -> PageWidth | None:
-    """Return this device's page width cookie as a `PageWidth`, or `None` if absent or invalid."""
+    """Get the page width from this device's cookie. None if it's missing or invalid."""
     try:
         return PageWidth(request.cookies.get(PAGE_WIDTH_COOKIE, ""))
     except ValueError:
@@ -30,7 +30,7 @@ def resolve_page_width(request: Request) -> PageWidth:
     page_width = device_page_width(request)
     if page_width is not None:
         return page_width
-    # set by the current_viewer dependency; absent on routes without it
+    # set by the current_viewer dependency and missing on routes without it
     viewer: Viewer | None = getattr(request.state, "viewer", None)
     if viewer is not None:
         return viewer.preferences.page_width

@@ -5,16 +5,15 @@ import hashlib
 USERNAME_MIN_LENGTH = 3
 USERNAME_MAX_LENGTH = 25
 
-# letters, digits, hyphen, underscore; alphanumeric at both ends so `-name` can't pass for
-# `name`. Shared by validate_username, the CHECK constraint and the Markdown `@user` rule so
-# they can't drift. Changing this or the lengths needs a hand-written migration recreating
-# username_shape; autogenerate and `alembic check` don't compare CHECK bodies, so the db keeps
-# the old rule.
+# letters, digits, hyphens and underscores. both ends are alphanumeric so `-name` can't pass for
+# `name`. validate_username, the CHECK constraint and Markdown `@user` links all use this. changing
+# it or the lengths needs a hand-written migration that recreates username_shape because
+# autogenerate and `alembic check` don't compare CHECK bodies
 USERNAME_PATTERN = (
     f"[0-9A-Za-z][0-9A-Za-z_-]{{{USERNAME_MIN_LENGTH - 2},{USERNAME_MAX_LENGTH - 2}}}[0-9A-Za-z]"
 )
 
 
 def username_hash(username: str) -> bytes:
-    """SHA-256 of the lowercased username, the key of `reserved_usernames`."""
+    """Return the key of a username in `reserved_usernames`."""
     return hashlib.sha256(username.lower().encode()).digest()

@@ -162,10 +162,9 @@ def test_htmx_reply_created(member: httpx2.Client) -> None:
     match = re.search(r'<article id="comment-([a-z0-9]+)"', response.text)
     assert match is not None
     reply = match.group(1)
-    # the author's name and the rendered text, from the committed comment
     assert 'class="comment-author"' in response.text
     assert "<strong>bold</strong>" in response.text
-    # the fresh form for the same parent, slug as stored
+    # a new form for the same parent, with the slug as stored
     assert f'<form id="comment-form-{parent}"' in response.text
     assert f'<input type="hidden" name="parent" value="{parent}">' in response.text
     page = member.get(post_path).text
@@ -200,7 +199,7 @@ def test_new_comments_since_last_visit(register: Callable[[], Member]) -> None:
     assert f'<article id="comment-{slug}" class="comment comment-new"' in page
     assert '<h2 data-comment-count="1" data-comment-new="1">1 comment (1 new)</h2>' in page
 
-    # referred by the post page itself, as after one of its forms: the marks stay
+    # the marks stay if the referer is the post page itself, as it is after using one of its forms
     page = reader.get(post_path, headers={"Referer": f"{BASE_URL}{post_path}"}).text
     assert f'<article id="comment-{slug}" class="comment comment-new"' in page
 

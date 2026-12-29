@@ -80,7 +80,7 @@ async def test_overview_member(
     available: int,
     remaining: int,
 ) -> None:
-    # the allowance is read from the row: it isn't on the Viewer
+    # the allowance comes from the row because it isn't on the Viewer
     codes = _codes(2)
     calls.list_live_invite_codes.return_value = codes
     calls.get_user.return_value = _member(available)
@@ -144,7 +144,7 @@ async def test_generate_none_left(
     available: int,
     live: int,
 ) -> None:
-    # `get_user` returns a row with an allowance of 1; only the locked row's allowance counts
+    # `get_user` returns an allowance of 1, but only the locked row's allowance counts
     calls.lock_user.return_value = _member(available)
     calls.count_live_invite_codes.return_value = live
 
@@ -153,7 +153,7 @@ async def test_generate_none_left(
 
     calls.create_invite_code.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
-    # ends the transaction, releasing the user row lock
+    # releases the lock on the user row
     session.rollback.assert_awaited_once()
     session.commit.assert_not_awaited()
 

@@ -1,7 +1,9 @@
 """
-Removing, restoring, locking and unlocking posts and comments and moving posts by grant-holders,
-distinguishing them by their authors, and deleting them by admins: the operations the moderation
-routes perform.
+Mod and admin actions on posts and comments.
+
+Everything here goes in the mod log and audit log. The post log also gets every post action except
+admin deletion. For comments it only gets distinguishing. Repeating an action that's already in
+effect isn't logged.
 """
 
 from datetime import UTC, datetime
@@ -37,14 +39,9 @@ class ModerationService:
         self, *, actor: Viewer, slug: str, removed: bool, reason: str, origin: Origin
     ) -> Post:
         """
-        Remove or restore the post with `slug`; return it with its group, author and remover.
+        Remove or restore a post.
 
-        Raises `NotAllowed` unless `actor` may remove posts, `ValueError` for an invalid
-        `reason`, both before anything is read, and `PostNotFound` for an unknown or deleted
-        post. A post already in the wanted state is returned as it is, with nothing written.
-        Otherwise writes a post log entry, a `mod_actions` row linked to it holding `reason`,
-        and an audit event naming that row; removing closes the post's open reports as
-        `removed` by `actor`, and restoring leaves reports as they are.
+        Removing closes its reports and restoring doesn't reopen them.
         """
         if not actor.may(Grant.POST_REMOVE):
             raise NotAllowed(f"remove refused on post {slug}")
@@ -102,15 +99,9 @@ class ModerationService:
         self, *, actor: Viewer, post: Post, slug: str, removed: bool, reason: str, origin: Origin
     ) -> Comment:
         """
-        Remove or restore the comment on `post` with `slug`; return it with its author and
-        remover.
+        Remove or restore a comment.
 
-        Raises `NotAllowed` unless `actor` may remove comments, `ValueError` for an invalid
-        `reason`, both before anything is read, and `CommentNotFound` for an unknown or
-        deleted comment. A comment already in the wanted state is returned as it is, with
-        nothing written. Otherwise writes a `mod_actions` row holding `reason` and an audit
-        event naming that row; comment removals aren't in the post log. Removing closes the
-        comment's open reports as `removed` by `actor`, and restoring leaves reports as they are.
+        Removing closes its reports and restoring doesn't reopen them.
         """
         if not actor.may(Grant.COMMENT_REMOVE):
             raise NotAllowed(f"remove refused on comment {slug}")
@@ -162,16 +153,7 @@ class ModerationService:
     async def set_post_locked(
         self, *, actor: Viewer, slug: str, locked: bool, reason: str, origin: Origin
     ) -> Post:
-        """
-        Lock or unlock comments on the post with `slug`; return it with its group, author and
-        remover.
-
-        Raises `NotAllowed` unless `actor` may lock posts, `ValueError` for an invalid
-        `reason`, both before anything is read, and `PostNotFound` for an unknown or deleted
-        post. A removed post can be locked. A post already in the wanted state is returned as
-        it is, with nothing written. Otherwise writes a post log entry, a `mod_actions` row
-        linked to it holding `reason`, and an audit event naming that row.
-        """
+        """Lock or unlock a post's comments. Removed posts can be locked too."""
         if not actor.may(Grant.POST_LOCK):
             raise NotAllowed(f"lock refused on post {slug}")
         normalized_reason = validate_reason(reason)
@@ -210,17 +192,7 @@ class ModerationService:
     async def set_comment_locked(
         self, *, actor: Viewer, post: Post, slug: str, locked: bool, reason: str, origin: Origin
     ) -> Comment:
-        """
-        Lock or unlock replies to the comment on `post` with `slug`; return it with its author
-        and remover.
-
-        Raises `NotAllowed` unless `actor` may lock comments, `ValueError` for an invalid
-        `reason`, both before anything is read, and `CommentNotFound` for an unknown or
-        deleted comment. A removed comment can be locked. A comment already in the wanted
-        state is returned as it is, with nothing written. Locking stores `reason` on the
-        comment; unlocking clears it. Otherwise writes a `mod_actions` row holding `reason`
-        and an audit event naming that row; comment locks aren't in the post log.
-        """
+        """Lock or unlock replies to a comment. Removed comments can be locked too."""
         if not actor.may(Grant.COMMENT_LOCK):
             raise NotAllowed(f"lock refused on comment {slug}")
         normalized_reason = validate_reason(reason)
@@ -258,19 +230,7 @@ class ModerationService:
     async def move_post(
         self, *, actor: Viewer, slug: str, group_path: str, reason: str, origin: Origin
     ) -> Post:
-        """
-        Move the post with `slug` to the group at `group_path`, case-insensitively; return it
-        with its new group, author and remover.
-
-        Raises `NotAllowed` unless `actor` may move posts and `ValueError` for an invalid
-        `reason`, both before anything is read; `PostNotFound` for an unknown or deleted post,
-        or a removed one `actor` can't see; `GroupNotFound` for an unknown group; and
-        `PostingRestricted` when `actor` may not post in it. A post already in the group is
-        returned as it is, with nothing written, whether or not `actor` may post there.
-        Otherwise writes a post log entry holding the old and new group paths, a `mod_actions`
-        row linked to it holding `reason`, and an audit event naming that row. The post's
-        activity time and open reports are left as they are.
-        """
+        """Move a post to another group. `actor` has to be allowed to post there."""
         if not actor.may(Grant.POST_MOVE):
             raise NotAllowed(f"move refused on post {slug}")
         normalized_reason = validate_reason(reason)
@@ -285,7 +245,7 @@ class ModerationService:
         if not group.may_post(actor):
             raise PostingRestricted(group.path)
         old_path = post.group.path
-        # group_id follows at flush
+        # sets group_id on flush
         post.group = group
 
         entry = await record_post_log_entry(
@@ -323,16 +283,10 @@ class ModerationService:
         origin: Origin,
     ) -> Post:
         """
-        Distinguish the post with `slug` as `distinguished_as`, or undistinguish it with `None`;
-        return it with its group, author and remover.
+        Distinguish a post, or undo it with None.
 
-        Raises `NotAllowed` unless `actor` may distinguish, and for `admin` unless `actor` is an
-        admin, before anything is read; `PostNotFound` for an unknown or deleted post;
-        `NotAllowed` unless `actor` wrote the post, or, to undistinguish, is an admin. A removed
-        or locked post can be distinguished. A post already distinguished, as either value, or
-        already undistinguished is returned as it is, with nothing written. Writes a post log
-        entry holding the value set or cleared, a `mod_actions` row linked to it, and an audit
-        event naming that row.
+        Only the author can distinguish a post and only admins can use `admin`. Admins can undo
+        anyone's. Switching between the two values means undoing it first.
         """
         distinguished = distinguished_as is not None
         if not actor.may(Grant.DISTINGUISH) or (
@@ -346,7 +300,7 @@ class ModerationService:
             raise NotAllowed(f"distinguish refused on post {slug}")
         if (post.distinguished_as is not None) == distinguished:
             return post
-        # the value set, or the value cleared
+        # when undoing, log the value that was cleared
         value = distinguished_as if distinguished else post.distinguished_as
         post.distinguished_as = distinguished_as
 
@@ -391,16 +345,10 @@ class ModerationService:
         origin: Origin,
     ) -> Comment:
         """
-        Distinguish the comment on `post` with `slug` as `distinguished_as`, or undistinguish it
-        with `None`; return it with its author and remover.
+        Distinguish a comment, or undo it with None.
 
-        Raises `NotAllowed` unless `actor` may distinguish, and for `admin` unless `actor` is an
-        admin, before anything is read; `CommentNotFound` for an unknown or deleted comment, or
-        any comment on a deleted `post`; `NotAllowed` unless `actor` wrote the comment, or, to
-        undistinguish, is an admin. A removed or locked comment can be distinguished. A comment
-        already distinguished, as either value, or already undistinguished is returned as it is,
-        with nothing written. Writes a post log entry holding the value set or cleared, a
-        `mod_actions` row linked to it, and an audit event naming that row.
+        Only the author can distinguish a comment and only admins can use `admin`. Admins can undo
+        anyone's. Switching between the two values means undoing it first.
         """
         distinguished = distinguished_as is not None
         if not actor.may(Grant.DISTINGUISH) or (
@@ -416,7 +364,7 @@ class ModerationService:
             raise NotAllowed(f"distinguish refused on comment {slug}")
         if (comment.distinguished_as is not None) == distinguished:
             return comment
-        # the value set, or the value cleared
+        # when undoing, log the value that was cleared
         value = distinguished_as if distinguished else comment.distinguished_as
         comment.distinguished_as = distinguished_as
 
@@ -457,17 +405,9 @@ class ModerationService:
         self, *, actor: Viewer, slug: str, reason: str, origin: Origin
     ) -> Post:
         """
-        Mark the post with `slug` deleted by an admin; return it with its group, author and
-        remover.
+        Delete someone else's post.
 
-        Raises `NotAllowed` unless `actor` is an admin and `ValueError` for an invalid `reason`,
-        both before anything is read; `PostNotFound` for an unknown post; `NotAllowed` when
-        `actor` wrote the post, whose own delete is the way. A deleted post is returned as it
-        is, with nothing written. Otherwise sets `deleted_at` as an author's delete does, and
-        `admin_deleted`, leaving any removal as it is, closes the post's open reports as
-        `removed` by `actor` (reports on its comments stay), and writes a `mod_actions` row
-        holding `reason` and an audit event naming that row; admin deletions aren't in the post
-        log.
+        Reports on it are closed but reports on its comments stay open.
         """
         if not actor.is_admin:
             raise NotAllowed(f"delete refused on post {slug}")
@@ -511,18 +451,7 @@ class ModerationService:
     async def admin_delete_comment(
         self, *, actor: Viewer, post: Post, slug: str, reason: str, origin: Origin
     ) -> Comment:
-        """
-        Mark the comment on `post` with `slug` deleted by an admin; return it with its author
-        and remover.
-
-        Raises `NotAllowed` unless `actor` is an admin and `ValueError` for an invalid `reason`,
-        both before anything is read; `CommentNotFound` for an unknown comment; `NotAllowed`
-        when `actor` wrote the comment. A deleted comment is returned as it is, with nothing
-        written. Otherwise sets `deleted_at` as an author's delete does, and `admin_deleted`,
-        leaving any removal as it is, closes the comment's open reports as `removed` by
-        `actor`, and writes a `mod_actions` row holding `reason` and an audit event naming that
-        row.
-        """
+        """Delete someone else's comment and close its reports."""
         if not actor.is_admin:
             raise NotAllowed(f"delete refused on comment {slug}")
         normalized_reason = validate_reason(reason)

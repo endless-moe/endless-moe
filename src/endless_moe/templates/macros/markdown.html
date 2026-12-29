@@ -1,14 +1,13 @@
 {#
-  A form's Markdown text field with its live preview below it.
+  a form's Markdown text field with a live preview.
 
-  While the writer types, htmx posts the form to /preview/markdown half a second after the last change
-  and puts the response in the preview body; a newer request replaces an older one. Error
-  responses don't swap: htmx-forms.js shows their text in the status line, and the body keeps
-  its last render. The body starts with `preview_html`, rendered by the server, so a form that
-  already has text shows it at once. With `preview_on_open`, opening the enclosing <details>
-  also posts the form, for an edit form whose text is in the page but whose preview isn't. The
-  container hides while the body is empty.
-  User-written HTML lands in the body: hx-ignore keeps htmx from acting on it.
+  htmx posts the form to /preview/markdown half a second after the last change and puts the response
+  in the preview body. a newer request replaces an older one. errors don't swap. htmx-forms.js shows
+  their text in the status line and the body keeps its last render.
+  `preview_html` is the first preview, rendered by the server. `preview_on_open` also requests one
+  when the enclosing <details> opens, for an edit form that has text but no preview yet. CSS hides
+  the preview while the body is empty.
+  hx-ignore keeps htmx from acting on the user-written HTML in the body
 #}
 {% macro markdown_field(id, error_id, label, value, error, maxlength, rows, required, preview_html, optional=false, preview_on_open=false) -%}
 <div class="form-group">

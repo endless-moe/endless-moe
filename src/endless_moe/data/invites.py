@@ -1,8 +1,8 @@
 """
-Invite code primitives. None of these commit.
+Invite codes and who registered with them.
 
-`expiry` comes from `Settings.invite_expiry_days`; liveness is measured on the database clock.
-`code` arguments are in stored form, from `lib.invite_codes.normalize_invite_code`.
+A code is live while it's unused and newer than `expiry`, measured on the database clock. The caller
+has to normalize every `code` argument with `normalize_invite_code`.
 """
 
 import logging
@@ -19,7 +19,7 @@ from endless_moe.models import InviteCode, User
 
 logger = logging.getLogger(__name__)
 
-# 75 bits of randomness per code; a collision at all means generation is likely broken
+# codes have 75 bits of randomness, so even one collision likely means generation is broken
 MAX_INVITE_CODE_ATTEMPTS = 3
 
 
@@ -28,7 +28,6 @@ def _live(expiry: timedelta) -> ColumnElement[bool]:
 
 
 async def create_invite_code(session: AsyncSession, *, user_id: int) -> InviteCode:
-    """Insert and return a new code created by user `user_id`, drawing a fresh one on collision."""
     for _ in range(MAX_INVITE_CODE_ATTEMPTS):
         statement = (
             insert(InviteCode)
@@ -47,7 +46,7 @@ async def create_invite_code(session: AsyncSession, *, user_id: int) -> InviteCo
 async def list_live_invite_codes(
     session: AsyncSession, *, user_id: int, expiry: timedelta
 ) -> list[InviteCode]:
-    """Return the live codes user `user_id` created, newest first."""
+    """List the live codes a user created, newest first."""
     query = (
         select(InviteCode)
         .where(InviteCode.user_id == user_id, _live(expiry))
@@ -57,13 +56,12 @@ async def list_live_invite_codes(
 
 
 async def count_live_invite_codes(session: AsyncSession, *, user_id: int, expiry: timedelta) -> int:
-    """Return how many live codes user `user_id` created."""
     query = select(func.count()).where(InviteCode.user_id == user_id, _live(expiry))
     return await session.scalar(query) or 0
 
 
 async def revoke_invite_code(session: AsyncSession, *, user_id: int, code: str) -> bool:
-    """Delete `code` if user `user_id` created it and it's unused; return whether it was deleted."""
+    """Delete a code if the user created it and it's unused. Returns whether it was deleted."""
     result = await session.execute(
         delete(InviteCode).where(
             InviteCode.code == code,
@@ -75,14 +73,19 @@ async def revoke_invite_code(session: AsyncSession, *, user_id: int, code: str) 
 
 
 async def delete_unused_invite_codes(session: AsyncSession, *, user: User) -> None:
-    """Delete every unused code `user` created; used codes stay, recording who invited whom."""
+    """Delete a user's unused codes. Used ones stay because they record who invited whom."""
     await session.execute(
         delete(InviteCode).where(InviteCode.user_id == user.id, InviteCode.used_by_id.is_(None))
     )
 
 
 async def invite_code_is_live(session: AsyncSession, *, code: str, expiry: timedelta) -> bool:
-    """Return whether `code` is live, without locking it. Advisory only; can race."""
+    """
+    Check whether a code is live without locking it.
+
+    Someone else can still use the code after this check. Call `lock_live_invite_code` before
+    registering someone with it.
+    """
     existing = await session.scalar(
         select(InviteCode.id).where(InviteCode.code == code, _live(expiry))
     )
@@ -92,20 +95,19 @@ async def invite_code_is_live(session: AsyncSession, *, code: str, expiry: timed
 async def lock_live_invite_code(
     session: AsyncSession, *, code: str, expiry: timedelta
 ) -> InviteCode | None:
-    """Return the live code `code`, locked `FOR UPDATE` until the transaction ends, or `None`."""
+    """Get a code if it's live and lock the row until the transaction ends."""
     return await session.scalar(
         select(InviteCode).where(InviteCode.code == code, _live(expiry)).with_for_update()
     )
 
 
 def mark_invite_code_used(invite: InviteCode, *, user: User) -> None:
-    """Record that `user` registered with `invite`; written on the next flush."""
     invite.used_by_id = user.id
     invite.used_at = func.now()
 
 
 async def get_inviter(session: AsyncSession, user_id: int) -> User | None:
-    """Return the creator of the code user `user_id` registered with, or `None`; no grants."""
+    """Get the creator of the code a user registered with. None if they didn't use a code."""
     query = (
         select(User)
         .join(InviteCode, InviteCode.user_id == User.id)
@@ -115,7 +117,7 @@ async def get_inviter(session: AsyncSession, user_id: int) -> User | None:
 
 
 async def list_invitees(session: AsyncSession, user_id: int) -> list[tuple[User, datetime]]:
-    """Return the users who registered with user `user_id`'s codes, and when, newest first."""
+    """List the users who registered with a user's codes and when, newest first."""
     query = (
         select(User, InviteCode.used_at)
         .join(InviteCode, InviteCode.used_by_id == User.id)
@@ -123,12 +125,12 @@ async def list_invitees(session: AsyncSession, user_id: int) -> list[tuple[User,
         .order_by(InviteCode.used_at.desc(), InviteCode.id.desc())
     )
     result = await session.execute(query)
-    # used_at is set whenever used_by_id is (check used_together)
+    # the used_together constraint makes sure used_at is set whenever used_by_id is
     return [(user, cast(datetime, used_at)) for user, used_at in result.all()]
 
 
 async def count_invitees(session: AsyncSession, user_id: int) -> int:
-    """Return how many users registered with a code user `user_id` created."""
+    """Count the users who registered with a user's codes."""
     query = select(func.count()).where(
         InviteCode.user_id == user_id, InviteCode.used_by_id.is_not(None)
     )

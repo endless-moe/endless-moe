@@ -51,12 +51,10 @@ def _note(**values: object) -> ModNote:
 
 
 def _post_note() -> ModNote:
-    """Return a note written from post abc123."""
     return _note(post=make_post(slug="abc123"))
 
 
 def _comment_note() -> ModNote:
-    """Return a note written from comment k3x9qa on post abc123."""
     post = make_post(slug="abc123")
     return _note(post=post, comment=make_comment(slug="k3x9qa", post=post))
 
@@ -208,7 +206,7 @@ def test_add_user_note(
     "headers",
     [
         {},
-        # the post page: the item's own branch
+        # coming from the post page doesn't change where it goes
         referer("/~anime/abc123/a_post"),
         {"referer": "https://evil.example/~anime"},
         referer("/~anime?sort=junk"),
@@ -230,7 +228,7 @@ def test_add_redirects_to_post(
 
     assert response.status_code == 303
     assert response.headers["location"] == post.url_path
-    # lowercased, as slugs are stored
+    # stored slugs are lowercase
     assert mod_note_service.add.await_args.kwargs["post_slug"] == "abc123"
 
 
@@ -315,7 +313,7 @@ def test_add_invalid_htmx(client: TestClient, holder: Viewer, mod_note_service: 
     assert 'value="typed"' in text
     assert '<input type="hidden" name="post" value="abc123">' in text
     assert 'hx-target="closest details"' in text
-    # a refusal morphs the open control in place; an add replaces it
+    # a refused form morphs the open control in place. a saved note replaces it
     assert 'hx-swap="outerHTML"' in text
     assert 'hx-status:422="swap:outerMorph"' in text
     assert 'name="back"' not in text

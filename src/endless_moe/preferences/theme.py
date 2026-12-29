@@ -1,7 +1,7 @@
 """
-The theme cookie's name and attributes, and the theme a request renders with.
+The theme cookie and the theme a request renders with.
 
-Setting and clearing share the attributes: browsers ignore a clear whose name or path differs.
+Browsers ignore a clear if its name or path differs from the cookie's.
 """
 
 from typing import Literal
@@ -16,7 +16,7 @@ THEME_COOKIE = "theme"
 THEME_COOKIE_MAX_AGE = 365 * 24 * 3600
 SAME_SITE: Literal["lax"] = "lax"
 
-# the same colors as --background-secondary in main.css; change together
+# these have to match --background-secondary in main.css
 THEME_COLORS: dict[Theme, str] = {
     Theme.LIGHT: "#eee",
     Theme.DARK: "#24272c",
@@ -42,7 +42,7 @@ THEME_SCHEMES: dict[Theme, str] = {
 
 
 def device_theme(request: Request) -> Theme | None:
-    """Return this device's theme cookie as a `Theme`, or `None` if absent or invalid."""
+    """Get the theme from this device's cookie. None if it's missing or invalid."""
     try:
         return Theme(request.cookies.get(THEME_COOKIE, ""))
     except ValueError:
@@ -54,7 +54,7 @@ def resolve_theme(request: Request) -> Theme:
     theme = device_theme(request)
     if theme is not None:
         return theme
-    # set by the current_viewer dependency; absent on routes without it
+    # set by the current_viewer dependency and missing on routes without it
     viewer: Viewer | None = getattr(request.state, "viewer", None)
     if viewer is not None:
         return viewer.preferences.theme

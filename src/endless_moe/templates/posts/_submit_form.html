@@ -1,4 +1,4 @@
-{# the submit page includes this; htmx requests get it alone -#}
+{# part of the submit page. htmx requests get only this -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}
 {% macro field_error(name) -%}
@@ -29,7 +29,7 @@
 
   <div class="form-group">
     <label class="form-label" for="tags">Tags <span class="form-optional">(optional)</span></label>
-    {# own aria attributes: the hint and the error both describe this field #}
+    {# invalid() would leave out the hint #}
     <textarea class="form-input" id="tags" name="tags" rows="4"
       aria-describedby="tags-hint{% if errors.tags %} tags-error{% endif %}"
       {% if errors.tags %}aria-invalid="true"{% endif %}>{{ values.tags }}</textarea>

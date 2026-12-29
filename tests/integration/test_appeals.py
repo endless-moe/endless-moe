@@ -29,7 +29,6 @@ def cast(admin_client: httpx2.Client, register: Callable[[], Member]) -> Cast:
 
 
 def _flat(html: str) -> str:
-    """Return `html` with each run of whitespace made one space."""
     return " ".join(html.split())
 
 
@@ -42,7 +41,7 @@ def _new_post(client: httpx2.Client) -> str:
 
 
 def _new_comment(client: httpx2.Client, page: str) -> str:
-    """Comment on the post at `page` and return the comment's slug."""
+    """Post a comment and return its slug."""
     response = client.post(f"{page}/comments", data={"text": "A comment"})
     assert response.status_code == 303
     return response.headers["location"].rpartition("#comment-")[2]
@@ -81,11 +80,10 @@ def test_appeal_flow(cast: Cast) -> None:
     assert f'About: <a href="{page}">this post</a>' in thread
     assert "Please look again." in thread
 
-    # a second visit and a second send land in the same conversation
     again = a.client.get(path)
     assert again.status_code == 303
     assert again.headers["location"] == f"/messages/{slug}"
-    # a second send (a form loaded before the first went) is refused with its text kept
+    # sent from a form loaded before the first appeal, so the text is kept
     stale = a.client.post(path, data={"text": "Once more."})
     assert stale.status_code == 422
     assert f'<a href="/messages/{slug}">Reply there</a>' in stale.text
@@ -95,7 +93,7 @@ def test_appeal_flow(cast: Cast) -> None:
     assert c.client.get(path).status_code == 403
     assert c.client.post(path, data={"text": "Mine?"}).status_code == 403
 
-    # after restore the link and the appeal route go; the conversation stays
+    # restoring removes the link and the appeal page but keeps the conversation
     assert b.client.post(f"{page}/mod/restore").status_code == 303
     assert "appeal-link" not in a.client.get(page).text
     assert a.client.get(path).status_code == 404
@@ -119,7 +117,6 @@ def test_appeal_comment(cast: Cast) -> None:
     thread = _flat(a.client.get(f"/messages/{slug}").text)
     assert f'About: <a href="{titled}#comment-{comment}">this comment</a>' in thread
 
-    # the author deletes the comment: the conversation says so, and the route is gone
     assert a.client.post(f"{page}/comments/{comment}/delete").status_code == 303
     thread = _flat(a.client.get(f"/messages/{slug}").text)
     assert "About: a deleted comment" in thread
@@ -144,7 +141,7 @@ def test_appeal_comment_on_removed_post(cast: Cast) -> None:
     slug = _send_appeal(a, path)
     thread = _flat(a.client.get(f"/messages/{slug}").text)
     assert f'About: <a href="{page}#comment-{comment}">this comment</a>' in thread
-    # nothing of the hidden post reaches the comment's author
+    # the comment's author doesn't get any content of the hidden post
     for html in (compose, thread):
         assert title not in html
         assert "Hidden body words" not in html
@@ -191,7 +188,7 @@ def test_admin_deletion_appeal(cast: Cast, admin_client: httpx2.Client) -> None:
     assert "deleted-label" not in other_html
     assert "Deleted by an admin · purges" in _flat(admin_client.get(page).text)
 
-    # listed on A's page to A, by its slugless path; not to C
+    # only A still sees it on A's page, linked without its title
     listing = _flat(a.client.get(f"/user/{a.username}").text)
     assert (
         f'<a href="{page}">[deleted]</a> <span class="deleted-label">Deleted by an admin</span>'
@@ -219,7 +216,7 @@ def test_admin_deletion_appeal_comment(cast: Cast, admin_client: httpx2.Client) 
     path = _appeal_path(page, comment)
     titled = c.client.get(page).headers["location"]
 
-    # no reply below it, yet the author and the holder still get the comment and its notice
+    # the author and the holder still see the comment although it has no replies
     author_html = _flat(a.client.get(titled).text)
     assert (
         f'<p class="deleted-label">Deleted by an admin <a class="appeal-link" href="{path}">'

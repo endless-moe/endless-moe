@@ -76,11 +76,9 @@ async def _settings_page(
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """
-    Render `page` whole, loading the data of each of its sections; each section has its own
-    messages, passed in `context`.
+    Render a settings page, or only `section` for htmx.
 
-    htmx requests get `section` alone, to swap in place, loading only its data. Other requests
-    ignore `section`: the GET routes pass the page's first section, and every section renders.
+    `section` is ignored without htmx. `context` holds messages for the section that was submitted.
     """
     sections = (section,) if is_htmx(request) else _PAGE_SECTIONS[page]
     data: dict[str, object] = {}
@@ -205,7 +203,7 @@ async def set_email(
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
-    # the typed email is never echoed back; htmx-forms.js restores it after an error swap
+    # the typed email is never sent back. htmx-forms.js restores it after an error swap
     context: dict[str, object] = {"email_note_value": email_note.strip()}
     status_code = status.HTTP_200_OK
     try:
@@ -311,7 +309,7 @@ async def change_password(
     if viewer is None:
         return see_other(request, "/login")
     ending_others = end_other_sessions != ""
-    # the typed passwords are never echoed back; htmx-forms.js restores them after an error swap
+    # the typed passwords are never sent back. htmx-forms.js restores them after an error swap
     context: dict[str, object] = {"end_other_sessions_checked": ending_others}
     try:
         token = await auth.change_password(
@@ -372,12 +370,12 @@ def _link_expired_page(request: Request) -> HTMLResponse:
     )
 
 
-# no login required: the token is enough
+# works without a login because the token is enough
 @router.get("/settings/email/confirm/{token}")
 async def email_confirm_form(
     request: Request, token: str, recovery_service: RecoveryServiceDep
 ) -> HTMLResponse:
-    # GET changes nothing: mail scanners prefetch links
+    # this only checks the token because mail scanners open links
     if not await recovery_service.email_confirmation_live(token):
         return _link_expired_page(request)
     return templates.TemplateResponse(request, "settings/email_confirm.html")
@@ -459,10 +457,10 @@ async def delete_account(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         )
         return rate_limited(page, error)
-    # as the logout route does
     await auth.log_out(read_login_token(request, settings), request_origin(request))
     response = RedirectResponse("/account-deleted", status_code=status.HTTP_303_SEE_OTHER)
     clear_login_cookie(response, settings)
+    # Chrome can keep logged-in pages in its back/forward cache even though they're no-store
     response.headers["clear-site-data"] = '"cache"'
     return response
 

@@ -34,7 +34,7 @@ NEW_PASSWORD = "new waifu"
 
 @pytest.fixture
 def auth(auth: MagicMock) -> MagicMock:
-    """Return the mock `AuthService`; by default registration succeeds and login fails."""
+    """Make registration succeed and login fail by default."""
     auth.register.return_value = Registration(
         User(id=7, username="MyUser", password_hash="x"), None
     )
@@ -44,7 +44,7 @@ def auth(auth: MagicMock) -> MagicMock:
 
 @pytest.fixture
 def settings() -> Settings:
-    # TestClient talks plain HTTP, which a Secure cookie is never sent over
+    # TestClient uses plain HTTP, so cookies can't be Secure
     return Settings(database_url="", redis_url="", environment="local")
 
 
@@ -240,7 +240,7 @@ def test_register_without_form_fields(
 
 
 def test_file_in_text_field_rejected(client: TestClient, auth: MagicMock) -> None:
-    # FastAPI's own validation; JSON for now, an HTML handler comes with error pages
+    # refused by FastAPI's own validation, which answers with JSON
     response = client.post(
         "/register",
         data={"password": PASSWORD, "password_confirm": PASSWORD},
@@ -262,7 +262,7 @@ def test_repeated_field_last_wins(client: TestClient, auth: MagicMock) -> None:
 
 
 def test_invalid_utf8_replaced_in_urlencoded_password(client: TestClient, auth: MagicMock) -> None:
-    # pins Starlette's decoding; login must decode the same way to verify
+    # a password like this could no longer log in if Starlette decoded it differently
     _post_urlencoded(
         client, b"username=MyUser&password=pass%FF%FEword&password_confirm=pass%FF%FEword"
     )

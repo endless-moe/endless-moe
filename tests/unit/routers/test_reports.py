@@ -64,7 +64,7 @@ def test_report_post_calls_service(
         headers={"user-agent": "UA"},
     )
 
-    # found by slug only; the group in the URL is ignored
+    # the group in the URL isn't checked
     report_service.submit.assert_awaited_once_with(
         actor=logged_in,
         post_slug="ABC123",
@@ -175,7 +175,7 @@ def test_control_absent_on_own_post(
 def test_control_absent_on_deleted_post(
     client: TestClient, post_service: MagicMock, admin: Viewer, reasons: object
 ) -> None:
-    # an admin sees a deleted post
+    # admins can see deleted posts
     post = make_post(deleted_at=EARLIER)
     post_service.post.return_value = post
 
@@ -214,8 +214,7 @@ def test_control_on_comments(
     assert 'id="report-reason-other1-spam"' in section
     for slug in ("own123", "dele11", "remo11"):
         assert f"report-form-{slug}" not in section
-    # the service returns {} for a non-holder whatever the item's reports; the page has the
-    # plain control
+    # `item_reports` is empty for viewers without the reports grant
     assert "<summary>Report</summary>" in page
     assert "<summary>Report (" not in page
     assert "report-count-open" not in page
@@ -226,7 +225,7 @@ def test_control_on_comments(
 def test_ids_unique(
     client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer, reasons: object
 ) -> None:
-    # not the post's author either, so the post has a Report control too
+    # the viewer didn't write the post, so it has a Report control too
     comment_service.thread.return_value = make_thread(
         make_comment(id=1, slug="other1"), make_comment(id=2, slug="other2")
     )
@@ -305,7 +304,7 @@ def test_report_comment_sent(
         '<p id="report-form-k3x9qa" class="report-sent" role="status">Report sent.</p>' in section
     )
     assert '<details class="report-control" name="actions-other2">' in section
-    # the post's control stays closed with its form
+    # the post's control stays closed
     assert '<details class="report-control" name="actions-post">' in response.text
 
 
@@ -317,7 +316,7 @@ def test_report_post_gone(
     logged_in: Viewer,
     error: Exception | None,
 ) -> None:
-    # deleted and purged between the report, sent or refused, and the page render
+    # the post was deleted and purged before the page was rendered
     report_service.submit.side_effect = error
     post_service.post.return_value = None
 
@@ -373,7 +372,7 @@ def test_report_invalid(
         in (section)
     )
     assert 'value="again"' in section
-    # the post's control isn't the target
+    # the post's control stays closed
     assert '<details class="report-control" name="actions-post">' in response.text
 
 
@@ -518,7 +517,7 @@ def test_item_reports_open_and_approve(
     assert 'name="back"' not in article
     assert "<summary>Earlier reports (1)</summary>" in article
     assert '<span class="report-outcome">removed</span>' in article
-    # the holder isn't the author: the form is there too, after the reports
+    # the holder didn't write the post, so they also get the form after the reports
     assert article.index("item-approve-post") < article.index('id="report-form-post"')
 
 
@@ -541,7 +540,7 @@ def test_item_reports_reply_links(
 
     article = post_article(client.get(post.url_path).text)
 
-    # Reply on the open report only; conversations on both
+    # only the open report has Reply but both link their conversation
     assert article.count('<a href="/mod/reports/reply/rep00000">Reply</a>') == replies
     assert article.count("/mod/reports/reply/") == replies
     assert article.count('<a href="/mod/mail/convaaaa">Conversation</a>') == conversations
@@ -625,7 +624,7 @@ def test_item_reports_on_comments(
     assert '<summary>Report <span class="report-count-open">(1, 1 open)</span></summary>' in section
     assert 'action="/mod/reports/item/abc123/other1/approve"' in section
     assert 'id="report-form-other1"' in section
-    # own comment: the reports without the form
+    # their own comment has the reports without the form
     assert "<summary>Report (1)</summary>" in section
     assert "report-form-own123" not in section
 
@@ -724,7 +723,7 @@ def test_report_post_sent(
 def test_report_post_sent_crafted_back(
     client: TestClient, post: Post, logged_in: Viewer, reasons: object
 ) -> None:
-    # an invalid back gives no origin, not the Referer's
+    # Referer isn't used if `back` is set but not accepted
     response = client.post(
         POST_URL, data={"text": "bad", "back": "//evil.example"}, headers=LISTING
     )
@@ -760,12 +759,12 @@ def test_report_invalid_origin_listing_renders_post(
 
     response = client.post(POST_URL, data={}, headers=LISTING)
 
-    # the post page: the listing has no room for the error
+    # shows the post page because a listing has no room for the error
     assert response.status_code == 422
     article = post_article(response.text)
     assert '<details class="report-control" name="actions-post" open>' in article
     assert "Choose a reason or describe the problem." in article
-    # a resubmit's Referer is this page's URL; the form carries the listing instead
+    # a resubmit's Referer would be this route, so the form carries the listing
     assert '<input type="hidden" name="back" value="/~anime?sort=new">' in article
 
 

@@ -8,7 +8,7 @@ from endless_moe.models.base import Base, IdMixin
 
 
 class Grant(StrEnum):
-    # every grant, including ones added later; stored as its own row, never expanded
+    # includes grants added later so it's stored as its own row and not as one row per grant
     ALL = "all"
     EDIT_TAGS = "post.edit_tags"
     EDIT_TITLE = "post.edit_title"
@@ -47,7 +47,7 @@ GRANT_LABELS: dict[Grant, str] = {
 
 
 def role_label(*, is_admin: bool, grants: frozenset[str]) -> str | None:
-    """Return the role shown for a user who is an admin or holds `grants`, or None for neither."""
+    """Get the role shown for a user. None if they're not an admin and have no grants."""
     if is_admin:
         return "Admin"
     if Grant.ALL in grants:
@@ -58,14 +58,14 @@ def role_label(*, is_admin: bool, grants: frozenset[str]) -> str | None:
 
 
 class UserGrant(IdMixin, Base):
-    """One permission an admin gave a user. Admins hold every grant without rows."""
+    """A permission an admin gave a user. Admins have every grant without needing rows."""
 
     __tablename__ = "user_grants"
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # a `Grant` value; no check constraint, so adding a grant only needs enum update
+    # a `Grant` value. no CHECK so adding one doesn't need a migration
     grant: Mapped[str] = mapped_column(String)
-    # NULL for a site-wide grant, the only kind so far
+    # NULL for a site-wide grant, which is the only kind so far
     group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id", ondelete="RESTRICT"))
     granted_by_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

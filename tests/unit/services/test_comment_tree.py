@@ -180,7 +180,7 @@ def test_flatten_cap_small() -> None:
         ("d", 2, 0, 0, "c"),
         ("e", 2, 0, 0, "b"),
     ]
-    # c, d and e close before a's replies do: they render as siblings of b
+    # c, d and e render as siblings of b because of the cap
     assert [_slug(t) if t.kind == "comment_start" else t.kind for t in tokens] == [
         "r",
         "replies_start",
@@ -382,7 +382,7 @@ def test_visit_marks_removed_placeholder() -> None:
     c = make_comment(id=3, slug="c", user=make_user(id=OTHER_ID), created_at=OLD)
     roots = build_tree([a, b, c], {1: None, 2: "", 3: ""})
 
-    # a stays open as b's ancestor; c, top-level and outside it, collapses
+    # a stays open because its reply b is new. c is old, so it collapses
     assert _marks(roots) == ({2}, {3})
 
 

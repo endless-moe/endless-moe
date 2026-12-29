@@ -1,8 +1,9 @@
 """
-Notifications: recording them for new and edited comments and posts, and listing them.
+Notifications about replies and mentions.
 
-The module functions run inside the caller's transaction. The item's row lock, or the item
-being new, keeps two callers from adding a second row for one recipient.
+The caller has to commit after the functions outside `NotificationService`. When syncing mentions
+it also has to hold the item's row lock. Otherwise two edits at once could both add a notification
+for the same user, which fails because a user can only have one per item.
 """
 
 from dataclasses import dataclass
@@ -28,8 +29,8 @@ from endless_moe.models.post import Post
 from endless_moe.models.user import User
 from endless_moe.models.viewer import Viewer
 
-# an item naming more distinct users than this doesn't trigger mention notifications; reply
-# notifications are unaffected
+# a post or comment that mentions more names than this doesn't notify any of them. replies still
+# notify
 MENTION_LIMIT = 10
 
 NOTIFICATIONS_PER_PAGE = 25
@@ -43,10 +44,10 @@ NOTIFICATION_TEXT = {
 
 async def mentioned_users(session: AsyncSession, text: str | None, *, author_id: int) -> list[User]:
     """
-    Return the live users `text` mentions, other than user `author_id`.
+    Get the users that `text` mentions, leaving out its author.
 
-    A mention is an `@name` the renderer links; names compare case-insensitively. Text naming
-    more than `MENTION_LIMIT` distinct names, known or not, returns `[]`.
+    Only names that the renderer turns into links count. Empty if there are more than
+    `MENTION_LIMIT` different names, including ones that don't belong to a user.
     """
     if text is None:
         return []
@@ -61,12 +62,11 @@ async def notify_comment(
     session: AsyncSession, *, comment: Comment, post: Post, parent: Comment | None
 ) -> None:
     """
-    Notify the recipients of a new `comment` on `post`, replying to `parent` if given.
+    Notify users about a new comment that replies to them or mentions them.
 
-    `parent` and `post` have their authors loaded. The parent's author gets a `comment_reply`;
-    for a top-level comment the post's author gets a `post_reply`; each mentioned user gets a
-    `mention`. A user gets one notification, the first of those, and the comment's author and
-    deleted accounts get none.
+    A reply to a comment counts as a reply to that comment's author but not to the post's author.
+    Someone who is both replied to and mentioned is only notified of the reply. `parent` and `post`
+    need their authors loaded.
     """
     recipients: dict[int, NotificationKind] = {}
     if parent is not None:
@@ -82,7 +82,7 @@ async def notify_comment(
 
 
 async def notify_post(session: AsyncSession, *, post: Post) -> None:
-    """Add a `mention` notification for each user the text of the new `post` mentions."""
+    """Notify the users that a new post mentions."""
     for user in await mentioned_users(session, post.text, author_id=post.user_id):
         await add_notification(
             session, recipient_id=user.id, kind=NotificationKind.MENTION, post_id=post.id
@@ -91,10 +91,10 @@ async def notify_post(session: AsyncSession, *, post: Post) -> None:
 
 async def sync_comment_mentions(session: AsyncSession, *, comment: Comment) -> None:
     """
-    Bring the `mention` notifications of `comment` in line with its current text.
+    Update mention notifications after a comment is edited.
 
-    Deletes those of users no longer mentioned, read or not, and adds unread ones for users
-    mentioned who have no notification for the comment. Other notifications stay.
+    Users who are no longer mentioned lose theirs even if it was read. Newly mentioned users get one
+    unless they were already notified about the comment.
     """
     existing = await item_notifications(session, comment_id=comment.id)
     mentioned = await mentioned_users(session, comment.text, author_id=comment.user_id)
@@ -111,7 +111,12 @@ async def sync_comment_mentions(session: AsyncSession, *, comment: Comment) -> N
 
 
 async def sync_post_mentions(session: AsyncSession, *, post: Post) -> None:
-    """As `sync_comment_mentions`, for the text of `post`."""
+    """
+    Update mention notifications after a post is edited.
+
+    Users who are no longer mentioned lose theirs even if it was read. Newly mentioned users get
+    one.
+    """
     existing = await item_notifications(session, post_id=post.id)
     mentioned = await mentioned_users(session, post.text, author_id=post.user_id)
     stale = {
@@ -129,17 +134,17 @@ async def sync_post_mentions(session: AsyncSession, *, post: Post) -> None:
 @dataclass(frozen=True)
 class NotificationView:
     kind: str
-    # the wording of the entry
+    # what happened, shown after the author's name
     text: str
     created_at: datetime
     new: bool
     post: Post
-    # whether the recipient may see the post's title
+    # False if the comment is on a post the user can't see
     post_visible: bool
-    # the comment for a reply or a mention in a comment; None for a mention in a post
+    # None if a post mentioned the user
     comment: Comment | None
     content_html: str
-    # the post's path, with the comment's fragment for a comment
+    # links to the comment if there is one
     url: str
 
 
@@ -147,9 +152,9 @@ class NotificationView:
 class NotificationPage:
     unread: list[NotificationView]
     read: list[NotificationView]
-    # the `after` value for the next page of read ones; None on the last page
+    # None on the last page
     next_after: str | None
-    # the `before` value for the previous page of read ones; None on the first page
+    # None on the first page
     prev_before: str | None = None
 
 
@@ -159,13 +164,11 @@ class NotificationService:
 
     async def page(self, user: Viewer, after: str | None, before: str | None) -> NotificationPage:
         """
-        Return `user`'s notifications, newest first, and mark the unread ones returned as read.
+        List a user's notifications, newest first. This marks the listed ones as read.
 
-        The first page holds every unread notification and the first `NOTIFICATIONS_PER_PAGE`
-        read ones. With `after` or `before`, the slug of a read one: only the read ones after
-        or before it, unless `before` reaches the start, which serves the first page. Stored
-        HTML is used where present; the rest is rendered now and not saved. Raises
-        `NotificationNotFound` for an unknown `after` or `before`.
+        Every unread notification is on the first page and only the read ones are split into pages.
+        `after` and `before` are slugs of read notifications. A `before` page that reaches the start
+        shows the full first page instead.
         """
         read_page = await list_read_notifications(
             self.session, user.id, limit=NOTIFICATIONS_PER_PAGE, after=after, before=before
@@ -195,7 +198,6 @@ class NotificationService:
         )
 
     async def unread_count(self, user: Viewer) -> int:
-        """Return how many notifications `page` lists as unread for `user`."""
         return await count_unread_notifications(self.session, user.id)
 
 

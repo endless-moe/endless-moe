@@ -50,7 +50,7 @@ async def bookmarks(
         before_cursor = TimeCursor.parse(before)
         if before_cursor is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND)
-    # None: no Report control, for a banned viewer
+    # None hides the Report control
     report_reasons = None if viewer.banned else await report_service.form_reasons()
     if type is None:
         page = await bookmark_service.items_page(viewer, after_cursor, before_cursor)

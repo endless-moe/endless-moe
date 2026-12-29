@@ -1,4 +1,4 @@
-{# grant holders get the moderation tabs, with Moderators current; others a plain page #}
+{# grant holders get the moderation tabs. others get a plain page #}
 {% extends "mod/_base.html" if mod_tabs_shown else "base.html" %}
 
 {% block title %}Moderators{% endblock %}

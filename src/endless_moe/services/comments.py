@@ -1,10 +1,4 @@
-"""
-Submitting, deleting and editing comments, and reading a post's thread: the operations the
-comment routes perform.
-
-`submit`, `delete_comment` and `edit_comment` commit their own work; the comment primitives
-they call don't.
-"""
+"""Comments and the comment thread of a post."""
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -48,10 +42,9 @@ BLANK_TEXT = "Comments can't be blank."
 
 class CommentInvalid(Exception):
     """
-    Comment refused; `errors` maps form field names to messages.
+    `errors` maps form fields to messages. `values` refills the form.
 
-    `values` holds every field as normalized, for re-rendering the form. `parent_slug` is the
-    stored slug of the comment being replied to, `None` for a top-level comment.
+    `parent_slug` is None for a top-level comment.
     """
 
     def __init__(
@@ -64,12 +57,7 @@ class CommentInvalid(Exception):
 
 
 class CommentEditInvalid(Exception):
-    """
-    Edit refused; `errors` maps form field names to messages.
-
-    `values` holds every field as normalized, for re-rendering the form. `slug` is the stored
-    slug of the comment being edited.
-    """
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, slug: str, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"comment edit invalid: {', '.join(errors)}")
@@ -93,7 +81,7 @@ class CommentsClosed(NotAllowed):
 
 
 class CommentsLocked(NotAllowed):
-    """The post, or the comment being replied to, is locked, and the user may not lock it."""
+    """The post or the parent comment is locked and the user isn't allowed to lock it."""
 
     def __init__(self, slug: str) -> None:
         super().__init__(f"comments locked on {slug}")
@@ -102,14 +90,14 @@ class CommentsLocked(NotAllowed):
 
 @dataclass(frozen=True)
 class Thread:
-    # the post's text as HTML; None when the post has no text or is hidden from the viewer
+    # None if the post has no text or is hidden from the viewer
     text_html: str | None
     tokens: list[TreeToken]
     # comments on the post that aren't deleted or removed
     count: int
-    # the post is deleted or removed and the viewer may not see its content
+    # the post is deleted or removed and the viewer can't see its content
     post_hidden: bool = False
-    # the post's saved earlier versions, newest first; only filled in for admins
+    # earlier versions of the post, newest first. always empty for non-admins
     post_edits: list[PostEdit] = field(default_factory=list)
     # comments new since the viewer's last visit
     new_count: int = 0
@@ -124,13 +112,9 @@ class CommentService:
         self, *, actor: Viewer, post: Post, parent_slug: str | None, text: str, tags: str
     ) -> Comment:
         """
-        Create and commit a comment, raising `CommentInvalid` with every field error.
+        Post a comment. `parent_slug` is None unless it's a reply.
 
-        Raises `Banned` for a banned user; then `CommentNotFound` without checking the fields
-        when `parent_slug` isn't the slug
-        of a comment on `post` that is live, or removed and visible to `actor`; then
-        `CommentsClosed` when `post` is deleted; then `CommentsLocked` when `post` is locked
-        and `actor` may not lock posts, or the parent is locked and `actor` may not lock
+        Users who can lock posts can comment on locked ones. The same goes for replying to locked
         comments.
         """
         if actor.banned:
@@ -138,8 +122,7 @@ class CommentService:
         parent = None
         if parent_slug is not None:
             parent = await get_comment(self.session, post, parent_slug, with_users=True)
-            # a deleted parent, or a removed one `actor` can't see, can't be replied to, the
-            # same as one that never existed
+            # admins can see a deleted parent but can't reply to it either
             if parent is None or parent.deleted_at is not None or not parent.visible_to(actor):
                 raise CommentNotFound(parent_slug)
         if post.deleted_at is not None:
@@ -179,7 +162,7 @@ class CommentService:
             text=normalized_text,
             tags=tag_list,
         )
-        # needs the slug create_comment assigns; flushed as an UPDATE by the commit
+        # needs the slug that create_comment assigns
         comment.text_html = render_markdown(
             comment.text or "", comment.markdown_id_prefix, await list_group_paths(self.session)
         )
@@ -189,15 +172,8 @@ class CommentService:
         return comment
 
     async def delete_comment(self, *, actor: Viewer, post: Post, slug: str) -> Comment:
-        """
-        Mark the comment on `post` with `slug` deleted by its author, commit, and return it.
-
-        Deleting a deleted comment changes nothing for its author. Raises `CommentNotFound` for
-        an unknown `slug`, or a deleted comment `actor` didn't write; `NotCommentAuthor` when
-        `actor` didn't write a live one. Deleting closes the comment's open reports as `deleted`,
-        with no closer. The row stays locked until the commit, so a concurrent report waits and
-        then sees the comment deleted.
-        """
+        """Delete the user's own comment and close its reports."""
+        # locked so a concurrent report waits and then sees the comment is deleted
         comment = await get_comment(self.session, post, slug, lock=True)
         # to anyone but its author, a deleted comment is the same as one that never existed
         if comment is None or (comment.deleted_at is not None and comment.user_id != actor.id):
@@ -222,18 +198,13 @@ class CommentService:
         self, *, actor: Viewer, post: Post, slug: str, text: str, tags: str
     ) -> Comment:
         """
-        Change the text and tags of the comment on `post` with `slug` by its author, commit, and
-        return it with its author and remover loaded.
+        Edit the user's own comment, even if the post or parent is deleted.
 
-        Raises `CommentNotFound` for an unknown or deleted comment, `NotCommentAuthor` when
-        `actor` didn't write it, and `CommentEditInvalid` with every field error. A deleted post
-        or parent doesn't block it. Changing nothing commits nothing. After the edit grace
-        period, an edit first saves the earlier text and tags, and a text change sets
-        `edited_at`. The row stays locked until the commit, so a concurrent delete waits
-        for it.
+        After the edit grace period, the earlier version is saved and text changes mark the
+        comment as edited.
         """
+        # locked so the comment can't be deleted mid-edit
         comment = await get_comment(self.session, post, slug, lock=True, with_users=True)
-        # a deleted comment can't be edited, the same as one that never existed
         if comment is None or comment.deleted_at is not None:
             raise CommentNotFound(slug)
         if comment.user_id != actor.id:
@@ -277,10 +248,9 @@ class CommentService:
 
     async def comment_source(self, post: Post, slug: str, viewer: Viewer | None) -> str:
         """
-        Return the Markdown source of the comment on `post` with `slug`, as `viewer` may see it.
+        Return a comment's Markdown source.
 
-        Raises `CommentNotFound` for an unknown comment or one `viewer` can't see
-        (`Comment.visible_to`). A deleted or removed post doesn't hide its comments.
+        A deleted or removed post doesn't hide its comments.
         """
         comment = await get_comment(self.session, post, slug)
         if comment is None or comment.text is None or not comment.visible_to(viewer):
@@ -291,22 +261,18 @@ class CommentService:
         self, post: Post, viewer: Viewer | None, last_visit: datetime | None = None
     ) -> Thread:
         """
-        Return `post`'s rendered text and its comment tree, as `viewer` may see them.
+        Return a post's rendered text and its comment tree as `viewer` sees them.
 
-        What `viewer` sees follows `Post.visible_to` and `Comment.visible_to`. Hidden
-        content has `None` for its HTML; a hidden comment with no visible reply below it is
-        pruned from the tree, unless it is admin-deleted and `viewer` wrote it or holds
-        `Grant.COMMENT_REMOVE`, who see its "Deleted by an admin" notice. Stored HTML is
-        used where present; the rest is rendered now and not saved. Group paths load once,
-        and only when something visible renders now. Saved earlier versions of the post and
-        its comments load for admins only. With `viewer` and `last_visit`, comments new
-        since `last_visit` are marked, and old branches collapsed per the viewer's
-        preference, as `visit_marks` decides.
+        Hidden comments are left out unless a visible one is below them. Admin-deleted comments
+        also stay for their author and for mods who can remove comments, who see a "Deleted by an
+        admin" notice.
+
+        Text without stored HTML is rendered but not saved. If `last_visit` is None, comments
+        aren't marked as new or collapsed.
         """
         comments = await list_comments(self.session, post)
         post_visible = post.visible_to(viewer)
         visible = {c.id for c in comments if c.visible_to(viewer)}
-        # the post's text when it is visible and has no stored HTML
         post_text = post.text if post_visible and post.text_html is None else None
         group_paths: set[str] = set()
         if post_text is not None or any(c.id in visible and c.text_html is None for c in comments):
@@ -359,12 +325,7 @@ class CommentService:
         )
 
     async def comment_html(self, comment: Comment, viewer: Viewer) -> str | None:
-        """
-        Return `comment`'s HTML as `viewer` may see it, `None` when hidden from them.
-
-        Stored HTML is used where present; otherwise the text is rendered now and not saved,
-        as in `thread`.
-        """
+        """Return a comment's HTML. None if it's hidden from `viewer`."""
         if not comment.visible_to(viewer):
             return None
         if comment.text_html is not None:

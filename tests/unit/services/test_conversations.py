@@ -72,7 +72,7 @@ def _conversation(**values: Any) -> Conversation:
 
 
 def _found(other: User | None, **values: Any) -> Found:
-    """Return what `get_conversation` finds: a conversation of `VIEWER`'s with `values`."""
+    """Return a `get_conversation` result for one of `VIEWER`'s conversations."""
     participant = ConversationParticipant(id=4, conversation_id=3, user_id=USER_ID)
     return _conversation(**values), participant, other
 
@@ -645,7 +645,7 @@ async def test_conversation(
         MessageView("msgslug2", AT, other, own=False, deleted=False, text_html="<p>theirs</p>"),
         MessageView("msgslug3", AT, other, own=False, deleted=True, text_html=None),
     ]
-    # the row keeps its text until the purge; the view drops it
+    # the row keeps its text until the purge
     assert deleted.text == "hi"
 
 
@@ -697,7 +697,7 @@ async def test_conversation_team(service: ConversationService, calls: SimpleName
     assert view.can_reply
     assert (view.item_url, view.item_deleted) == (None, False)
     assert found[1].last_read_at is not None
-    # without the private note, and without the team messages' authors
+    # leaves out the private note and the authors of `TEAM` messages
     assert view.messages == [
         MessageView("msgslug1", AT, user, own=True, deleted=False, text_html="<p>mine</p>"),
         MessageView(
@@ -825,7 +825,6 @@ def test_appeal_subjects() -> None:
     [
         ({"removed_at": AT}, "Appeal: removed post"),
         ({"deleted_at": AT, "admin_deleted": True}, "Appeal: deleted post"),
-        # removed and admin-deleted: appealed as deleted
         ({"removed_at": AT, "deleted_at": AT, "admin_deleted": True}, "Appeal: deleted post"),
     ],
     ids=["removed", "admin_deleted", "both"],
@@ -920,7 +919,7 @@ async def test_appeal_target_comment(
     calls: SimpleNamespace,
     values: dict[str, Any],
 ) -> None:
-    # the comment's post needn't be removed, only visible to its author
+    # the comment can be appealed although its post isn't removed
     post = _post()
     comment = _comment(**values)
     calls.get_post.return_value = post
@@ -951,8 +950,7 @@ async def test_appeal_target_comment_post_hidden(
     post_values: dict[str, Any],
     values: dict[str, Any],
 ) -> None:
-    # the post page serves the comment tree whatever the post's state; the target exposes
-    # only the post's slugless path
+    # comments stay on the page of a hidden post, but the URL can't include the post's title
     calls.get_post.return_value = _post(user=_other(), **post_values)
     comment = _comment(**values)
     calls.get_comment.return_value = comment
@@ -969,7 +967,7 @@ async def test_appeal_target_comment_post_hidden(
     [{"removed_at": AT}, {"deleted_at": AT, "admin_deleted": True}],
     ids=["removed", "admin_deleted"],
 )
-# someone else's hidden post is visible to remove-grant holders, who can't appeal it either
+# holders of post.remove can see someone else's hidden post but can't appeal it either
 @pytest.mark.parametrize(
     "viewer",
     [VIEWER, make_viewer(Grant.POST_REMOVE, id=USER_ID)],
@@ -1013,7 +1011,7 @@ async def test_appeal_target_unknown(
         await service.appeal_target(VIEWER, "pst12", comment_slug)
 
 
-# checked before the author
+# refused before the author is checked
 @pytest.mark.parametrize("author_id", [USER_ID, OTHER_ID], ids=["author", "not_author"])
 @pytest.mark.parametrize(
     "values",
@@ -1086,7 +1084,7 @@ async def test_appeal(
 
     conversation = calls.create_team_conversation.return_value
     assert slug == conversation.slug
-    # the savepoint's own __aenter__ and __aexit__ left out
+    # skips the savepoint's own __aenter__ and __aexit__ calls
     assert [c for c in order.mock_calls if "()." not in c[0]] == [
         call.attempt_count(redis, LIMIT_KEY),
         call.begin_nested(),
@@ -1182,7 +1180,7 @@ async def test_appeal_unique_violation_refuses_text(
     assert calls.appeal_conversation_slug.await_args_list[1] == call(
         session, post_id=30, comment_id=None
     )
-    # inside a savepoint, rolled back alone
+    # only the savepoint is rolled back
     session.begin_nested.assert_called_once_with()
     session.rollback.assert_not_awaited()
     calls.record_audit_event.assert_not_called()

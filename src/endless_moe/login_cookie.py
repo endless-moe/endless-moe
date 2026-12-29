@@ -1,7 +1,7 @@
 """
-The login cookie's name and attributes.
+The login cookie.
 
-Setting and clearing share them: browsers ignore a clear whose name or path differs.
+Browsers ignore a clear if its name or path differs from the cookie's.
 """
 
 from typing import Literal
@@ -11,13 +11,13 @@ from fastapi import Request, Response
 from endless_moe.config import Settings
 from endless_moe.data.login_sessions import LOGIN_SESSION_TTL
 
-# `__Host-` makes browsers reject the cookie unless it's Secure, Path=/, and has no Domain,
-# so a subdomain can't set or overwrite it. Unusable over plain HTTP.
-# Renaming either logs out every user.
+# `__Host-` makes browsers reject the cookie unless it's Secure with Path=/ and without a Domain, so
+# a subdomain can't set or overwrite it. it doesn't work over plain HTTP. renaming either of these
+# logs out every user
 SECURE_COOKIE_NAME = "__Host-session"
 INSECURE_COOKIE_NAME = "session"
 
-# Lax withholds the cookie from cross-site POSTs, a second layer under CrossOriginProtection
+# Lax keeps the cookie off cross-site POSTs, in case CrossOriginProtection lets one through
 SAME_SITE: Literal["lax"] = "lax"
 
 

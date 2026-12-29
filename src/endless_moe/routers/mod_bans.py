@@ -61,9 +61,10 @@ async def bans(
         return RedirectResponse(
             f"/mod/bans/{history.user.username}", status_code=status.HTTP_301_MOVED_PERMANENTLY
         )
-    # see page_origin; the ban form carries it, as the POST's Referer is this page. Only an
-    # item's Ban link, the queue and a team conversation return there; a ban started from a
-    # profile or the log returns to this page and its history.
+    # the form carries the origin because its Referer will be this page. a ban returns to the
+    # report queue or team conversation it was started from, or to the listing if the Ban link was
+    # on a post or comment in one. from the post page or anywhere else it returns here to show the
+    # history
     page = page_origin(request)
     back = ""
     if page is not None and (
@@ -90,13 +91,13 @@ async def ban(
     message: FormStr = "",
     post: FormStr = "",
     comment: FormStr = "",
-    # written by the GET from its Referer; see page_origin
+    # set by the GET route
     back: FormStr = "",
 ) -> Response:
     if viewer is None:
         return see_other(request, "/login")
     page = page_origin(request, back)
-    # slugs are lowercase; the re-rendered form keeps them
+    # refills the form if it's refused. stored slugs are lowercase
     values = {
         "duration": duration,
         "custom_days": custom_days,
@@ -109,11 +110,10 @@ async def ban(
     days: int | None = None
     if duration != "permanent":
         try:
-            # int() strips whitespace; ValueError past 4300 digits as well as for non-integers
+            # int() strips whitespace. it also raises ValueError past 4300 digits
             days = int(custom_days if duration == "custom" else duration)
         except ValueError:
             days = 0
-        # the presets are the only other values the form offers
         if (duration != "custom" and duration not in DURATION_PRESETS) or not (
             1 <= days <= BAN_DAYS_MAX
         ):
@@ -169,7 +169,6 @@ async def unban(
             errors={"unban_reason": str(error)},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    # see page_origin; else back to the bans page
     page = page_origin(request)
     if page is not None and page.kind != OriginKind.POST:
         return see_other(request, page.url)

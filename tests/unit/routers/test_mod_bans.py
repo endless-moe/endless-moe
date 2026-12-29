@@ -24,7 +24,7 @@ def holder(log_in: Callable[[Viewer], Viewer]) -> Viewer:
 
 
 def _ban(**values: object) -> Ban:
-    """Return a permanent ban by ModUser, in force."""
+    """Return a permanent ban by ModUser that's still active."""
     fields: dict[str, object] = {
         "id": 51,
         "created_at": AT,
@@ -156,7 +156,7 @@ def test_page_with_active_ban(client: TestClient, holder: Viewer, ban_service: M
     assert "2026-11-20 12:00 UTC" in text
     assert "2026-11-27 12:00 UTC" in text
     assert "spam links" in text
-    # plain text, line breaks kept by CSS
+    # escaped as plain text. CSS keeps the line breaks
     assert "Line one\nLine &lt;two&gt;" in response.text
     assert 'href="/~anime/abc123/a_post#comment-k3x9qa">comment</a>' in text
     assert 'action="/mod/bans/SomeOne/unban"' in text
@@ -189,7 +189,7 @@ def test_page_earlier_bans(client: TestClient, holder: Viewer, ban_service: Magi
         reason="first",
         post=post,
     )
-    # lifted by the next ban after it ran out
+    # replaced by another ban after it ran out, so it's shown as expired instead of lifted
     replaced_after_expiry = _ban(
         created_at=AT - timedelta(days=30),
         expires_at=AT - timedelta(days=29),
@@ -447,7 +447,7 @@ def test_unban_refused(
 @pytest.mark.parametrize(
     ("params", "source", "back"),
     [
-        # without an item: the team conversation's Bans link and the queue carry the origin
+        # these two are returned to even without an item
         ({}, "/mod/mail/cv2abc34", "/mod/mail/cv2abc34"),
         ({}, "/mod/reports?after=abc123", "/mod/reports?after=abc123"),
         ({"post": "abc123"}, "/~anime?sort=new&utm=x#top", "/~anime?sort=new"),
@@ -465,11 +465,11 @@ def test_page_carries_origin(
 @pytest.mark.parametrize(
     ("params", "headers"),
     [
-        # a link without an item from a profile or the log: the ban returns to the bans page
+        # without an item, the ban returns to the bans page
         ({}, referer("/user/SomeOne")),
         ({}, referer("/mod/log")),
         ({}, referer("/~anime")),
-        # the post page: the ban returns to the bans page
+        # a ban from the post page also returns to the bans page
         ({"post": "abc123"}, referer("/~anime/abc123/a_title")),
         ({"post": "abc123"}, {"referer": "http://testserver.evil.example/~anime"}),
         ({"post": "abc123"}, referer("/~anime?sort=junk")),
@@ -503,7 +503,7 @@ def test_ban_back(client: TestClient, holder: Viewer, back: str, location: str) 
     response = client.post(
         "/mod/bans/SomeOne",
         data={"duration": "permanent", "post": "abc123", "back": back},
-        # the form's page; the written back wins
+        # `back` wins over the page the form is on
         headers=referer("/mod/bans/SomeOne"),
     )
 

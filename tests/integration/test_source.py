@@ -20,7 +20,7 @@ def _slugless(post_path: str) -> str:
 
 
 def _comment(client: httpx2.Client, post_path: str, text: str) -> str:
-    """Comment on the post at `post_path` and return the comment's slug."""
+    """Post a comment and return its slug."""
     response = client.post(f"{_slugless(post_path)}/comments", data={"text": text, "tags": ""})
     assert response.status_code == 303
     return response.headers["location"].rpartition("#comment-")[2]

@@ -52,7 +52,7 @@ def _deleted_user() -> User:
 
 
 def _conversation(**values: Any) -> Conversation:
-    """Return an In progress team conversation, about an item, ban or report only if given one."""
+    """Return an In progress team conversation. It isn't about an item, ban or report by default."""
     defaults: dict[str, Any] = {
         "id": 3,
         "slug": "convslug",
@@ -103,7 +103,7 @@ def _comment(**values: Any) -> Comment:
 
 
 def _report(**values: Any) -> Report:
-    """Return report 31 by Reporter on `post` or `comment`; the item and reporter ids follow."""
+    """Return report 31 by Reporter. The id columns follow `post`, `comment` and `reporter`."""
     post, comment = values.get("post"), values.get("comment")
     reporter = values.get("reporter") or make_user(id=21, username="Reporter")
     defaults: dict[str, Any] = {
@@ -840,7 +840,6 @@ async def test_reply_to_report(
     at = calls.create_team_conversation.call_args.kwargs["at"]
     assert at.tzinfo is not None
     assert report.reporter_revealed_at == at
-    # the report stays open
     assert report.closed_at is None and report.outcome is None
     calls.render_markdown.assert_called_once_with(lead_in, "message-msgslug1", {"anime"})
     assert calls.create_message.return_value.text_html == "<p>html</p>"

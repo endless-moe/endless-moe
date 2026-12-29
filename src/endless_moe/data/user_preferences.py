@@ -9,8 +9,9 @@ async def set_user_preferences(
     session: AsyncSession, *, user_id: int, **values: str | bool
 ) -> None:
     """
-    Save `values`, keyed by preference column name, as user `user_id`'s account preferences,
-    creating their preferences row if needed; other columns keep their values.
+    Save the given preferences on a user's account. The others keep their values.
+
+    The names in `values` are `UserPreferences` columns.
     """
     await session.execute(
         insert(UserPreferences)
@@ -20,5 +21,4 @@ async def set_user_preferences(
 
 
 async def delete_user_preferences(session: AsyncSession, *, user_id: int) -> None:
-    """Delete user `user_id`'s preferences row, if any."""
     await session.execute(delete(UserPreferences).where(UserPreferences.user_id == user_id))

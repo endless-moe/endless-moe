@@ -1,6 +1,6 @@
-{# a log line's actor or target user; deleted users as post_meta shows authors #}
+{# the actor or target user of a log entry #}
 {# user pages 404 when logged out, so only linked for logged-in viewers #}
-{# none: an actor the viewer isn't shown (services.mod_log.LogEntry.actor) #}
+{# None is an actor the viewer isn't shown #}
 {% macro log_actor(user) -%}
 {% if user is none -%}
 <span class="log-user">a moderator</span>
@@ -13,7 +13,7 @@
 {%- endif %}
 {%- endmacro %}
 
-{# one services.mod_log.LogEntry; show_target adds the post or user acted on #}
+{# `entry` is a services.mod_log.LogEntry. `show_target` adds the post or user acted on #}
 {% macro log_entry(entry, show_target) %}
 <div class="log-entry-line">
   <time datetime="{{ entry.created_at.isoformat() }}"
@@ -22,8 +22,10 @@
   {% set is_note = entry.action in ("mod_note_added", "mod_note_deleted") %}
   {% set is_ban = entry.action in ("user_banned", "user_unbanned") %}
   {% if is_ban and show_target %}
-  {# ban descriptions read "<verb> the user"; the user's name replaces the words, linked to
-     their ban history; the item it was issued from shows in the history #}
+  {#
+    ban descriptions read "<verb> the user". the username replaces those words and links to the
+    user's ban history, which shows the item the ban was issued from
+  #}
   {% set parts = entry.description.split("the user", 1) %}
   <span class="log-description">{{ parts[0] }}{% if entry.target_user.deleted_at -%}
   {{ log_actor(entry.target_user) }}
@@ -31,8 +33,10 @@
   <a class="log-user" href="/mod/bans/{{ entry.target_user.username }}">{{ entry.target_user.username }}</a>
   {%- endif %}{{ parts[1] }}</span>
   {% elif entry.comment and not is_note and not is_ban %}
-  {# comment descriptions read "<verb> a comment"; the words link to the comment, on the same
-     page in the post log, where entry.post is none #}
+  {#
+    comment descriptions read "<verb> a comment". those words link to the comment. in the post log
+    entry.post is None because the comment is on the same page
+  #}
   {% set parts = entry.description.split("a comment", 1) %}
   <span class="log-description">{{ parts[0] }}<a href="{{ entry.post.url_path if entry.post else '' }}#comment-{{ entry.comment.slug }}">a comment</a>{{ parts[1] }}</span>
   {% else %}
@@ -45,7 +49,7 @@
   {% if is_ban %}
   {# the target is named in the description #}
   {% elif is_note %}
-  {# a mod note's entry names its subject; the item it was written from shows in the history #}
+  {# names the user the note is about. their note history shows the item it was written from #}
   about {% if entry.target_user.deleted_at -%}
   {{ log_actor(entry.target_user) }}
   {%- else -%}

@@ -13,8 +13,8 @@ from endless_moe.lib.markdown import (
 PREFIX = "post-abc12"
 GROUP_PATHS = {"anime", "anime.seasonal", "meta", "a" * 64}
 
-# every construct the renderer supports; test_sanitizer_removes_nothing checks the allowlist
-# against it
+# everything the renderer supports. add new syntax here so that test_sanitizer_removes_nothing
+# checks the sanitizer's allowlist against it
 EVERY_CONSTRUCT = """\
 # h1
 ## h2
@@ -107,7 +107,7 @@ def test_blank_is_empty(source: str) -> None:
     ],
 )
 def test_disallowed_schemes_not_linked(source: str) -> None:
-    # markdown-it leaves a rejected link's source as text
+    # the source of a rejected link stays as text
     assert "<a" not in _render(source)
 
 
@@ -149,7 +149,7 @@ def test_nesting_capped_without_losing_text(source: str) -> None:
 
 
 def test_nesting_overflow_ends_at_container() -> None:
-    # the overflow text stops where its list item does
+    # the item after the text past the limit is still a list item
     source = "".join("  " * i + "- x\n" for i in range(12)) + "- shallow"
 
     assert "<li>shallow</li>" in _render(source)
@@ -161,7 +161,7 @@ class _Structure(HTMLParser):
         self.elements: list[tuple[str, list[tuple[str, str | None]]]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # nh3 adds rel
+        # only the sanitizer adds rel
         self.elements.append((tag, sorted(a for a in attrs if a[0] != "rel")))
 
 
@@ -172,7 +172,7 @@ def _structure(html: str) -> list[tuple[str, list[tuple[str, str | None]]]]:
 
 
 def test_sanitizer_removes_nothing() -> None:
-    # compares tags and attributes, not strings: nh3 reserializes text and void tags
+    # compares only tags and attributes because nh3 writes text and void tags differently
     unsanitized = markdown_module._md.render(
         EVERY_CONSTRUCT, {"docId": PREFIX, "group_paths": GROUP_PATHS, "mentions": []}
     )
@@ -249,7 +249,7 @@ def test_spoiler_not_across_paragraphs() -> None:
             f'{P}a <a href="https://x.test" rel="nofollow ugc">l</a></p>\n',
         ),
         ("> !a", "<blockquote>\n<p>!a</p>\n</blockquote>\n"),
-        # a `>` line continues the quote above it
+        # a line that starts with `>` continues the quote above it
         ("> a\n>!b", "<blockquote>\n<p>a\n!b</p>\n</blockquote>\n"),
         ("    >!a", "<pre><code>&gt;!a\n</code></pre>\n"),
     ],
@@ -286,7 +286,7 @@ def test_table_cells(row: str, cells: list[str]) -> None:
     assert [line for line in body.splitlines() if line.startswith("<td")][: len(cells)] == cells
 
 
-# GFM 0.29 spec table examples 198-205, alignment as classes
+# table examples 198-205 from the GFM 0.29 spec, with classes instead of align attributes
 @pytest.mark.parametrize(
     ("source", "html"),
     [
@@ -428,7 +428,7 @@ def test_bare_url_is_one_link() -> None:
     ],
 )
 def test_markdown_cannot_produce_mark(source: str) -> None:
-    # raw HTML is escaped to text: no element carries a class
+    # raw HTML is escaped, so its classes never reach an element
     assert all(not attrs for _, attrs in _structure(_render(source)))
 
 

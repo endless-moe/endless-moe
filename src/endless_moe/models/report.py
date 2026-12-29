@@ -17,20 +17,16 @@ REPORT_TEXT_MAX_LENGTH = 500
 
 
 class ReportOutcome(StrEnum):
-    # a moderator removed the item, or an admin deleted it
+    # a mod removed the item or an admin deleted it
     REMOVED = "removed"
-    # a holder approved the item: it stays up
+    # a mod decided the item can stay up
     APPROVED = "approved"
     # the author deleted the item or their account
     DELETED = "deleted"
 
 
 def validate_report_text(value: str) -> str | None:
-    """
-    Return `value` stripped, or `None` if that leaves it empty.
-
-    Raises `ValueError` if it's longer than `REPORT_TEXT_MAX_LENGTH` or holds a control character.
-    """
+    """Trim and check the details of a report. None if they're blank."""
     value = value.strip()
     if len(value) > REPORT_TEXT_MAX_LENGTH:
         raise ValueError(f"Details may be at most {REPORT_TEXT_MAX_LENGTH} characters.")
@@ -41,10 +37,9 @@ def validate_report_text(value: str) -> str | None:
 
 class ReportReason(IdMixin, SlugMixin, Base):
     """
-    A reason offered in the report form, edited by holders of `Grant.REPORT_REASONS`.
+    A reason to choose in the report form.
 
-    Retiring a reason hides it from the form; reports that chose it keep it. Rows are never
-    deleted.
+    Retiring a reason hides it from the form. The row stays for the reports that chose it.
     """
 
     __tablename__ = "report_reasons"
@@ -54,14 +49,12 @@ class ReportReason(IdMixin, SlugMixin, Base):
     label: Mapped[str] = mapped_column(String(REASON_LABEL_MAX_LENGTH))
     # shown under the label in the form
     description: Mapped[str | None] = mapped_column(String(REASON_DESCRIPTION_MAX_LENGTH))
-    # the form's order, ascending
+    # lower ones come first in the form
     position: Mapped[int]
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ReportReasonChoice(Base):
-    """One reason ticked on a report; a report with text only has none."""
-
     __tablename__ = "report_reason_choices"
 
     report_id: Mapped[int] = mapped_column(
@@ -73,13 +66,7 @@ class ReportReasonChoice(Base):
 
 
 class Report(IdMixin, SlugMixin, Base):
-    """
-    A user's report of a post or a comment, shown only to holders of `Grant.REPORTS`.
-
-    Open while `closed_at` is NULL. Closing sets `closed_at` and `outcome` together, and
-    `closed_by_id` unless the author's deletion closed it (`ReportOutcome.DELETED`). Rows are
-    never deleted; the purge blanks `text` once the item is purged.
-    """
+    """A report of a post or comment. `text` is erased when the item is purged."""
 
     __tablename__ = "reports"
 
@@ -91,11 +78,11 @@ class Report(IdMixin, SlugMixin, Base):
     comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id", ondelete="RESTRICT"))
     text: Mapped[str | None] = mapped_column(String(REPORT_TEXT_MAX_LENGTH))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # a `ReportOutcome` value; no check on the value, so adding one only needs enum update
+    # a `ReportOutcome` value. no CHECK on it so adding one doesn't need a migration
     outcome: Mapped[str | None] = mapped_column(String)
+    # NULL if it's open or if the author deleted the item
     closed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    # set when a holder first replies to the reporter; holders other than admins see the
-    # reporter's name from then on
+    # when a mod first wrote to the reporter. until then only admins can see the reporter's name
     reporter_revealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     reporter: Mapped[User] = relationship(lazy="raise", foreign_keys=[reporter_id])

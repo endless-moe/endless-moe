@@ -1,8 +1,7 @@
 """
 Admin commands, run as `python -m endless_moe.cli`.
 
-Ships in the app image and runs there, like migrations. Connects to `DATABASE_URL` directly;
-no HTTP.
+They run in the app image and connect to `DATABASE_URL` directly.
 """
 
 import argparse
@@ -36,7 +35,7 @@ from endless_moe.services.purging import (
 
 
 class _CommandFailed(Exception):
-    """A command refused; the message is printed to stderr."""
+    """The message is printed to stderr."""
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -94,10 +93,10 @@ def _read_email() -> str:
 def _read_password(from_stdin: bool) -> str:
     if from_stdin:
         line = sys.stdin.readline()
-        # readline returns "" only at end of input; an empty line is "\n"
+        # readline returns "" only at end of input. an empty line is "\n"
         if not line:
             raise _CommandFailed("No password on stdin.")
-        # only the line ending; passwords may start or end with spaces
+        # only strip the line ending because passwords may start or end with spaces
         return line.removesuffix("\n")
     try:
         password = getpass("Password: ")
@@ -193,7 +192,7 @@ async def _check_email(session: AsyncSession, *, username: str, email: str) -> s
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the command `argv` names; return the exit status."""
+    """Run the command in `argv` and return the exit status."""
     args = _parser().parse_args(argv)
     try:
         operation: Callable[[AsyncSession], Awaitable[str]]

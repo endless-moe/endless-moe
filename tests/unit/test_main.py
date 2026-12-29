@@ -19,7 +19,7 @@ from endless_moe.errors import Banned, NotAllowed
 async def test_lifespan_opens_and_closes_connections(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = create_autospec(AsyncEngine, instance=True)
     factory = MagicMock()
-    # spec, not autospec: autospec on Redis costs ~0.1s and only `aclose` is called
+    # not autospecced because that takes ~0.1s for Redis and only `aclose` is called
     redis = MagicMock(spec=Redis)
     create_engine = create_autospec(real_create_engine, return_value=engine)
     create_session_factory = create_autospec(real_create_session_factory, return_value=factory)

@@ -1,5 +1,3 @@
-"""Post log entries: recording, listing, locking for redaction, and blanking purged ones."""
-
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, select, update
@@ -28,7 +26,6 @@ async def record_post_log_entry(
     comment_id: int | None = None,
     details: dict[str, object] | None = None,
 ) -> PostLogEntry:
-    """Insert a post log entry; `id` and `slug` are set on the returned row."""
     return await insert_with_slug(
         session,
         PostLogEntry,
@@ -42,11 +39,13 @@ async def record_post_log_entry(
 
 async def lock_post_log_entry(session: AsyncSession, slug: str) -> PostLogEntry | None:
     """
-    Return the entry with `slug`, case-insensitively, locked until the transaction ends, with
-    its post and the post's group and author loaded.
+    Get an entry with its post and the post's group and author loaded.
+
+    The entry's row stays locked until the transaction ends. Its values are read again even if the
+    session already had the entry.
     """
     slug = slug.lower()
-    # as in data.posts.get_post
+    # skip the query when the input can't be a slug. Postgres rejects text containing NUL
     if not is_slug(slug):
         return None
     query = (
@@ -57,7 +56,7 @@ async def lock_post_log_entry(session: AsyncSession, slug: str) -> PostLogEntry 
                 joinedload(Post.group, innerjoin=True), joinedload(Post.user, innerjoin=True)
             )
         )
-        # OF post_log_entries: the joined rows stay unlocked
+        # without `of`, the joined post, group and user rows would be locked too
         .with_for_update(of=PostLogEntry)
         .execution_options(populate_existing=True)
     )
@@ -65,7 +64,7 @@ async def lock_post_log_entry(session: AsyncSession, slug: str) -> PostLogEntry 
 
 
 async def list_post_log(session: AsyncSession, post_id: int) -> list[PostLogEntry]:
-    """Return the entries of post `post_id`, newest first, with `actor` and `comment` loaded."""
+    """List a post's log entries, newest first, with actor and comment loaded."""
     query = (
         select(PostLogEntry)
         .where(PostLogEntry.post_id == post_id)
@@ -76,7 +75,8 @@ async def list_post_log(session: AsyncSession, post_id: int) -> list[PostLogEntr
 
 
 async def blank_purged_post_log(session: AsyncSession) -> int:
-    """Blank details of entries whose post was purged; return how many changed."""
+    """Erase the details of log entries for purged posts and return how many had any."""
+    # only purged posts have a NULL title
     purged = select(Post.id).where(Post.title.is_(None))
     result = await session.execute(
         update(PostLogEntry)

@@ -8,11 +8,10 @@ import httpx2
 
 from tests.integration.conftest import Member
 
-# the stack's edit grace period; defaults to compose.yaml's
+# these two have to match the stack. the defaults are the values in compose.yaml
 EDIT_GRACE_SECONDS = float(os.environ.get("EDIT_GRACE_SECONDS", "3"))
-# the stack's purge retention; defaults to compose.yaml's
 PURGE_RETENTION_SECONDS = float(os.environ.get("PURGE_RETENTION_SECONDS", "3"))
-# the start of endless_moe.services.posts.title_locked's message; black box, so not imported
+# how the message from `title_locked` in services/posts.py starts. these tests don't import the app
 TITLE_LOCKED = "Titles can only be changed in the first"
 
 
@@ -28,7 +27,7 @@ def _slugless(post_path: str) -> str:
 
 
 def _comment(client: httpx2.Client, post_path: str, text: str) -> str:
-    """Comment on the post at `post_path` and return the comment's slug."""
+    """Post a comment and return its slug."""
     response = client.post(f"{_slugless(post_path)}/comments", data={"text": text, "tags": ""})
     assert response.status_code == 303
     return response.headers["location"].rpartition("#comment-")[2]
@@ -129,12 +128,11 @@ def test_edit_post_title_window(register: Callable[[], Member]) -> None:
     assert renamed_path != post_path
     assert f"<title>{title}" in author.get(renamed_path).text
 
-    # started after the post was created, so the window is over when it ends
+    # the window started before this sleep, so it's over afterwards
     time.sleep(EDIT_GRACE_SECONDS)
     response = author.post(edit_url, data={"title": "Too late", "text": "Hi", "tags": ""})
     assert response.status_code == 422
     assert TITLE_LOCKED in response.text
-    # the form isn't offered a title field after the window
     assert 'name="title"' not in author.get(renamed_path).text.split("edit-form-post")[1]
 
 

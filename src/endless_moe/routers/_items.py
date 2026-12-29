@@ -1,4 +1,4 @@
-"""Rendering shared by the post and comment routes, and by other pages listing them."""
+"""Rendering shared by the pages that show posts or comments."""
 
 from datetime import UTC, datetime
 
@@ -32,24 +32,18 @@ def moved(path: str) -> RedirectResponse:
 
 
 def comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> dict[str, object]:
-    """
-    Return what the macros in comments/_comment_macros.html read, other than the request, as
-    `viewer` may use them.
-    """
+    """Get the context shared by everything that uses comments/_comment_macros.html."""
     return {
-        # the post's tags each comment's gate adds; the post page gates the post instead
+        # post tags to gate each comment with. the post page gates the post itself instead
         "gate_post_tags": [],
         "purge_retention": settings.purge_retention,
-        # by slug only: url_path can end in a title slug
+        # not url_path, which can end in a title
         "comments_url": f"/~{post.group.path}/{post.slug}/comments",
-        # for the add-note forms on comments
         "post_slug": post.slug,
-        # canonical, for comment permalinks; a title edit redirects the old path here
+        # for comment permalinks
         "post_path": post.url_path,
-        # a comment's gate leaves out what the post's gate covers
+        # a comment isn't gated for tags that the post's gate covers
         "post_tags": post.tags,
-        # a deleted post can't have new comments or replies added; a locked one only by holders
-        # of the post lock grant; a banned user adds none
         "comments_open": post.deleted_at is None
         and not (viewer is not None and viewer.banned)
         and (post.locked_at is None or (viewer is not None and viewer.may(Grant.POST_LOCK))),
@@ -57,14 +51,13 @@ def comments_context(post: Post, settings: Settings, viewer: Viewer | None) -> d
         "text_max_length": TEXT_MAX_LENGTH,
         "tag_max_length": TAG_MAX_LENGTH,
         "tags_max_count": TAGS_MAX_COUNT,
-        # the refused edit form's target ("post" or a comment slug), values and errors; None
-        # on a normal view
+        # `render_post` sets this after a refused edit
         "submitted_edit": None,
-        # None: no Report control; the htmx fragments go without one until the next page load
+        # None hides the Report control. htmx fragments leave out the control and the reports until
+        # the next page load
         "report_reasons": None,
         "submitted_report": None,
-        # the reports holders see on items, by "post" or comment slug; the htmx fragments go
-        # without them until the next page load
+        # keyed by "post" or comment slug
         "item_reports": {},
     }
 
@@ -82,16 +75,17 @@ async def comment_entry_html(
     mod_note_summaries: dict[int, ModNoteSummary],
 ) -> str:
     """
-    Return `comment` rendered as a listing entry, headed by its post, for `viewer`. The
-    comment's post, author and remover must be loaded. `report_reasons` `None` leaves out the
-    Report control.
+    Render a comment as a listing entry with a line above it that links to its post.
+
+    `comment` needs its post, author and remover loaded. If `report_reasons` is None, the Report
+    control is hidden.
     """
     post = comment.post
     token = TreeToken(
         kind="comment_start",
         node=CommentNode(comment, await comment_service.comment_html(comment, viewer)),
     )
-    # rendered one at a time: the comment macros read the entry's own post's context
+    # rendered on its own because the macros need the context of this comment's post
     return templates.get_template("comments/_comment_entry.html").render(
         {
             **comments_context(post, settings, viewer),
@@ -109,7 +103,7 @@ async def comment_entry_html(
 
 
 def post_article_context(post: Post, settings: Settings) -> dict[str, object]:
-    """Return what posts/_post_article.html reads, other than the request and the post's content."""
+    """Get the context for posts/_post_article.html except the request and the post's content."""
     return {
         "post": post,
         "title_editable": post.in_edit_grace(datetime.now(UTC), settings.edit_grace),
@@ -118,12 +112,12 @@ def post_article_context(post: Post, settings: Settings) -> dict[str, object]:
         "text_max_length": TEXT_MAX_LENGTH,
         "tag_max_length": TAG_MAX_LENGTH,
         "tags_max_count": TAGS_MAX_COUNT,
+        # `render_post` sets these after a refused form
         "submitted_edit": None,
-        # the refused grant-holder form's values and errors; None on a normal view
         "submitted_grant_edit": None,
-        # the refused author's tags form's values and errors; None on a normal view
         "submitted_tags_edit": None,
-        # None: no Report control; the htmx article goes without one until the next page load
+        # None hides the Report control. htmx fragments leave out the control and the reports until
+        # the next page load
         "report_reasons": None,
         "submitted_report": None,
         "item_reports": {},
@@ -161,19 +155,18 @@ async def render_post(
         "thread": thread,
         "submit_group": post.group,
         **comments_context(post, settings, viewer),
-        # the refused comment form's parent, values and errors; None on a normal view
+        # these are set after the form was refused
         "submitted_comment": submitted_comment,
         "submitted_edit": submitted_edit,
         "submitted_grant_edit": submitted_grant_edit,
         "submitted_tags_edit": submitted_tags_edit,
         "post_log": await mod_log_service.post_log(post, viewer),
         "mod_note_summaries": await mod_note_service.summaries(viewer, author_ids),
-        # None: no Report control, for a logged-out or banned viewer
+        # None hides the Report control
         "report_reasons": await report_service.form_reasons()
         if viewer is not None and not viewer.banned
         else None,
-        # the report form's target ("post" or a comment slug), and its values and errors or
-        # "sent"; None on a normal view
+        # also set after a report was sent
         "submitted_report": submitted_report,
         "item_reports": await report_service.item_reports(
             viewer,
@@ -191,8 +184,7 @@ async def render_post(
 
 
 def source_response(request: Request, text: str, back_url: str) -> HTMLResponse:
-    # a GET whose response depends on HX-Request, unlike is_htmx's POSTs: the fragment for
-    # htmx, a page otherwise. Vary keeps caches from serving one for the other.
+    # is_htmx ignores GET requests. Vary stops caches from serving the fragment as the page
     fragment = request.headers.get("hx-request") == "true"
     response = templates.TemplateResponse(
         request,
@@ -213,8 +205,9 @@ async def article_swap(
     post: Post,
 ) -> HTMLResponse:
     """
-    Return the post article, replacing the one on the page, and the post log, swapped out of
-    band: the action may have added an entry, as a tag change after the grace period does.
+    Build the htmx response that replaces the article on the post page.
+
+    It also replaces the post log because the action may have added an entry.
     """
     viewer = request.state.viewer
     article = templates.get_template("posts/_post_article.html").render(
@@ -250,9 +243,9 @@ async def listing_item_response(
     ignore_service: IgnoreService,
 ) -> HTMLResponse:
     """
-    Return the post's listing item, replacing the one on the page: the htmx response to an
-    action sent from a listing. The item's new comment count isn't loaded, so it shows none
-    until the listing reloads.
+    Build the htmx response that replaces a post's item in a listing.
+
+    The new comment count is missing until the listing reloads.
     """
     viewer = request.state.viewer
     return templates.TemplateResponse(
@@ -261,7 +254,7 @@ async def listing_item_response(
         {
             "post": post,
             "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
-            # None: no Report control, for a banned viewer
+            # None hides the Report control
             "report_reasons": await report_service.form_reasons()
             if viewer is not None and not viewer.banned
             else None,

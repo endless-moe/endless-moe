@@ -97,7 +97,6 @@ async def test_list_ignored_posts_first_page(session: MagicMock) -> None:
     # removed and deleted posts stay listed
     assert "removed_at IS NULL" not in compiled
     assert "deleted_at IS NULL" not in compiled
-    # group, author and remover are loaded
     assert "JOIN groups AS groups_1" in compiled
     assert "LEFT OUTER JOIN users AS users_2 ON users_2.id = posts.removed_by_id" in compiled
     assert params(statement)["user_id_1"] == 7
@@ -146,7 +145,7 @@ async def test_list_ignored_posts_after_sets_prev(session: MagicMock) -> None:
 
 
 async def test_list_ignored_posts_before(session: MagicMock) -> None:
-    # read backwards from the cursor: nearest first
+    # the query returns the rows nearest the cursor first
     posts = [make_post(slug=f"p{n}") for n in range(3, 6)]
     session.execute.return_value = result_rows(*[(post, _at(n)) for n, post in enumerate(posts, 3)])
 

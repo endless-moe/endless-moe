@@ -70,7 +70,7 @@ async def test_list_mod_notes(session: MagicMock) -> None:
     statement = session.scalars.await_args.args[0]
     compiled = sql(statement)
     assert "WHERE mod_notes.user_id = " in compiled
-    # the author always exists; the item may not
+    # every note has an author. the item can be NULL
     assert "JOIN users AS users_1 ON users_1.id = mod_notes.author_id" in compiled
     assert "LEFT OUTER JOIN users" not in compiled
     assert "LEFT OUTER JOIN (posts AS posts_1 JOIN groups AS groups_1" in compiled
@@ -97,7 +97,6 @@ async def test_lock_mod_note(session: MagicMock) -> None:
     assert params(statement)["slug_1"] == "abc123"
     assert "JOIN" not in compiled
     assert compiled.endswith("FOR UPDATE")
-    # loads no users, so a reload can't replace the current user without its grants
     assert "populate_existing" not in statement.get_execution_options()
 
 
@@ -155,7 +154,7 @@ async def test_purge_notes_of_deleted_users(session: MagicMock) -> None:
 
     statement = executed(session)
     compiled = sql(statement)
-    # the subject's deletion, not the writer's
+    # goes by when the note's subject was deleted, not its author
     assert compiled == (
         "DELETE FROM mod_notes WHERE mod_notes.user_id IN "
         "(SELECT users.id FROM users "

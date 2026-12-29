@@ -26,14 +26,14 @@ STATIC_DIR = PACKAGE_DIR / "static"
 
 
 def _site(request: Request) -> dict[str, object]:
-    # read per render, not at import: settings need the environment, which the CLI may not have
+    # read per render because settings need the environment, which may not be set at import
     settings = get_settings()
     # an image built without the GIT_COMMIT arg has it set to ""
     return {"site_name": settings.site_name, "git_commit": settings.git_commit or None}
 
 
 def _theme(request: Request) -> dict[str, object]:
-    # a processor, not a dependency: pages rendered without current_viewer (errors) need it too
+    # a context processor because error pages render without current_viewer and need it too
     return {
         "theme": resolve_theme(request),
         "device_theme": device_theme(request),
@@ -44,7 +44,7 @@ def _theme(request: Request) -> dict[str, object]:
 
 
 def _page_width(request: Request) -> dict[str, object]:
-    # a processor for the same reason as _theme
+    # a context processor because error pages render without current_viewer and need it too
     return {
         "page_width": resolve_page_width(request),
         "device_page_width": device_page_width(request),
@@ -52,7 +52,7 @@ def _page_width(request: Request) -> dict[str, object]:
     }
 
 
-# explicit autoescape: Starlette's default only escapes .html/.htm/.xml by extension
+# Starlette's default only escapes templates ending in .html, .htm or .xml
 templates = Jinja2Templates(
     env=Environment(loader=FileSystemLoader(PACKAGE_DIR / "templates"), autoescape=True),
     context_processors=[_site, _theme, _page_width],
@@ -61,20 +61,17 @@ templates = Jinja2Templates(
 
 @dataclass(frozen=True, slots=True)
 class ModTab:
-    """
-    One tab of the moderation pages. A path starting with `prefix` is also on the tab; `count`
-    names the `request.state` attribute shown beside the label.
-    """
-
     label: str
     href: str
+    # paths starting with this are on the tab too
     prefix: str | None = None
+    # name of the `request.state` attribute with the count shown beside the label
     count: str | None = None
 
 
 def shows_mod_section(viewer: Viewer) -> bool:
     """Return whether `viewer` gets the sidebar Moderation section and the moderation tabs."""
-    # grants lists a banned user's rows; may() refuses them
+    # `grants` still lists a banned user's grants
     return (viewer.is_admin or bool(viewer.grants)) and not viewer.banned
 
 
@@ -105,24 +102,17 @@ def _age(then: datetime) -> str:
 
 templates.env.filters["age"] = _age
 templates.env.filters["invite_code"] = format_invite_code
-# the sidebar's Subscriptions section and the groups page
 templates.env.filters["nest_group_paths"] = nest_group_paths
-# the mod note form appears on pages of several routers
 templates.env.globals["mod_note_labels"] = MOD_NOTE_LABELS
 templates.env.globals["mod_note_text_max_length"] = MOD_NOTE_TEXT_MAX_LENGTH
-# the messages and team inbox pages name the moderation team
 templates.env.globals["team_name"] = TEAM_NAME
 templates.env.globals["team_state_labels"] = TEAM_STATE_LABELS
-# distinguished posts and comments show in post pages, listings and moderation pages
 templates.env.globals["distinguished_as_labels"] = DISTINGUISHED_AS_LABELS
-# tag labels and spoiler/NSFW gates render on post pages, listings and comment partials
 templates.env.globals["tag_kind"] = tag_kind
 templates.env.globals["concealing_tags"] = concealing_tags
 templates.env.globals["covers"] = covers
 templates.env.globals["gate_label"] = gate_label
-# the user page labels roles by the rule the moderator roster uses
 templates.env.globals["role_label"] = role_label
-# the sidebar and the moderation pages' tab strip; routers/moderators.py reads them too
 templates.env.globals["shows_mod_section"] = shows_mod_section
 templates.env.globals["mod_tabs"] = mod_tabs
 templates.env.globals["mod_tab_current"] = mod_tab_current

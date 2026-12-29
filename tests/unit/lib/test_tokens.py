@@ -8,7 +8,8 @@ def test_new_token_unique() -> None:
 
 
 def test_new_token_length() -> None:
-    # base64url of 32 bytes, unpadded; a shorter token would weaken silently
+    # fails if tokens get shorter, which would make them easier to guess. 43 characters is 32
+    # bytes in base64url
     assert TOKEN_BYTES == 32
     assert len(new_token()) == 43
 

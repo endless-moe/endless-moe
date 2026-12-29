@@ -168,7 +168,7 @@ def test_security_headers_added(is_local: bool) -> None:
 
     for name, value in security_headers(is_local=is_local).items():
         assert response.headers[name] == value
-    # logged out
+    # only set when logged in
     assert "cache-control" not in response.headers
 
 

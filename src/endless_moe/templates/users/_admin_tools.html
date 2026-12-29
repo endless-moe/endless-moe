@@ -1,4 +1,4 @@
-{# the user page includes this for admins; htmx requests get it alone -#}
+{# part of the user page for admins. htmx requests get only this -#}
 {% from "macros/htmx.html" import form_attrs -%}
 <section class="admin-tools" id="admin-tools">
   <h2>Admin</h2>
@@ -19,7 +19,7 @@
     {% if invites_saved %}<span class="invites-saved" role="status">Saved.</span>{% endif %}
   </form>
   {% set action = "/user/" ~ profile_user.username ~ "/grants" %}
-  {# with "Everything" held the others show as held; disabled boxes aren't submitted #}
+  {# with "Everything" the other grants are shown as checked. disabled boxes aren't submitted #}
   {% set holds_all = "all" in profile_grants %}
   <form method="post" action="{{ action }}" {{ form_attrs(action, target="#admin-tools") }} novalidate>
     <fieldset class="form-group form-choice">

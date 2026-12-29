@@ -1,13 +1,4 @@
-"""
-Submitting, deleting and editing posts, recording visits, and reading listings: the operations
-the post routes perform.
-
-`submit`, `delete_post`, `edit_post`, `edit_post_by_grant` and `record_visit` commit their own
-work; the primitives they call don't. The reads pass through to the primitives so routes never
-take a session.
-
-Successful posting is rate limited per user; two concurrent submits can exceed the limit by one.
-"""
+"""Posts, post listings and visits."""
 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -85,11 +76,11 @@ POSTS_PER_PAGE = 25
 @dataclass(frozen=True)
 class GroupListing:
     """
-    A group and a page of its posts. `has_subgroups` tells whether any group is under it; always
-    `False` for a logged-out viewer, whose page includes every subgroup. `view` is the sort and
-    period the page used, `default_view` what the group's bare URL opens with.
-    `has_own_default` tells whether the viewer saved a default for this group, rather than
-    following their home default.
+    `view` is the sort and period being shown. `default_view` is what the group's plain URL opens
+    with.
+
+    `has_own_default` is False when that comes from the viewer's home default. `has_subgroups` is
+    always False when logged out because subgroups are already included.
     """
 
     group: Group
@@ -103,10 +94,9 @@ class GroupListing:
 @dataclass(frozen=True)
 class UserPage:
     """
-    One page of a user's posts, comments, or both, newest first. `next_after` is the position of the
-    last item on this page, `None` when this is the last page. `prev_before` is the position of
-    the first item, `None` on the first page. `new_comments` maps post ids to the viewer's new
-    comment counts; posts without new comments are left out.
+    Items are newest first.
+
+    `new_comments` maps post ids to counts and skips posts without new comments.
     """
 
     items: list[Post | Comment]
@@ -116,18 +106,13 @@ class UserPage:
 
 
 def title_locked(grace: timedelta) -> str:
-    """Return the error for a title changed after `grace`, in whole minutes when it has them."""
     seconds = int(grace.total_seconds())
     amount, unit = (seconds // 60, "minute") if seconds % 60 == 0 else (seconds, "second")
     return f"Titles can only be changed in the first {amount} {unit}{'' if amount == 1 else 's'}."
 
 
 class SubmissionInvalid(Exception):
-    """
-    Submission refused; `errors` maps form field names to messages.
-
-    `values` holds every field as normalized, for re-rendering the form.
-    """
+    """`errors` maps form fields to messages. `values` refills the form."""
 
     def __init__(self, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"submission invalid: {', '.join(errors)}")
@@ -136,13 +121,7 @@ class SubmissionInvalid(Exception):
 
 
 class PostEditInvalid(Exception):
-    """
-    Post edit refused; `errors` maps form field names to messages.
-
-    `values` holds the form's fields as normalized, for re-rendering it: every field of the
-    author's edit form, the tags of the author's tags form, or the submitted fields and `reason`
-    of the grant-holder's. `post` is the post being edited, unchanged and with its group loaded.
-    """
+    """`errors` maps form fields to messages. `values` refills the form. `post` is unchanged."""
 
     def __init__(self, post: Post, values: dict[str, str], errors: dict[str, str]) -> None:
         super().__init__(f"post edit invalid: {', '.join(errors)}")
@@ -152,8 +131,6 @@ class PostEditInvalid(Exception):
 
 
 class PostingRestricted(NotAllowed):
-    """The actor may not post in the restricted group at `path`."""
-
     def __init__(self, path: str) -> None:
         super().__init__(f"posting in {path} is restricted")
         self.path = path
@@ -168,10 +145,7 @@ class NotPostAuthor(NotAllowed):
 def _validate(
     title: str, link: str | None, text: str | None, tags: list[str] | None
 ) -> tuple[str | None, dict[str, str]]:
-    """
-    Return `link` in the canonical form `validate_link` gives, and the field errors. `tags`
-    `None` leaves the tags unchecked.
-    """
+    """Clean up `link` and collect the field errors. Tags are skipped when None."""
     errors = {}
     try:
         validate_title(title)
@@ -196,7 +170,7 @@ def _validate(
 
 
 def _locked_tag_error(post: Post, tags: list[str]) -> str | None:
-    """Return the error for `tags` dropping a pinned tag or holding a barred one, if they do."""
+    """Check that the author isn't removing a tag a mod added or adding back one a mod removed."""
     for tag in post.pinned_tags:
         if tag not in tags:
             return f'Tag "{tag}" was added by a moderator and can\'t be removed.'
@@ -207,10 +181,6 @@ def _locked_tag_error(post: Post, tags: list[str]) -> str | None:
 
 
 def _own_tags_error(post: Post, tags: list[str]) -> str | None:
-    """
-    Return the error for `tags` set on `post` by its author: the tag limits first, then a dropped
-    pinned tag or a barred one.
-    """
     try:
         validate_tags(tags)
     except ValueError as error:
@@ -221,10 +191,7 @@ def _own_tags_error(post: Post, tags: list[str]) -> str | None:
 async def _record_own_tags_edit(
     session: AsyncSession, post: Post, actor_id: int, tags: list[str]
 ) -> None:
-    """
-    Write the post log entry for the author setting `post`'s tags to `tags` after the grace
-    period, when a tag was added or removed; a reorder alone isn't logged.
-    """
+    """Log a tag edit made after the grace period. Reordering isn't logged."""
     if set(tags) != set(post.tags):
         await record_post_log_entry(
             session,
@@ -242,12 +209,7 @@ class PostService:
         self.settings = settings
 
     async def submit_group(self, actor: Viewer, path: str) -> Group:
-        """
-        Return the group at `path`, case-insensitively, for `actor` to post in.
-
-        Raises `Banned` for a banned user, `GroupNotFound` for an unknown `path`, and
-        `PostingRestricted` when `actor` may not post there.
-        """
+        """Look up a group and check that `actor` can post in it."""
         if actor.banned:
             raise Banned
         group = await get_group(self.session, path)
@@ -260,13 +222,6 @@ class PostService:
     async def submit(
         self, *, actor: Viewer, group_path: str, title: str, link: str, text: str, tags: str
     ) -> Post:
-        """
-        Create and commit a post, raising `SubmissionInvalid` with every field error.
-
-        Raises as `submit_group` does for a group `actor` can't post in; then `RateLimited`
-        without checking the fields once the user has created `post_user_limit` posts in the
-        window.
-        """
         group = await self.submit_group(actor, group_path)
         limit_key = rate_limit_key("post", str(actor.id))
         if await attempt_count(self.redis, limit_key) >= self.settings.post_user_limit:
@@ -295,29 +250,22 @@ class PostService:
             tags=tag_list,
         )
         if post.text is not None:
-            # needs the slug create_post assigns; flushed as an UPDATE by the commit
+            # rendering uses the post's slug, which create_post assigns
             post.text_html = render_markdown(
                 post.text, post.markdown_id_prefix, await list_group_paths(self.session)
             )
             post.excerpt = plain_excerpt(post.text_html)
             await notify_post(self.session, post=post)
         await self.session.commit()
-        # after the commit so only saved posts count toward the limit
+        # after the commit so failed attempts don't count
         await count_attempt(self.redis, limit_key)
         return post
 
     async def delete_post(self, *, actor: Viewer, slug: str) -> Post:
-        """
-        Mark the post with `slug` deleted by its author, commit, and return it with its group.
-
-        Deleting a deleted post changes nothing for its author. Raises `PostNotFound` for an
-        unknown `slug`, or a deleted post `actor` didn't write; `NotPostAuthor` when `actor` didn't
-        write a live one. Deleting closes the post's open reports as `deleted`, with no closer;
-        reports on its comments stay. The row stays locked until the commit, so a concurrent
-        report waits and then sees the post deleted.
-        """
+        """Delete your own post. Reports on it are closed but reports on its comments stay open."""
+        # locked so it can't be reported mid-delete
         post = await get_post(self.session, slug, lock=True)
-        # to anyone but its author, a deleted post is the same as one that never existed
+        # only the author can tell that a deleted post existed
         if post is None or (post.deleted_at is not None and post.user_id != actor.id):
             raise PostNotFound(slug)
         if post.user_id != actor.id:
@@ -339,24 +287,17 @@ class PostService:
         self, *, actor: Viewer, slug: str, title: str | None, text: str, tags: str
     ) -> Post:
         """
-        Change the title, text and tags of the post with `slug` by its author, commit, and return
-        it with its group. `title` `None` keeps the title.
+        Edit your own post. A `title` of None leaves it alone.
 
-        Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `actor` didn't
-        write it, and `PostEditInvalid` with every field error, including a changed title
-        after the edit grace period unless `actor` may edit titles, and tags that drop a pinned
-        tag or add a barred one. Changing nothing commits nothing. After the grace period, a
-        text change first saves the earlier text and tags and sets `edited_at`, and a tag added
-        or removed or a title changed writes a post log entry. The
-        row stays locked until the commit, so a concurrent delete waits for it.
+        After the grace period the old text is saved and the post is marked as edited. Title and tag
+        changes are logged. Changing the title needs `Grant.EDIT_TITLE` by then.
         """
         post = await get_post(self.session, slug, lock=True)
-        # a deleted post can't be edited, the same as one that never existed
         if post is None or post.deleted_at is not None:
             raise PostNotFound(slug)
         if post.user_id != actor.id:
             raise NotPostAuthor(post.slug)
-        # only a purge empties the title, and purged posts are deleted
+        # only purged posts lose their title and those are already deleted
         assert post.title is not None
         now = datetime.now(UTC)
         grace = post.in_edit_grace(now, self.settings.edit_grace)
@@ -382,8 +323,7 @@ class PostService:
         if new_title == post.title and not text_changed and tag_list == post.tags:
             return post
         if not grace:
-            # a version holds the text and the tags beside it; tag and title changes alone are
-            # recorded in the post log
+            # only text edits save a version. tag and title changes go in the post log
             if text_changed:
                 add_post_edit(self.session, post, at=now)
                 post.edited_at = now
@@ -415,18 +355,8 @@ class PostService:
         return post
 
     async def edit_post_tags(self, *, actor: Viewer, slug: str, tags: str) -> Post:
-        """
-        Change the tags of the post with `slug` by its author, commit, and return it with its
-        group.
-
-        Raises `PostNotFound` for an unknown or deleted post, `NotPostAuthor` when `actor` didn't
-        write it, and `PostEditInvalid` with the tags error, as `edit_post` checks tags.
-        Unchanged tags aren't committed. After the grace period, a tag added or removed writes a
-        post log entry; the earlier version isn't saved and `edited_at` stays. The row stays
-        locked until the commit, as in `edit_post`.
-        """
+        """Edit the tags of your own post. Changes after the grace period are logged."""
         post = await get_post(self.session, slug, lock=True)
-        # as in edit_post
         if post is None or post.deleted_at is not None:
             raise PostNotFound(slug)
         if post.user_id != actor.id:
@@ -454,21 +384,15 @@ class PostService:
         origin: Origin,
     ) -> Post:
         """
-        Change the title and tags of the post with `slug` as a grant-holder, commit, and return
-        it with its group. `None` means the form had no such field.
+        Edit the title or tags of someone else's post. None means the form didn't have that field.
 
-        Raises `PostNotFound` for an unknown or deleted post, or a removed one `actor` can't
-        see; `NotAllowed` when the post is `actor`'s own, no field is given, or a field needs a
-        grant `actor` lacks; and `PostEditInvalid` with every field error. Each changed field
-        writes a post log entry, a `mod_actions` row linked to it holding `reason`, and an
-        audit event naming that row. Added tags are pinned and removed ones barred. Changing
-        nothing commits nothing. No version is saved and `edited_at` stays.
+        Tags added here are pinned and removed ones are barred, which stops the author from changing
+        them back. The post isn't marked as edited.
         """
         post = await get_post(self.session, slug, lock=True)
-        # as in edit_post; a removed post `actor` can't see is unknown to them
         if post is None or post.deleted_at is not None or not post.visible_to(actor):
             raise PostNotFound(slug)
-        # an author edits their own post through edit_post, grants or not
+        # authors have to use edit_post even if they have the grant
         if (
             post.user_id == actor.id
             or (title is None and tags is None)
@@ -476,7 +400,7 @@ class PostService:
             or (tags is not None and not actor.may(Grant.EDIT_TAGS))
         ):
             raise NotAllowed(f"grant edit refused on post {post.slug}")
-        # as in edit_post
+        # only purged posts lose their title and those are already deleted
         assert post.title is not None
 
         values = {"reason": reason.strip()}
@@ -566,12 +490,7 @@ class PostService:
         return post
 
     async def post_source(self, slug: str, viewer: Viewer | None) -> tuple[Post, str]:
-        """
-        Return the post with `slug` and its Markdown source, as `viewer` may see them.
-
-        Raises `PostNotFound` for an unknown post, one without text, or one `viewer` can't see
-        (`Post.visible_to`).
-        """
+        """Get a post's Markdown. Posts without text count as not found."""
         post = await get_post(self.session, slug)
         if post is None or post.text is None or not post.visible_to(viewer):
             raise PostNotFound(slug)
@@ -579,11 +498,9 @@ class PostService:
 
     async def post_body(self, slug: str, viewer: Viewer | None) -> tuple[Post, str]:
         """
-        Return the post with `slug` and its rendered text: the stored HTML, or a live render when
-        none is stored.
+        Get a post's HTML, rendering it now if it isn't stored.
 
-        Raises `PostNotFound` for an unknown post, one without text, or one `viewer` can't see
-        (`Post.visible_to`).
+        Posts without text count as not found.
         """
         post = await get_post(self.session, slug)
         if post is None or post.text is None or not post.visible_to(viewer):
@@ -595,10 +512,7 @@ class PostService:
         )
 
     async def record_visit(self, post: Post, viewer: Viewer) -> datetime | None:
-        """
-        Record `viewer` visiting `post` now, less the `visit_lookback` setting; return their
-        previous visit's recorded time, if any.
-        """
+        """Save a visit, dated `visit_lookback` ago, and return the date of the one before."""
         previous = await record_post_visit(
             self.session,
             user_id=viewer.id,
@@ -609,10 +523,6 @@ class PostService:
         return previous
 
     async def previous_visit(self, post: Post, viewer: Viewer) -> datetime | None:
-        """
-        Return the recorded time of `viewer`'s visit to `post` before their last one, as
-        `record_visit` returned it then; `None` if there is none.
-        """
         return await get_previous_post_visit(self.session, user_id=viewer.id, post_id=post.id)
 
     async def _with_new_comments(self, page: PostPage, viewer: Viewer | None) -> PostPage:
@@ -632,12 +542,9 @@ class PostService:
         viewer: Viewer | None,
     ) -> PostPage:
         """
-        Return a page of posts in the groups `viewer` subscribes to, or in every group when
-        logged out, ordered by `sort`, created within `period`, with `viewer`'s new comment
-        counts. Posts `viewer` ignored are left out. `after` and `before` page as in
-        `list_posts`.
+        List posts from the viewer's subscribed groups, or from every group when logged out.
 
-        Raises `PostNotFound` for an unknown `after` or `before`.
+        Ignored posts are hidden.
         """
         window = period.window
         since = None if window is None else datetime.now(UTC) - window
@@ -666,15 +573,11 @@ class PostService:
         all_subgroups: bool,
     ) -> GroupListing:
         """
-        Return the group at `path` and a page of its posts, sorted and limited by `view`, with
-        `viewer`'s new comment counts. A `view` of `None` means `viewer`'s default for the
-        group, else their home default; logged out, activity and all time. Posts in the
-        subgroups `viewer` subscribes to are included; with `all_subgroups`, or logged out, in
-        every subgroup. Posts `viewer` ignored are left out. `after` and `before` page as in
-        `list_posts`.
+        Get a group and a page of its posts. Ignored posts are hidden.
 
-        Raises `GroupNotFound` for an unknown `path`, `PostNotFound` for an unknown `after` or
-        `before`.
+        Only subscribed subgroups are included unless `all_subgroups` is set or the viewer is logged
+        out. A `view` of None uses the viewer's default for the group and falls back to their home
+        default.
         """
         group = await get_group(self.session, path)
         if group is None:
@@ -722,14 +625,9 @@ class PostService:
         viewer: Viewer,
     ) -> tuple[User, UserPage]:
         """
-        Return the user named `username`, case-insensitively, and a page of their items of
-        `kind` (posts and comments together when `None`), newest first, with `viewer`'s new
-        comment counts on posts. Removed and admin-deleted posts are included when `viewer` is
-        that user or holds `Grant.POST_REMOVE`; removed and admin-deleted comments when `viewer`
-        is that user or holds `Grant.COMMENT_REMOVE`. `after` and `before` page as in
-        `list_user_items`.
+        Get a user and a page of their posts, their comments or both if `kind` is None.
 
-        Raises `UserNotFound` for an unknown `username`.
+        Removed items only show for the user themselves and mods who can remove that kind of item.
         """
         user = await get_user_by_username(self.session, username)
         if user is None:
@@ -781,9 +679,7 @@ class PostService:
         )
 
     async def post(self, slug: str) -> Post | None:
-        """Return the post with `slug`, case-insensitively, with its group and author loaded."""
         return await get_post(self.session, slug)
 
     async def groups(self) -> list[Group]:
-        """Return every group, ordered by path."""
         return await list_groups(self.session)

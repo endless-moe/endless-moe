@@ -18,7 +18,7 @@ def _new_post(client: httpx2.Client, title: str) -> str:
 
 
 def _item(html: str, post_path: str) -> str:
-    """Return the post's listing item on `html`."""
+    """Return the post's listing item in `html`."""
     slug = post_path.rpartition("/")[2]
     start = html.index(f'<article id="post-item-{slug}"')
     return html[start : html.index("</article>", start)]

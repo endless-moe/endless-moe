@@ -15,14 +15,11 @@ from endless_moe.models.post import Post
 
 @dataclass(frozen=True)
 class UserItemPage:
-    """
-    One page of a user's posts and comments, newest first. `next_after` is the position of the
-    last item on this page, `None` when this is the last page. `prev_before` is the position of
-    the first item, `None` on the first page.
-    """
-
+    # newest first
     items: list[Post | Comment]
+    # None on the last page
     next_after: TimeCursor | None
+    # None on the first page
     prev_before: TimeCursor | None = None
 
 
@@ -37,13 +34,16 @@ async def list_user_items(
     include_hidden_comments: bool,
 ) -> UserItemPage:
     """
-    Return up to `limit` posts and comments by user `user_id`, loaded as in `list_user_posts`
-    and `list_user_comments`, ordered by creation time descending, ties by posts first, then by
-    id descending. Each kind's removed and admin-deleted items are included only with its
-    `include_hidden_*` flag; items their author deleted are left out. With `after`, only items
-    created before its time. With `before`, in place of `after`, the `limit` items created after
-    its time nearest to it; when fewer than `limit + 1` items come after it, the first page is
-    returned instead.
+    List a page of a user's posts and comments together, newest first.
+
+    Posts come with their group, author and remover. Comments come with `COMMENT_ENTRY_RELATIONS`.
+
+    `include_hidden_posts` and `include_hidden_comments` add removed items and those an admin
+    deleted. Items the user deleted are always left out.
+
+    Give only one of `after` and `before`. `after` lists older items than its time and `before`
+    lists the closest newer ones. Items created at exactly that time are left out. If `limit` items
+    or fewer are newer than `before`, the first page is returned.
     """
     posts = select(
         literal_column("'post'", String).label("kind"), Post.id.label("id"), Post.created_at
@@ -73,8 +73,8 @@ async def list_user_items(
     if before is not None:
         posts = posts.where(Post.created_at > before.at)
         comments = comments.where(Comment.created_at > before.at)
-    # 'post' sorts after 'comment', so descending puts posts first. A `before` page reads
-    # backwards from the cursor; its rows are put back in display order below.
+    # 'post' sorts after 'comment' so descending order puts posts first in a tie. a `before` page
+    # reads backwards from its cursor, then is put back in display order
     order: list[UnaryExpression[Any]] = [
         literal_column(name).asc() if before is not None else literal_column(name).desc()
         for name in ("created_at", "kind", "id")

@@ -1,4 +1,4 @@
-{# A post's or comment's tags; spoiler and NSFW tags get their colour class. #}
+{# a post's or comment's tags. spoiler and NSFW tags get their own colour #}
 {% macro tag_list(tags) -%}
 {% if tags %}
 <ul class="post-tags">{% for tag in tags %}{% set kind = tag_kind(tag) %}<li{% if kind %} class="tag-{{ kind }}"{% endif %}>{{ tag }}</li>{% endfor %}</ul>
@@ -6,10 +6,9 @@
 {%- endmacro %}
 
 {#
-  Wraps the caller's content in a closed <details> when `tags` has a concealing tag and the
-  viewer is not the author (`author_id`); otherwise renders the content alone. The gate is
-  red (concealed-nsfw) when all its tags are NSFW tags, else orange.
-  Import with context: reads request.state.viewer.
+  hides the caller's content in a closed <details> if `tags` has a spoiler or NSFW tag and the
+  viewer isn't the author. the gate is red if all of those tags are NSFW, otherwise orange.
+  import with context. it reads request.state.viewer
 #}
 {% macro concealed(tags, author_id) -%}
 {% set gate = concealing_tags(tags) %}

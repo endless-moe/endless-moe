@@ -7,7 +7,7 @@ import pytest
 
 # black box: talks to a running stack over HTTP, never imports the app
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
-# random per run: the accounts outlive the run, and may be on a deployed stack
+# random because the accounts outlive the run and can be on a deployed stack
 PASSWORD = secrets.token_urlsafe(18)
 
 
@@ -177,7 +177,7 @@ def test_password_normalized_round_trip(
     username = _new_username()
     # ASCII, so normalization leaves it as is
     suffix = secrets.token_urlsafe(12)
-    # decomposed accent + fullwidth at registration, plain at login
+    # decomposed accent and fullwidth letters here, plain ones at login
     client.post(
         "/register",
         data={
@@ -223,7 +223,7 @@ def test_logout_ends_session_server_side(
 def test_login_failures_lock_out_client(
     client: httpx2.Client, new_invite_code: Callable[[], str]
 ) -> None:
-    # the default limits; compose raises only the per-client attempt ones
+    # compose.yaml only raises the attempt limits, so the default failure limit applies
     username = _new_username()
     _register(client, username, new_invite_code())
 
@@ -257,7 +257,7 @@ def test_htmx_register_and_login(client: httpx2.Client, new_invite_code: Callabl
     assert created.headers["hx-redirect"] == "/register/complete"
     assert login.status_code == 204
     assert login.headers["hx-redirect"] == "/"
-    # the session cookie set on the 204
+    # the 204 set the session cookie
     assert _logged_in_as(client, username)
 
 

@@ -65,7 +65,7 @@ async def ignored(
             "mod_note_summaries": await mod_note_service.summaries(
                 viewer, {post.user_id for post in page.posts}
             ),
-            # None: no Report control, for a banned viewer
+            # None hides the Report control
             "report_reasons": None if viewer.banned else await report_service.form_reasons(),
             "listing_reports": await report_service.listing_reports(viewer, page.posts),
         },

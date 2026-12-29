@@ -1,6 +1,7 @@
 {#
-  The team conversation page includes this; htmx requests get it alone. The action's fragment
-  scrolls a 422 re-render to the form; a success redirect's Location carries its own fragment.
+  part of the team conversation page. htmx requests get only this.
+  the fragment in the action scrolls to the form when the page is rendered again with errors. on
+  success the redirect has its own fragment
 -#}
 {% from "macros/htmx.html" import form_attrs -%}
 {% from "macros/markdown.html" import markdown_field -%}

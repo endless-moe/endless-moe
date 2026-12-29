@@ -1,9 +1,9 @@
 {#
-  What a team conversation refers to, at the top of its page for holders of "modmail": a post or
-  comment its author appealed, the ban that started it, or the report a holder answered.
-  reference: services.modmail.Reference; conversation and view as in mod/mail_conversation.html.
-  Each control and each internal detail needs its own grant. Forms post to the existing
-  moderation routes, which read this page out of Referer and redirect back here.
+  what a team conversation is about: an appealed post or comment, the ban that started it, or the
+  report a moderator replied to.
+  `reference` is a services.modmail.Reference. mod/mail_conversation.html provides it and `view`.
+  each control and each internal detail needs its own grant. the forms post to the usual moderation
+  routes, which use Referer to return to this page
 #}
 {% from "mod/_report_macros.html" import queue_mod_control %}
 {% from "posts/_post_macros.html" import post_meta with context %}
@@ -83,7 +83,7 @@
   <p class="removed-label">Removed{% if may_remove %} by {{ item.removed_by.username or "[deleted]" }}{% if item.removal_reason %}: {{ item.removal_reason }}{% endif %}{% endif %}</p>
   {% endif %}
   {% if item.deleted_at %}<p class="deleted-label">Deleted{% if item.admin_deleted %} by an admin{% endif %}</p>{% endif %}
-  {# user-written HTML; the Markdown renderer's attribute allowlist already drops hx- attributes #}
+  {# the Markdown renderer also drops hx- attributes from this user-written HTML #}
   {% if reference.content_html %}<div class="{{ noun }}-text" hx-ignore>{{ reference.content_html | safe }}</div>{% endif %}
   <p class="mail-reference-link"><a href="{{ item_url }}">View in place</a></p>
   {% elif item.deleted_at %}

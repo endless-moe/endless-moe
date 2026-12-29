@@ -13,11 +13,11 @@ import pytest
 
 # black box: talks to a running stack over HTTP, never imports the app
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:8000")
-# runs the admin CLI inside the stack; override to point at another deployment
+# runs the admin CLI inside the stack. override to use another deployment
 ADMIN_CLI = shlex.split(
     os.environ.get("ADMIN_CLI", "docker compose exec -T api python -m endless_moe.cli")
 )
-# prints the stack's ConsoleMailer output; override to point at another deployment
+# prints the stack's ConsoleMailer output. override to use another deployment
 MAIL_LOG = shlex.split(
     os.environ.get("MAIL_LOG", "docker compose logs api --no-log-prefix --since 10m")
 )
@@ -32,8 +32,8 @@ def admin_username() -> str:
 
 @pytest.fixture(scope="session")
 def admin_client(admin_username: str) -> Iterator[httpx2.Client]:
-    """Yield a client logged in as admin `admin_username`, created once per run through the CLI."""
-    # random per run: the account outlives the run, and may be on a deployed stack
+    """Yield a client logged in as `admin_username`. The CLI creates the account once per run."""
+    # random because the account outlives the run and can be on a deployed stack
     password = secrets.token_urlsafe(18)
     subprocess.run(
         [*ADMIN_CLI, "create-admin", "--password-stdin", admin_username],
@@ -50,7 +50,7 @@ def admin_client(admin_username: str) -> Iterator[httpx2.Client]:
 
 @pytest.fixture
 def new_invite_code(admin_client: httpx2.Client) -> Callable[[], str]:
-    """Return a function that generates an invite code as the admin, displayed form."""
+    """Return a function that generates an invite code as the admin, written as users see it."""
 
     def generate() -> str:
         admin_client.post("/invites")
@@ -71,7 +71,7 @@ def client() -> Iterator[httpx2.Client]:
 def member(client: httpx2.Client, new_invite_code: Callable[[], str]) -> httpx2.Client:
     """Return `client`, logged in as a new user."""
     username = f"it-{secrets.token_hex(4)}"
-    # random per user: the account outlives the run, and may be on a deployed stack
+    # random because the account outlives the run and can be on a deployed stack
     password = secrets.token_urlsafe(18)
     data = {
         "invite_code": new_invite_code(),
@@ -93,12 +93,12 @@ class Member(NamedTuple):
 
 @pytest.fixture
 def register(new_invite_code: Callable[[], str]) -> Iterator[Callable[[], Member]]:
-    """Yield a function that registers a new user and returns a client logged in as them."""
+    """Yield a function that registers a new user and returns them logged in on a new client."""
     clients: list[httpx2.Client] = []
 
     def build() -> Member:
         username = f"it-{secrets.token_hex(4)}"
-        # random per user: the account outlives the run, and may be on a deployed stack
+        # random because the account outlives the run and can be on a deployed stack
         password = secrets.token_urlsafe(18)
         data = {
             "invite_code": new_invite_code(),
@@ -120,7 +120,7 @@ def register(new_invite_code: Callable[[], str]) -> Iterator[Callable[[], Member
 
 @pytest.fixture
 def run_admin_cli() -> Callable[..., str]:
-    """Return a function that runs an admin CLI command in the stack and returns its output."""
+    """Return a function that runs an admin CLI command in the stack and gives its output."""
 
     def run(*args: str, input: str | None = None) -> str:
         result = subprocess.run(
@@ -147,17 +147,17 @@ def _mails(username: str) -> list[str]:
 
 @pytest.fixture
 def mails() -> Callable[[str], list[str]]:
-    """Return a function that returns the mails naming a username in the stack's mail log."""
+    """Return a function that lists the mails in the stack's mail log that mention a username."""
     return _mails
 
 
 @pytest.fixture
 def mailed_link() -> Callable[[str, str], str]:
     """
-    Return a function that finds the last mail naming a username in the stack's mail log, and
-    returns the path of its first link starting with a path prefix.
+    Return a function that finds a link in the last mail that mentions a username.
 
-    Waits up to 5 seconds for one: password reset mail is sent after the response.
+    It gives the path of the first link starting with a path prefix. It waits up to 5 seconds for
+    the mail because password reset mail is sent after the response.
     """
 
     def find(username: str, path_prefix: str) -> str:

@@ -15,7 +15,7 @@ def _new_post(client: httpx2.Client, title: str) -> str:
 
 
 def _comment(client: httpx2.Client, post_path: str, text: str, parent: str = "") -> str:
-    """Comment on the post at `post_path` and return the comment's slug."""
+    """Post a comment and return its slug."""
     # /~group/slug/title_slug
     _, group, slug, _ = post_path.split("/")
     response = client.post(

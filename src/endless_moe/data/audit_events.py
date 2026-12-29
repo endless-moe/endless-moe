@@ -33,16 +33,16 @@ def record_audit_event(
     attempted_username: str | None = None,
 ) -> None:
     """
-    Add an audit row to the session; the caller commits it with the action it records.
+    Add an event to the session. The caller commits it together with the action it records.
 
-    `origin=None` marks a CLI action, stored without IP or user agent.
+    `origin` is None for CLI actions. They're saved without an IP or user agent.
     """
     ip: IPv4Address | IPv6Address | None = None
     if origin is not None and origin.ip is not None:
         try:
             ip = ip_address(origin.ip)
         except ValueError:
-            # Starlette's TestClient reports "testclient"
+            # not an IP address. Starlette's TestClient sends "testclient"
             ip = None
     session.add(
         AuditEvent(
@@ -59,7 +59,11 @@ def record_audit_event(
 
 
 async def scrub_audit_events(session: AsyncSession, *, before: datetime) -> int:
-    """Blank IP, user agent and typed username on rows created before `before`; return how many."""
+    """
+    Erase the IP, user agent and attempted username of events created before `before`.
+
+    Returns how many events had any of them.
+    """
     result = await session.execute(
         update(AuditEvent)
         .where(
@@ -77,7 +81,7 @@ async def scrub_audit_events(session: AsyncSession, *, before: datetime) -> int:
 
 
 async def delete_routine_audit_events(session: AsyncSession, *, before: datetime) -> int:
-    """Delete `ROUTINE_ACTIONS` rows created before `before`; return how many."""
+    """Delete `ROUTINE_ACTIONS` events created before `before` and return how many."""
     result = await session.execute(
         delete(AuditEvent)
         .where(AuditEvent.created_at < before, AuditEvent.action.in_(sorted(ROUTINE_ACTIONS)))
@@ -87,7 +91,12 @@ async def delete_routine_audit_events(session: AsyncSession, *, before: datetime
 
 
 async def scrub_email_hashes(session: AsyncSession, *, before: datetime) -> int:
-    """Remove `old_hash` from `email_set` rows created before `before`; return how many."""
+    """
+    Remove the hash of the replaced email from `email_set` events created before `before`.
+
+    Returns how many events changed. Those that set an email when there was none before count too
+    because their `old_hash` is a JSON null.
+    """
     result = await session.execute(
         update(AuditEvent)
         .where(
@@ -103,8 +112,9 @@ async def scrub_email_hashes(session: AsyncSession, *, before: datetime) -> int:
 
 async def email_set_old_hashes(session: AsyncSession, user_id: int) -> list[tuple[datetime, str]]:
     """
-    Return the creation time and `old_hash` of user `user_id`'s `email_set` events that still
-    hold one, newest first.
+    List when each of a user's earlier recovery emails was replaced or removed and its hash.
+
+    Newest first. Hashes that `scrub_email_hashes` removed are missing.
     """
     old_hash = AuditEvent.details["old_hash"].astext
     result = await session.execute(
@@ -112,7 +122,8 @@ async def email_set_old_hashes(session: AsyncSession, user_id: int) -> list[tupl
         .where(
             AuditEvent.action == AuditAction.EMAIL_SET,
             AuditEvent.actor_id == user_id,
-            # also excludes a JSON null: the event that set the first email
+            # also leaves out events that set an email when there was none before. their old_hash
+            # is a JSON null
             old_hash.is_not(None),
         )
         .order_by(AuditEvent.created_at.desc())
