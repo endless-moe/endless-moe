@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "ignores/_ignore_macros.html" import ignored_tabs %}
+
+{% block title %}Ignored{% endblock %}
+
+{% block main_heading %}Ignored{% endblock %}
+
+{% block content %}
+{{ ignored_tabs("tags") }}
+
+{% include "ignores/_filter_ignores.html" %}
+{% endblock %}

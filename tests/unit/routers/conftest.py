@@ -171,6 +171,7 @@ def bookmark_service() -> MagicMock:
 def ignore_service() -> MagicMock:
     mock = reused_autospec(IgnoreService)
     mock.ignored.return_value = frozenset()
+    mock.filter_ignored.return_value = None
     return mock
 
 

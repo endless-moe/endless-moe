@@ -29,12 +29,14 @@ from tests.unit.builders import make_listed_tag, make_post, make_user, make_view
 from tests.unit.routers.pages import (
     ITEM_START,
     LISTING_BACK,
+    filter_toggle,
     listing_row,
     page_header,
     page_part,
 )
 
 NEW_WEEK = ListingView(PostSort.NEW, ListingPeriod.WEEK)
+ASK = ListingFilter(FilterKind.TAG, "ask")
 DELETED_AT = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
 NOTE_AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
@@ -60,6 +62,7 @@ def test_front_page_logged_out(client: TestClient, post_service: MagicMock) -> N
         None,
         listing_filter=None,
         all_groups=False,
+        unfiltered=False,
     )
 
 
@@ -169,6 +172,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 listing_filter=None,
                 all_groups=False,
+                unfiltered=False,
             ),
         ),
         (
@@ -181,6 +185,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 listing_filter=None,
                 all_groups=False,
+                unfiltered=False,
             ),
         ),
         (
@@ -193,6 +198,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 listing_filter=None,
                 all_groups=False,
+                unfiltered=False,
             ),
         ),
         (
@@ -205,6 +211,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 all_subgroups=False,
                 listing_filter=None,
+                unfiltered=False,
             ),
         ),
         (
@@ -217,24 +224,46 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 all_subgroups=False,
                 listing_filter=None,
+                unfiltered=False,
             ),
         ),
         (
             "/~anime?before=xyz789",
             call.group_page(
-                "anime", None, "xyz789", None, None, all_subgroups=False, listing_filter=None
+                "anime",
+                None,
+                "xyz789",
+                None,
+                None,
+                all_subgroups=False,
+                listing_filter=None,
+                unfiltered=False,
             ),
         ),
         (
             "/~anime?after=xyz789",
             call.group_page(
-                "anime", "xyz789", None, None, None, all_subgroups=False, listing_filter=None
+                "anime",
+                "xyz789",
+                None,
+                None,
+                None,
+                all_subgroups=False,
+                listing_filter=None,
+                unfiltered=False,
             ),
         ),
         (
             "/~anime?all_subgroups=1",
             call.group_page(
-                "anime", None, None, None, None, all_subgroups=True, listing_filter=None
+                "anime",
+                None,
+                None,
+                None,
+                None,
+                all_subgroups=True,
+                listing_filter=None,
+                unfiltered=False,
             ),
         ),
         (
@@ -247,6 +276,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 listing_filter=ListingFilter(FilterKind.TAG, "ask.survey"),
                 all_groups=False,
+                unfiltered=False,
             ),
         ),
         (
@@ -259,6 +289,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 listing_filter=ListingFilter(FilterKind.DOMAIN, "example.com"),
                 all_groups=True,
+                unfiltered=False,
             ),
         ),
         (
@@ -271,6 +302,33 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 None,
                 all_subgroups=True,
                 listing_filter=ListingFilter(FilterKind.TAG, "ask"),
+                unfiltered=False,
+            ),
+        ),
+        (
+            "/?unfiltered=1",
+            call.front_page(
+                None,
+                None,
+                PostSort.ACTIVITY,
+                ListingPeriod.ALL,
+                None,
+                listing_filter=None,
+                all_groups=False,
+                unfiltered=True,
+            ),
+        ),
+        (
+            "/~anime?unfiltered=1",
+            call.group_page(
+                "anime",
+                None,
+                None,
+                None,
+                None,
+                all_subgroups=False,
+                listing_filter=None,
+                unfiltered=True,
             ),
         ),
     ],
@@ -310,7 +368,14 @@ def test_front_page_home_default(
     client.get(f"/{query}")
 
     post_service.front_page.assert_awaited_once_with(
-        None, None, sort, period, home_new_week, listing_filter=None, all_groups=False
+        None,
+        None,
+        sort,
+        period,
+        home_new_week,
+        listing_filter=None,
+        all_groups=False,
+        unfiltered=False,
     )
 
 
@@ -491,13 +556,15 @@ def test_listing_unknown_sort_or_period_404(
                 "domain=",
                 "domain=a/b",
                 "tag=ask&domain=example.com",
+                "unfiltered=0",
+                "unfiltered=",
             )
         ),
         "/?tag=ask&all_groups=0",
         "/?all_groups=1",
     ],
 )
-def test_listing_bad_filter_404(client: TestClient, post_service: MagicMock, url: str) -> None:
+def test_listing_bad_query_404(client: TestClient, post_service: MagicMock, url: str) -> None:
     assert client.get(url).status_code == 404
     post_service.front_page.assert_not_awaited()
     post_service.group_page.assert_not_awaited()
@@ -651,6 +718,7 @@ def test_listing_new_comment_count(
         logged_in,
         listing_filter=None,
         all_groups=False,
+        unfiltered=False,
     )
 
 
@@ -674,7 +742,14 @@ def test_group_page_passes_viewer(
     client.get("/~anime")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, None, logged_in, all_subgroups=False, listing_filter=None
+        "anime",
+        None,
+        None,
+        None,
+        logged_in,
+        all_subgroups=False,
+        listing_filter=None,
+        unfiltered=False,
     )
 
 
@@ -688,37 +763,46 @@ def test_listing_empty_copy(client: TestClient, query: str, copy: str) -> None:
 
 def _filter_line(html: str) -> tuple[str, list[tuple[str, str]]]:
     """Return the filter line's text and the (href, label) of each link in it."""
-    line = page_part(html, '<p class="listing-filter">', "</p>")
+    line = page_part(html, '<div class="listing-filter">', "</div>")
     text = " ".join(unescape(re.sub(r"<[^>]*>", "", line)).split())
     links = re.findall(r'<a [^>]*href="([^"]*)"[^>]*>([^<]*)</a>', line)
     return text, [(unescape(href), label) for href, label in links]
 
 
 @pytest.mark.parametrize(
-    ("url", "text", "links"),
+    ("url", "listing_filter", "text", "links"),
     [
         (
             "/~anime?tag=ask",
+            ASK,
             'Posts tagged "ask" in ~anime. Clear See also: all groups',
             [("?", "Clear"), ("/?sort=activity&tag=ask", "all groups")],
         ),
         (
             "/~anime?tag=%3Cb%3E%26%22x%22",
+            ListingFilter(FilterKind.TAG, '<b>&"x"'),
             'Posts tagged "<b>&"x"" in ~anime. Clear See also: all groups',
             [("?", "Clear"), ("/?sort=activity&tag=%3Cb%3E%26%22x%22", "all groups")],
         ),
-        ("/?tag=ask", 'Posts tagged "ask" in all groups. Clear', [("?", "Clear")]),
+        ("/?tag=ask", ASK, 'Posts tagged "ask" in all groups. Clear', [("?", "Clear")]),
         (
             "/?domain=example.com",
+            ListingFilter(FilterKind.DOMAIN, "example.com"),
             "Posts linking to example.com in all groups. Clear",
             [("?", "Clear")],
         ),
     ],
 )
 def test_filter_line_logged_out(
-    client: TestClient, url: str, text: str, links: list[tuple[str, str]]
+    client: TestClient,
+    ignore_service: MagicMock,
+    url: str,
+    listing_filter: ListingFilter,
+    text: str,
+    links: list[tuple[str, str]],
 ) -> None:
     assert _filter_line(client.get(url).text) == (text, links)
+    ignore_service.filter_ignored.assert_awaited_once_with(None, listing_filter)
 
 
 @pytest.mark.parametrize(
@@ -782,6 +866,90 @@ def test_group_page_filter_line_logged_in(
     assert line == (text, links)
 
 
+@pytest.mark.parametrize("ignored", [False, True])
+@pytest.mark.parametrize(
+    ("query", "listing_filter", "value"),
+    [
+        ("tag=ask.survey", ListingFilter(FilterKind.TAG, "ask.survey"), "ask.survey"),
+        ("domain=example.com", ListingFilter(FilterKind.DOMAIN, "example.com"), "example.com"),
+        (
+            "tag=%3Cb%3E%26%22x%22",
+            ListingFilter(FilterKind.TAG, '<b>&"x"'),
+            "&lt;b&gt;&amp;&#34;x&#34;",
+        ),
+    ],
+    ids=["tag", "domain", "escaped"],
+)
+def test_filter_ignore_button(
+    client: TestClient,
+    logged_in: Viewer,
+    ignore_service: MagicMock,
+    query: str,
+    listing_filter: ListingFilter,
+    value: str,
+    ignored: bool,
+) -> None:
+    ignore_service.filter_ignored.return_value = ignored
+
+    text = client.get(f"/~anime?{query}").text
+
+    line = " ".join(page_part(text, '<div class="listing-filter">', "</div>").split())
+    toggle = filter_toggle(listing_filter.kind.value, value, ignored=ignored)
+    assert f">Clear</a> {toggle} <span" in line
+    ignore_service.filter_ignored.assert_awaited_once_with(logged_in, listing_filter)
+
+
+def _ignores_notice(html: str) -> tuple[str, list[tuple[str, str]]]:
+    """Return the text of the notice about ignores and the (href, label) of each link in it."""
+    notice = page_part(html, '<p class="listing-ignores">', "</p>")
+    text = " ".join(unescape(re.sub(r"<[^>]*>", "", notice)).split())
+    links = re.findall(r'<a href="([^"]*)">([^<]*)</a>', notice)
+    return text, [(unescape(href), label) for href, label in links]
+
+
+HIDDEN_NOTICE = "Posts with tags or domains you ignore are hidden. Show them · Manage"
+SHOWN_NOTICE = "Posts with tags or domains you ignore are shown. Hide them · Manage"
+
+
+@pytest.mark.parametrize("post_count", [0, 1])
+@pytest.mark.parametrize(
+    ("url", "text", "toggle"),
+    [
+        ("/", HIDDEN_NOTICE, ("?unfiltered=1", "Show them")),
+        (
+            "/~anime?sort=new&after=p1&all_subgroups=1&tag=ask",
+            HIDDEN_NOTICE,
+            ("?sort=new&all_subgroups=1&unfiltered=1&tag=ask", "Show them"),
+        ),
+        ("/?unfiltered=1", SHOWN_NOTICE, ("?", "Hide them")),
+    ],
+)
+def test_ignores_notice(
+    client: TestClient,
+    post_service: MagicMock,
+    logged_in: Viewer,
+    post: Post,
+    post_count: int,
+    url: str,
+    text: str,
+    toggle: tuple[str, str],
+) -> None:
+    page = PostPage([post] * post_count, None, ignores_apply=True)
+    post_service.front_page.return_value = page
+    post_service.group_page.return_value = _group_listing(
+        ListingView(PostSort.NEW), ListingView(), page=page
+    )
+
+    notice = _ignores_notice(client.get(url).text)
+
+    assert notice == (text, [toggle, ("/ignored/tags", "Manage")])
+
+
+@pytest.mark.parametrize("url", ["/", "/?unfiltered=1", "/~anime", "/~anime?unfiltered=1"])
+def test_ignores_notice_absent(client: TestClient, logged_in: Viewer, url: str) -> None:
+    assert "listing-ignores" not in client.get(url).text
+
+
 def _listing_hrefs(html: str) -> list[str]:
     """Return the links in the listing controls and the paging links."""
     controls = page_part(html, '<nav class="listing-controls"', "</nav>")
@@ -810,6 +978,35 @@ def test_group_page_links_keep_filter(
     assert all(href.endswith("tag=series.re%3Azero") for href in hrefs)
     assert _default_forms(text) == []
     assert "<title>series.re:zero - ~anime - endless.moe</title>" in text
+
+
+def test_links_keep_unfiltered(
+    client: TestClient, post_service: MagicMock, logged_in: Viewer
+) -> None:
+    post_service.group_page.return_value = _group_listing(
+        ListingView(PostSort.NEW),
+        ListingView(),
+        page=PostPage(
+            [make_post(link="https://example.com/a", tags=["news"])], "p3", prev_before="p2"
+        ),
+        has_subgroups=True,
+    )
+
+    text = client.get("/~anime?sort=new&unfiltered=1&tag=ask").text
+
+    hrefs = _listing_hrefs(text)
+    # four sorts, four periods, Subscribed, All, Prev and Next
+    assert len(hrefs) == 12
+    assert all(href.endswith("unfiltered=1&tag=ask") for href in hrefs)
+    assert _filter_line(text)[1] == [
+        ("?sort=new&unfiltered=1", "Clear"),
+        ("/?sort=new&unfiltered=1&tag=ask", "subscribed groups"),
+        ("/?sort=new&all_groups=1&unfiltered=1&tag=ask", "all groups"),
+    ]
+    assert '<a href="/~anime?sort=new&amp;unfiltered=1&amp;tag=news">news</a>' in text
+    assert (
+        '<a href="/~anime?sort=new&amp;unfiltered=1&amp;domain=example.com">example.com</a>'
+    ) in text
 
 
 def test_front_page_links_keep_filter(
@@ -895,7 +1092,7 @@ def test_group_page_logged_out(client: TestClient, post_service: MagicMock) -> N
     assert "subscription-control" not in text
     assert "Japanese animation" not in text[: text.index("</main>")]
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, None, None, all_subgroups=False, listing_filter=None
+        "anime", None, None, None, None, all_subgroups=False, listing_filter=None, unfiltered=False
     )
 
 

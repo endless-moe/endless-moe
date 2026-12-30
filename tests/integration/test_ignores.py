@@ -59,7 +59,7 @@ def test_ignored_page(client: httpx2.Client, register: Callable[[], Member]) -> 
     page = reader.client.get("/ignored")
 
     assert page.status_code == 200
-    assert "Ignored posts" in page.text
+    assert ">Ignored</h1>" in page.text
     assert page.text.index(older_title) < page.text.index(newer_title)
     assert f'action="{older_path}/unignore"' in page.text
     assert f'action="{newer_path}/unignore"' in page.text

@@ -19,6 +19,7 @@ from endless_moe.data.groups import (
     list_groups,
     list_subtree_group_ids,
 )
+from endless_moe.data.listing_ignores import listing_ignores_apply
 from endless_moe.data.mod_actions import record_mod_action
 from endless_moe.data.post_log import record_post_log_entry
 from endless_moe.data.post_visits import (
@@ -539,13 +540,18 @@ class PostService:
     async def previous_visit(self, post: Post, viewer: Viewer) -> datetime | None:
         return await get_previous_post_visit(self.session, user_id=viewer.id, post_id=post.id)
 
-    async def _with_new_comments(self, page: PostPage, viewer: Viewer | None) -> PostPage:
+    async def _with_viewer_state(
+        self, page: PostPage, viewer: Viewer | None, listing_filter: ListingFilter | None
+    ) -> PostPage:
         if viewer is None:
             return page
         new_comments = await count_new_comments(
             self.session, user_id=viewer.id, post_ids=[post.id for post in page.posts]
         )
-        return replace(page, new_comments=new_comments)
+        ignores_apply = await listing_ignores_apply(
+            self.session, user_id=viewer.id, viewed=listing_filter
+        )
+        return replace(page, new_comments=new_comments, ignores_apply=ignores_apply)
 
     async def front_page(
         self,
@@ -557,13 +563,15 @@ class PostService:
         *,
         listing_filter: ListingFilter | None = None,
         all_groups: bool = False,
+        unfiltered: bool = False,
     ) -> PostPage:
         """
         List posts from the viewer's subscribed groups.
 
         Posts from every group are listed if `all_groups` is set or the viewer is logged out.
 
-        Ignored posts are hidden.
+        Ignored posts are hidden. Posts with ignored tags or domains are too unless `unfiltered` is
+        set.
         """
         window = period.window
         since = None if window is None else datetime.now(UTC) - window
@@ -578,9 +586,10 @@ class PostService:
             sort=sort,
             since=since,
             ignored_by=None if viewer is None else viewer.id,
+            listing_ignores_of=None if viewer is None or unfiltered else viewer.id,
             listing_filter=listing_filter,
         )
-        return await self._with_new_comments(page, viewer)
+        return await self._with_viewer_state(page, viewer, listing_filter)
 
     async def group_page(
         self,
@@ -592,9 +601,13 @@ class PostService:
         *,
         all_subgroups: bool,
         listing_filter: ListingFilter | None = None,
+        unfiltered: bool = False,
     ) -> GroupListing:
         """
-        Get a group and a page of its posts. Ignored posts are hidden.
+        Get a group and a page of its posts.
+
+        Ignored posts are hidden. Posts with ignored tags or domains are too unless `unfiltered` is
+        set.
 
         Only subscribed subgroups are included unless `all_subgroups` is set or the viewer is logged
         out. A `view` of None uses the viewer's default for the group and falls back to their home
@@ -626,11 +639,12 @@ class PostService:
             sort=used_view.sort,
             since=since,
             ignored_by=None if viewer is None else viewer.id,
+            listing_ignores_of=None if viewer is None or unfiltered else viewer.id,
             listing_filter=listing_filter,
         )
         return GroupListing(
             group,
-            await self._with_new_comments(page, viewer),
+            await self._with_viewer_state(page, viewer, listing_filter),
             has_subgroups=viewer is not None
             and await group_has_subgroups(self.session, path=group.path),
             view=used_view,

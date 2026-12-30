@@ -36,14 +36,17 @@ return (
 )
 """
 
-# `Post.link_domain` finds the host for display. both have to give the same result. "www." is only
-# removed if a dot follows later, so "www.com" stays whole
+# `Post.link_domain` finds the host for display. both have to give the same result. dots at the
+# end are removed because browsers open "example.com." as "example.com". "www." is only removed if a
+# dot follows later, so "www.com" stays whole
 LINK_HOST = r"""
 create function link_host(link text) returns text
 language sql immutable strict parallel safe
 return regexp_replace(
-  translate(substring(link from '^[a-z]+://(?:[^/?#]*@)?(\[[^]]*\]|[^/?#:]*)'), '[]', ''),
-  '^www\.(?=.*\.)', '')
+  regexp_replace(
+    translate(substring(link from '^[a-z]+://(?:[^/?#]*@)?(\[[^]]*\]|[^/?#:]*)'), '[]', ''),
+    '([^.])\.+$', '\1'),
+  '^(www\.)+(?=.*\.)', '')
 """
 
 # reversed, so that "blog.example.com" is below "example.com". long paths don't fit on an index page

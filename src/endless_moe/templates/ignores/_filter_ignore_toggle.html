@@ -1,0 +1,3 @@
+{# htmx response to the button on a filtered listing. it replaces the submitted form -#}
+{% from "ignores/_ignore_macros.html" import filter_ignore_toggle -%}
+{{ filter_ignore_toggle(item, ignored, error=error) }}

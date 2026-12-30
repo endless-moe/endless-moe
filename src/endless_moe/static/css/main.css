@@ -778,10 +778,49 @@ main > .group-list:has(.subscription-control) {
   margin-left: 0.6rem;
 }
 
+.listing-filter > .filter-ignore-control {
+  display: inline-block;
+  margin-left: 0.6rem;
+}
+
+.listing-filter > .filter-ignore-control > .btn {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.8rem;
+}
+
 .listing-filter-wider {
   display: block;
   color: var(--foreground-secondary);
   font-size: 0.8rem;
+}
+
+/* says that ignored tags or domains affect the listing */
+.listing-ignores {
+  margin: 0.8rem 0;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
+/* the ignored tags or domains */
+.filter-ignores {
+  margin: 0 0 0.8rem;
+  padding: 0;
+  list-style: none;
+}
+
+.filter-ignores > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--border);
+}
+
+/* domains can be long and have no spaces */
+.filter-ignores > li > a {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* switches between a page's sections, such as Posts and Comments in bookmarks */
@@ -911,6 +950,11 @@ details.post-preview[open]:not(.concealed) > summary {
 .post-tags li {
   padding: 0 0.3rem;
   border: 1px solid var(--border);
+}
+
+/* domains can be long and have no spaces */
+.post-domain {
+  overflow-wrap: anywhere;
 }
 
 /* the link colors aren't readable on colored tags. domains stay as muted as the text around them */

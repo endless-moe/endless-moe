@@ -96,11 +96,13 @@ def test_shown_tag_finds_post(member: httpx2.Client, tag: str) -> None:
         "https://www.{r}.com/",
         # there's only one dot, so "www" isn't a prefix
         "https://www.d{r}/",
+        "https://www.www.{r}.com/",
+        "https://{r}.com./x",
         "http://{r}.com:8080/?q=http://b.com",
         "https://日本{r}.jp/",
         "http://[2001:db8::{r}]/",
     ],
-    ids=["plain", "www", "www name", "port", "punycode", "ipv6"],
+    ids=["plain", "www", "www name", "double www", "trailing dot", "port", "punycode", "ipv6"],
 )
 def test_shown_domain_finds_post(member: httpx2.Client, link: str) -> None:
     # 1 to f, so that the IPv6 address has no leading zero to drop

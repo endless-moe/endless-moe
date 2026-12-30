@@ -13,7 +13,7 @@ from enum import StrEnum
 from typing import Annotated, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from endless_moe.data.rate_limits import RateLimited
@@ -22,7 +22,7 @@ from endless_moe.lib.group_paths import GROUP_PATH_PATTERN
 from endless_moe.lib.slug import is_slug
 from endless_moe.lib.usernames import USERNAME_PATTERN
 from endless_moe.models.audit_event import Origin
-from endless_moe.models.listing import ListingPeriod, PostSort
+from endless_moe.models.listing import FilterKind, ListingFilter, ListingPeriod, PostSort
 from endless_moe.models.post import validate_domain
 from endless_moe.services.tags import parse_tag
 
@@ -80,6 +80,24 @@ def see_other(request: Request, url: str) -> Response:
     return RedirectResponse(url, status_code=303)
 
 
+def parse_filter(tag: str | None, domain: str | None) -> ListingFilter | None:
+    """
+    Get the tag or domain from a request's `tag` and `domain` values. None if it has neither.
+
+    Both together or an invalid value end the request with a 404.
+    """
+    if tag is not None and domain is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    try:
+        if tag is not None:
+            return ListingFilter(FilterKind.TAG, parse_tag(tag))
+        if domain is not None:
+            return ListingFilter(FilterKind.DOMAIN, validate_domain(domain))
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND) from None
+    return None
+
+
 def _accepted_by(parse: Callable[[str], object]) -> Callable[[str], bool]:
     """Turn a function that raises `ValueError` for a bad value into a check."""
 
@@ -103,6 +121,7 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "before": is_slug,
     # read by group pages only
     "all_subgroups": lambda value: value == "1",
+    "unfiltered": lambda value: value == "1",
     "tag": _accepted_by(parse_tag),
     "domain": _accepted_by(validate_domain),
     # read by the home page only
@@ -129,6 +148,7 @@ class OriginKind(StrEnum):
     BOOKMARKS = "bookmarks"
     USER = "user"
     IGNORED = "ignored"
+    IGNORED_TAGS = "ignored_tags"
     GROUPS = "groups"
 
 
@@ -174,6 +194,8 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
         OriginKind.IGNORED,
         {key: _TIME_LISTING_QUERY[key] for key in ("after", "before")},
     ),
+    # an error without htmx renders the page at the form's path
+    (re.compile("(?P<page>/ignored/tags)(/add)?"), OriginKind.IGNORED_TAGS, {}),
     (re.compile("/groups"), OriginKind.GROUPS, {}),
 ]
 

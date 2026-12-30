@@ -3,13 +3,13 @@
   menu replaces the logged-in block and the entry is marked.
   user menu entries are (label, href, extra paths, request.state count). extra paths ending in "/"
   match as prefixes and others match exactly. "{}" in an href becomes the viewer's username. Account
-  lists its form paths because a form error without htmx renders the account page at the form's path
+  and Ignored list form paths because a form error without htmx renders their page at the form's path
 -#}
 {% set USER_MENU = [
   ("Profile", [
     ("Your posts", "/user/{}", [], none),
     ("Bookmarks", "/bookmarks", [], none),
-    ("Ignored posts", "/ignored", [], none),
+    ("Ignored", "/ignored", ["/ignored/tags", "/ignored/tags/add"], none),
   ]),
   ("Inbox", [
     ("Notifications", "/notifications", [], "unread_notifications"),
