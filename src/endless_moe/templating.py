@@ -9,6 +9,7 @@ from jinja2 import Environment, FileSystemLoader
 from endless_moe.config import get_settings
 from endless_moe.lib.group_paths import nest_group_paths
 from endless_moe.lib.invite_codes import format_invite_code
+from endless_moe.lib.listing_urls import filter_url
 from endless_moe.lib.time import describe_age
 from endless_moe.models.conversation import TEAM_NAME, TEAM_STATE_LABELS
 from endless_moe.models.mod_action import may_view_mod_log
@@ -114,6 +115,7 @@ templates.env.globals["tag_kind"] = tag_kind
 templates.env.globals["concealing_tags"] = concealing_tags
 templates.env.globals["covers"] = covers
 templates.env.globals["gate_label"] = gate_label
+templates.env.globals["filter_url"] = filter_url
 templates.env.globals["role_label"] = role_label
 templates.env.globals["shows_mod_section"] = shows_mod_section
 templates.env.globals["mod_tabs"] = mod_tabs

@@ -18,7 +18,13 @@ from endless_moe.errors import Banned, NotAllowed
 from endless_moe.lib.cursors import ItemKind, TimeCursor
 from endless_moe.models import Comment, Group, ModActionEntry, Post, PostLogEntry, User
 from endless_moe.models.audit_event import AuditAction, Origin
-from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
+from endless_moe.models.listing import (
+    FilterKind,
+    ListingFilter,
+    ListingPeriod,
+    ListingView,
+    PostSort,
+)
 from endless_moe.models.mod_action import ModAction
 from endless_moe.models.post_log import PostLogAction
 from endless_moe.models.report import ReportOutcome
@@ -454,6 +460,7 @@ async def test_front_page_logged_out(
         sort=sort,
         since=since,
         ignored_by=None,
+        listing_filter=None,
     )
     calls.count_new_comments.assert_not_awaited()
     calls.list_subscribed_group_ids.assert_not_awaited()
@@ -497,6 +504,7 @@ async def test_group_page_logged_out(
         sort=view.sort,
         since=since,
         ignored_by=None,
+        listing_filter=None,
     )
     calls.count_new_comments.assert_not_awaited()
 
@@ -520,6 +528,7 @@ async def test_front_page_new_comments(
         sort=PostSort.NEW,
         since=None,
         ignored_by=7,
+        listing_filter=None,
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 5])
     calls.list_subscribed_group_ids.assert_awaited_once_with(session, user_id=7)
@@ -556,8 +565,73 @@ async def test_group_page_new_comments(
         sort=PostSort.NEW,
         since=None,
         ignored_by=7,
+        listing_filter=None,
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3])
+
+
+@pytest.mark.parametrize(
+    ("all_groups", "group_ids", "subscription_reads"), [(False, {1, 4}, 1), (True, None, 0)]
+)
+async def test_front_page_filter(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    all_groups: bool,
+    group_ids: set[int] | None,
+    subscription_reads: int,
+) -> None:
+    listing_filter = ListingFilter(FilterKind.TAG, "ask")
+
+    page = await service.front_page(
+        None,
+        None,
+        PostSort.NEW,
+        ListingPeriod.ALL,
+        VIEWER,
+        listing_filter=listing_filter,
+        all_groups=all_groups,
+    )
+
+    assert page == calls.list_posts.return_value
+    calls.list_posts.assert_awaited_once_with(
+        session,
+        limit=POSTS_PER_PAGE,
+        group_ids=group_ids,
+        after=None,
+        before=None,
+        sort=PostSort.NEW,
+        since=None,
+        ignored_by=7,
+        listing_filter=listing_filter,
+    )
+    assert calls.list_subscribed_group_ids.await_count == subscription_reads
+
+
+async def test_group_page_filter(
+    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
+) -> None:
+    listing_filter = ListingFilter(FilterKind.DOMAIN, "example.com")
+    view = ListingView(PostSort.NEW, ListingPeriod.ALL)
+
+    result = await service.group_page(
+        "Anime", None, None, view, VIEWER, all_subgroups=False, listing_filter=listing_filter
+    )
+
+    assert result == GroupListing(
+        group, calls.list_posts.return_value, has_subgroups=False, view=view
+    )
+    calls.list_posts.assert_awaited_once_with(
+        session,
+        limit=POSTS_PER_PAGE,
+        group_ids=[1, 2],
+        after=None,
+        before=None,
+        sort=PostSort.NEW,
+        since=None,
+        ignored_by=7,
+        listing_filter=listing_filter,
+    )
 
 
 async def test_group_page_unknown(service: PostService, calls: SimpleNamespace) -> None:
@@ -935,8 +1009,10 @@ async def _edit_post(
     return await service.edit_post(actor=actor, slug="ABC12", title=title, text=text, tags=tags)
 
 
-async def _edit_post_tags(service: PostService, tags: str = "spoiler\nseries.frieren") -> Post:
-    return await service.edit_post_tags(actor=VIEWER, slug="ABC12", tags=tags)
+async def _edit_post_tags(
+    service: PostService, tags: str = "spoiler\nseries.frieren", *, actor: Viewer = VIEWER
+) -> Post:
+    return await service.edit_post_tags(actor=actor, slug="ABC12", tags=tags)
 
 
 async def test_edit_post_text_after_grace(
@@ -1190,15 +1266,20 @@ async def test_edit_post_keeps_unlisted_tag(
     session.commit.assert_awaited_once_with()
 
 
-async def test_edit_post_unlisted_tag_with_grant(
-    service: PostService, session: MagicMock, calls: SimpleNamespace
+@pytest.mark.parametrize("edit", [_edit_post, _edit_post_tags])
+async def test_edit_post_any_tag_with_grant(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    edit: Callable[..., Awaitable[Post]],
 ) -> None:
     post = _own_post(age=IN_GRACE)
     calls.get_post.return_value = post
 
-    await _edit_post(service, actor=TAG_HOLDER, tags="spoiler\nFrieren")
+    # one tag is only for moderators and the other isn't on the list
+    await edit(service, actor=TAG_HOLDER, tags="spoiler\nama\nFrieren")
 
-    assert post.tags == ["spoiler", "frieren"]
+    assert post.tags == ["spoiler", "ama", "frieren"]
     session.commit.assert_awaited_once_with()
 
 
@@ -1525,18 +1606,6 @@ async def test_edit_post_tags_after_grace(
     calls.record_mod_action.assert_not_awaited()
 
 
-async def test_edit_post_tags_any_tag_with_grant(
-    service: PostService, session: MagicMock, calls: SimpleNamespace
-) -> None:
-    post = _own_post(age=IN_GRACE)
-    calls.get_post.return_value = post
-
-    await service.edit_post_tags(actor=TAG_HOLDER, slug="ABC12", tags="spoiler\nama\nfoo")
-
-    assert post.tags == ["spoiler", "ama", "foo"]
-    session.commit.assert_awaited_once_with()
-
-
 async def test_edit_post_tags_noop(
     service: PostService, session: MagicMock, calls: SimpleNamespace
 ) -> None:
@@ -1675,25 +1744,30 @@ async def test_edit_by_grant_tags(
     calls.sync_post_mentions.assert_not_awaited()
 
 
-async def test_edit_by_grant_mod_only_tag(service: PostService, calls: SimpleNamespace) -> None:
+@pytest.mark.parametrize(
+    ("typed", "tags", "pinned", "barred"),
+    [
+        ("news\nmerch\nama", ["news", "merch", "ama"], ["ama"], []),
+        ("news\nFrieren", ["news", "frieren"], ["frieren"], ["merch"]),
+    ],
+    ids=["mod-only", "unlisted"],
+)
+async def test_edit_by_grant_any_tag(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    typed: str,
+    tags: list[str],
+    pinned: list[str],
+    barred: list[str],
+) -> None:
     post = _others_post()
     calls.get_post.return_value = post
 
-    await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="news\nmerch\nama")
+    await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags=typed)
 
-    assert post.tags == ["news", "merch", "ama"]
-    assert post.pinned_tags == ["ama"]
-
-
-async def test_edit_by_grant_unlisted_tag(service: PostService, calls: SimpleNamespace) -> None:
-    post = _others_post()
-    calls.get_post.return_value = post
-
-    await _grant_edit(service, make_viewer(Grant.EDIT_TAGS, id=9), tags="news\nFrieren")
-
-    assert post.tags == ["news", "frieren"]
-    assert post.pinned_tags == ["frieren"]
-    assert post.barred_tags == ["merch"]
+    assert (post.tags, post.pinned_tags, post.barred_tags) == (tags, pinned, barred)
+    session.commit.assert_awaited_once_with()
 
 
 async def test_edit_by_grant_reserved_tag(

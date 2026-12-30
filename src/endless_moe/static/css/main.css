@@ -764,6 +764,26 @@ main > .group-list:has(.subscription-control) {
   color: var(--foreground-secondary);
 }
 
+.listing-filter {
+  margin: 0 0 0.8rem;
+}
+
+/* domains can be long and have no spaces */
+.listing-filter,
+.listing-filter-empty {
+  overflow-wrap: anywhere;
+}
+
+.listing-filter-clear {
+  margin-left: 0.6rem;
+}
+
+.listing-filter-wider {
+  display: block;
+  color: var(--foreground-secondary);
+  font-size: 0.8rem;
+}
+
 /* switches between a page's sections, such as Posts and Comments in bookmarks */
 .tabs {
   margin: 0 0 0.8rem;
@@ -891,6 +911,14 @@ details.post-preview[open]:not(.concealed) > summary {
 .post-tags li {
   padding: 0 0.3rem;
   border: 1px solid var(--border);
+}
+
+/* the link colors aren't readable on colored tags. domains stay as muted as the text around them */
+.post-tags a,
+.post-tags a:visited,
+.post-domain a,
+.post-domain a:visited {
+  color: inherit;
 }
 
 :is(.post-tags li, .tag-suggestion-name).tag-spoiler,

@@ -172,7 +172,7 @@ def test_grant_edit_htmx_tags_only_swaps_article(
     assert response.headers["hx-retarget"] == "#post"
     assert response.headers["hx-reswap"] == "outerHTML"
     assert response.text.lstrip().startswith('<article id="post" class="post">')
-    assert "<li>frieren</li>" in response.text
+    assert '<li><a href="/~anime?tag=frieren">frieren</a></li>' in response.text
     assert '<section id="post-log" class="post-log" hx-swap-oob="true">' in response.text
     mod_log_service.post_log.assert_awaited_once_with(post, holder)
 
@@ -214,7 +214,10 @@ def test_grant_edit_htmx_listing_tags_gate(
         client.post(GRANT_EDIT_URL, data={"tags": "spoiler.frieren"}, headers=LISTING_HTMX)
     )
 
-    assert '<li class="tag-spoiler">spoiler.frieren</li>' in text
+    assert (
+        '<li class="tag-spoiler"><a href="/~anime?sort=new&amp;period=7d&amp;tag=spoiler.frieren">'
+        "spoiler.frieren</a></li>"
+    ) in text
     assert '<details class="post-preview concealed"' in text
     assert "Who dies" not in text
 

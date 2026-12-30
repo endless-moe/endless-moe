@@ -16,6 +16,7 @@ from endless_moe.models.report import ReportReason
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT, series_titles
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
+from endless_moe.routers import OriginKind, page_origin
 from endless_moe.services.bookmarks import BookmarkService, BookmarkState
 from endless_moe.services.comment_tree import CommentNode, TreeToken
 from endless_moe.services.comments import CommentService
@@ -250,11 +251,17 @@ async def listing_item_response(
     The new comment count is missing until the listing reloads.
     """
     viewer = request.state.viewer
+    origin = page_origin(request)
     return templates.TemplateResponse(
         request,
         "posts/_post_listing_item.html",
         {
             "post": post,
+            # the tag and domain links filter the listing the action came from. on other pages they
+            # lead to the post's group
+            "filter_base": origin.url
+            if origin is not None and origin.kind == OriginKind.POST_LISTING
+            else None,
             "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
             # None hides the Report control
             "report_reasons": await report_service.form_reasons()

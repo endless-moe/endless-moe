@@ -28,10 +28,16 @@ from endless_moe.models.viewer import Viewer
 
 TITLE_MAX_LENGTH = 500
 LINK_MAX_LENGTH = 2000
+# the longest name DNS allows. the domain index can fail to save posts if hosts are much longer
+HOST_MAX_LENGTH = 253
 TEXT_MAX_LENGTH = 50_000
 
 # the only control characters text can contain. Postgres can't store NUL
 _TEXT_CONTROLS = frozenset("\n\t")
+
+# these end the host in a URL or separate it from the other parts. the brackets around an IPv6
+# address aren't part of `Post.link_domain` either
+_NOT_IN_DOMAINS = frozenset("/\\?#@[]")
 
 # pydantic follows the WHATWG URL rules, which fix a bad URL instead of rejecting it. it strips
 # tabs, line breaks and NUL, drops extra slashes after the scheme, lowercases and punycodes the
@@ -69,7 +75,27 @@ def validate_link(value: str) -> str:
         raise ValueError("Links must be valid URLs with a host.") from None
     if len(link) > LINK_MAX_LENGTH:
         raise ValueError(f"Links may not exceed {LINK_MAX_LENGTH} characters.")
+    if len(urlsplit(link).hostname or "") > HOST_MAX_LENGTH:
+        raise ValueError(f"The domain in a link may not exceed {HOST_MAX_LENGTH} characters.")
     return link
+
+
+def _without_www(host: str) -> str:
+    # in "www.com" the "www" is the domain's name and not a prefix
+    rest = host.removeprefix("www.")
+    return rest if "." in rest else host
+
+
+def validate_domain(value: str) -> str:
+    """Check a domain to look for and return it in the form that `Post.link_domain` has."""
+    domain = _without_www(value.strip().lower())
+    if not domain:
+        raise ValueError("Domains can't be blank.")
+    if len(domain) > LINK_MAX_LENGTH:
+        raise ValueError(f"Domains may not exceed {LINK_MAX_LENGTH} characters.")
+    if _has_control(domain) or any(c.isspace() or c in _NOT_IN_DOMAINS for c in domain):
+        raise ValueError("Domains can't contain spaces, control characters or URL separators.")
+    return domain
 
 
 def validate_text(value: str) -> None:
@@ -206,10 +232,12 @@ class Post(
 
     @property
     def link_domain(self) -> str | None:
-        """Host of `link` without the "www." prefix."""
+        """Host of `link` without a "www." prefix."""
+        # the SQL function `link_host` finds the host for the domain filter. both have to give the
+        # same result or the domain shown on a post wouldn't find it
         if self.link is None:
             return None
-        return (urlsplit(self.link).hostname or "").removeprefix("www.")
+        return _without_www(urlsplit(self.link).hostname or "")
 
 
 # defined after the class: the mixin columns only exist on the mapped class
@@ -225,4 +253,16 @@ Index(
 Index("ix_posts_comment_count_id", Post.comment_count.desc(), Post.id.desc())
 Index(
     "ix_posts_group_id_comment_count_id", Post.group_id, Post.comment_count.desc(), Post.id.desc()
+)
+# for the tag and domain filters. the SQL functions turn a tag or a reversed host into an `ltree`
+# path, so one query finds a tag with its sub-tags or a domain with its subdomains. they replace the
+# characters that `ltree` refuses, such as the ":" and "!" in titles. an index on the result updates
+# itself when `tags` or `link` changes. a column would store the same data twice.
+# after changing a function, rebuild the index that uses it. rebuild both after moving to a database
+# image with another libc because its locale decides which characters count as letters
+Index("ix_posts_tag_paths", func.tag_paths(Post.tags), postgresql_using="gist")
+Index(
+    "ix_posts_link_domain_path",
+    func.domain_path(func.link_host(Post.link)),
+    postgresql_using="gist",
 )

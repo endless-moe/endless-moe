@@ -53,7 +53,7 @@ from endless_moe.lib.markdown import plain_excerpt, render_markdown
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
-from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
+from endless_moe.models.listing import ListingFilter, ListingPeriod, ListingView, PostSort
 from endless_moe.models.mod_action import ModAction, validate_reason
 from endless_moe.models.post import (
     Post,
@@ -554,9 +554,14 @@ class PostService:
         sort: PostSort,
         period: ListingPeriod,
         viewer: Viewer | None,
+        *,
+        listing_filter: ListingFilter | None = None,
+        all_groups: bool = False,
     ) -> PostPage:
         """
-        List posts from the viewer's subscribed groups, or from every group when logged out.
+        List posts from the viewer's subscribed groups.
+
+        Posts from every group are listed if `all_groups` is set or the viewer is logged out.
 
         Ignored posts are hidden.
         """
@@ -566,13 +571,14 @@ class PostService:
             self.session,
             limit=POSTS_PER_PAGE,
             group_ids=None
-            if viewer is None
+            if viewer is None or all_groups
             else await list_subscribed_group_ids(self.session, user_id=viewer.id),
             after=after,
             before=before,
             sort=sort,
             since=since,
             ignored_by=None if viewer is None else viewer.id,
+            listing_filter=listing_filter,
         )
         return await self._with_new_comments(page, viewer)
 
@@ -585,6 +591,7 @@ class PostService:
         viewer: Viewer | None,
         *,
         all_subgroups: bool,
+        listing_filter: ListingFilter | None = None,
     ) -> GroupListing:
         """
         Get a group and a page of its posts. Ignored posts are hidden.
@@ -619,6 +626,7 @@ class PostService:
             sort=used_view.sort,
             since=since,
             ignored_by=None if viewer is None else viewer.id,
+            listing_filter=listing_filter,
         )
         return GroupListing(
             group,

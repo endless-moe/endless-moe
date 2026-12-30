@@ -120,40 +120,49 @@ async def test_manage(service: TagListService, calls: SimpleNamespace) -> None:
     assert tag_list.tags == calls.list_listed_tags.return_value
 
 
-async def test_add(service: TagListService, session: MagicMock, calls: SimpleNamespace) -> None:
-    tag = await service.add(
-        actor=EDITOR,
-        path=" Official_Media . Short_Film ",
-        description="  Short films ",
-        hue=75,
-        any_subtag=True,
-        mod_only=True,
-        origin=ORIGIN,
-    )
+@pytest.mark.parametrize(
+    ("typed", "saved"),
+    [
+        (
+            {
+                "path": " Official_Media . Short_Film ",
+                "description": "  Short films ",
+                "hue": 75,
+                "any_subtag": True,
+                "mod_only": True,
+            },
+            {
+                "path": "official media.short film",
+                "description": "Short films",
+                "hue": 75,
+                "any_subtag": True,
+                "mod_only": True,
+            },
+        ),
+        (
+            {**FIELDS, "path": "fanart", "description": "  "},
+            {**FIELDS, "path": "fanart", "description": None},
+        ),
+        ({**FIELDS, "path": "video.amv"}, {**FIELDS, "path": "video.amv", "description": None}),
+        (
+            {**FIELDS, "path": "news", "description": "x" * 200, "hue": 0},
+            {**FIELDS, "path": "news", "description": "x" * 200, "hue": 0},
+        ),
+    ],
+    ids=["all fields", "blank description", "retired parent", "limits"],
+)
+async def test_add(
+    service: TagListService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    typed: dict[str, Any],
+    saved: dict[str, Any],
+) -> None:
+    tag = await service.add(actor=EDITOR, **typed, origin=ORIGIN)
 
     assert tag is calls.create_listed_tag.return_value
-    calls.create_listed_tag.assert_awaited_once_with(
-        session,
-        path="official media.short film",
-        description="Short films",
-        hue=75,
-        any_subtag=True,
-        mod_only=True,
-    )
-    _logged(session, calls, ModAction.TAG_ADDED, {"path": "official media.short film"})
-
-
-@pytest.mark.parametrize("path", ["fanart", "video.amv"], ids=["root", "retired_parent"])
-async def test_add_blank_description(
-    service: TagListService, session: MagicMock, calls: SimpleNamespace, path: str
-) -> None:
-    await service.add(
-        actor=EDITOR, path=path, **dict[str, Any](FIELDS, description="  "), origin=ORIGIN
-    )
-
-    calls.create_listed_tag.assert_awaited_once_with(
-        session, path=path, description=None, hue=None, any_subtag=False, mod_only=False
-    )
+    calls.create_listed_tag.assert_awaited_once_with(session, **saved)
+    _logged(session, calls, ModAction.TAG_ADDED, {"path": saved["path"]})
 
 
 @pytest.mark.parametrize(
@@ -201,17 +210,6 @@ async def test_add_invalid(
     assert raised.value.values == fields
     calls.create_listed_tag.assert_not_awaited()
     _nothing_written(session, calls)
-
-
-async def test_add_at_limit(service: TagListService, calls: SimpleNamespace) -> None:
-    await service.add(
-        actor=EDITOR,
-        path="news",
-        **dict[str, Any](FIELDS, description="x" * 200, hue=0),
-        origin=ORIGIN,
-    )
-
-    calls.create_listed_tag.assert_awaited_once()
 
 
 async def test_add_twice_at_once(
@@ -338,22 +336,27 @@ async def test_unknown_slug(
     _nothing_written(session, calls)
 
 
-async def test_retire(service: TagListService, session: MagicMock, calls: SimpleNamespace) -> None:
-    tag = await service.set_retired(actor=EDITOR, slug="ab12", retired=True, origin=ORIGIN)
+@pytest.mark.parametrize(
+    ("retired", "retired_before", "action"),
+    [(True, None, ModAction.TAG_RETIRED), (False, EARLIER, ModAction.TAG_RESTORED)],
+    ids=["retire", "restore"],
+)
+async def test_set_retired(
+    service: TagListService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    retired: bool,
+    retired_before: datetime | None,
+    action: ModAction,
+) -> None:
+    calls.get_listed_tag.return_value.retired_at = retired_before
+
+    tag = await service.set_retired(actor=EDITOR, slug="ab12", retired=retired, origin=ORIGIN)
 
     assert tag is calls.get_listed_tag.return_value
-    assert tag.retired_at is not None
+    assert (tag.retired_at is not None) is retired
     calls.get_listed_tag.assert_awaited_once_with(session, "ab12", lock=True)
-    _logged(session, calls, ModAction.TAG_RETIRED, {"path": "ask"})
-
-
-async def test_restore(service: TagListService, session: MagicMock, calls: SimpleNamespace) -> None:
-    calls.get_listed_tag.return_value.retired_at = EARLIER
-
-    tag = await service.set_retired(actor=EDITOR, slug="ab12", retired=False, origin=ORIGIN)
-
-    assert tag.retired_at is None
-    _logged(session, calls, ModAction.TAG_RESTORED, {"path": "ask"})
+    _logged(session, calls, action, {"path": "ask"})
 
 
 @pytest.mark.parametrize(

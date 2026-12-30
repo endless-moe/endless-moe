@@ -193,6 +193,12 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/?sort=old&before=abc123", PageOrigin("/?sort=old&before=abc123", _LISTING)),
     ("/~anime?before=abc123", PageOrigin("/~anime?before=abc123", _LISTING)),
     ("/~anime?all_subgroups=1", PageOrigin("/~anime?all_subgroups=1", _LISTING)),
+    (
+        "/~anime?sort=new&tag=series.re%3Azero",
+        PageOrigin("/~anime?sort=new&tag=series.re%3Azero", _LISTING),
+    ),
+    ("/?tag=ask&all_groups=1", PageOrigin("/?tag=ask&all_groups=1", _LISTING)),
+    ("/?domain=example.com", PageOrigin("/?domain=example.com", _LISTING)),
     ("/user/SomeOne", PageOrigin("/user/SomeOne", _USER)),
     (
         "/user/SomeOne?type=comment&after=1734567890123456",
@@ -273,6 +279,9 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/~anime?sort=junk", None),
     ("/~anime?period=1y", None),
     ("/~anime?all_subgroups=0", None),
+    ("/?tag=a..b", None),
+    ("/?domain=a%2Fb", None),
+    ("/?tag=ask&all_groups=2", None),
     ("/~anime?sort=", None),
     ("/~anime?sort", None),
     ("/~anime?sort=new&sort=old", None),

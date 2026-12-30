@@ -155,7 +155,7 @@ def test_queue_post_entry(client: TestClient, holder: Viewer, report_service: Ma
 
     assert f'<a href="{post.url_path}">NGNL season 2 announced</a>' in text
     assert '<a href="https://example.com/a" rel="nofollow ugc">' in text
-    assert "<li>news</li>" in text
+    assert '<li><a href="/~anime?tag=news">news</a></li>' in text
     assert "<p>the text</p>" in text
     assert f'<a href="{post.url_path}">View in place</a>' in text
     assert "2 reports" in text

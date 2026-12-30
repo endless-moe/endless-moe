@@ -29,7 +29,7 @@ from endless_moe.data.posts import (
 )
 from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models import Group, Post, PostEdit
-from endless_moe.models.listing import PostSort
+from endless_moe.models.listing import FilterKind, ListingFilter, PostSort
 from tests.unit.builders import make_post, make_user
 from tests.unit.data.statements import executed, params, sql
 from tests.unit.mocks import patch_calls
@@ -135,6 +135,7 @@ async def _list(
     sort: PostSort = PostSort.NEW,
     since: datetime | None = None,
     ignored_by: int | None = None,
+    listing_filter: ListingFilter | None = None,
 ) -> PostPage:
     return await list_posts(
         session,
@@ -146,6 +147,7 @@ async def _list(
         sort=sort,
         since=since,
         ignored_by=ignored_by,
+        listing_filter=listing_filter,
     )
 
 
@@ -331,6 +333,28 @@ async def test_list_posts_after_ignored_cursor(session: MagicMock) -> None:
     compiled = sql(session.scalars.await_args.args[0])
     assert "post_ignores" in compiled
     assert "(posts.created_at, posts.id) < (" in compiled
+
+
+@pytest.mark.parametrize(
+    ("listing_filter", "condition"),
+    [
+        (ListingFilter(FilterKind.TAG, "ask.survey"), "tag_paths(posts.tags) <@ tag_path("),
+        (
+            ListingFilter(FilterKind.DOMAIN, "example.com"),
+            "domain_path(link_host(posts.link)) <@ domain_path(",
+        ),
+    ],
+)
+async def test_list_posts_filter(
+    session: MagicMock, listing_filter: ListingFilter, condition: str
+) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, listing_filter=listing_filter)
+
+    statement = session.scalars.await_args.args[0]
+    assert condition in sql(statement)
+    assert listing_filter.value in params(statement).values()
 
 
 def _plain_sql(statement: Any) -> str:
@@ -555,17 +579,25 @@ async def test_list_posts_before_reaches_start(session: MagicMock) -> None:
     session.execute.assert_awaited_once()
 
 
-async def test_list_posts_before_reaches_start_keeps_ignored_by(session: MagicMock) -> None:
+async def test_list_posts_before_reaches_start_keeps_conditions(session: MagicMock) -> None:
     session.execute.return_value = _cursor_result(SimpleNamespace(value=CREATED, id=9))
     session.scalars.side_effect = [[make_post(slug="p1")], [make_post(slug="p1")]]
 
-    await _list(session, limit=2, before="p2", ignored_by=7)
+    await _list(
+        session,
+        limit=2,
+        before="p2",
+        ignored_by=7,
+        listing_filter=ListingFilter(FilterKind.TAG, "ask.survey"),
+    )
 
     rerun = session.scalars.await_args_list[1].args[0]
     compiled = sql(rerun)
     assert "(posts.created_at, posts.id)" not in compiled
     assert "NOT (EXISTS (SELECT * FROM post_ignores" in compiled
     assert 7 in params(rerun).values()
+    assert "tag_paths(posts.tags) <@ tag_path(" in compiled
+    assert "ask.survey" in params(rerun).values()
 
 
 async def test_list_posts_after_sets_prev(session: MagicMock) -> None:

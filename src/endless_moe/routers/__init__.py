@@ -23,6 +23,8 @@ from endless_moe.lib.slug import is_slug
 from endless_moe.lib.usernames import USERNAME_PATTERN
 from endless_moe.models.audit_event import Origin
 from endless_moe.models.listing import ListingPeriod, PostSort
+from endless_moe.models.post import validate_domain
+from endless_moe.services.tags import parse_tag
 
 # missing fields fall back to "" so they re-render the form instead of FastAPI's JSON 422
 FormStr = Annotated[str, Form()]
@@ -78,6 +80,19 @@ def see_other(request: Request, url: str) -> Response:
     return RedirectResponse(url, status_code=303)
 
 
+def _accepted_by(parse: Callable[[str], object]) -> Callable[[str], bool]:
+    """Turn a function that raises `ValueError` for a bad value into a check."""
+
+    def check(value: str) -> bool:
+        try:
+            parse(value)
+        except ValueError:
+            return False
+        return True
+
+    return check
+
+
 _LISTING_PATH = re.compile(rf"/(~{GROUP_PATH_PATTERN})?")
 # query keys that the home and group pages read, with a check for each value
 _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
@@ -88,6 +103,10 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "before": is_slug,
     # read by group pages only
     "all_subgroups": lambda value: value == "1",
+    "tag": _accepted_by(parse_tag),
+    "domain": _accepted_by(validate_domain),
+    # read by the home page only
+    "all_groups": lambda value: value == "1",
 }
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
 # query keys that the user and bookmarks pages read

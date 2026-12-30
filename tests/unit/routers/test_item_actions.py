@@ -384,6 +384,32 @@ def test_listing_item_response_toggles(
     ignore_service.ignored.assert_awaited_once_with(viewer, [post])
 
 
+@pytest.mark.parametrize(
+    ("origin", "listing"),
+    [
+        ("/~anime?sort=new&tag=news&after=xyz789", "/~anime?sort=new&amp;"),
+        ("/?domain=a.com&all_groups=1", "/?all_groups=1&amp;"),
+        ("/bookmarks", "/~anime?"),
+    ],
+)
+def test_listing_item_response_filter_links(
+    client: TestClient,
+    log_in: Callable[[Viewer], Viewer],
+    moderation_service: MagicMock,
+    origin: str,
+    listing: str,
+) -> None:
+    log_in(make_viewer(Grant.POST_REMOVE))
+    moderation_service.set_post_removed.return_value = make_post(
+        link="https://example.com/a", tags=["news"], removed_at=DELETED_AT
+    )
+
+    text = listing_item(client.post("/~anime/abc123/mod/remove", headers=HTMX | referer(origin)))
+
+    assert f'<li><a href="{listing}tag=news">news</a></li>' in text
+    assert f'(<a href="{listing}domain=example.com">example.com</a>)' in text
+
+
 def test_refused_edit_page_bookmark_state(
     client: TestClient, post_service: MagicMock, bookmark_service: MagicMock, logged_in: Viewer
 ) -> None:

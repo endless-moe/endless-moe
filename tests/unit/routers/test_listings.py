@@ -2,6 +2,7 @@ import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from html import unescape
 from typing import Any
 from unittest.mock import MagicMock, call
 
@@ -12,7 +13,13 @@ from endless_moe.data.groups import GroupNotFound
 from endless_moe.data.posts import PostNotFound, PostPage
 from endless_moe.models import Group, Post
 from endless_moe.models.listed_tag import TagList
-from endless_moe.models.listing import ListingPeriod, ListingView, PostSort
+from endless_moe.models.listing import (
+    FilterKind,
+    ListingFilter,
+    ListingPeriod,
+    ListingView,
+    PostSort,
+)
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Preferences, Viewer
 from endless_moe.services.mod_notes import ModNoteSummary
@@ -38,6 +45,7 @@ def test_front_page_logged_out(client: TestClient, post_service: MagicMock) -> N
     assert response.status_code == 200
     text = response.text
     assert "No posts yet." in text
+    assert "listing-filter" not in text
     assert 'class="pagination"' not in text
     assert "ban-notice" not in text
     sidebar = page_part(text, '<aside id="sidebar" popover>', "</aside>")
@@ -45,7 +53,13 @@ def test_front_page_logged_out(client: TestClient, post_service: MagicMock) -> N
     assert "sidebar-subscriptions" not in text
     assert "tag-list-data" not in text
     post_service.front_page.assert_awaited_once_with(
-        None, None, PostSort.ACTIVITY, ListingPeriod.ALL, None
+        None,
+        None,
+        PostSort.ACTIVITY,
+        ListingPeriod.ALL,
+        None,
+        listing_filter=None,
+        all_groups=False,
     )
 
 
@@ -116,12 +130,12 @@ def test_front_page_link_post(
     text = client.get("/").text
 
     assert '<a href="https://www.example.com/news" rel="nofollow ugc">' in text
-    assert "(example.com)" in text
+    assert '(<a href="/?domain=example.com">example.com</a>)' in text
     assert f'href="{post.url_path}"' in text
     assert '<a href="/~anime">~anime</a>' in text
-    assert "<li>spoilers.cross game</li>" in text
-    assert "<li>season 2</li>" in text
-    assert '<li class="tag-hue-75">news</li>' in text
+    assert '<li><a href="/?tag=spoilers.cross+game">spoilers.cross game</a></li>' in text
+    assert '<li><a href="/?tag=season+2">season 2</a></li>' in text
+    assert '<li class="tag-hue-75"><a href="/?tag=news">news</a></li>' in text
     assert "SomeOne" in text
     assert 'datetime="2026-10-18T12:00:00+00:00"' in text
     assert "post-preview" not in text
@@ -147,15 +161,39 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
     [
         (
             "/?sort=comments&period=3d",
-            call.front_page(None, None, PostSort.COMMENTS, ListingPeriod.THREE_DAYS, None),
+            call.front_page(
+                None,
+                None,
+                PostSort.COMMENTS,
+                ListingPeriod.THREE_DAYS,
+                None,
+                listing_filter=None,
+                all_groups=False,
+            ),
         ),
         (
             "/?sort=old&period=3d&before=xyz789",
-            call.front_page(None, "xyz789", PostSort.OLD, ListingPeriod.THREE_DAYS, None),
+            call.front_page(
+                None,
+                "xyz789",
+                PostSort.OLD,
+                ListingPeriod.THREE_DAYS,
+                None,
+                listing_filter=None,
+                all_groups=False,
+            ),
         ),
         (
             "/?after=xyz789",
-            call.front_page("xyz789", None, PostSort.ACTIVITY, ListingPeriod.ALL, None),
+            call.front_page(
+                "xyz789",
+                None,
+                PostSort.ACTIVITY,
+                ListingPeriod.ALL,
+                None,
+                listing_filter=None,
+                all_groups=False,
+            ),
         ),
         (
             "/~anime?sort=old",
@@ -166,6 +204,7 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 ListingView(PostSort.OLD, ListingPeriod.ALL),
                 None,
                 all_subgroups=False,
+                listing_filter=None,
             ),
         ),
         (
@@ -177,19 +216,62 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
                 ListingView(PostSort.ACTIVITY, ListingPeriod.THREE_DAYS),
                 None,
                 all_subgroups=False,
+                listing_filter=None,
             ),
         ),
         (
             "/~anime?before=xyz789",
-            call.group_page("anime", None, "xyz789", None, None, all_subgroups=False),
+            call.group_page(
+                "anime", None, "xyz789", None, None, all_subgroups=False, listing_filter=None
+            ),
         ),
         (
             "/~anime?after=xyz789",
-            call.group_page("anime", "xyz789", None, None, None, all_subgroups=False),
+            call.group_page(
+                "anime", "xyz789", None, None, None, all_subgroups=False, listing_filter=None
+            ),
         ),
         (
             "/~anime?all_subgroups=1",
-            call.group_page("anime", None, None, None, None, all_subgroups=True),
+            call.group_page(
+                "anime", None, None, None, None, all_subgroups=True, listing_filter=None
+            ),
+        ),
+        (
+            "/?tag=Ask.Survey",
+            call.front_page(
+                None,
+                None,
+                PostSort.ACTIVITY,
+                ListingPeriod.ALL,
+                None,
+                listing_filter=ListingFilter(FilterKind.TAG, "ask.survey"),
+                all_groups=False,
+            ),
+        ),
+        (
+            "/?domain=www.example.com&all_groups=1",
+            call.front_page(
+                None,
+                None,
+                PostSort.ACTIVITY,
+                ListingPeriod.ALL,
+                None,
+                listing_filter=ListingFilter(FilterKind.DOMAIN, "example.com"),
+                all_groups=True,
+            ),
+        ),
+        (
+            "/~anime?tag=ask&all_subgroups=1",
+            call.group_page(
+                "anime",
+                None,
+                None,
+                None,
+                None,
+                all_subgroups=True,
+                listing_filter=ListingFilter(FilterKind.TAG, "ask"),
+            ),
         ),
     ],
 )
@@ -227,7 +309,9 @@ def test_front_page_home_default(
 ) -> None:
     client.get(f"/{query}")
 
-    post_service.front_page.assert_awaited_once_with(None, None, sort, period, home_new_week)
+    post_service.front_page.assert_awaited_once_with(
+        None, None, sort, period, home_new_week, listing_filter=None, all_groups=False
+    )
 
 
 def _group_listing(
@@ -395,6 +479,31 @@ def test_listing_unknown_sort_or_period_404(
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        *(
+            f"{path}?{query}"
+            for path in ("/", "/~anime")
+            for query in (
+                "tag=",
+                "tag=a..b",
+                "tag=a%0Ab",
+                "domain=",
+                "domain=a/b",
+                "tag=ask&domain=example.com",
+            )
+        ),
+        "/?tag=ask&all_groups=0",
+        "/?all_groups=1",
+    ],
+)
+def test_listing_bad_filter_404(client: TestClient, post_service: MagicMock, url: str) -> None:
+    assert client.get(url).status_code == 404
+    post_service.front_page.assert_not_awaited()
+    post_service.group_page.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     ("query", "next_after", "prev_before", "links"),
     [
         ("", None, None, []),
@@ -535,7 +644,13 @@ def test_listing_new_comment_count(
     new_label = '<span class="post-new-comments">(3 new)</span>'
     assert f'<a href="{post.url_path}#comments">12 comments {new_label}</a>' in text
     post_service.front_page.assert_awaited_once_with(
-        None, None, PostSort.ACTIVITY, ListingPeriod.ALL, logged_in
+        None,
+        None,
+        PostSort.ACTIVITY,
+        ListingPeriod.ALL,
+        logged_in,
+        listing_filter=None,
+        all_groups=False,
     )
 
 
@@ -559,7 +674,7 @@ def test_group_page_passes_viewer(
     client.get("/~anime")
 
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, None, logged_in, all_subgroups=False
+        "anime", None, None, None, logged_in, all_subgroups=False, listing_filter=None
     )
 
 
@@ -569,6 +684,178 @@ def test_group_page_passes_viewer(
 )
 def test_listing_empty_copy(client: TestClient, query: str, copy: str) -> None:
     assert copy in client.get(f"/?{query}").text
+
+
+def _filter_line(html: str) -> tuple[str, list[tuple[str, str]]]:
+    """Return the filter line's text and the (href, label) of each link in it."""
+    line = page_part(html, '<p class="listing-filter">', "</p>")
+    text = " ".join(unescape(re.sub(r"<[^>]*>", "", line)).split())
+    links = re.findall(r'<a [^>]*href="([^"]*)"[^>]*>([^<]*)</a>', line)
+    return text, [(unescape(href), label) for href, label in links]
+
+
+@pytest.mark.parametrize(
+    ("url", "text", "links"),
+    [
+        (
+            "/~anime?tag=ask",
+            'Posts tagged "ask" in ~anime. Clear See also: all groups',
+            [("?", "Clear"), ("/?sort=activity&tag=ask", "all groups")],
+        ),
+        (
+            "/~anime?tag=%3Cb%3E%26%22x%22",
+            'Posts tagged "<b>&"x"" in ~anime. Clear See also: all groups',
+            [("?", "Clear"), ("/?sort=activity&tag=%3Cb%3E%26%22x%22", "all groups")],
+        ),
+        ("/?tag=ask", 'Posts tagged "ask" in all groups. Clear', [("?", "Clear")]),
+        (
+            "/?domain=example.com",
+            "Posts linking to example.com in all groups. Clear",
+            [("?", "Clear")],
+        ),
+    ],
+)
+def test_filter_line_logged_out(
+    client: TestClient, url: str, text: str, links: list[tuple[str, str]]
+) -> None:
+    assert _filter_line(client.get(url).text) == (text, links)
+
+
+@pytest.mark.parametrize(
+    ("url", "text", "links"),
+    [
+        (
+            "/?tag=ask",
+            'Posts tagged "ask" in your subscribed groups. Clear See also: all groups',
+            [("?", "Clear"), ("/?sort=activity&all_groups=1&tag=ask", "all groups")],
+        ),
+        (
+            "/?tag=ask&all_groups=1",
+            'Posts tagged "ask" in all groups. Clear See also: subscribed groups',
+            [("?", "Clear"), ("/?sort=activity&tag=ask", "subscribed groups")],
+        ),
+    ],
+)
+def test_front_page_filter_line_logged_in(
+    client: TestClient, logged_in: Viewer, url: str, text: str, links: list[tuple[str, str]]
+) -> None:
+    assert _filter_line(client.get(url).text) == (text, links)
+
+
+@pytest.mark.parametrize(
+    ("query", "view", "links"),
+    [
+        (
+            "sort=new&period=7d&all_subgroups=1",
+            NEW_WEEK,
+            [
+                ("?sort=new&period=7d&all_subgroups=1", "Clear"),
+                ("/?sort=new&period=7d&tag=ask", "subscribed groups"),
+                ("/?sort=new&period=7d&all_groups=1&tag=ask", "all groups"),
+            ],
+        ),
+        # differs from the viewer's home default, so every link needs the sort
+        (
+            "sort=activity",
+            ListingView(),
+            [
+                ("?sort=activity", "Clear"),
+                ("/?sort=activity&tag=ask", "subscribed groups"),
+                ("/?sort=activity&all_groups=1&tag=ask", "all groups"),
+            ],
+        ),
+    ],
+)
+def test_group_page_filter_line_logged_in(
+    client: TestClient,
+    post_service: MagicMock,
+    home_new_week: Viewer,
+    query: str,
+    view: ListingView,
+    links: list[tuple[str, str]],
+) -> None:
+    post_service.group_page.return_value = _group_listing(view, NEW_WEEK)
+
+    line = _filter_line(client.get(f"/~anime?{query}&tag=ask").text)
+
+    text = 'Posts tagged "ask" in ~anime. Clear See also: subscribed groups · all groups'
+    assert line == (text, links)
+
+
+def _listing_hrefs(html: str) -> list[str]:
+    """Return the links in the listing controls and the paging links."""
+    controls = page_part(html, '<nav class="listing-controls"', "</nav>")
+    pages = page_part(html, '<nav class="pagination"', "</nav>")
+    return [unescape(href) for href in re.findall(r'href="([^"]*)"', controls + pages)]
+
+
+def test_group_page_links_keep_filter(
+    client: TestClient, post_service: MagicMock, post: Post, logged_in: Viewer
+) -> None:
+    # the view differs from the default and the default is the viewer's own, so without a filter
+    # both default buttons would be shown
+    post_service.group_page.return_value = _group_listing(
+        ListingView(PostSort.NEW),
+        NEW_WEEK,
+        has_own_default=True,
+        page=PostPage([post], "p3", prev_before="p2"),
+        has_subgroups=True,
+    )
+
+    text = client.get("/~anime?sort=new&all_subgroups=1&tag=series.re%3Azero").text
+
+    hrefs = _listing_hrefs(text)
+    # four sorts, four periods, Subscribed, All, Prev and Next
+    assert len(hrefs) == 12
+    assert all(href.endswith("tag=series.re%3Azero") for href in hrefs)
+    assert _default_forms(text) == []
+    assert "<title>series.re:zero - ~anime - endless.moe</title>" in text
+
+
+def test_front_page_links_keep_filter(
+    client: TestClient, post_service: MagicMock, post: Post, home_new_week: Viewer
+) -> None:
+    post_service.front_page.return_value = PostPage([post], "p3", prev_before="p2")
+
+    text = client.get("/?sort=old&tag=ask&all_groups=1").text
+
+    hrefs = _listing_hrefs(text)
+    # four sorts, four periods, Prev and Next
+    assert len(hrefs) == 10
+    assert all(href.endswith("all_groups=1&tag=ask") for href in hrefs)
+    assert _default_forms(text) == []
+    assert "<title>ask - endless.moe</title>" in text
+
+
+@pytest.mark.parametrize(
+    ("query", "message"),
+    [
+        (
+            "period=3d&tag=ask",
+            'No posts tagged "ask" in this period. <a href="?tag=ask">Show all time</a>',
+        ),
+        (
+            "sort=new&period=3d&tag=ask",
+            'No posts tagged "ask" in this period. '
+            '<a href="?sort=new&amp;tag=ask">Show all time</a>',
+        ),
+        ("tag=ask", 'No posts tagged "ask".'),
+        ("tag=ask&all_groups=1", 'No posts tagged "ask".'),
+        (
+            "period=3d&domain=example.com",
+            "No posts linking to example.com in this period. "
+            '<a href="?domain=example.com">Show all time</a>',
+        ),
+        ("domain=example.com", "No posts linking to example.com."),
+    ],
+)
+def test_filter_empty_copy(client: TestClient, logged_in: Viewer, query: str, message: str) -> None:
+    text = client.get(f"/?{query}").text
+
+    # the viewer has no subscriptions, which has its own message without a filter
+    assert "subscribed to any groups" not in text
+    assert re.findall(r'<p class="listing-filter-empty">(.*?)</p>', text) == [message]
+    assert text.count("No posts") == 1
 
 
 def test_group_page_empty_without_subscriptions(client: TestClient, logged_in: Viewer) -> None:
@@ -608,7 +895,7 @@ def test_group_page_logged_out(client: TestClient, post_service: MagicMock) -> N
     assert "subscription-control" not in text
     assert "Japanese animation" not in text[: text.index("</main>")]
     post_service.group_page.assert_awaited_once_with(
-        "anime", None, None, None, None, all_subgroups=False
+        "anime", None, None, None, None, all_subgroups=False, listing_filter=None
     )
 
 
@@ -760,7 +1047,7 @@ def test_group_page_links_keep_all_subgroups(
     assert all("all_subgroups=1" in href for href in hrefs)
 
 
-@pytest.mark.parametrize("query", ["", "?sort=new&period=3d&after=p2"])
+@pytest.mark.parametrize("query", ["", "?sort=new&period=3d&after=p2", "?tag=ask"])
 def test_group_page_redirects_to_canonical_case(client: TestClient, query: str) -> None:
     response = client.get(f"/~Anime{query}")
 
@@ -896,8 +1183,10 @@ def test_listing_preview_absent_for_hidden_deleted_post(
     logged_in: Viewer,
 ) -> None:
     post = make_post(
+        link="https://example.com/a",
         text="x",
         excerpt="Secret excerpt",
+        tags=["news"],
         user_id=logged_in.id,
         deleted_at=DELETED_AT,
         admin_deleted=True,
@@ -907,6 +1196,8 @@ def test_listing_preview_absent_for_hidden_deleted_post(
 
     assert "post-preview" not in text
     assert "Secret excerpt" not in text
+    assert "post-tags" not in text
+    assert "post-domain" not in text
 
 
 @pytest.mark.parametrize(
@@ -1091,6 +1382,27 @@ def test_listing_actions_hidden_deleted_for_holder(
     post = make_post(deleted_at=DELETED_AT, admin_deleted=True)
 
     assert listing_row(client, post_service, post) == ""
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        ("/~anime?sort=new&after=xyz789", "sort=new&amp;"),
+        ("/~anime?all_subgroups=1&domain=a.com", "all_subgroups=1&amp;"),
+    ],
+)
+def test_listing_tag_and_domain_links(
+    client: TestClient, post_service: MagicMock, url: str, kept: str
+) -> None:
+    post = make_post(link="https://example.com/a", tags=["news"])
+    post_service.group_page.return_value = GroupListing(
+        post.group, PostPage([post], None), has_subgroups=False
+    )
+
+    text = client.get(url).text
+
+    assert f'<li><a href="/~anime?{kept}tag=news">news</a></li>' in text
+    assert f'(<a href="/~anime?{kept}domain=example.com">example.com</a>)' in text
 
 
 def test_listing_item_has_id(client: TestClient, post_service: MagicMock) -> None:

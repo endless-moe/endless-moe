@@ -6,7 +6,18 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, String, delete, exists, func, or_, select, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    String,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -18,7 +29,7 @@ from endless_moe.lib.slug import is_slug
 from endless_moe.models.comment import Comment
 from endless_moe.models.group import Group
 from endless_moe.models.ignore import PostIgnore
-from endless_moe.models.listing import PostSort
+from endless_moe.models.listing import FilterKind, ListingFilter, PostSort
 from endless_moe.models.post import Post
 from endless_moe.models.post_edit import PostEdit
 from endless_moe.models.user import User
@@ -187,6 +198,16 @@ async def purge_post_edits(session: AsyncSession, *, before: datetime) -> int:
     return cast(CursorResult[Any], result).rowcount
 
 
+def _matches_filter(listing_filter: ListingFilter) -> ColumnElement[bool]:
+    # these have to be the expressions of the indexes in models/post.py. `<@` is true for the same
+    # path and for the ones below it
+    if listing_filter.kind is FilterKind.TAG:
+        return func.tag_paths(Post.tags).bool_op("<@")(func.tag_path(listing_filter.value))
+    return func.domain_path(func.link_host(Post.link)).bool_op("<@")(
+        func.domain_path(listing_filter.value)
+    )
+
+
 async def list_posts(
     session: AsyncSession,
     *,
@@ -199,6 +220,7 @@ async def list_posts(
     sort: PostSort = PostSort.NEW,
     since: datetime | None = None,
     ignored_by: int | None = None,
+    listing_filter: ListingFilter | None = None,
 ) -> PostPage:
     """
     List a page of posts with group, author and remover loaded.
@@ -244,6 +266,8 @@ async def list_posts(
         query = query.where(
             ~exists().where(PostIgnore.user_id == ignored_by, PostIgnore.post_id == Post.id)
         )
+    if listing_filter is not None:
+        query = query.where(_matches_filter(listing_filter))
     cursor_slug = before if before is not None else after
     if cursor_slug is not None:
         slug = cursor_slug.lower()
@@ -275,6 +299,7 @@ async def list_posts(
                 sort=sort,
                 since=since,
                 ignored_by=ignored_by,
+                listing_filter=listing_filter,
             )
         shown = rows[:limit][::-1]
         return PostPage(shown, shown[-1].slug, prev_before=shown[0].slug)

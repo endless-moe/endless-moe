@@ -61,7 +61,10 @@ def test_spoiler_post_gated_for_others_not_author(
         text = viewer.get(path).text
         article = _post_article(text)
         gate_at = article.index('<details class="concealed">')
-        assert article.index('<li class="tag-spoiler">spoiler.frieren</li>') < gate_at
+        label_at = article.index(
+            '<li class="tag-spoiler"><a href="/~anime?tag=spoiler.frieren">spoiler.frieren</a></li>'
+        )
+        assert label_at < gate_at
         assert '<span class="concealed-label">Spoiler: frieren</span>' in article
         assert gate_at < article.index("<p>Secret text</p>")
         assert '<p class="comments-concealed">' in text

@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from endless_moe.models.tags import TAG_MAX_LENGTH
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services import tags as tags_module
@@ -10,6 +11,7 @@ from endless_moe.services.tags import (
     added_comment_tags_error,
     added_post_tags_error,
     normalize_tags,
+    parse_tag,
 )
 from tests.unit.builders import make_listed_tag, make_viewer
 from tests.unit.mocks import patch_calls
@@ -52,6 +54,25 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 )
 def test_normalize_tags(raw: str, tags: list[str]) -> None:
     assert normalize_tags(raw) == tags
+
+
+@pytest.mark.parametrize(
+    ("raw", "tag"),
+    [
+        ("Series.Frieren", "series.frieren"),
+        ("spoilers.x", "spoiler.x"),
+        ("series.re:zero", "series.re:zero"),
+        ("series.葬送のフリーレン", "series.葬送のフリーレン"),
+    ],
+)
+def test_parse_tag(raw: str, tag: str) -> None:
+    assert parse_tag(raw) == tag
+
+
+@pytest.mark.parametrize("raw", ["", " ", "a\nb", "a..b", "a\x00", "x" * (TAG_MAX_LENGTH + 1)])
+def test_parse_tag_refused(raw: str) -> None:
+    with pytest.raises(ValueError):
+        parse_tag(raw)
 
 
 @pytest.mark.parametrize(
