@@ -145,7 +145,10 @@ def test_edit_post_tags(register: Callable[[], Member]) -> None:
     response = author.post(tags_url, data={"tags": "series.Frieren\nmerch"})
     assert response.status_code == 303
     assert response.headers["location"] == post_path
-    assert "<li>series.frieren</li><li>merch</li>" in author.get(post_path).text
+    assert (
+        '<li><a href="/~anime?tag=series.frieren">series.frieren</a></li>'
+        '<li><a href="/~anime?tag=merch">merch</a></li>'
+    ) in author.get(post_path).text
 
 
 def test_edit_not_author(register: Callable[[], Member]) -> None:

@@ -6,9 +6,10 @@
 
 {#
   the query string of a listing link. activity and all time are the usual defaults, so they're left
-  out. a link to both writes sort=activity if this listing has another default view
+  out. a link to both writes sort=activity if this listing has another default view. the filter and
+  its all_groups are kept unless `filtered` is false
 #}
-{% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false) -%}
+{% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false, filtered=true) -%}
 ?{{ (([("sort", sort_value)] if sort_value != "activity" or (
     period_value == "all"
     and (default_view.sort.value, default_view.period.value) != ("activity", "all")
@@ -16,10 +17,28 @@
   + ([("period", period_value)] if period_value != "all" else [])
   + ([("after", after)] if after else [])
   + ([("before", before)] if before else [])
-  + ([("all_subgroups", "1")] if all_subgroups else [])) | urlencode }}
+  + ([("all_subgroups", "1")] if all_subgroups else [])
+  + ([("all_groups", "1")] if filtered and all_groups else [])
+  + ([(listing_filter.kind.value, listing_filter.value)] if filtered and listing_filter else [])) | urlencode }}
 {%- endmacro %}
 
-{% block title_full %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
+{#
+  the query string of a link from a filtered listing to the home page with the same filter. it always
+  has the sort because the home page can have another default view. without a period it's all time
+#}
+{% macro wider_query(all_groups) -%}
+?{{ ([("sort", sort.value)]
+  + ([("period", period.value)] if period.value != "all" else [])
+  + ([("all_groups", "1")] if all_groups else [])
+  + [(listing_filter.kind.value, listing_filter.value)]) | urlencode }}
+{%- endmacro %}
+
+{# follows "Posts" or "No posts" #}
+{% macro filter_match() -%}
+{% if listing_filter.kind.value == "tag" %}tagged "{{ listing_filter.value }}"{% else %}linking to {{ listing_filter.value }}{% endif %}
+{%- endmacro %}
+
+{% block title_full %}{% if listing_filter %}{{ listing_filter.value }} - {% endif %}{% if group %}~{{ group.path }} - {{ site_name }}{% else %}{{ site_name }}{% endif %}{% endblock %}
 
 {% block header_context %}{% if group %}{{ group_path_link(group.path) }}{% endif %}{% endblock %}
 
@@ -48,7 +67,8 @@
   </ul>
   {% endif %}
   {% set can_set_default = request.state.viewer and (sort, period) != (default_view.sort, default_view.period) %}
-  {% if can_set_default or has_own_default %}
+  {# the default is for the unfiltered listing #}
+  {% if not listing_filter and (can_set_default or has_own_default) %}
   <div class="listing-default">
     {% if can_set_default and group %}
     <form method="post" action="/~{{ group.path }}/listing-default">
@@ -74,10 +94,28 @@
 </nav>
 {% endif %}
 
+{% if listing_filter %}
+{% set viewer = request.state.viewer %}
+<p class="listing-filter">
+  Posts {{ filter_match() }} in {% if group %}~{{ group.path }}{% elif viewer and not all_groups %}your subscribed groups{% else %}all groups{% endif %}.
+  <a class="listing-filter-clear" href="{{ listing_query(sort.value, period.value, all_subgroups=all_subgroups, filtered=false) }}">Clear</a>
+  {% if group or viewer %}
+  <span class="listing-filter-wider">See also:
+    {% if viewer and (group or all_groups) %}<a href="/{{ wider_query(false) }}">subscribed groups</a>{% endif %}
+    {% if viewer and group %}·{% endif %}
+    {# logged out, the home page lists all groups without the key #}
+    {% if group or not all_groups %}<a href="/{{ wider_query(viewer is not none) }}">all groups</a>{% endif %}
+  </span>
+  {% endif %}
+</p>
+{% endif %}
+
 {% if posts %}
 <ol class="post-listing">
   {% for post in posts %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
 </ol>
+{% elif listing_filter %}
+<p class="listing-filter-empty">No posts {{ filter_match() }}{% if period.value != "all" %} in this period. <a href="{{ listing_query(sort.value, "all", all_subgroups=all_subgroups) }}">Show all time</a>{% else %}.{% endif %}</p>
 {% elif not group and request.state.viewer and not request.state.subscribed_groups %}
 <p>You aren't subscribed to any groups. <a href="/groups">Browse groups</a></p>
 {% else %}

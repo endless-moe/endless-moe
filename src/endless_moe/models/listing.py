@@ -1,4 +1,4 @@
-"""How a post listing is sorted and how far back it goes."""
+"""How a post listing is sorted, how far back it goes and what it's filtered by."""
 
 from dataclasses import dataclass
 from datetime import timedelta
@@ -38,3 +38,22 @@ class ListingView:
 
     sort: PostSort = PostSort.ACTIVITY
     period: ListingPeriod = ListingPeriod.ALL
+
+
+class FilterKind(StrEnum):
+    """What a listing is filtered by. The values are also the keys in the URL."""
+
+    TAG = "tag"
+    DOMAIN = "domain"
+
+
+@dataclass(frozen=True, slots=True)
+class ListingFilter:
+    """
+    Limits a listing to a tag with its sub-tags or a link domain with its subdomains.
+
+    `value` has to come from `services.tags.parse_tag` or `models.post.validate_domain`.
+    """
+
+    kind: FilterKind
+    value: str

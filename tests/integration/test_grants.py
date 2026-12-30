@@ -105,7 +105,10 @@ def test_tag_edit_pins_and_bars(
         data={"tags": f"merch\nspoilers\n{unlisted}", "reason": "marked"},
     )
     assert edited.status_code == 303
-    assert f"<li>{unlisted}</li>" in author.client.get(post_path).text
+    assert (
+        f'<li><a href="/~anime?tag={unlisted}">{unlisted}</a></li>'
+        in author.client.get(post_path).text
+    )
 
     # refused in the grace period too because pins and bars always apply to the author
     dropped = author.client.post(

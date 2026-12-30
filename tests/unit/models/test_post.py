@@ -13,6 +13,7 @@ from endless_moe.models.post import (
     TEXT_MAX_LENGTH,
     TITLE_MAX_LENGTH,
     DistinguishedAs,
+    validate_domain,
     validate_link,
     validate_text,
     validate_title,
@@ -66,6 +67,11 @@ def test_validate_title_rejects(title: str) -> None:
             "https://example.com/" + "a" * (LINK_MAX_LENGTH - 20),
             "https://example.com/" + "a" * (LINK_MAX_LENGTH - 20),
         ),
+        # the port isn't part of the host
+        (
+            f"https://{'a.' * 125}com:8080/",
+            f"https://{'a.' * 125}com:8080/",
+        ),
     ],
 )
 def test_validate_link_returns_canonical_form(link: str, canonical: str) -> None:
@@ -96,6 +102,50 @@ def test_validate_link_rejects(link: str) -> None:
 def test_validate_link_rejects_scheme(link: str) -> None:
     with pytest.raises(ValueError, match="http or https"):
         validate_link(link)
+
+
+@pytest.mark.parametrize("host", ["a" * 250 + ".com", "a." * 125 + "info"])
+def test_validate_link_rejects_long_host(host: str) -> None:
+    with pytest.raises(ValueError, match="domain in a link may not exceed 253"):
+        validate_link(f"https://{host}/")
+
+
+@pytest.mark.parametrize(
+    ("value", "domain"),
+    [
+        ("example.com", "example.com"),
+        (" WWW.Example.com ", "example.com"),
+        ("blog.example.com", "blog.example.com"),
+        ("xn--wgv71a.jp", "xn--wgv71a.jp"),
+        ("2001:db8::1", "2001:db8::1"),
+        ("localhost", "localhost"),
+        ("www.com", "www.com"),
+        ("www.", "www."),
+    ],
+)
+def test_validate_domain(value: str, domain: str) -> None:
+    assert validate_domain(value) == domain
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "  ",
+        "a b.com",
+        "a\x00.com",
+        "a/b",
+        "a\\b",
+        "a?b",
+        "a#b",
+        "u@a.com",
+        "[::1]",
+        "a" * (LINK_MAX_LENGTH + 1),
+    ],
+)
+def test_validate_domain_refused(value: str) -> None:
+    with pytest.raises(ValueError):
+        validate_domain(value)
 
 
 @pytest.mark.parametrize("text", ["x", "line one\nline two\n\ttabbed", "a" * TEXT_MAX_LENGTH])
@@ -141,6 +191,8 @@ def test_url_path(
         ("https://EXAMPLE.com:8080/x", "example.com"),
         # validate_link stores internationalized hosts as punycode
         ("https://www.xn--r8jz45g.jp/x", "xn--r8jz45g.jp"),
+        ("https://www.com/", "www.com"),
+        ("https://www./", "www."),
         (None, None),
     ],
 )
@@ -228,6 +280,19 @@ def test_tags_gin_index() -> None:
     index = next(i for i in _posts().indexes if i.name == "ix_posts_tags")
 
     assert "USING gin (tags)" in _ddl(CreateIndex(index))
+
+
+@pytest.mark.parametrize(
+    ("name", "expression"),
+    [
+        ("ix_posts_tag_paths", "tag_paths(tags)"),
+        ("ix_posts_link_domain_path", "domain_path(link_host(link))"),
+    ],
+)
+def test_filter_gist_indexes(name: str, expression: str) -> None:
+    index = next(i for i in _posts().indexes if i.name == name)
+
+    assert f"USING gist ({expression})" in _ddl(CreateIndex(index))
 
 
 def test_tag_lock_columns() -> None:

@@ -249,6 +249,7 @@ def test_post_page_admin_on_others_post(
     assert "<summary>2 earlier versions</summary>" in versions
     assert '<pre class="markdown-source">&lt;b&gt;old&lt;/b&gt; words</pre>' in versions
     assert '<pre class="markdown-source"></pre>' in versions
+    assert "<li>x</li>" in versions
     assert versions.index("purges Nov 18") < versions.index("purges Nov 17")
     article = post_article(text)
     assert 'class="edit-control"' not in article
@@ -1042,7 +1043,9 @@ def test_post_page_tagged_post_gated(
     text = client.get(post.url_path).text
 
     article = post_article(text)
-    label_at = article.index('<li class="tag-spoiler">spoiler.frieren</li>')
+    label_at = article.index(
+        '<li class="tag-spoiler"><a href="/~anime?tag=spoiler.frieren">spoiler.frieren</a></li>'
+    )
     gate_at = article.index('<details class="concealed">')
     text_at = article.index("<p>secret text</p>")
     gate_end = article.index("</details>", text_at)
@@ -1089,7 +1092,9 @@ def test_post_page_author_not_gated(
 
     text = client.get(post.url_path).text
 
-    assert '<li class="tag-spoiler">spoiler.frieren</li>' in text
+    assert (
+        '<li class="tag-spoiler"><a href="/~anime?tag=spoiler.frieren">spoiler.frieren</a></li>'
+    ) in text
     assert 'class="concealed' not in text
 
 
@@ -1104,7 +1109,7 @@ def test_post_page_deleted_tagged_post_gated_for_admin(
 
     assert article.startswith('<article id="post" class="post deleted-visible">')
     deleted_at = article.index("Deleted · purges")
-    label_at = article.index('<li class="tag-nsfw">nsfw</li>')
+    label_at = article.index('<li class="tag-nsfw"><a href="/~anime?tag=nsfw">nsfw</a></li>')
     gate_at = article.index('<details class="concealed concealed-nsfw">')
     assert deleted_at < gate_at
     assert label_at < gate_at < article.index("<p>secret text</p>")
@@ -1830,7 +1835,7 @@ def test_edit_post_tags_htmx_listing(
 
     text = listing_item(client.post(TAGS_URL, data={"tags": "frieren"}, headers=LISTING_HTMX))
 
-    assert "<li>frieren</li>" in text
+    assert '<li><a href="/~anime?sort=new&amp;period=7d&amp;tag=frieren">frieren</a></li>' in text
     assert 'id="tags-form-post-abc123"' in text
     mod_log_service.post_log.assert_not_awaited()
 

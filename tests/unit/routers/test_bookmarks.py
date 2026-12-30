@@ -106,7 +106,13 @@ def test_bookmarks_posts_tab(
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
-    post = make_post(slug="abc123", title="NGNL season 2 announced", user=make_user(id=9))
+    post = make_post(
+        slug="abc123",
+        title="NGNL season 2 announced",
+        link="https://example.com/a",
+        tags=["news"],
+        user=make_user(id=9),
+    )
     _page(bookmark_service, [post], new_comments={post.id: 2})
     ignore_service.ignored.return_value = frozenset({post.id})
 
@@ -120,6 +126,8 @@ def test_bookmarks_posts_tab(
     assert '<article id="post-item-abc123" class="post-listing-item">' in text
     assert ">NGNL season 2 announced</a>" in text
     assert '<a href="/~anime">~anime</a>' in text
+    assert '<li><a href="/~anime?tag=news">news</a></li>' in text
+    assert '(<a href="/~anime?domain=example.com">example.com</a>)' in text
     assert '<span class="post-new-comments">(2 new)</span>' in text
     assert 'action="/~anime/abc123/unbookmark"' in text
     assert 'action="/~anime/abc123/unignore"' in text
@@ -201,7 +209,9 @@ def test_bookmarks_hidden_post(
     values: PostFields = {
         "slug": "abc123",
         "title": "NGNL season 2 announced",
+        "link": "https://example.com/a",
         "excerpt": "Secret excerpt",
+        "tags": ["news"],
         "user": make_user(id=9, username="Poster"),
         **fields,
     }
@@ -214,6 +224,8 @@ def test_bookmarks_hidden_post(
     assert "NGNL" not in item
     assert "Secret excerpt" not in item
     assert "Poster" not in item
+    assert "post-tags" not in item
+    assert "post-domain" not in item
     assert 'action="/~anime/abc123/unbookmark"' in item
     assert 'class="permalink"' not in item
     assert "report-control" not in item

@@ -1,10 +1,12 @@
 {#
   a post's or comment's tags. spoiler and NSFW tags get their own colour. `listed` is the TagList
-  that colours the other tags. without it they stay plain
+  that colours the other tags. without it they stay plain. with `post`, each tag links to a listing
+  filtered by it. that's the listing at `filter_base`, or the post's group on pages without one.
+  import with context if `post` is given. it reads filter_base
 #}
-{% macro tag_list(tags, listed=none) -%}
+{% macro tag_list(tags, listed=none, post=none) -%}
 {% if tags %}
-<ul class="post-tags">{% for tag in tags %}{% set kind = tag_kind(tag) %}{% set hue = listed.hue(tag) if listed else none %}<li{% if kind %} class="tag-{{ kind }}"{% elif hue is not none %} class="tag-hue-{{ hue }}"{% endif %}>{{ tag }}</li>{% endfor %}</ul>
+<ul class="post-tags">{% for tag in tags %}{% set kind = tag_kind(tag) %}{% set hue = listed.hue(tag) if listed else none %}<li{% if kind %} class="tag-{{ kind }}"{% elif hue is not none %} class="tag-hue-{{ hue }}"{% endif %}>{% if post %}<a href="{{ filter_url(filter_base | default(none), post.group.path, "tag", tag) }}">{{ tag }}</a>{% else %}{{ tag }}{% endif %}</li>{% endfor %}</ul>
 {% endif %}
 {%- endmacro %}
 

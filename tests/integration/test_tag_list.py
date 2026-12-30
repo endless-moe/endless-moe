@@ -88,17 +88,18 @@ def test_post_tag_colors(admin_client: httpx2.Client, register: Callable[[], Mem
     assert created.status_code == 303
     post_path = created.headers["location"]
     base = post_path.rpartition("/")[0]
-    assert f"<li>{root}.sub</li>" in author.get(post_path).text
+    assert f'<li><a href="/~anime?tag={root}.sub">{root}.sub</a></li>' in author.get(post_path).text
 
     _change(holder.client, f"/mod/tags/{slug}", {"hue": "255"})
     comment = author.post(f"{base}/comments", data={"text": "Hi", "tags": "nsfw"})
     assert comment.status_code == 303
 
-    colored = f'<li class="tag-hue-255">{root}.sub</li>'
     page = author.get(post_path).text
-    assert colored in page
+    assert f'<li class="tag-hue-255"><a href="/~anime?tag={root}.sub">{root}.sub</a></li>' in page
     assert '<li class="tag-nsfw">nsfw</li>' in page
-    assert colored in author.get("/~anime?sort=new").text
+    assert (
+        f'<li class="tag-hue-255"><a href="/~anime?sort=new&amp;tag={root}.sub">{root}.sub</a></li>'
+    ) in author.get("/~anime?sort=new").text
 
 
 def test_post_tags_checked(admin_client: httpx2.Client, register: Callable[[], Member]) -> None:
@@ -114,7 +115,7 @@ def test_post_tags_checked(admin_client: httpx2.Client, register: Callable[[], M
     assert created.status_code == 303
     post_path = created.headers["location"]
     base = post_path.rpartition("/")[0]
-    assert f"<li>{root}</li>" in author.get(post_path).text
+    assert f'<li><a href="/~anime?tag={root}">{root}</a></li>' in author.get(post_path).text
 
     _change(holder.client, f"/mod/tags/{slug}/retire")
     refused = author.post("/~anime/submit", data=data)
@@ -125,7 +126,7 @@ def test_post_tags_checked(admin_client: httpx2.Client, register: Callable[[], M
     assert edited.status_code == 303
     page = author.get(post_path).text
     assert "Changed words" in page
-    assert f"<li>{root}</li>" in page
+    assert f'<li><a href="/~anime?tag={root}">{root}</a></li>' in page
 
     mod_only = author.post("/~anime/submit", data=data | {"tags": "ama"})
     assert mod_only.status_code == 422

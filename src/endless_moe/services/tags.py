@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.tag_list import list_listed_tags
 from endless_moe.models.listed_tag import RESERVED_ROOT, TagList
-from endless_moe.models.tags import tag_kind
+from endless_moe.models.tags import tag_kind, validate_tags
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 
@@ -29,6 +29,15 @@ def normalize_tags(raw: str) -> list[str]:
         if tag and tag not in tags:
             tags.append(tag)
     return tags
+
+
+def parse_tag(raw: str) -> str:
+    """Normalize and check text that has to be exactly one tag. The tag list isn't checked."""
+    tags = normalize_tags(raw)
+    if len(tags) != 1:
+        raise ValueError("Enter one tag.")
+    validate_tags(tags)
+    return tags[0]
 
 
 async def added_post_tags_error(

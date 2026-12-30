@@ -93,8 +93,10 @@ def test_post_page(member: httpx2.Client) -> None:
     assert "<strong>bold</strong>" in page.text
     assert '<a href="/~anime/wiki" rel="nofollow ugc">~anime/wiki</a>' in page.text
     assert " ~no_such_group</p>" in page.text
-    assert '<li class="tag-spoiler">spoiler.frieren</li>' in page.text
-    assert "<li>series.season 2</li>" in page.text
+    assert (
+        '<li class="tag-spoiler"><a href="/~anime?tag=spoiler.frieren">spoiler.frieren</a></li>'
+    ) in page.text
+    assert '<li><a href="/~anime?tag=series.season+2">series.season 2</a></li>' in page.text
 
 
 def test_non_ascii_title_redirect_followed(member: httpx2.Client) -> None:
