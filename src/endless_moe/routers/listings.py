@@ -12,20 +12,14 @@ from endless_moe.deps import (
 )
 from endless_moe.models.group import Group
 from endless_moe.models.listing import (
-    FilterKind,
     ListingFilter,
     ListingPeriod,
     ListingView,
     PostSort,
 )
-from endless_moe.models.post import (
-    TITLE_MAX_LENGTH,
-    validate_domain,
-)
+from endless_moe.models.post import TITLE_MAX_LENGTH
 from endless_moe.models.tags import TAG_MAX_LENGTH, TAGS_MAX_COUNT
-from endless_moe.routers import (
-    Router,
-)
+from endless_moe.routers import Router, parse_filter
 from endless_moe.routers._items import (
     moved,
 )
@@ -33,7 +27,6 @@ from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.reports import ReportService
-from endless_moe.services.tags import parse_tag
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -61,20 +54,6 @@ def _parse_listing(
         raise HTTPException(status.HTTP_404_NOT_FOUND) from None
 
 
-def _parse_filter(tag: str | None, domain: str | None) -> ListingFilter | None:
-    # a listing has one filter at a time
-    if tag is not None and domain is not None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND)
-    try:
-        if tag is not None:
-            return ListingFilter(FilterKind.TAG, parse_tag(tag))
-        if domain is not None:
-            return ListingFilter(FilterKind.DOMAIN, validate_domain(domain))
-    except ValueError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND) from None
-    return None
-
-
 async def _listing_page(
     request: Request,
     mod_note_service: ModNoteService,
@@ -91,6 +70,7 @@ async def _listing_page(
     has_subgroups: bool = False,
     listing_filter: ListingFilter | None = None,
     all_groups: bool = False,
+    unfiltered: bool = False,
 ) -> HTMLResponse:
     viewer = request.state.viewer
     url = request.url
@@ -111,7 +91,11 @@ async def _listing_page(
             "all_subgroups": all_subgroups,
             "has_subgroups": has_subgroups,
             "listing_filter": listing_filter,
+            # None hides the Ignore button
+            "filter_ignored": await ignore_service.filter_ignored(viewer, listing_filter),
             "all_groups": all_groups,
+            "unfiltered": unfiltered,
+            "ignores_apply": page.ignores_apply,
             # the tag and domain links of the posts filter this listing
             "filter_base": f"{url.path}?{url.query}" if url.query else url.path,
             "submit_group": group,
@@ -148,13 +132,16 @@ async def front_page(
     tag: str | None = None,
     domain: str | None = None,
     all_groups: str | None = None,
+    unfiltered: str | None = None,
 ) -> Response:
     viewer = request.state.viewer
     default_view = ListingView() if viewer is None else viewer.preferences.home_view
     view = _parse_listing(sort, period, after, before) or default_view
-    listing_filter = _parse_filter(tag, domain)
+    listing_filter = parse_filter(tag, domain)
     # the home page only lists all groups for a filter
     if all_groups is not None and (all_groups != "1" or listing_filter is None):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if unfiltered not in (None, "1"):
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     page = await post_service.front_page(
         after,
@@ -164,6 +151,7 @@ async def front_page(
         viewer,
         listing_filter=listing_filter,
         all_groups=all_groups is not None,
+        unfiltered=unfiltered is not None,
     )
     return await _listing_page(
         request,
@@ -176,6 +164,7 @@ async def front_page(
         default_view,
         listing_filter=listing_filter,
         all_groups=all_groups is not None,
+        unfiltered=unfiltered is not None,
     )
 
 
@@ -195,10 +184,11 @@ async def group_page(
     all_subgroups: str | None = None,
     tag: str | None = None,
     domain: str | None = None,
+    unfiltered: str | None = None,
 ) -> Response:
     view = _parse_listing(sort, period, after, before)
-    listing_filter = _parse_filter(tag, domain)
-    if all_subgroups not in (None, "1"):
+    listing_filter = parse_filter(tag, domain)
+    if all_subgroups not in (None, "1") or unfiltered not in (None, "1"):
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     listing = await post_service.group_page(
         group_path,
@@ -208,6 +198,7 @@ async def group_page(
         request.state.viewer,
         all_subgroups=all_subgroups is not None,
         listing_filter=listing_filter,
+        unfiltered=unfiltered is not None,
     )
     group = listing.group
     if group.path != group_path:
@@ -227,4 +218,5 @@ async def group_page(
         all_subgroups=all_subgroups is not None,
         has_subgroups=listing.has_subgroups,
         listing_filter=listing_filter,
+        unfiltered=unfiltered is not None,
     )

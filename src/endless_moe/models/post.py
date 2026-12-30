@@ -80,15 +80,24 @@ def validate_link(value: str) -> str:
     return link
 
 
-def _without_www(host: str) -> str:
+def _plain_host(host: str) -> str:
+    """
+    Remove "www." from the start of a host and dots from its end.
+
+    A plain host stays the same. The site's links and forms contain plain hosts, which are parsed
+    again when they're used. That's why a repeated "www." is removed as a whole.
+    """
+    # browsers open "example.com." as "example.com". a host of only dots stays as it is
+    host = host.rstrip(".") or host
     # in "www.com" the "www" is the domain's name and not a prefix
-    rest = host.removeprefix("www.")
-    return rest if "." in rest else host
+    while host.startswith("www.") and "." in (rest := host.removeprefix("www.")):
+        host = rest
+    return host
 
 
 def validate_domain(value: str) -> str:
     """Check a domain to look for and return it in the form that `Post.link_domain` has."""
-    domain = _without_www(value.strip().lower())
+    domain = _plain_host(value.strip().lower())
     if not domain:
         raise ValueError("Domains can't be blank.")
     if len(domain) > LINK_MAX_LENGTH:
@@ -232,12 +241,12 @@ class Post(
 
     @property
     def link_domain(self) -> str | None:
-        """Host of `link` without a "www." prefix."""
+        """Host of `link` without "www." at the start or a dot at the end."""
         # the SQL function `link_host` finds the host for the domain filter. both have to give the
         # same result or the domain shown on a post wouldn't find it
         if self.link is None:
             return None
-        return _without_www(urlsplit(self.link).hostname or "")
+        return _plain_host(urlsplit(self.link).hostname or "")
 
 
 # defined after the class: the mixin columns only exist on the mapped class

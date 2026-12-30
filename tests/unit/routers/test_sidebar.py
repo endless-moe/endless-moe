@@ -31,6 +31,8 @@ def _nav(text: str, label: str) -> str:
         ("/user/MyUser", "/user/MyUser"),
         ("/bookmarks", "/bookmarks"),
         ("/ignored", "/ignored"),
+        ("/ignored/tags", "/ignored"),
+        ("/ignored/tags/add", "/ignored"),
         ("/notifications", "/notifications"),
         ("/messages", "/messages"),
         ("/messages/mods", "/messages"),
@@ -141,7 +143,7 @@ def test_user_menu_on_personal_page(
     assert "<h2>Account</h2>" not in menu
     assert '<a href="/user/MyUser">Your posts</a>' in menu
     assert '<a href="/bookmarks">Bookmarks</a>' in menu
-    assert '<a href="/ignored">Ignored posts</a>' in menu
+    assert '<a href="/ignored">Ignored</a>' in menu
     assert (
         '<a href="/notifications" aria-current="page">Notifications</a>'
         ' <span class="unread-count">5</span>'

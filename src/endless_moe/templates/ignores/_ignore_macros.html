@@ -10,3 +10,28 @@
   <button type="submit">{% if ignored %}Unignore{% else %}Ignore{% endif %}</button>
 </form>
 {%- endmacro %}
+
+{#
+  the Ignore or Unignore button for the tag or domain `item`, a ListingFilter. for htmx the response
+  replaces `target`. `error` says why the last submit was refused
+#}
+{% macro filter_ignore_toggle(item, ignored, target="this", error=none) -%}
+{% set action = "/ignored/tags/remove" if ignored else "/ignored/tags/add" %}
+<form class="filter-ignore-control" method="post" action="{{ action }}" {{ form_attrs(action, target=target) }}>
+  <input type="hidden" name="{{ item.kind.value }}" value="{{ item.value }}">
+  <button class="btn" type="submit">{% if ignored %}Unignore{% else %}Ignore{% endif %}</button>
+  {%- if error %}
+  <span class="form-error" role="alert">{{ error }} <a href="/ignored/tags">Manage</a></span>
+  {%- endif %}
+</form>
+{%- endmacro %}
+
+{# the tabs of the ignored pages. `current` is "posts" or "tags" #}
+{% macro ignored_tabs(current) -%}
+<nav class="tabs" aria-label="Ignored type">
+  <ul>
+    <li><a href="/ignored"{% if current == "posts" %} aria-current="page"{% endif %}>Posts</a></li>
+    <li><a href="/ignored/tags"{% if current == "tags" %} aria-current="page"{% endif %}>Tags and domains</a></li>
+  </ul>
+</nav>
+{%- endmacro %}

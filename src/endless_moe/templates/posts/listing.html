@@ -1,15 +1,17 @@
 {% extends "base.html" %}
 {% from "posts/_post_listing_macros.html" import post_listing_item with context %}
 {% from "groups/_subscription_macros.html" import subscription_toggle %}
+{% from "ignores/_ignore_macros.html" import filter_ignore_toggle %}
 {% from "macros/groups.html" import group_path_link %}
 {% from "macros/pagination.html" import pagination %}
 
 {#
   the query string of a listing link. activity and all time are the usual defaults, so they're left
   out. a link to both writes sort=activity if this listing has another default view. the filter and
-  its all_groups are kept unless `filtered` is false
+  its all_groups are kept unless `filtered` is false. `show_ignored` sets the `unfiltered` key, which
+  is kept by default
 #}
-{% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false, filtered=true) -%}
+{% macro listing_query(sort_value, period_value, after=none, before=none, all_subgroups=false, filtered=true, show_ignored=unfiltered) -%}
 ?{{ (([("sort", sort_value)] if sort_value != "activity" or (
     period_value == "all"
     and (default_view.sort.value, default_view.period.value) != ("activity", "all")
@@ -19,6 +21,7 @@
   + ([("before", before)] if before else [])
   + ([("all_subgroups", "1")] if all_subgroups else [])
   + ([("all_groups", "1")] if filtered and all_groups else [])
+  + ([("unfiltered", "1")] if show_ignored else [])
   + ([(listing_filter.kind.value, listing_filter.value)] if filtered and listing_filter else [])) | urlencode }}
 {%- endmacro %}
 
@@ -30,6 +33,7 @@
 ?{{ ([("sort", sort.value)]
   + ([("period", period.value)] if period.value != "all" else [])
   + ([("all_groups", "1")] if all_groups else [])
+  + ([("unfiltered", "1")] if unfiltered else [])
   + [(listing_filter.kind.value, listing_filter.value)]) | urlencode }}
 {%- endmacro %}
 
@@ -67,7 +71,7 @@
   </ul>
   {% endif %}
   {% set can_set_default = request.state.viewer and (sort, period) != (default_view.sort, default_view.period) %}
-  {# the default is for the unfiltered listing #}
+  {# the default is for the listing without a tag or domain #}
   {% if not listing_filter and (can_set_default or has_own_default) %}
   <div class="listing-default">
     {% if can_set_default and group %}
@@ -96,9 +100,11 @@
 
 {% if listing_filter %}
 {% set viewer = request.state.viewer %}
-<p class="listing-filter">
+{# not a <p>, which can't contain the form #}
+<div class="listing-filter">
   Posts {{ filter_match() }} in {% if group %}~{{ group.path }}{% elif viewer and not all_groups %}your subscribed groups{% else %}all groups{% endif %}.
   <a class="listing-filter-clear" href="{{ listing_query(sort.value, period.value, all_subgroups=all_subgroups, filtered=false) }}">Clear</a>
+  {% if filter_ignored is not none %}{{ filter_ignore_toggle(listing_filter, filter_ignored) }}{% endif %}
   {% if group or viewer %}
   <span class="listing-filter-wider">See also:
     {% if viewer and (group or all_groups) %}<a href="/{{ wider_query(false) }}">subscribed groups</a>{% endif %}
@@ -107,7 +113,7 @@
     {% if group or not all_groups %}<a href="/{{ wider_query(viewer is not none) }}">all groups</a>{% endif %}
   </span>
   {% endif %}
-</p>
+</div>
 {% endif %}
 
 {% if posts %}
@@ -120,6 +126,14 @@
 <p>You aren't subscribed to any groups. <a href="/groups">Browse groups</a></p>
 {% else %}
 <p>{% if period is defined and period.value != "all" %}No posts in this period.{% else %}No posts yet.{% endif %}</p>
+{% endif %}
+
+{% if ignores_apply %}
+<p class="listing-ignores">
+  Posts with tags or domains you ignore are {% if unfiltered %}shown{% else %}hidden{% endif %}.
+  <a href="{{ listing_query(sort.value, period.value, all_subgroups=all_subgroups, show_ignored=not unfiltered) }}">{% if unfiltered %}Hide them{% else %}Show them{% endif %}</a>
+  · <a href="/ignored/tags">Manage</a>
+</p>
 {% endif %}
 
 {{ pagination(

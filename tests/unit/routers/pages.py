@@ -79,6 +79,21 @@ def hx_form(action: str) -> str:
     )
 
 
+def filter_toggle(field: str, value: str, *, ignored: bool, error: str = "") -> str:
+    """
+    Return the Ignore or Unignore form of a filtered listing on one line with single spaces.
+
+    `value` and `error` are HTML.
+    """
+    action = "/ignored/tags/remove" if ignored else "/ignored/tags/add"
+    return (
+        f'<form class="filter-ignore-control" method="post" action="{action}" {hx_form(action)}>'
+        f' <input type="hidden" name="{field}" value="{value}">'
+        f' <button class="btn" type="submit">{"Unignore" if ignored else "Ignore"}</button>'
+        f"{error} </form>"
+    )
+
+
 def listing_row(client: TestClient, post_service: MagicMock, post: Post) -> str:
     """Return the item's actions row on the ~anime listing at LISTING_BACK, or "" if none."""
     post_service.group_page.return_value = GroupListing(

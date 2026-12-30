@@ -120,11 +120,18 @@ def test_validate_link_rejects_long_host(host: str) -> None:
         ("2001:db8::1", "2001:db8::1"),
         ("localhost", "localhost"),
         ("www.com", "www.com"),
-        ("www.", "www."),
+        ("www.", "www"),
+        ("www.www.example.com", "example.com"),
+        ("www.www.com", "www.com"),
+        ("example.com.", "example.com"),
+        ("www.example.com..", "example.com"),
+        (".", "."),
     ],
 )
 def test_validate_domain(value: str, domain: str) -> None:
     assert validate_domain(value) == domain
+    # links on the site contain the result, which is checked again when they're opened
+    assert validate_domain(domain) == domain
 
 
 @pytest.mark.parametrize(
@@ -192,7 +199,9 @@ def test_url_path(
         # validate_link stores internationalized hosts as punycode
         ("https://www.xn--r8jz45g.jp/x", "xn--r8jz45g.jp"),
         ("https://www.com/", "www.com"),
-        ("https://www./", "www."),
+        ("https://www./", "www"),
+        ("https://www.www.example.com/x", "example.com"),
+        ("https://example.com./x", "example.com"),
         (None, None),
     ],
 )

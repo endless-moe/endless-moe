@@ -15,6 +15,7 @@ from endless_moe.data.group_listing_defaults import delete_user_group_listing_de
 from endless_moe.data.group_subscriptions import delete_user_group_subscriptions
 from endless_moe.data.ignores import delete_user_ignores
 from endless_moe.data.invites import delete_unused_invite_codes
+from endless_moe.data.listing_ignores import delete_user_listing_ignores
 from endless_moe.data.notifications import delete_user_notifications
 from endless_moe.data.password_resets import cancel_password_reset
 from endless_moe.data.post_visits import delete_user_post_visits
@@ -115,6 +116,7 @@ class UserService:
         await delete_user_post_visits(self.session, user_id=locked.id)
         await delete_user_bookmarks(self.session, user_id=locked.id)
         await delete_user_ignores(self.session, user_id=locked.id)
+        await delete_user_listing_ignores(self.session, user_id=locked.id)
         await delete_user_group_subscriptions(self.session, user_id=locked.id)
         await delete_user_group_listing_defaults(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)

@@ -135,6 +135,7 @@ async def _list(
     sort: PostSort = PostSort.NEW,
     since: datetime | None = None,
     ignored_by: int | None = None,
+    listing_ignores_of: int | None = None,
     listing_filter: ListingFilter | None = None,
 ) -> PostPage:
     return await list_posts(
@@ -147,6 +148,7 @@ async def _list(
         sort=sort,
         since=since,
         ignored_by=ignored_by,
+        listing_ignores_of=listing_ignores_of,
         listing_filter=listing_filter,
     )
 
@@ -314,12 +316,50 @@ async def test_list_posts_ignored_by(session: MagicMock) -> None:
     assert 7 in params(session.scalars.await_args.args[0]).values()
 
 
-async def test_list_posts_without_ignored_by(session: MagicMock) -> None:
+async def test_list_posts_without_ignores(session: MagicMock) -> None:
     session.scalars.return_value = []
 
     await _list(session)
 
-    assert "post_ignores" not in sql(session.scalars.await_args.args[0])
+    compiled = sql(session.scalars.await_args.args[0])
+    assert "post_ignores" not in compiled
+    assert "listing_ignores" not in compiled
+
+
+@pytest.mark.parametrize(
+    ("viewed", "skipped_tags", "skipped_domains"),
+    [
+        (None, "", ""),
+        (
+            ListingFilter(FilterKind.TAG, "ask.survey"),
+            " AND NOT (tag_path('ask.survey') <@ tag_path(listing_ignores.value))",
+            "",
+        ),
+        (
+            ListingFilter(FilterKind.DOMAIN, "example.com"),
+            "",
+            " AND NOT (domain_path('example.com') <@ domain_path(listing_ignores.value))",
+        ),
+    ],
+)
+async def test_list_posts_listing_ignores(
+    session: MagicMock, viewed: ListingFilter | None, skipped_tags: str, skipped_domains: str
+) -> None:
+    session.scalars.return_value = []
+
+    await _list(session, listing_ignores_of=7, listing_filter=viewed)
+
+    assert (
+        " AND (posts.user_id = 7"
+        " OR NOT (tag_paths(posts.tags) <@ ANY (array((SELECT tag_path(listing_ignores.value)"
+        " AS tag_path_1 FROM listing_ignores WHERE listing_ignores.user_id = 7"
+        f" AND listing_ignores.kind = 'tag'{skipped_tags}))))"
+        " AND (posts.link IS NULL"
+        " OR NOT (domain_path(link_host(posts.link)) <@ ANY (array(("
+        "SELECT domain_path(listing_ignores.value) AS domain_path_1 FROM listing_ignores"
+        " WHERE listing_ignores.user_id = 7"
+        f" AND listing_ignores.kind = 'domain'{skipped_domains}))))))"
+    ) in sql(session.scalars.await_args.args[0], literal_binds=True)
 
 
 async def test_list_posts_after_ignored_cursor(session: MagicMock) -> None:
@@ -588,6 +628,7 @@ async def test_list_posts_before_reaches_start_keeps_conditions(session: MagicMo
         limit=2,
         before="p2",
         ignored_by=7,
+        listing_ignores_of=7,
         listing_filter=ListingFilter(FilterKind.TAG, "ask.survey"),
     )
 
@@ -596,6 +637,7 @@ async def test_list_posts_before_reaches_start_keeps_conditions(session: MagicMo
     assert "(posts.created_at, posts.id)" not in compiled
     assert "NOT (EXISTS (SELECT * FROM post_ignores" in compiled
     assert 7 in params(rerun).values()
+    assert "tag_paths(posts.tags) <@ ANY (array((SELECT" in compiled
     assert "tag_paths(posts.tags) <@ tag_path(" in compiled
     assert "ask.survey" in params(rerun).values()
 

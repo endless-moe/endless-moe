@@ -55,6 +55,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> SimpleNamespace:
         "delete_user_post_visits",
         "delete_user_bookmarks",
         "delete_user_ignores",
+        "delete_user_listing_ignores",
         "delete_user_group_subscriptions",
         "delete_user_group_listing_defaults",
         "delete_user_notifications",
@@ -238,6 +239,7 @@ async def test_delete_removes_personal_rows(
     order.attach_mock(calls.delete_user_post_visits, "delete_user_post_visits")
     order.attach_mock(calls.delete_user_bookmarks, "delete_user_bookmarks")
     order.attach_mock(calls.delete_user_ignores, "delete_user_ignores")
+    order.attach_mock(calls.delete_user_listing_ignores, "delete_user_listing_ignores")
     order.attach_mock(calls.delete_user_group_subscriptions, "delete_user_group_subscriptions")
     order.attach_mock(
         calls.delete_user_group_listing_defaults, "delete_user_group_listing_defaults"
@@ -255,6 +257,7 @@ async def test_delete_removes_personal_rows(
         call.delete_user_post_visits(session, user_id=7),
         call.delete_user_bookmarks(session, user_id=7),
         call.delete_user_ignores(session, user_id=7),
+        call.delete_user_listing_ignores(session, user_id=7),
         call.delete_user_group_subscriptions(session, user_id=7),
         call.delete_user_group_listing_defaults(session, user_id=7),
         call.delete_user_notifications(session, recipient_id=7),
@@ -326,6 +329,7 @@ async def test_delete_concurrently_deleted(
     calls.delete_user_post_visits.assert_not_awaited()
     calls.delete_user_bookmarks.assert_not_awaited()
     calls.delete_user_ignores.assert_not_awaited()
+    calls.delete_user_listing_ignores.assert_not_awaited()
     calls.delete_user_group_subscriptions.assert_not_awaited()
     calls.delete_user_group_listing_defaults.assert_not_awaited()
     calls.record_audit_event.assert_not_called()

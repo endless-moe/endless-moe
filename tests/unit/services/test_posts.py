@@ -83,6 +83,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group, user: User) -> SimpleNa
         "get_group_listing_default",
         "group_has_subgroups",
         "list_groups",
+        "listing_ignores_apply",
         "list_group_paths",
         "list_subscribed_group_ids",
         "list_subtree_group_ids",
@@ -130,6 +131,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, group: Group, user: User) -> SimpleNa
     calls.create_post.return_value = make_post(id=3, title="Title")
     calls.get_post.return_value = None
     calls.list_posts.return_value = PostPage([], None)
+    calls.listing_ignores_apply.return_value = False
     calls.list_user_posts.return_value = UserPostPage([], None)
     calls.list_user_comments.return_value = UserCommentPage([], None)
     calls.list_user_items.return_value = UserItemPage([], None)
@@ -460,9 +462,11 @@ async def test_front_page_logged_out(
         sort=sort,
         since=since,
         ignored_by=None,
+        listing_ignores_of=None,
         listing_filter=None,
     )
     calls.count_new_comments.assert_not_awaited()
+    calls.listing_ignores_apply.assert_not_awaited()
     calls.list_subscribed_group_ids.assert_not_awaited()
 
 
@@ -504,21 +508,31 @@ async def test_group_page_logged_out(
         sort=view.sort,
         since=since,
         ignored_by=None,
+        listing_ignores_of=None,
         listing_filter=None,
     )
     calls.count_new_comments.assert_not_awaited()
+    calls.listing_ignores_apply.assert_not_awaited()
 
 
-async def test_front_page_new_comments(
-    service: PostService, session: MagicMock, calls: SimpleNamespace
+@pytest.mark.parametrize(("unfiltered", "listing_ignores_of"), [(False, 7), (True, None)])
+async def test_front_page_logged_in(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    unfiltered: bool,
+    listing_ignores_of: int | None,
 ) -> None:
     posts = [make_post(id=3, slug="abc12"), make_post(id=5, slug="def34")]
     calls.list_posts.return_value = PostPage(posts, "def34")
     calls.count_new_comments.return_value = {3: 2}
+    calls.listing_ignores_apply.return_value = True
 
-    page = await service.front_page(None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER)
+    page = await service.front_page(
+        None, None, PostSort.NEW, ListingPeriod.ALL, VIEWER, unfiltered=unfiltered
+    )
 
-    assert page == PostPage(posts, "def34", {3: 2})
+    assert page == PostPage(posts, "def34", {3: 2}, ignores_apply=True)
     calls.list_posts.assert_awaited_once_with(
         session,
         limit=POSTS_PER_PAGE,
@@ -528,18 +542,27 @@ async def test_front_page_new_comments(
         sort=PostSort.NEW,
         since=None,
         ignored_by=7,
+        listing_ignores_of=listing_ignores_of,
         listing_filter=None,
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3, 5])
+    calls.listing_ignores_apply.assert_awaited_once_with(session, user_id=7, viewed=None)
     calls.list_subscribed_group_ids.assert_awaited_once_with(session, user_id=7)
 
 
-async def test_group_page_new_comments(
-    service: PostService, session: MagicMock, calls: SimpleNamespace, group: Group
+@pytest.mark.parametrize(("unfiltered", "listing_ignores_of"), [(False, 7), (True, None)])
+async def test_group_page_logged_in(
+    service: PostService,
+    session: MagicMock,
+    calls: SimpleNamespace,
+    group: Group,
+    unfiltered: bool,
+    listing_ignores_of: int | None,
 ) -> None:
     posts = [make_post(id=3, slug="abc12")]
     calls.list_posts.return_value = PostPage(posts, None)
     calls.count_new_comments.return_value = {3: 4}
+    calls.listing_ignores_apply.return_value = True
 
     result = await service.group_page(
         "Anime",
@@ -548,11 +571,12 @@ async def test_group_page_new_comments(
         ListingView(PostSort.NEW, ListingPeriod.ALL),
         VIEWER,
         all_subgroups=False,
+        unfiltered=unfiltered,
     )
 
     assert result == GroupListing(
         group,
-        PostPage(posts, None, {3: 4}),
+        PostPage(posts, None, {3: 4}, ignores_apply=True),
         has_subgroups=False,
         view=ListingView(PostSort.NEW, ListingPeriod.ALL),
     )
@@ -565,9 +589,11 @@ async def test_group_page_new_comments(
         sort=PostSort.NEW,
         since=None,
         ignored_by=7,
+        listing_ignores_of=listing_ignores_of,
         listing_filter=None,
     )
     calls.count_new_comments.assert_awaited_once_with(session, user_id=7, post_ids=[3])
+    calls.listing_ignores_apply.assert_awaited_once_with(session, user_id=7, viewed=None)
 
 
 @pytest.mark.parametrize(
@@ -603,8 +629,10 @@ async def test_front_page_filter(
         sort=PostSort.NEW,
         since=None,
         ignored_by=7,
+        listing_ignores_of=7,
         listing_filter=listing_filter,
     )
+    calls.listing_ignores_apply.assert_awaited_once_with(session, user_id=7, viewed=listing_filter)
     assert calls.list_subscribed_group_ids.await_count == subscription_reads
 
 
@@ -630,8 +658,10 @@ async def test_group_page_filter(
         sort=PostSort.NEW,
         since=None,
         ignored_by=7,
+        listing_ignores_of=7,
         listing_filter=listing_filter,
     )
+    calls.listing_ignores_apply.assert_awaited_once_with(session, user_id=7, viewed=listing_filter)
 
 
 async def test_group_page_unknown(service: PostService, calls: SimpleNamespace) -> None:

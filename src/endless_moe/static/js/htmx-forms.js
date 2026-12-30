@@ -2,6 +2,8 @@
 //
 // - shows a message in the form when a submit fails without swapping
 // - focuses the first invalid field or error after an error swap
+// - focuses the new button when a form such as Subscribe is replaced by its opposite
+// - focuses the next button when a form in a `data-focus-list` element removes its own entry
 // - on forms with `data-keep-passwords`, puts typed passwords and `data-keep` inputs (such as a
 //   recovery email) back after an error swap, since the server never sends them back
 // - removes a form's status message once a field changes
@@ -16,6 +18,10 @@ const SWAPPED_ERRORS = [422, 429];
 // the swap target's id and the kept inputs' values by input id, from `htmx:before:swap` until
 // `htmx:after:swap`. keyed by the request's ctx
 const pendingSwaps = new WeakMap();
+
+// for requests whose submit button had the focus: whether it showed a focus ring and its position
+// among the buttons of its `data-focus-list`. keyed by the request's ctx
+const submitFocus = new WeakMap();
 
 function showUnexpectedError(form) {
   form.querySelector(":scope > .htmx-error")?.remove();
@@ -38,6 +44,15 @@ function showUnexpectedError(form) {
 
 document.addEventListener("htmx:before:request", (event) => {
   event.target.querySelector(":scope > .htmx-error")?.remove();
+  // checked before the request because browsers drop the focus of a disabled button
+  const button = event.target.matches("form") && event.target.querySelector("[type=submit]:focus");
+  if (button) {
+    const buttons = button.closest("[data-focus-list]")?.querySelectorAll("[type=submit]") ?? [];
+    submitFocus.set(event.detail.ctx, {
+      focusVisible: button.matches(":focus-visible"),
+      index: Math.max([...buttons].indexOf(button), 0),
+    });
+  }
 });
 
 // a Markdown field's preview requests aren't from a form. their errors go in its status line
@@ -128,6 +143,30 @@ document.addEventListener("htmx:after:swap", (event) => {
       invalid.setAttribute("tabindex", "-1");
     }
     invalid.focus();
+  }
+});
+
+// htmx only keeps the focus on elements with an id. without this, someone using the keyboard would
+// start over at the top of the page. the focus stays put if it moved during the request or if the
+// listener above set it
+document.addEventListener("htmx:after:swap", (event) => {
+  const { ctx } = event.detail;
+  if (
+    submitFocus.has(ctx) &&
+    event.target.matches("form, [data-focus-list]") &&
+    (document.activeElement === null || document.activeElement === document.body)
+  ) {
+    // browsers would show the ring after a mouse click too
+    const { focusVisible, index } = submitFocus.get(ctx);
+    const buttons = event.target.querySelectorAll("[type=submit]");
+    const button = buttons[Math.min(index, buttons.length - 1)];
+    if (button) {
+      button.focus({ focusVisible });
+    } else {
+      // the list is empty now and only has a message
+      event.target.setAttribute("tabindex", "-1");
+      event.target.focus({ focusVisible });
+    }
   }
 });
 

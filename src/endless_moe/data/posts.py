@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
+from endless_moe.data.listing_ignores import not_ignored
 from endless_moe.db import insert_with_slug
 from endless_moe.errors import NotFound
 from endless_moe.lib.cursors import TimeCursor
@@ -71,6 +72,8 @@ class PostPage:
     new_comments: dict[int, int] = field(default_factory=dict)
     # the first post's slug or None on the first page
     prev_before: str | None = None
+    # whether any of the viewer's ignored tags or domains apply to this listing
+    ignores_apply: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,6 +223,7 @@ async def list_posts(
     sort: PostSort = PostSort.NEW,
     since: datetime | None = None,
     ignored_by: int | None = None,
+    listing_ignores_of: int | None = None,
     listing_filter: ListingFilter | None = None,
 ) -> PostPage:
     """
@@ -228,6 +232,9 @@ async def list_posts(
     Posts deleted by their author are always left out. `include_admin_deleted` adds the ones an
     admin deleted, even if they're purged. `group_ids` limits the page to those groups. An empty
     collection gives an empty page and None means every group.
+
+    `ignored_by` is the id of a user whose ignored posts are left out. `listing_ignores_of` is the
+    id of a user whose ignored tags and domains hide posts.
 
     `after` and `before` are post slugs. Give only one. The page starts right after the `after` post
     or ends right before the `before` post. If `limit` posts or fewer come before the `before` post,
@@ -266,6 +273,8 @@ async def list_posts(
         query = query.where(
             ~exists().where(PostIgnore.user_id == ignored_by, PostIgnore.post_id == Post.id)
         )
+    if listing_ignores_of is not None:
+        query = query.where(not_ignored(user_id=listing_ignores_of, viewed=listing_filter))
     if listing_filter is not None:
         query = query.where(_matches_filter(listing_filter))
     cursor_slug = before if before is not None else after
@@ -299,6 +308,7 @@ async def list_posts(
                 sort=sort,
                 since=since,
                 ignored_by=ignored_by,
+                listing_ignores_of=listing_ignores_of,
                 listing_filter=listing_filter,
             )
         shown = rows[:limit][::-1]

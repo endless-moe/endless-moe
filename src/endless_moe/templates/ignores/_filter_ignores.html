@@ -1,0 +1,23 @@
+{# the ignored tags and domains. also the htmx response that replaces them after one is removed -#}
+{% from "ignores/_ignore_macros.html" import filter_ignore_toggle -%}
+<div id="filter-ignores" data-focus-list>
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+{% for heading, kind in [("Tags", "tag"), ("Domains", "domain")] %}
+{% set items = entries | selectattr("kind", "equalto", kind) | list %}
+{% if items %}
+<h2>{{ heading }}</h2>
+<ul class="filter-ignores">
+  {% for item in items %}
+  <li>
+    <a href="/?{{ [("all_groups", 1), (kind, item.value)] | urlencode }}">{{ item.value }}</a>
+    {{ filter_ignore_toggle(item, true, target="#filter-ignores") }}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endfor %}
+{% if not entries %}
+<p>No ignored tags or domains</p>
+{% endif %}
+</div>
