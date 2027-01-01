@@ -188,6 +188,7 @@ _USER = OriginKind.USER
 _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/", PageOrigin("/", _LISTING)),
     ("/?sort=new&period=7d", PageOrigin("/?sort=new&period=7d", _LISTING)),
+    ("/?sort=votes&period=7d", PageOrigin("/?sort=votes&period=7d", _LISTING)),
     ("/~anime", PageOrigin("/~anime", _LISTING)),
     ("/~anime.manga?after=abc123", PageOrigin("/~anime.manga?after=abc123", _LISTING)),
     ("/?sort=old&before=abc123", PageOrigin("/?sort=old&before=abc123", _LISTING)),
@@ -256,6 +257,15 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
         "/bookmarks?after=1734567890123456",
         PageOrigin("/bookmarks?after=1734567890123456", OriginKind.BOOKMARKS),
     ),
+    ("/votes", PageOrigin("/votes", OriginKind.VOTES)),
+    (
+        "/votes?type=comment&after=1734567890123456",
+        PageOrigin("/votes?type=comment&after=1734567890123456", OriginKind.VOTES),
+    ),
+    (
+        "/votes?before=1734567890123456",
+        PageOrigin("/votes?before=1734567890123456", OriginKind.VOTES),
+    ),
     ("/ignored", PageOrigin("/ignored", OriginKind.IGNORED)),
     (
         "/ignored?after=1734567890123456",
@@ -308,6 +318,8 @@ _PATHS: list[tuple[str, PageOrigin | None]] = [
     ("/bookmarks?after=1734567890123456-abc12", None),
     ("/bookmarks?after=12-ABC", None),
     ("/bookmarks?before=12-ABC", None),
+    ("/votes?type=junk", None),
+    ("/votes?after=12-ABC", None),
     ("/ignored?after=12-ABC", None),
     ("/ignored?before=abc123", None),
     # paths off the allowlist

@@ -26,6 +26,7 @@ from endless_moe.models.base import (
     SlugMixin,
     SoftDeleteMixin,
     TimestampMixin,
+    VotableMixin,
 )
 from endless_moe.models.post import TEXT_MAX_LENGTH, Post
 from endless_moe.models.tags import TAGS_MAX_COUNT
@@ -35,7 +36,14 @@ from endless_moe.models.viewer import Viewer
 
 
 class Comment(
-    IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, RemovableMixin, EditableMixin, Base
+    IdMixin,
+    SlugMixin,
+    TimestampMixin,
+    SoftDeleteMixin,
+    RemovableMixin,
+    EditableMixin,
+    VotableMixin,
+    Base,
 ):
     __tablename__ = "comments"
 

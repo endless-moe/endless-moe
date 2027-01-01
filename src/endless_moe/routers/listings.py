@@ -8,6 +8,7 @@ from endless_moe.deps import (
     ModNoteServiceDep,
     PostServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.models.group import Group
@@ -27,6 +28,7 @@ from endless_moe.services.bookmarks import BookmarkService
 from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.reports import ReportService
+from endless_moe.services.votes import VoteService
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -59,6 +61,7 @@ async def _listing_page(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     page: PostPage,
     view: ListingView,
@@ -107,6 +110,7 @@ async def _listing_page(
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, page.posts),
             "bookmarks": await bookmark_service.state(viewer, posts=page.posts),
+            "votes": await vote_service.state(viewer, posts=page.posts),
             "ignored": await ignore_service.ignored(viewer, page.posts),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
@@ -124,6 +128,7 @@ async def front_page(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     after: str | None = None,
     before: str | None = None,
@@ -158,6 +163,7 @@ async def front_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         page,
         view,
@@ -175,6 +181,7 @@ async def group_page(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     group_path: str,
     after: str | None = None,
@@ -209,6 +216,7 @@ async def group_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         listing.page,
         listing.view,

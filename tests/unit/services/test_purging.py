@@ -3,10 +3,12 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
+from endless_moe.data.votes import ClosedVoting
 from endless_moe.services import purging as purging_module
 from endless_moe.services.purging import (
     AuditPurgeCounts,
     PurgeCounts,
+    close_voting,
     purge_audit_log,
     purge_deleted_content,
     purge_post_visits,
@@ -135,5 +137,23 @@ async def test_purge_post_visits(session: MagicMock, monkeypatch: pytest.MonkeyP
     assert deleted == 4
     assert order.mock_calls == [
         call.delete_old_post_visits(session, before=datetime(2026, 9, 15, tzinfo=UTC)),
+        call.commit(),
+    ]
+
+
+async def test_close_voting(session: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = patch_calls(monkeypatch, purging_module, "close_old_items")
+    calls.close_old_items.return_value = ClosedVoting(posts=2, comments=3, votes=40)
+    order = MagicMock()
+    order.attach_mock(calls.close_old_items, "close_old_items")
+    order.attach_mock(session.commit, "commit")
+
+    closed = await close_voting(
+        session, now=datetime(2026, 12, 30, tzinfo=UTC), period=timedelta(days=30)
+    )
+
+    assert closed == ClosedVoting(posts=2, comments=3, votes=40)
+    assert order.mock_calls == [
+        call.close_old_items(session, before=datetime(2026, 11, 30, tzinfo=UTC)),
         call.commit(),
     ]

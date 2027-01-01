@@ -9,6 +9,7 @@ from endless_moe.deps import (
     IgnoreServiceDep,
     ModNoteServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.lib.cursors import TimeCursor
@@ -46,6 +47,7 @@ async def ignored(
     viewer: CurrentViewer,
     ignore_service: IgnoreServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     after: str | None = None,
@@ -82,6 +84,7 @@ async def ignored(
             "prev_before": page.prev_before,
             "new_comments": page.new_comments,
             "bookmarks": await bookmark_service.state(viewer, posts=page.posts),
+            "votes": await vote_service.state(viewer, posts=page.posts),
             # every post on this page is one the viewer ignored
             "ignored": frozenset(post.id for post in page.posts),
             "mod_note_summaries": await mod_note_service.summaries(

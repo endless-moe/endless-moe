@@ -5,6 +5,7 @@ from endless_moe.deps import (
     BookmarkServiceDep,
     CurrentViewer,
     NotificationServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.routers import Router
@@ -21,6 +22,7 @@ async def notifications(
     viewer: CurrentViewer,
     notification_service: NotificationServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     after: str | None = None,
     before: str | None = None,
 ) -> Response:
@@ -35,12 +37,20 @@ async def notifications(
         request.state.unread_notifications - len(page.unread), 0
     )
     entries = page.unread + page.read
+    comments = [entry.comment for entry in entries if entry.comment is not None]
     bookmarks = await bookmark_service.state(
         viewer,
         # only mentions in posts have no comment
         posts=[entry.post for entry in entries if entry.comment is None],
-        comments=[entry.comment for entry in entries if entry.comment is not None],
+        comments=comments,
     )
     return templates.TemplateResponse(
-        request, "notifications/list.html", {"page": page, "bookmarks": bookmarks}
+        request,
+        "notifications/list.html",
+        {
+            "page": page,
+            "bookmarks": bookmarks,
+            # mentions in posts have no vote control
+            "votes": await vote_service.state(viewer, comments=comments),
+        },
     )

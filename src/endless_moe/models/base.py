@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, MetaData, String, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, MetaData, String, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # changing this means renaming every existing constraint
@@ -88,3 +88,22 @@ class EditableMixin:
 
     def in_edit_grace(self, now: datetime, grace: timedelta) -> bool:
         return now - self.created_at < grace
+
+
+class VotableMixin:
+    """Votes by other users. Needs `TimestampMixin`."""
+
+    if TYPE_CHECKING:
+        # comes from TimestampMixin. annotating it at runtime would map a second column
+        created_at: datetime
+
+    # stays the same after voting closes
+    vote_count: Mapped[int] = mapped_column(server_default="0")
+    # set by the daily job, which also deletes the rows that say who voted
+    voting_closed: Mapped[bool] = mapped_column(server_default=false())
+
+    def voting_open(self, now: datetime, period: timedelta) -> bool:
+        """Check whether the item is young enough to vote on and wasn't closed by the daily job."""
+        # the age isn't enough. a longer period would reopen items whose voters were already
+        # deleted, so people could vote on them twice
+        return not self.voting_closed and now - self.created_at < period

@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     audit_delete_seconds: int = 365 * 24 * 60 * 60
     # how long a post visit is kept after the visit. the privacy policy states this period
     post_visit_retention_seconds: int = 90 * 24 * 60 * 60
+    # how long after creation a post or comment can be voted on. a daily job then deletes who voted
+    # and keeps the total. the privacy policy states this period
+    voting_period_seconds: int = 30 * 24 * 60 * 60
     # visits are recorded this long before the page view. a comment's created_at is when its
     # transaction started, so one that commits just after a view can have an earlier time. without
     # this it wouldn't show as new on the next visit
@@ -131,6 +134,10 @@ class Settings(BaseSettings):
     @property
     def post_visit_retention(self) -> timedelta:
         return timedelta(seconds=self.post_visit_retention_seconds)
+
+    @property
+    def voting_period(self) -> timedelta:
+        return timedelta(seconds=self.voting_period_seconds)
 
     @property
     def visit_lookback(self) -> timedelta:

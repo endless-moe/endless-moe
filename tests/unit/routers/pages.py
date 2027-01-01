@@ -15,9 +15,11 @@ HTMX = {"HX-Request": "true"}
 ORIGIN = Origin("testclient", "testclient")
 LISTING_BACK = "/~anime?sort=new&period=7d"
 BOOKMARKS_BACK = "/bookmarks?type=post&after=1734567890123456"
+VOTES_BACK = "/votes?type=post&after=1734567890123456"
 # pages that list comments as entries
 ENTRY_PAGES = [
     "/bookmarks?type=comment&after=1734567890123456",
+    "/votes?type=comment&after=1734567890123456",
     "/user/SomeOne?type=comment&after=1734567890123456",
 ]
 ITEM_START = '<article id="post-item-abc123" class="post-listing-item">'
@@ -76,6 +78,28 @@ def hx_form(action: str) -> str:
         f'hx-post="{action}" hx-target="this" hx-swap="outerHTML" hx-status:4xx="swap:none"'
         ' hx-status:5xx="swap:none" hx-status:422="swap:outerHTML"'
         ' hx-status:429="swap:outerHTML" hx-disable="find [type=submit]"'
+    )
+
+
+def post_vote_form(count: int, *, voted: bool) -> str:
+    """Return the vote button's form for post abc123 in ~anime."""
+    action = f"/~anime/abc123/{'unvote' if voted else 'vote'}"
+    noun = "vote" if count == 1 else "votes"
+    return (
+        f'<form class="post-vote" method="post" action="{action}" {hx_form(action)}>\n'
+        f'  <button id="post-vote-abc123" class="btn{" btn-primary" if voted else ""}"'
+        f' type="submit" aria-pressed="{"true" if voted else "false"}"'
+        f' aria-label="Vote, {count} {noun}"><span class="post-vote-count">{count}</span>'
+        f" <span>{noun}</span></button>\n</form>"
+    )
+
+
+def comment_vote_form(label: str, *, voted: bool) -> str:
+    """Return the vote button's form for comment cmt123 on post abc123 in ~anime."""
+    action = f"/~anime/abc123/comments/cmt123/{'unvote' if voted else 'vote'}"
+    return (
+        f'<form class="vote-control" method="post" action="{action}" {hx_form(action)}>\n'
+        f'  <button type="submit">{label}</button>\n</form>'
     )
 
 

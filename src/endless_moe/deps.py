@@ -32,6 +32,7 @@ from endless_moe.services.reports import ReportService
 from endless_moe.services.tag_list import TagListService
 from endless_moe.services.tag_suggestions import TagSuggestService
 from endless_moe.services.users import UserService
+from endless_moe.services.votes import VoteService
 
 
 async def get_session(request: Request) -> AsyncGenerator[AsyncSession]:
@@ -191,6 +192,13 @@ def get_bookmark_service(session: DbSession) -> BookmarkService:
 
 
 BookmarkServiceDep = Annotated[BookmarkService, Depends(get_bookmark_service)]
+
+
+def get_vote_service(session: DbSession, settings: AppSettings) -> VoteService:
+    return VoteService(session, settings)
+
+
+VoteServiceDep = Annotated[VoteService, Depends(get_vote_service)]
 
 
 def get_ignore_service(session: DbSession) -> IgnoreService:

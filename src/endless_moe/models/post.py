@@ -19,6 +19,7 @@ from endless_moe.models.base import (
     SlugMixin,
     SoftDeleteMixin,
     TimestampMixin,
+    VotableMixin,
 )
 from endless_moe.models.group import Group
 from endless_moe.models.tags import TAGS_MAX_COUNT, tag_kind
@@ -130,7 +131,14 @@ DISTINGUISHED_AS_LABELS: dict[DistinguishedAs, str] = {
 
 
 class Post(
-    IdMixin, SlugMixin, TimestampMixin, SoftDeleteMixin, RemovableMixin, EditableMixin, Base
+    IdMixin,
+    SlugMixin,
+    TimestampMixin,
+    SoftDeleteMixin,
+    RemovableMixin,
+    EditableMixin,
+    VotableMixin,
+    Base,
 ):
     __tablename__ = "posts"
 
@@ -263,6 +271,8 @@ Index("ix_posts_comment_count_id", Post.comment_count.desc(), Post.id.desc())
 Index(
     "ix_posts_group_id_comment_count_id", Post.group_id, Post.comment_count.desc(), Post.id.desc()
 )
+Index("ix_posts_vote_count_id", Post.vote_count.desc(), Post.id.desc())
+Index("ix_posts_group_id_vote_count_id", Post.group_id, Post.vote_count.desc(), Post.id.desc())
 # for the tag and domain filters. the SQL functions turn a tag or a reversed host into an `ltree`
 # path, so one query finds a tag with its sub-tags or a domain with its subdomains. they replace the
 # characters that `ltree` refuses, such as the ":" and "!" in titles. an index on the result updates

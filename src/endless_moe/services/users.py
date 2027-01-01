@@ -28,9 +28,11 @@ from endless_moe.data.rate_limits import (
     retry_after,
 )
 from endless_moe.data.reports import close_reports_on_user_content
+from endless_moe.data.user_activity import lock_deletion_items
 from endless_moe.data.user_grants import delete_user_grants
 from endless_moe.data.user_preferences import delete_user_preferences
 from endless_moe.data.users import authenticate, lock_user
+from endless_moe.data.votes import delete_user_votes
 from endless_moe.lib.usernames import username_hash
 from endless_moe.models.audit_event import AuditAction, Origin
 from endless_moe.models.reserved_username import RESERVED_REASON_DELETED, ReservedUsername
@@ -121,6 +123,12 @@ class UserService:
         await delete_user_group_listing_defaults(self.session, user_id=locked.id)
         await delete_unused_invite_codes(self.session, user=locked)
         await delete_user_notifications(self.session, recipient_id=locked.id)
+        await lock_deletion_items(
+            self.session, user_id=locked.id, include_content=delete_content is True
+        )
+        await delete_user_votes(
+            self.session, user_id=locked.id, open_after=now - self.settings.voting_period
+        )
         if delete_content:
             await close_reports_on_user_content(self.session, user=locked, at=now)
             post_ids = await delete_user_comments(self.session, user=locked, at=now)

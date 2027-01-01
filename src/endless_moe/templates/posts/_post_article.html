@@ -2,14 +2,17 @@
   the post's article for viewers who can see its content. posts/post.html includes it. after a saved
   edit htmx swaps it in alone.
   needs `post_article_context` from routers/_items.py, text_html, post_edits, mod_note_summaries,
-  bookmarks and ignored
+  bookmarks, votes and ignored
 -#}
 {% from "posts/_post_macros.html" import post_meta with context -%}
 {% from "posts/_post_actions.html" import post_actions with context -%}
 {% from "macros/tags.html" import concealed with context -%}
+{% from "votes/_vote_macros.html" import post_vote -%}
 {# only admins see a deleted post, until it's purged #}
 {# official-* outlines the post. the outline of .deleted-visible wins if it has both #}
 <article id="post" class="post{% if post.deleted_at %} deleted-visible{% endif %}{% if post.distinguished_as %} official official-{{ post.distinguished_as }}{% endif %}">
+  {# htmx-forms.js and the styles of a closed gate look for the gate as a child of .post-content #}
+  <div class="post-content">
   {% if post.removed_at %}
   {# the remover and reason are shown only to those who could have removed it #}
   <p class="removed-label">Removed by {% if request.state.viewer and request.state.viewer.may("post.remove") %}{{ post.removed_by.username }}{% if post.removal_reason %}: {{ post.removal_reason }}{% endif %}{% else %}a moderator{% endif %}{% if request.state.viewer and request.state.viewer.id == post.user_id and not post.deleted_at %} <a class="appeal-link" href="/messages/appeal/{{ post.slug }}">Appeal</a>{% endif %}</p>
@@ -28,4 +31,6 @@
   {% endcall %}
   {# set only for holders of the reports grant, on a post they can see that has reports #}
   {{ post_actions(post, "post", false, item_reports.get("post")) }}
+  </div>
+  {{ post_vote(post, votes) }}
 </article>

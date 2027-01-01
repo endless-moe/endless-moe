@@ -24,6 +24,7 @@ from endless_moe.services.ignores import IgnoreService
 from endless_moe.services.mod_log import ModLogService
 from endless_moe.services.mod_notes import ModNoteService, ModNoteSummary
 from endless_moe.services.reports import ReportService
+from endless_moe.services.votes import VoteService, VoteState
 from endless_moe.templating import templates
 
 
@@ -75,6 +76,7 @@ async def comment_entry_html(
     report_service: ReportService,
     report_reasons: list[ReportReason] | None,
     bookmarks: BookmarkState,
+    votes: VoteState,
     mod_note_summaries: dict[int, ModNoteSummary],
 ) -> str:
     """
@@ -100,6 +102,7 @@ async def comment_entry_html(
             "report_reasons": report_reasons,
             "item_reports": await report_service.item_reports(viewer, post, [comment]),
             "bookmarks": bookmarks,
+            "votes": votes,
             "mod_note_summaries": mod_note_summaries,
         }
     )
@@ -134,6 +137,7 @@ async def render_post(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     settings: Settings,
     post: Post,
@@ -181,6 +185,11 @@ async def render_post(
             posts=[post],
             comments=[token.node.comment for token in thread.tokens if token.node is not None],
         ),
+        "votes": await vote_service.state(
+            viewer,
+            posts=[post],
+            comments=[token.node.comment for token in thread.tokens if token.node is not None],
+        ),
         "ignored": await ignore_service.ignored(viewer, [post]),
     }
     return templates.TemplateResponse(request, "posts/post.html", context, status_code=status_code)
@@ -203,6 +212,7 @@ async def article_swap(
     mod_log_service: ModLogService,
     mod_note_service: ModNoteService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     settings: Settings,
     post: Post,
@@ -221,6 +231,7 @@ async def article_swap(
             "post_edits": [],
             "mod_note_summaries": await mod_note_service.summaries(viewer, {post.user_id}),
             "bookmarks": await bookmark_service.state(viewer, posts=[post]),
+            "votes": await vote_service.state(viewer, posts=[post]),
             "ignored": await ignore_service.ignored(viewer, [post]),
         }
     )
@@ -243,6 +254,7 @@ async def listing_item_response(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
 ) -> HTMLResponse:
     """
@@ -270,6 +282,7 @@ async def listing_item_response(
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, [post]),
             "bookmarks": await bookmark_service.state(viewer, posts=[post]),
+            "votes": await vote_service.state(viewer, posts=[post]),
             "ignored": await ignore_service.ignored(viewer, [post]),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,

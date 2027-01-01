@@ -14,6 +14,7 @@ from endless_moe.deps import (
     ModNoteServiceDep,
     PostServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.models.post import (
@@ -56,6 +57,7 @@ async def edit_post_by_grant(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -104,6 +106,7 @@ async def edit_post_by_grant(
             mod_note_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             refused,
@@ -123,6 +126,7 @@ async def edit_post_by_grant(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            vote_service=vote_service,
             ignore_service=ignore_service,
         )
     # the post page is handled below
@@ -136,6 +140,7 @@ async def edit_post_by_grant(
             mod_log_service,
             mod_note_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,
@@ -175,6 +180,7 @@ async def moderate_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     group_path: str,
@@ -243,6 +249,7 @@ async def moderate_post(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            vote_service=vote_service,
             ignore_service=ignore_service,
         )
     # the post page is handled below
@@ -255,6 +262,7 @@ async def moderate_post(
             mod_log_service,
             mod_note_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,
@@ -274,6 +282,7 @@ async def moderate_comment(
     mod_log_service: ModLogServiceDep,
     mod_note_service: ModNoteServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     settings: AppSettings,
     post_slug: str,
     comment_slug: str,
@@ -366,6 +375,7 @@ async def moderate_comment(
             "token": token,
             "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
             "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
+            "votes": await vote_service.state(viewer, comments=[comment]),
         }
         # comment entry pages have no post log to update
         if state != "distinguished" or on_entry_page:

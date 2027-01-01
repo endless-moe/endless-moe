@@ -10,6 +10,7 @@ class PostSort(StrEnum):
     NEW = "new"
     OLD = "old"
     COMMENTS = "comments"
+    VOTES = "votes"
 
 
 class ListingPeriod(StrEnum):

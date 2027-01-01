@@ -38,6 +38,7 @@ from endless_moe.routers import (
     user_settings,
     users,
     utility,
+    votes,
 )
 from endless_moe.templating import STATIC_DIR
 
@@ -104,6 +105,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(bookmarks.router)
     app.include_router(ignores.router)
+    app.include_router(votes.router)
     app.include_router(user_settings.router)
     app.include_router(preferences.router)
     app.include_router(auth.router)

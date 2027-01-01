@@ -62,8 +62,9 @@ services:
         condition: service_healthy
     restart: "no"
 
-  # runs the daily purges in docker/crontab: deleted content and replaced versions, old audit log
-  # rows, and old post visits. Celery beat may replace this once there are more scheduled jobs
+  # runs the daily jobs in docker/crontab. they purge deleted content, replaced versions, old audit
+  # log rows and old post visits, and close voting on old items. Celery beat may replace this once
+  # there are more scheduled jobs
   purge:
     build:
       context: .

@@ -85,3 +85,29 @@ def test_removable_mixin_on_posts_and_comments() -> None:
     for table in ("posts", "comments"):
         columns = Base.metadata.tables[table].c
         assert {"removed_at", "removed_by_id", "removal_reason"} <= set(columns.keys())
+
+
+@pytest.mark.parametrize(
+    ("age", "voting_closed", "period", "is_open"),
+    [
+        (timedelta(days=29), False, timedelta(days=30), True),
+        (timedelta(days=30), False, timedelta(days=30), False),
+        (timedelta(days=29), True, timedelta(days=30), False),
+        # closed under a 30-day period that was raised later
+        (timedelta(days=60), True, timedelta(days=90), False),
+    ],
+    ids=["open", "boundary", "closed", "period_raised"],
+)
+def test_voting_open(age: timedelta, voting_closed: bool, period: timedelta, is_open: bool) -> None:
+    now = datetime(2026, 12, 30, 12, tzinfo=UTC)
+    comment = Comment(created_at=now - age, voting_closed=voting_closed)
+
+    assert comment.voting_open(now, period) is is_open
+
+
+def test_votable_mixin_on_posts_and_comments() -> None:
+    dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    for table in ("posts", "comments"):
+        ddl = str(CreateTable(Base.metadata.tables[table]).compile(dialect=dialect))
+        assert "vote_count INTEGER DEFAULT '0' NOT NULL" in ddl
+        assert "voting_closed BOOLEAN DEFAULT false NOT NULL" in ddl

@@ -39,6 +39,8 @@ class PostFields(TypedDict, total=False):
     pinned_tags: list[str]
     barred_tags: list[str]
     comment_count: int
+    vote_count: int
+    voting_closed: bool
     created_at: datetime
     last_activity_at: datetime
     edited_at: datetime | None
@@ -64,6 +66,8 @@ class CommentFields(TypedDict, total=False):
     text: str | None
     text_html: str | None
     tags: list[str]
+    vote_count: int
+    voting_closed: bool
     created_at: datetime
     edited_at: datetime | None
     locked_at: datetime | None
@@ -135,6 +139,8 @@ def make_post(**values: Unpack[PostFields]) -> Post:
         "title": "NGNL season 2 announced",
         "tags": [],
         "comment_count": 0,
+        "vote_count": 0,
+        "voting_closed": False,
         "created_at": datetime(2026, 10, 18, 12, 0, tzinfo=UTC),
         "removed_by": None,
         "removed_by_id": removed_by.id if removed_by else None,
@@ -162,6 +168,8 @@ def make_comment(**values: Unpack[CommentFields]) -> Comment:
         "depth": 0,
         "text": "Great news",
         "tags": [],
+        "vote_count": 0,
+        "voting_closed": False,
         "created_at": datetime(2026, 10, 19, 12, 0, tzinfo=UTC),
         "removed_by": None,
         "removed_by_id": removed_by.id if removed_by else None,

@@ -12,6 +12,7 @@ from endless_moe.deps import (
     PostServiceDep,
     PreviewServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.routers import (
@@ -61,6 +62,7 @@ async def comment(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -100,6 +102,7 @@ async def comment(
             mod_note_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,
@@ -130,6 +133,7 @@ async def comment(
                 "parent_slug": parent.lower() or None,
                 "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
                 "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
+                "votes": await vote_service.state(viewer, comments=[comment]),
             },
             status_code=status.HTTP_201_CREATED,
         )
@@ -169,6 +173,7 @@ async def edit_comment(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -211,6 +216,7 @@ async def edit_comment(
             mod_note_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,
@@ -238,6 +244,7 @@ async def edit_comment(
                 "token": token,
                 "mod_note_summaries": await mod_note_service.summaries(viewer, {comment.user_id}),
                 "bookmarks": await bookmark_service.state(viewer, comments=[comment]),
+                "votes": await vote_service.state(viewer, comments=[comment]),
             },
             headers={
                 "hx-retarget": f"#comment-{comment.slug} > .comment-itself",

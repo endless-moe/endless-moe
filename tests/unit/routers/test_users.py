@@ -16,8 +16,16 @@ from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.invites import InviteTree
 from endless_moe.services.mod_notes import ModNoteSummary
 from endless_moe.services.posts import UserPage
+from endless_moe.services.votes import VoteState
 from tests.unit.builders import make_comment, make_post, make_user, make_viewer
-from tests.unit.routers.pages import HTMX, ORIGIN, page_header, page_part
+from tests.unit.routers.pages import (
+    HTMX,
+    ORIGIN,
+    comment_vote_form,
+    page_header,
+    page_part,
+    post_vote_form,
+)
 
 CURSOR = TimeCursor.parse("1734567890123456")
 PREV_CURSOR = TimeCursor.parse("1734571490123456")
@@ -181,21 +189,25 @@ def test_user_page_item_state(
     post_service: MagicMock,
     bookmark_service: MagicMock,
     ignore_service: MagicMock,
+    vote_service: MagicMock,
     logged_in: Viewer,
 ) -> None:
     post = make_post(id=1, slug="abc123", comment_count=5)
     post_service.user_page.return_value = (make_user(), UserPage([post], None, {1: 2}))
     bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({1}))
     ignore_service.ignored.return_value = frozenset({1})
+    vote_service.state.return_value = VoteState(open_post_ids=frozenset({1}))
 
     text = client.get("/user/SomeOne").text
 
     assert 'action="/~anime/abc123/unbookmark"' in text
     assert 'action="/~anime/abc123/unignore"' in text
+    assert post_vote_form(0, voted=False) in text
     new_label = '<span class="post-new-comments">(2 new)</span>'
     assert f'<a href="{post.url_path}#comments">5 comments {new_label}</a>' in text
     bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[])
     ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
+    vote_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[])
 
 
 def test_user_page_removed_marker(
@@ -279,15 +291,19 @@ def test_user_page_comments_tab(
     post_service: MagicMock,
     comment_service: MagicMock,
     bookmark_service: MagicMock,
+    vote_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
     logged_in: Viewer,
 ) -> None:
     post = make_post(slug="abc123", title="Houseki no Kuni")
-    comment = make_comment(slug="cmt123", post=post)
+    comment = make_comment(slug="cmt123", post=post, vote_count=3)
     post_service.user_page.return_value = (make_user(), UserPage([comment], None, {}))
     comment_service.comment_html.return_value = "<p>Great news</p>"
     bookmark_service.state.return_value = BookmarkState(comment_ids=frozenset({comment.id}))
+    vote_service.state.return_value = VoteState(
+        open_comment_ids=frozenset({5}), comment_ids=frozenset({5})
+    )
 
     response = client.get("/user/SomeOne?type=comment")
 
@@ -305,6 +321,7 @@ def test_user_page_comments_tab(
     assert '<article id="comment-cmt123" class="comment" data-comment-depth="0"' in entry
     assert "<p>Great news</p>" in entry
     assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in entry
+    assert comment_vote_form("Voted (3)", voted=True) in entry
     assert '<details class="report-control"' in entry
     assert "No comments yet." not in text
     assert 'rel="next"' not in text
@@ -313,6 +330,7 @@ def test_user_page_comments_tab(
     )
     comment_service.comment_html.assert_awaited_once_with(comment, logged_in)
     bookmark_service.state.assert_awaited_once_with(logged_in, posts=[], comments=[comment])
+    vote_service.state.assert_awaited_once_with(logged_in, posts=[], comments=[comment])
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {3})
     report_service.item_reports.assert_awaited_once_with(logged_in, post, [comment])
     report_service.listing_reports.assert_awaited_once_with(logged_in, [])

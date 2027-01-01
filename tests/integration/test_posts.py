@@ -290,7 +290,7 @@ def test_remove_returns_to_listing(
 
 def test_comments_sort_and_count(member: httpx2.Client) -> None:
     title_a, title_b = _title(), _title()
-    # no other test posts to ~sports, so earlier runs' commented posts don't fill the first page
+    # few tests post to ~sports, so earlier runs' commented posts don't fill the first page
     path_a = _submit(member, group="sports", title=title_a).headers["location"]
     _submit(member, group="sports", title=title_b)
     _comment(member, path_a)
@@ -303,5 +303,5 @@ def test_comments_sort_and_count(member: httpx2.Client) -> None:
 
 
 def test_unknown_sort_404(member: httpx2.Client) -> None:
-    assert member.get("/?sort=votes").status_code == 404
+    assert member.get("/?sort=best").status_code == 404
     assert member.get("/~anime?period=1y").status_code == 404

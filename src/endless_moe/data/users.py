@@ -262,6 +262,21 @@ async def lock_user(session: AsyncSession, user_id: int, *, with_email_hash: boo
     return (await session.execute(query)).scalar_one()
 
 
+async def lock_undeleted_user(session: AsyncSession, user_id: int) -> bool:
+    """
+    Keep a user from being deleted until the transaction ends. False if they already were.
+
+    This waits for a deletion that's in progress. Several transactions can hold this lock at once,
+    but `lock_user` has to wait for all of them.
+    """
+    query = (
+        select(User.id)
+        .where(User.id == user_id, User.deleted_at.is_(None))
+        .with_for_update(read=True, key_share=True)
+    )
+    return await session.scalar(query) is not None
+
+
 async def lock_user_by_username(session: AsyncSession, username: str) -> User | None:
     """
     Get a user by name, ignoring case, and lock the row until the transaction ends.

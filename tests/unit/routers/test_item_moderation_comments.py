@@ -14,6 +14,7 @@ from endless_moe.models.post import DistinguishedAs
 from endless_moe.models.user_grant import Grant
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.mod_notes import ModNoteSummary
+from endless_moe.services.votes import VoteState
 from tests.unit.builders import (
     make_comment,
     make_log_entry,
@@ -27,6 +28,7 @@ from tests.unit.routers.pages import (
     HTMX,
     ORIGIN,
     comment_actions,
+    comment_vote_form,
     comments_section,
     form_part,
     hx_form,
@@ -448,12 +450,20 @@ def test_moderate_comment_htmx_lock(
     log_in: Callable[[Viewer], Viewer],
     moderation_service: MagicMock,
     comment_service: MagicMock,
+    vote_service: MagicMock,
     mod_note_service: MagicMock,
     post: Post,
 ) -> None:
     holder = log_in(make_viewer(Grant.COMMENT_LOCK, Grant.USER_MOD_NOTES, Grant.USER_BAN))
-    moderation_service.set_comment_locked.return_value = make_comment(
-        user=make_user(id=3, username="SomeOne"), locked_at=DELETED_AT, lock_reason="heated"
+    comment = make_comment(
+        user=make_user(id=3, username="SomeOne"),
+        locked_at=DELETED_AT,
+        lock_reason="heated",
+        vote_count=3,
+    )
+    moderation_service.set_comment_locked.return_value = comment
+    vote_service.state.return_value = VoteState(
+        open_comment_ids=frozenset({comment.id}), comment_ids=frozenset({comment.id})
     )
     comment_service.comment_html.return_value = "<p>words</p>"
     mod_note_service.summaries.return_value = {3: SPAM_NOTE}
@@ -466,6 +476,8 @@ def test_moderate_comment_htmx_lock(
     assert '<span class="locked-label">Locked: heated</span>' in text
     assert "<p>words</p>" in text
     assert "<summary>Unlock</summary>" in text
+    assert comment_vote_form("Voted (3)", voted=True) in text
+    vote_service.state.assert_awaited_once_with(holder, comments=[comment])
     mod_note_service.summaries.assert_awaited_once_with(holder, {3})
     assert '<span id="mod-note-badge-comment-cmt123" class="mod-note-badge-slot">' in text
     assert 'class="mod-note-badge mod-note-spam_warning"' in text

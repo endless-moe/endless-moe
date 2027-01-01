@@ -14,6 +14,7 @@ from endless_moe.models.base import (
     SlugMixin,
     SoftDeleteMixin,
     TimestampMixin,
+    VotableMixin,
 )
 from endless_moe.models.bookmark import CommentBookmark, PostBookmark
 from endless_moe.models.comment import Comment
@@ -38,6 +39,7 @@ from endless_moe.models.user import User
 from endless_moe.models.user_grant import UserGrant
 from endless_moe.models.user_preferences import UserPreferences
 from endless_moe.models.viewer import Preferences, Viewer, ViewerBan
+from endless_moe.models.vote import CommentVote, PostVote
 
 __all__ = [
     "AuditEvent",
@@ -46,6 +48,7 @@ __all__ = [
     "Comment",
     "CommentBookmark",
     "CommentEdit",
+    "CommentVote",
     "Conversation",
     "ConversationParticipant",
     "EditableMixin",
@@ -66,6 +69,7 @@ __all__ = [
     "PostIgnore",
     "PostLogEntry",
     "PostVisit",
+    "PostVote",
     "Preferences",
     "RemovableMixin",
     "Report",
@@ -80,4 +84,5 @@ __all__ = [
     "UserPreferences",
     "Viewer",
     "ViewerBan",
+    "VotableMixin",
 ]

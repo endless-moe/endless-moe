@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "posts/_post_listing_macros.html" import post_listing_item with context %}
+{% from "macros/pagination.html" import pagination %}
+
+{% block title %}Votes{% endblock %}
+
+{% block main_heading %}Votes{% endblock %}
+
+{% block content %}
+<nav class="tabs" aria-label="Vote type">
+  <ul>
+    <li><a href="/votes"{% if tab == "all" %} aria-current="page"{% endif %}>All</a></li>
+    <li><a href="/votes?type=post"{% if tab == "post" %} aria-current="page"{% endif %}>Posts</a></li>
+    <li><a href="/votes?type=comment"{% if tab == "comment" %} aria-current="page"{% endif %}>Comments</a></li>
+  </ul>
+</nav>
+
+<p>Votes are listed until voting closes, {{ voting_days }} day{{ "" if voting_days == 1 else "s" }} after posting.</p>
+
+{% if tab == "all" %}
+{% if entries %}
+<ol class="post-listing">
+  {# comment entries are rendered by the route from comments/_comment_entry.html #}
+  {% for kind, entry in entries %}
+  <li>{% if kind == "post" %}{{ post_listing_item(entry) }}{% else %}{{ entry | safe }}{% endif %}</li>
+  {% endfor %}
+</ol>
+{% else %}
+<p>No votes</p>
+{% endif %}
+{% elif tab == "comment" %}
+{% if comment_entries %}
+<div class="comment-entries">
+  {# rendered by the route from comments/_comment_entry.html #}
+  {% for entry in comment_entries %}{{ entry | safe }}{% endfor %}
+</div>
+{% else %}
+<p>No votes on comments</p>
+{% endif %}
+{% elif posts %}
+<ol class="post-listing">
+  {% for post in posts %}<li>{{ post_listing_item(post) }}</li>{% endfor %}
+</ol>
+{% else %}
+<p>No votes on posts</p>
+{% endif %}
+
+{% set tab_query = [] if tab == "all" else [("type", tab)] %}
+{{ pagination(
+  "/votes?" ~ ((tab_query + [("before", prev_before | string)]) | urlencode) if prev_before else none,
+  "/votes?" ~ ((tab_query + [("after", next_after | string)]) | urlencode) if next_after else none,
+) }}
+{% endblock %}

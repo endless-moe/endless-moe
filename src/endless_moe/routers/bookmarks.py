@@ -9,6 +9,7 @@ from endless_moe.deps import (
     IgnoreServiceDep,
     ModNoteServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.lib.cursors import TimeCursor
@@ -26,6 +27,7 @@ async def bookmarks(
     request: Request,
     viewer: CurrentViewer,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     comment_service: CommentServiceDep,
     mod_note_service: ModNoteServiceDep,
@@ -56,6 +58,8 @@ async def bookmarks(
         page = await bookmark_service.items_page(viewer, after_cursor, before_cursor)
         summaries = await mod_note_service.summaries(viewer, {item.user_id for item in page.items})
         posts = [item for item in page.items if isinstance(item, Post)]
+        comments = [item for item in page.items if not isinstance(item, Post)]
+        votes = await vote_service.state(viewer, posts=posts, comments=comments)
         entries: list[tuple[str, Post | str]] = []
         for item in page.items:
             if isinstance(item, Post):
@@ -73,6 +77,7 @@ async def bookmarks(
                             report_service=report_service,
                             report_reasons=report_reasons,
                             bookmarks=page.state,
+                            votes=votes,
                             mod_note_summaries=summaries,
                         ),
                     )
@@ -93,6 +98,7 @@ async def bookmarks(
                 "prev_before": page.prev_before,
                 "new_comments": page.new_comments,
                 "bookmarks": page.state,
+                "votes": votes,
                 "ignored": await ignore_service.ignored(viewer, posts),
                 "mod_note_summaries": summaries,
                 "report_reasons": report_reasons,
@@ -104,6 +110,7 @@ async def bookmarks(
         summaries = await mod_note_service.summaries(
             viewer, {comment.user_id for comment in comment_page.comments}
         )
+        votes = await vote_service.state(viewer, comments=comment_page.comments)
         comment_entries = [
             await comment_entry_html(
                 request,
@@ -114,6 +121,7 @@ async def bookmarks(
                 report_service=report_service,
                 report_reasons=report_reasons,
                 bookmarks=comment_page.state,
+                votes=votes,
                 mod_note_summaries=summaries,
             )
             for comment in comment_page.comments
@@ -147,6 +155,7 @@ async def bookmarks(
             "prev_before": post_page.prev_before,
             "new_comments": post_page.new_comments,
             "bookmarks": post_page.state,
+            "votes": await vote_service.state(viewer, posts=post_page.posts),
             "ignored": await ignore_service.ignored(viewer, post_page.posts),
             "mod_note_summaries": await mod_note_service.summaries(
                 viewer, {post.user_id for post in post_page.posts}

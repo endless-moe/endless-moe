@@ -30,6 +30,7 @@ from endless_moe.data.users import (
     get_users_by_usernames,
     has_email,
     load_viewer,
+    lock_undeleted_user,
     lock_user,
     lock_user_by_username,
     prepare_credentials,
@@ -318,6 +319,17 @@ async def test_lock_user_with_email_hash(session: MagicMock) -> None:
     compiled = sql(statement, literal_binds=True)
     assert "users.email_hash" in compiled
     assert compiled.endswith("FOR UPDATE")
+
+
+@pytest.mark.parametrize(("found", "locked"), [(7, True), (None, False)], ids=["found", "deleted"])
+async def test_lock_undeleted_user(session: MagicMock, found: int | None, locked: bool) -> None:
+    session.scalar.return_value = found
+
+    assert await lock_undeleted_user(session, 7) is locked
+
+    compiled = sql(session.scalar.await_args.args[0], literal_binds=True)
+    assert "WHERE users.id = 7 AND users.deleted_at IS NULL" in compiled
+    assert compiled.endswith("FOR KEY SHARE")
 
 
 async def test_lock_user_by_username_for_update(session: MagicMock) -> None:
@@ -638,11 +650,15 @@ async def test_load_viewer_preferences(
             _ViewerUserRow(home_sort="new", home_period="7d"),
             ListingView(PostSort.NEW, ListingPeriod.WEEK),
         ),
+        (
+            _ViewerUserRow(home_sort="votes", home_period="7d"),
+            ListingView(PostSort.VOTES, ListingPeriod.WEEK),
+        ),
         # doesn't have a preferences row
         (_ViewerUserRow(), ListingView()),
         # only the value that isn't offered anymore falls back
         (
-            _ViewerUserRow(home_sort="votes", home_period="7d"),
+            _ViewerUserRow(home_sort="best", home_period="7d"),
             ListingView(PostSort.ACTIVITY, ListingPeriod.WEEK),
         ),
         (

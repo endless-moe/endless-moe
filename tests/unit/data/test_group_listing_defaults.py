@@ -51,9 +51,10 @@ async def test_set_group_listing_default(session: MagicMock) -> None:
     ("row", "expected"),
     [
         (_DefaultRow("new", "7d"), ListingView(PostSort.NEW, ListingPeriod.WEEK)),
+        (_DefaultRow("votes", "7d"), ListingView(PostSort.VOTES, ListingPeriod.WEEK)),
         (None, None),
         # values that aren't offered anymore
-        (_DefaultRow("votes", "7d"), None),
+        (_DefaultRow("best", "7d"), None),
         (_DefaultRow("new", "1y"), None),
     ],
 )

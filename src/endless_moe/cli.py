@@ -28,6 +28,7 @@ from endless_moe.services.admins import (
     set_admin,
 )
 from endless_moe.services.purging import (
+    close_voting,
     purge_audit_log,
     purge_deleted_content,
     purge_post_visits,
@@ -70,6 +71,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "purge-post-visits", help="delete post visit records past the retention window"
+    )
+    commands.add_parser(
+        "close-voting",
+        help="close voting on posts and comments past the voting period and delete who voted",
     )
     check = commands.add_parser(
         "check-email",
@@ -174,6 +179,14 @@ async def _purge_post_visits(session: AsyncSession) -> str:
     return f"Deleted post visits: {deleted}."
 
 
+async def _close_voting(session: AsyncSession) -> str:
+    closed = await close_voting(session, now=datetime.now(UTC), period=get_settings().voting_period)
+    return (
+        f"Closed voting on posts: {closed.posts}, comments: {closed.comments}. "
+        f"Deleted votes: {closed.votes}."
+    )
+
+
 async def _check_email(session: AsyncSession, *, username: str, email: str) -> str:
     found = await get_email_hash(session, username)
     if found is None:
@@ -207,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
             operation = _purge_audit_log
         elif args.command == "purge-post-visits":
             operation = _purge_post_visits
+        elif args.command == "close-voting":
+            operation = _close_voting
         elif args.command == "check-email":
             operation = partial(_check_email, username=args.username, email=_read_email())
         else:

@@ -218,7 +218,7 @@ document.addEventListener("htmx:after:request", (event) => {
   }
 
   // a closed post gate hides the comment tree
-  const postGate = document.querySelector("#post > details.concealed");
+  const postGate = document.querySelector("#post > .post-content > details.concealed");
   if (postGate) {
     postGate.open = true;
   }

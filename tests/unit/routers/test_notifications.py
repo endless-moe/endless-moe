@@ -10,8 +10,9 @@ from endless_moe.models import Comment, Post
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.notifications import NotificationPage, NotificationView
+from endless_moe.services.votes import VoteState
 from tests.unit.builders import PostFields, make_comment, make_post, make_user, make_viewer
-from tests.unit.routers.pages import page_part
+from tests.unit.routers.pages import comment_vote_form, page_part
 
 AT = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 
@@ -424,24 +425,32 @@ def test_notification_untagged_not_gated(
     assert '<details class="concealed' not in client.get("/notifications").text
 
 
-def test_notification_comment_bookmarked(
+def test_notification_comment_state(
     client: TestClient,
     logged_in: Viewer,
     notification_service: MagicMock,
     bookmark_service: MagicMock,
+    vote_service: MagicMock,
 ) -> None:
-    comment = make_comment(slug="cmt123", post=make_post(slug="abc123"))
-    post = make_post(id=2, slug="def456")
+    comment = make_comment(slug="cmt123", post=make_post(slug="abc123"), vote_count=3)
+    post = make_post(id=2, slug="def456", vote_count=2)
     notification_service.page.return_value = NotificationPage(
         [_comment_view(comment, new=True)], [_post_mention_view(post)], None
     )
     bookmark_service.state.return_value = BookmarkState(comment_ids=frozenset({comment.id}))
+    vote_service.state.return_value = VoteState(
+        open_comment_ids=frozenset({5}), comment_ids=frozenset({5})
+    )
 
     text = client.get("/notifications").text
 
     assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in text
     assert 'action="/~anime/def456/bookmark"' in text
+    assert comment_vote_form("Voted (3)", voted=True) in text
+    # only the comment has a vote control
+    assert text.count("vote-") == 1
     bookmark_service.state.assert_awaited_once_with(logged_in, posts=[post], comments=[comment])
+    vote_service.state.assert_awaited_once_with(logged_in, comments=[comment])
 
 
 def test_notification_post_mention_bookmarked(
@@ -460,13 +469,14 @@ def test_notification_post_mention_bookmarked(
 def test_notification_hidden_comment(
     client: TestClient, logged_in: Viewer, notification_service: MagicMock
 ) -> None:
-    comment = make_comment(removed_at=AT)
+    comment = make_comment(removed_at=AT, vote_count=3)
     notification_service.page.return_value = NotificationPage([], [_comment_view(comment)], None)
 
     text = client.get("/notifications").text
 
     assert '<article class="notification">' in text
     assert "bookmark-control" not in text
+    assert "vote-" not in text
 
 
 def test_notification_hidden_comment_bookmarked(

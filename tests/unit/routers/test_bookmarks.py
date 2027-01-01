@@ -15,8 +15,9 @@ from endless_moe.services.bookmarks import (
     BookmarkPostPage,
     BookmarkState,
 )
+from endless_moe.services.votes import VoteState
 from tests.unit.builders import PostFields, make_comment, make_post, make_user, make_viewer
-from tests.unit.routers.pages import page_part
+from tests.unit.routers.pages import comment_vote_form, page_part, post_vote_form
 
 HIDDEN_AT = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 CURSOR = TimeCursor.parse("1734567890123456")
@@ -103,6 +104,7 @@ def test_bookmarks_posts_tab(
     logged_in: Viewer,
     bookmark_service: MagicMock,
     ignore_service: MagicMock,
+    vote_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
@@ -115,6 +117,7 @@ def test_bookmarks_posts_tab(
     )
     _page(bookmark_service, [post], new_comments={post.id: 2})
     ignore_service.ignored.return_value = frozenset({post.id})
+    vote_service.state.return_value = VoteState(open_post_ids=frozenset({1}))
 
     response = client.get("/bookmarks?type=post")
 
@@ -132,9 +135,11 @@ def test_bookmarks_posts_tab(
     assert 'action="/~anime/abc123/unbookmark"' in text
     assert 'action="/~anime/abc123/unignore"' in text
     assert '<details class="report-control"' in text
+    assert post_vote_form(0, voted=False) in text
     assert 'rel="next"' not in text
     bookmark_service.posts_page.assert_awaited_once_with(logged_in, None, None)
     ignore_service.ignored.assert_awaited_once_with(logged_in, [post])
+    vote_service.state.assert_awaited_once_with(logged_in, posts=[post])
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {9})
     report_service.listing_reports.assert_awaited_once_with(logged_in, [post])
     report_service.form_reasons.assert_awaited_once()
@@ -279,6 +284,7 @@ def test_bookmarks_comments_tab(
     logged_in: Viewer,
     bookmark_service: MagicMock,
     comment_service: MagicMock,
+    vote_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
@@ -286,9 +292,13 @@ def test_bookmarks_comments_tab(
         slug="cmt123",
         post=make_post(slug="abc123", title="NGNL season 2 announced"),
         user=make_user(id=9),
+        vote_count=3,
     )
     _comment_page(bookmark_service, [comment])
     comment_service.comment_html.return_value = "<p>Great news</p>"
+    vote_service.state.return_value = VoteState(
+        open_comment_ids=frozenset({5}), comment_ids=frozenset({5})
+    )
 
     response = client.get(f"/bookmarks?type=comment&after={CURSOR}")
 
@@ -307,12 +317,14 @@ def test_bookmarks_comments_tab(
     ) in entry
     assert "<p>Great news</p>" in entry
     assert 'action="/~anime/abc123/comments/cmt123/unbookmark"' in entry
+    assert comment_vote_form("Voted (3)", voted=True) in entry
     assert '<details class="report-control"' in entry
     assert "concealed" not in entry
     assert 'rel="next"' not in text
     bookmark_service.comments_page.assert_awaited_once_with(logged_in, CURSOR, None)
     bookmark_service.posts_page.assert_not_awaited()
     comment_service.comment_html.assert_awaited_once_with(comment, logged_in)
+    vote_service.state.assert_awaited_once_with(logged_in, comments=[comment])
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {9})
     report_service.item_reports.assert_awaited_once_with(logged_in, comment.post, [comment])
 
@@ -463,6 +475,7 @@ def test_bookmarks_all_tab(
     bookmark_service: MagicMock,
     comment_service: MagicMock,
     ignore_service: MagicMock,
+    vote_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
@@ -472,6 +485,9 @@ def test_bookmarks_all_tab(
     _item_page(bookmark_service, [newer, comment, older], new_comments={newer.id: 3})
     ignore_service.ignored.return_value = frozenset({older.id})
     comment_service.comment_html.return_value = "<p>Great news</p>"
+    vote_service.state.return_value = VoteState(
+        open_post_ids=frozenset({1}), open_comment_ids=frozenset({5})
+    )
 
     response = client.get(f"/bookmarks?after={CURSOR}")
 
@@ -495,6 +511,8 @@ def test_bookmarks_all_tab(
         ' in <a href="/~anime">~anime</a></p>'
     ) in _entry(text)
     assert text.count('<details class="report-control"') == 3
+    assert post_vote_form(0, voted=False) in text
+    assert comment_vote_form("Vote", voted=False) in text
     assert 'rel="next"' not in text
     bookmark_service.items_page.assert_awaited_once_with(logged_in, CURSOR, None)
     bookmark_service.posts_page.assert_not_awaited()
@@ -502,6 +520,7 @@ def test_bookmarks_all_tab(
     comment_service.comment_html.assert_awaited_once_with(comment, logged_in)
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {8, 9})
     ignore_service.ignored.assert_awaited_once_with(logged_in, [newer, older])
+    vote_service.state.assert_awaited_once_with(logged_in, posts=[newer, older], comments=[comment])
     report_service.listing_reports.assert_awaited_once_with(logged_in, [newer, older])
     report_service.item_reports.assert_awaited_once_with(logged_in, comment.post, [comment])
     report_service.form_reasons.assert_awaited_once()

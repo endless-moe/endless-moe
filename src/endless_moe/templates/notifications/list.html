@@ -3,6 +3,7 @@
 {% from "macros/tags.html" import concealed, tag_list with context %}
 {% from "posts/_post_macros.html" import official_label %}
 {% from "bookmarks/_bookmark_macros.html" import bookmark_toggle %}
+{% from "votes/_vote_macros.html" import comment_vote %}
 
 {% block title %}Notifications{% endblock %}
 
@@ -54,14 +55,15 @@
     {% set post_url = "/~" ~ entry.post.group.path ~ "/" ~ entry.post.slug %}
     {% if comment %}
     {% set bookmarked = comment.id in bookmarks.comment_ids %}
-    {% set bookmark_url = post_url ~ "/comments/" ~ comment.slug %}
+    {% set item_url = post_url ~ "/comments/" ~ comment.slug %}
     {% else %}
     {% set bookmarked = entry.post.id in bookmarks.post_ids %}
-    {% set bookmark_url = post_url %}
+    {% set item_url = post_url %}
     {% endif %}
+    {% if comment and comment.visible_to(viewer) %}{{ comment_vote(comment, item_url, votes) }}{% endif %}
     {# a hidden item offers only Unbookmark, so it can leave the viewer's list #}
     {% if bookmarked or (comment or entry.post).visible_to(viewer) %}
-    {{ bookmark_toggle(bookmark_url, bookmarked) }}
+    {{ bookmark_toggle(item_url, bookmarked) }}
     {% endif %}
   </div>
 </article>

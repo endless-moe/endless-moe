@@ -277,6 +277,8 @@ def test_column_types() -> None:
         ),
         ("ix_posts_comment_count_id", "(comment_count DESC, id DESC)"),
         ("ix_posts_group_id_comment_count_id", "(group_id, comment_count DESC, id DESC)"),
+        ("ix_posts_vote_count_id", "(vote_count DESC, id DESC)"),
+        ("ix_posts_group_id_vote_count_id", "(group_id, vote_count DESC, id DESC)"),
     ],
 )
 def test_listing_indexes(name: str, columns: str) -> None:

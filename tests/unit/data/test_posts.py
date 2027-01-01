@@ -176,6 +176,7 @@ async def test_list_posts_first_page(session: MagicMock) -> None:
         (PostSort.COMMENTS, "ORDER BY posts.comment_count DESC, posts.id DESC"),
         (PostSort.NEW, "ORDER BY posts.created_at DESC, posts.id DESC"),
         (PostSort.OLD, "ORDER BY posts.created_at ASC, posts.id ASC"),
+        (PostSort.VOTES, "ORDER BY posts.vote_count DESC, posts.id DESC"),
     ],
 )
 async def test_list_posts_sort_order(session: MagicMock, sort: PostSort, order: str) -> None:
@@ -193,6 +194,7 @@ async def test_list_posts_sort_order(session: MagicMock, sort: PostSort, order: 
         (PostSort.COMMENTS, "posts.comment_count", "<"),
         (PostSort.NEW, "posts.created_at", "<"),
         (PostSort.OLD, "posts.created_at", ">"),
+        (PostSort.VOTES, "posts.vote_count", "<"),
     ],
 )
 async def test_list_posts_sort_after(
@@ -559,6 +561,7 @@ async def test_list_posts_after_not_a_slug(session: MagicMock, after: str) -> No
         (PostSort.ACTIVITY, "posts.last_activity_at"),
         (PostSort.COMMENTS, "posts.comment_count"),
         (PostSort.NEW, "posts.created_at"),
+        (PostSort.VOTES, "posts.vote_count"),
     ],
 )
 async def test_list_posts_before(session: MagicMock, sort: PostSort, column: str) -> None:

@@ -54,7 +54,7 @@
 {% if sort is defined %}
 <nav class="listing-controls" aria-label="Listing options">
   <ul class="listing-sorts">
-    {% for value, label in [("activity", "Activity"), ("new", "New"), ("old", "Old"), ("comments", "Comments")] %}
+    {% for value, label in [("activity", "Activity"), ("new", "New"), ("old", "Old"), ("comments", "Comments"), ("votes", "Votes")] %}
     <li><a href="{{ listing_query(value, period.value, all_subgroups=all_subgroups) }}"{% if sort.value == value %} aria-current="page"{% endif %}>{{ label }}</a></li>
     {% endfor %}
   </ul>

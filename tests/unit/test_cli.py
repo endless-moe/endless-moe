@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from endless_moe import cli
 from endless_moe.config import get_settings
 from endless_moe.data.users import UserNotFound
+from endless_moe.data.votes import ClosedVoting
 from endless_moe.services.admins import AdminInvalid, ReservationInvalid
 from endless_moe.services.purging import AuditPurgeCounts, PurgeCounts
 from tests.unit.builders import make_user
@@ -29,6 +30,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> SimpleNamespac
         "purge_deleted_content",
         "purge_audit_log",
         "purge_post_visits",
+        "close_voting",
         "create_engine",
         "create_session_factory",
         "getpass",
@@ -59,6 +61,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, session: MagicMock) -> SimpleNamespac
     )
     calls.purge_audit_log.return_value = AuditPurgeCounts(scrubbed=8, deleted=3, email_hashes=2)
     calls.purge_post_visits.return_value = 4
+    calls.close_voting.return_value = ClosedVoting(posts=2, comments=3, votes=40)
     calls.get_email_hash.return_value = (7, "$argon2id$current")
     calls.email_set_old_hashes.return_value = []
     calls.verify_secret.return_value = False
@@ -242,6 +245,20 @@ def test_purge_post_visits(calls: SimpleNamespace, capsys: pytest.CaptureFixture
     calls.purge_deleted_content.assert_not_awaited()
     calls.purge_audit_log.assert_not_awaited()
     assert capsys.readouterr().out == "Deleted post visits: 4.\n"
+
+
+def test_close_voting(calls: SimpleNamespace, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["close-voting"]) == 0
+
+    assert calls.close_voting.await_args is not None
+    assert calls.close_voting.await_args.args == (calls.session,)
+    kwargs = calls.close_voting.await_args.kwargs
+    assert kwargs["now"].tzinfo is UTC
+    assert abs(datetime.now(UTC) - kwargs["now"]) < timedelta(minutes=1)
+    assert kwargs["period"] == timedelta(days=30)
+    assert capsys.readouterr().out == (
+        "Closed voting on posts: 2, comments: 3. Deleted votes: 40.\n"
+    )
 
 
 EMAIL = "Me@Example.com"

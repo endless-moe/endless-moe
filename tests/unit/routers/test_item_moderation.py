@@ -20,6 +20,7 @@ from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.comments import Thread
 from endless_moe.services.posts import PostEditInvalid, PostingRestricted
 from endless_moe.services.reports import ItemReports, ReportView
+from endless_moe.services.votes import VoteState
 from tests.unit.builders import make_log_entry, make_post, make_user, make_viewer
 from tests.unit.routers.pages import (
     BOOKMARKS_BACK,
@@ -27,6 +28,7 @@ from tests.unit.routers.pages import (
     LISTING_BACK,
     LISTING_HTMX,
     ORIGIN,
+    VOTES_BACK,
     form_part,
     hx_form,
     listing_item,
@@ -34,6 +36,7 @@ from tests.unit.routers.pages import (
     mod_tools,
     page_part,
     post_actions,
+    post_vote_form,
     referer,
 )
 
@@ -161,9 +164,13 @@ def test_grant_edit_htmx_tags_only_swaps_article(
     log_in: Callable[[Viewer], Viewer],
     post_service: MagicMock,
     mod_log_service: MagicMock,
+    vote_service: MagicMock,
 ) -> None:
     holder = log_in(make_viewer(Grant.EDIT_TAGS))
-    post = make_post(tags=["frieren"])
+    post = make_post(id=1, tags=["frieren"], vote_count=3)
+    vote_service.state.return_value = VoteState(
+        open_post_ids=frozenset({1}), post_ids=frozenset({1})
+    )
     post_service.edit_post_by_grant.return_value = post
 
     response = client.post(GRANT_EDIT_URL, data={"tags": "frieren"}, headers=HTMX)
@@ -174,6 +181,8 @@ def test_grant_edit_htmx_tags_only_swaps_article(
     assert response.text.lstrip().startswith('<article id="post" class="post">')
     assert '<li><a href="/~anime?tag=frieren">frieren</a></li>' in response.text
     assert '<section id="post-log" class="post-log" hx-swap-oob="true">' in response.text
+    assert post_vote_form(3, voted=True) in response.text
+    vote_service.state.assert_awaited_once_with(holder, posts=[post])
     mod_log_service.post_log.assert_awaited_once_with(post, holder)
 
 
@@ -1014,6 +1023,7 @@ def test_moderate_post_htmx_invalid_reason(
         ("remove", "/~anime?sort=new"),
         ("remove", USER_PAGE_BACK),
         ("remove", BOOKMARKS_BACK),
+        ("remove", VOTES_BACK),
         ("remove", "/mod/reports?after=abc123"),
         ("remove", "/mod/mail/cv2abc34"),
         ("lock", "/mod/reports?after=abc123"),
@@ -1208,14 +1218,23 @@ def test_moderate_post_htmx_listing_admin_delete(
 
 
 def test_moderate_post_htmx_listing_lock(
-    client: TestClient, log_in: Callable[[Viewer], Viewer], moderation_service: MagicMock
+    client: TestClient,
+    log_in: Callable[[Viewer], Viewer],
+    moderation_service: MagicMock,
+    vote_service: MagicMock,
 ) -> None:
-    log_in(make_viewer(Grant.POST_LOCK))
-    moderation_service.set_post_locked.return_value = make_post(locked_at=DELETED_AT)
+    holder = log_in(make_viewer(Grant.POST_LOCK))
+    post = make_post(id=1, locked_at=DELETED_AT, vote_count=3)
+    moderation_service.set_post_locked.return_value = post
+    vote_service.state.return_value = VoteState(
+        open_post_ids=frozenset({1}), post_ids=frozenset({1})
+    )
 
     text = listing_item(client.post("/~anime/abc123/mod/lock", headers=LISTING_HTMX))
 
     assert "<summary>Unlock comments</summary>" in text
+    assert post_vote_form(3, voted=True) in text
+    vote_service.state.assert_awaited_once_with(holder, posts=[post])
 
 
 def test_moderate_post_htmx_listing_distinguish(
@@ -1249,20 +1268,20 @@ def test_moderate_post_htmx_listing_without_referer(
     assert '<span class="official-label official-moderator">' in text
 
 
-def test_moderate_post_htmx_from_bookmarks(
+@pytest.mark.parametrize("back", [BOOKMARKS_BACK, VOTES_BACK])
+def test_moderate_post_htmx_from_bookmarks_or_votes(
     client: TestClient,
     log_in: Callable[[Viewer], Viewer],
     moderation_service: MagicMock,
     bookmark_service: MagicMock,
+    back: str,
 ) -> None:
     holder = log_in(make_viewer(Grant.POST_REMOVE))
     post = make_post(removed_at=DELETED_AT)
     moderation_service.set_post_removed.return_value = post
     bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({post.id}))
 
-    text = listing_item(
-        client.post("/~anime/abc123/mod/remove", headers={**HTMX, **referer(BOOKMARKS_BACK)})
-    )
+    text = listing_item(client.post("/~anime/abc123/mod/remove", headers={**HTMX, **referer(back)}))
 
     assert '<span class="removed-label">Removed</span>' in text
     assert ">Unbookmark</button>" in text

@@ -1,0 +1,37 @@
+{% from "macros/htmx.html" import form_attrs %}
+
+{#
+  the vote box of a post the viewer can see. `votes` is a services.votes.VoteState. viewers who can't
+  vote on the post get the plain count.
+  the button's id lets htmx keep the focus on it when the form is replaced
+#}
+{% macro post_vote(post, votes) -%}
+{% set noun = "vote" if post.vote_count == 1 else "votes" %}
+{% if post.id in votes.open_post_ids %}
+{% set voted = post.id in votes.post_ids %}
+{# not url_path, which can end in a title #}
+{% set action = "/~" ~ post.group.path ~ "/" ~ post.slug ~ ("/unvote" if voted else "/vote") %}
+<form class="post-vote" method="post" action="{{ action }}" {{ form_attrs(action) }}>
+  <button id="post-vote-{{ post.slug }}" class="btn{% if voted %} btn-primary{% endif %}" type="submit" aria-pressed="{{ "true" if voted else "false" }}" aria-label="Vote, {{ post.vote_count }} {{ noun }}"><span class="post-vote-count">{{ post.vote_count }}</span> <span>{{ noun }}</span></button>
+</form>
+{% elif post.vote_count %}
+<p class="post-vote">{{ post.vote_count }} {{ noun }}</p>
+{% endif %}
+{%- endmacro %}
+
+{#
+  the Vote or Voted button in the actions row of a comment the viewer can see. `url` is the comment's
+  base path, /~<group>/<slug>/comments/<slug>. viewers who can't vote on the comment get the plain
+  count
+#}
+{% macro comment_vote(comment, url, votes) -%}
+{% if comment.id in votes.open_comment_ids %}
+{% set voted = comment.id in votes.comment_ids %}
+{% set action = url ~ ("/unvote" if voted else "/vote") %}
+<form class="vote-control" method="post" action="{{ action }}" {{ form_attrs(action) }}>
+  <button type="submit">{% if voted %}Voted{% else %}Vote{% endif %}{% if comment.vote_count %} ({{ comment.vote_count }}){% endif %}</button>
+</form>
+{% elif comment.vote_count %}
+<span class="vote-count">{{ comment.vote_count }} {{ "vote" if comment.vote_count == 1 else "votes" }}</span>
+{% endif %}
+{%- endmacro %}

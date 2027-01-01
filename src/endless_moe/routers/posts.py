@@ -18,6 +18,7 @@ from endless_moe.deps import (
     PostServiceDep,
     PreviewServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.models.post import (
@@ -56,6 +57,7 @@ from endless_moe.services.posts import (
     SubmissionInvalid,
 )
 from endless_moe.services.reports import ReportService
+from endless_moe.services.votes import VoteService
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -107,6 +109,7 @@ async def _post_page(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     settings: Settings,
     slug: str,
@@ -144,6 +147,7 @@ async def _post_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         settings,
         post,
@@ -215,6 +219,7 @@ async def post_page(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     group_path: str,
@@ -228,6 +233,7 @@ async def post_page(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         settings,
         slug,
@@ -271,6 +277,7 @@ async def post_page_titled(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     group_path: str,
@@ -285,6 +292,7 @@ async def post_page_titled(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         settings,
         slug,
@@ -300,6 +308,7 @@ async def delete_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     post_slug: str,
 ) -> Response:
@@ -315,6 +324,7 @@ async def delete_post(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            vote_service=vote_service,
             ignore_service=ignore_service,
         )
     if page is not None and page.kind != OriginKind.POST:
@@ -334,6 +344,7 @@ async def edit_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -375,6 +386,7 @@ async def edit_post(
             mod_note_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             refused,
@@ -395,6 +407,7 @@ async def edit_post(
             mod_log_service,
             mod_note_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,
@@ -413,6 +426,7 @@ async def edit_post_tags(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -451,6 +465,7 @@ async def edit_post_tags(
             mod_note_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             refused,
@@ -470,6 +485,7 @@ async def edit_post_tags(
             mod_note_service=mod_note_service,
             report_service=report_service,
             bookmark_service=bookmark_service,
+            vote_service=vote_service,
             ignore_service=ignore_service,
         )
     # the post page is handled below
@@ -481,6 +497,7 @@ async def edit_post_tags(
             mod_log_service,
             mod_note_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,

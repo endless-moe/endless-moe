@@ -3,3 +3,4 @@
 0 8 * * * python -m endless_moe.cli purge-deleted
 5 8 * * * python -m endless_moe.cli purge-audit-log
 10 8 * * * python -m endless_moe.cli purge-post-visits
+15 8 * * * python -m endless_moe.cli close-voting

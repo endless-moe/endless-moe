@@ -25,6 +25,7 @@ from endless_moe.deps import (
     get_report_service,
     get_tag_list_service,
     get_tag_suggest_service,
+    get_vote_service,
 )
 from endless_moe.main import app
 from endless_moe.models import Group, Post
@@ -51,6 +52,7 @@ from endless_moe.services.reports import QueuePage, ReportService
 from endless_moe.services.tag_list import TagListService
 from endless_moe.services.tag_suggestions import TagSuggestService
 from endless_moe.services.users import UserService
+from endless_moe.services.votes import VoteService, VoteState
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
 
@@ -168,6 +170,13 @@ def bookmark_service() -> MagicMock:
 
 
 @pytest.fixture
+def vote_service() -> MagicMock:
+    mock = reused_autospec(VoteService)
+    mock.state.return_value = VoteState()
+    return mock
+
+
+@pytest.fixture
 def ignore_service() -> MagicMock:
     mock = reused_autospec(IgnoreService)
     mock.ignored.return_value = frozenset()
@@ -242,6 +251,7 @@ def client(
     report_service: MagicMock,
     notification_service: MagicMock,
     bookmark_service: MagicMock,
+    vote_service: MagicMock,
     ignore_service: MagicMock,
     group_service: MagicMock,
     invite_service: MagicMock,
@@ -263,6 +273,7 @@ def client(
     app.dependency_overrides[get_report_service] = lambda: report_service
     app.dependency_overrides[get_notification_service] = lambda: notification_service
     app.dependency_overrides[get_bookmark_service] = lambda: bookmark_service
+    app.dependency_overrides[get_vote_service] = lambda: vote_service
     app.dependency_overrides[get_ignore_service] = lambda: ignore_service
     app.dependency_overrides[get_invite_service] = lambda: invite_service
     app.dependency_overrides[get_grant_service] = lambda: grant_service

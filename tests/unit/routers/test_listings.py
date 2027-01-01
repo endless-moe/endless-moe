@@ -176,6 +176,19 @@ def test_front_page_text_post_logged_out(client: TestClient, post_service: Magic
             ),
         ),
         (
+            "/?sort=votes&period=7d",
+            call.front_page(
+                None,
+                None,
+                PostSort.VOTES,
+                ListingPeriod.WEEK,
+                None,
+                listing_filter=None,
+                all_groups=False,
+                unfiltered=False,
+            ),
+        ),
+        (
             "/?sort=old&period=3d&before=xyz789",
             call.front_page(
                 None,
@@ -532,7 +545,7 @@ def test_default_button_logged_out(client: TestClient, path: str) -> None:
 
 
 @pytest.mark.parametrize("path", ["/", "/~anime"])
-@pytest.mark.parametrize("query", ["sort=votes", "period=1y", "sort="])
+@pytest.mark.parametrize("query", ["sort=best", "period=1y", "sort="])
 def test_listing_unknown_sort_or_period_404(
     client: TestClient, post_service: MagicMock, path: str, query: str
 ) -> None:
@@ -653,6 +666,15 @@ def test_listing_unknown_cursor(client: TestClient, post_service: MagicMock, que
                 '<a href="?sort=new&amp;period=3d">New</a>',
                 '<a href="?sort=old&amp;period=3d">Old</a>',
                 '<a href="?sort=comments&amp;period=3d">Comments</a>',
+                '<a href="?sort=votes&amp;period=3d">Votes</a>',
+            ],
+        ),
+        (
+            "sort=votes&period=7d",
+            [
+                '<a href="?sort=comments&amp;period=7d">Comments</a>',
+                '<a href="?sort=votes&amp;period=7d" aria-current="page">Votes</a>',
+                '<a href="?sort=votes&amp;period=7d" aria-current="page">7 days</a>',
             ],
         ),
         (
@@ -677,6 +699,8 @@ def test_listing_unknown_cursor(client: TestClient, post_service: MagicMock, que
 def test_listing_view_links(client: TestClient, query: str, links: list[str]) -> None:
     text = client.get(f"/?{query}").text
 
+    sorts = page_part(text, '<ul class="listing-sorts">', "</ul>")
+    assert re.findall(r">([^<>]+)</a>", sorts) == ["Activity", "New", "Old", "Comments", "Votes"]
     # each choice is listed once, either marked as current or not
     assert text.count(">All time</a>") == 1
     for link in links:
@@ -973,8 +997,8 @@ def test_group_page_links_keep_filter(
     text = client.get("/~anime?sort=new&all_subgroups=1&tag=series.re%3Azero").text
 
     hrefs = _listing_hrefs(text)
-    # four sorts, four periods, Subscribed, All, Prev and Next
-    assert len(hrefs) == 12
+    # five sorts, four periods, Subscribed, All, Prev and Next
+    assert len(hrefs) == 13
     assert all(href.endswith("tag=series.re%3Azero") for href in hrefs)
     assert _default_forms(text) == []
     assert "<title>series.re:zero - ~anime - endless.moe</title>" in text
@@ -995,8 +1019,8 @@ def test_links_keep_unfiltered(
     text = client.get("/~anime?sort=new&unfiltered=1&tag=ask").text
 
     hrefs = _listing_hrefs(text)
-    # four sorts, four periods, Subscribed, All, Prev and Next
-    assert len(hrefs) == 12
+    # five sorts, four periods, Subscribed, All, Prev and Next
+    assert len(hrefs) == 13
     assert all(href.endswith("unfiltered=1&tag=ask") for href in hrefs)
     assert _filter_line(text)[1] == [
         ("?sort=new&unfiltered=1", "Clear"),
@@ -1017,8 +1041,8 @@ def test_front_page_links_keep_filter(
     text = client.get("/?sort=old&tag=ask&all_groups=1").text
 
     hrefs = _listing_hrefs(text)
-    # four sorts, four periods, Prev and Next
-    assert len(hrefs) == 10
+    # five sorts, four periods, Prev and Next
+    assert len(hrefs) == 11
     assert all(href.endswith("all_groups=1&tag=ask") for href in hrefs)
     assert _default_forms(text) == []
     assert "<title>ask - endless.moe</title>" in text
@@ -1239,8 +1263,8 @@ def test_group_page_links_keep_all_subgroups(
     hrefs += re.findall(r'href="([^"]*)"', pages[: pages.index("</nav>")])
     # only the Subscribed link leaves it out
     hrefs.remove("?sort=new")
-    # four sorts, four periods, All, Prev and Next
-    assert len(hrefs) == 11
+    # five sorts, four periods, All, Prev and Next
+    assert len(hrefs) == 12
     assert all("all_subgroups=1" in href for href in hrefs)
 
 

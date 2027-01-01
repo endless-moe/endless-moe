@@ -51,6 +51,7 @@ _SORT_COLUMNS = {
     PostSort.NEW: Post.created_at,
     PostSort.OLD: Post.created_at,
     PostSort.COMMENTS: Post.comment_count,
+    PostSort.VOTES: Post.vote_count,
 }
 
 # an RFC 3986 scheme and "://". looking for "://" alone would also match inside a query string
@@ -241,8 +242,8 @@ async def list_posts(
     the first page is returned.
 
     Ties are ordered by id in the same direction as `sort` so that every post has one position. The
-    cursor post moves if its activity or comment count changed after its page was served. The next
-    page starts from the new position, which can repeat or skip posts.
+    cursor post moves if the value it's sorted by changed after its page was served. The next page
+    starts from the new position, which can repeat or skip posts.
     """
     if group_ids is not None and not group_ids:
         return PostPage([], None)

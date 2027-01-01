@@ -59,6 +59,8 @@ def calls(monkeypatch: pytest.MonkeyPatch, locked: User) -> SimpleNamespace:
         "delete_user_group_subscriptions",
         "delete_user_group_listing_defaults",
         "delete_user_notifications",
+        "lock_deletion_items",
+        "delete_user_votes",
         "close_reports_on_user_content",
         "delete_user_posts",
         "delete_user_comments",
@@ -231,7 +233,7 @@ async def test_delete_keep_content(
 
 
 async def test_delete_removes_personal_rows(
-    service: UserService, session: MagicMock, redis: MagicMock, calls: SimpleNamespace
+    service: UserService, session: MagicMock, redis: MagicMock, calls: SimpleNamespace, locked: User
 ) -> None:
     order = MagicMock()
     order.attach_mock(calls.delete_user_grants, "delete_user_grants")
@@ -245,12 +247,15 @@ async def test_delete_removes_personal_rows(
         calls.delete_user_group_listing_defaults, "delete_user_group_listing_defaults"
     )
     order.attach_mock(calls.delete_user_notifications, "delete_user_notifications")
+    order.attach_mock(calls.lock_deletion_items, "lock_deletion_items")
+    order.attach_mock(calls.delete_user_votes, "delete_user_votes")
     order.attach_mock(session.commit, "commit")
     order.attach_mock(calls.cancel_email_confirmation, "cancel_email_confirmation")
     order.attach_mock(calls.cancel_password_reset, "cancel_password_reset")
 
     await _delete(service)
 
+    assert locked.deleted_at is not None
     assert order.mock_calls == [
         call.delete_user_grants(session, user_id=7),
         call.delete_user_preferences(session, user_id=7),
@@ -261,6 +266,10 @@ async def test_delete_removes_personal_rows(
         call.delete_user_group_subscriptions(session, user_id=7),
         call.delete_user_group_listing_defaults(session, user_id=7),
         call.delete_user_notifications(session, recipient_id=7),
+        call.lock_deletion_items(session, user_id=7, include_content=False),
+        call.delete_user_votes(
+            session, user_id=7, open_after=locked.deleted_at - timedelta(days=30)
+        ),
         call.commit(),
         call.cancel_email_confirmation(redis, 7),
         call.cancel_password_reset(redis, 7),
@@ -271,6 +280,8 @@ async def test_delete_with_content(
     service: UserService, session: MagicMock, calls: SimpleNamespace, locked: User
 ) -> None:
     order = MagicMock()
+    order.attach_mock(calls.lock_deletion_items, "lock_deletion_items")
+    order.attach_mock(calls.delete_user_votes, "delete_user_votes")
     order.attach_mock(calls.close_reports_on_user_content, "close_reports_on_user_content")
     order.attach_mock(calls.delete_user_posts, "delete_user_posts")
     order.attach_mock(calls.delete_user_comments, "delete_user_comments")
@@ -280,9 +291,12 @@ async def test_delete_with_content(
 
     await _delete(service, delete_content=True, delete_messages=False)
 
-    # closed first because it skips content that's already marked deleted
+    # reports are closed first because closing skips content already marked deleted
     at = locked.deleted_at
+    assert at is not None
     assert order.mock_calls == [
+        call.lock_deletion_items(session, user_id=7, include_content=True),
+        call.delete_user_votes(session, user_id=7, open_after=at - timedelta(days=30)),
         call.close_reports_on_user_content(session, user=locked, at=at),
         call.delete_user_comments(session, user=locked, at=at),
         call.refresh_post_activity(session, {4, 9}),
@@ -332,6 +346,8 @@ async def test_delete_concurrently_deleted(
     calls.delete_user_listing_ignores.assert_not_awaited()
     calls.delete_user_group_subscriptions.assert_not_awaited()
     calls.delete_user_group_listing_defaults.assert_not_awaited()
+    calls.lock_deletion_items.assert_not_awaited()
+    calls.delete_user_votes.assert_not_awaited()
     calls.record_audit_event.assert_not_called()
     session.commit.assert_not_awaited()
     calls.cancel_email_confirmation.assert_not_awaited()

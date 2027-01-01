@@ -30,6 +30,7 @@ def _nav(text: str, label: str) -> str:
     [
         ("/user/MyUser", "/user/MyUser"),
         ("/bookmarks", "/bookmarks"),
+        ("/votes", "/votes"),
         ("/ignored", "/ignored"),
         ("/ignored/tags", "/ignored"),
         ("/ignored/tags/add", "/ignored"),
@@ -78,6 +79,7 @@ def test_regular_sidebar(client: TestClient, logged_in: Viewer) -> None:
     for gone in (
         'href="/settings/display"',
         'href="/bookmarks"',
+        'href="/votes"',
         'href="/ignored"',
         'action="/logout"',
         'aria-label="User menu"',
@@ -142,7 +144,9 @@ def test_user_menu_on_personal_page(
     assert "<h2>Settings</h2>" in menu
     assert "<h2>Account</h2>" not in menu
     assert '<a href="/user/MyUser">Your posts</a>' in menu
-    assert '<a href="/bookmarks">Bookmarks</a>' in menu
+    assert (
+        '<li><a href="/bookmarks">Bookmarks</a></li><li><a href="/votes">Votes</a></li>'
+    ) in re.sub(r">\s+<", "><", menu)
     assert '<a href="/ignored">Ignored</a>' in menu
     assert (
         '<a href="/notifications" aria-current="page">Notifications</a>'

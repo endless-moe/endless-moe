@@ -1412,14 +1412,20 @@ def test_edit_comment(
 
 
 def test_edit_comment_htmx(
-    client: TestClient, comment_service: MagicMock, post: Post, logged_in: Viewer
+    client: TestClient,
+    comment_service: MagicMock,
+    vote_service: MagicMock,
+    post: Post,
+    logged_in: Viewer,
 ) -> None:
-    comment_service.edit_comment.return_value = make_comment(
+    comment = make_comment(
         slug="cmt123",
         user=make_user(id=logged_in.id),
         text_html="<p>new words</p>",
         edited_at=EDITED_AT,
+        vote_count=3,
     )
+    comment_service.edit_comment.return_value = comment
 
     response = client.post(EDIT_URL, data={"text": "new words"}, headers=HTMX)
 
@@ -1437,6 +1443,8 @@ def test_edit_comment_htmx(
     assert 'hx-get="/~anime/abc123/comments/cmt123/source"' in response.text
     assert 'id="edit-form-cmt123"' in response.text
     assert 'id="comment-form-cmt123"' in response.text
+    assert '<span class="vote-count">3 votes</span>' in response.text
+    vote_service.state.assert_awaited_once_with(logged_in, comments=[comment])
     # only admins see earlier versions and only after a page load
     assert "edit-versions" not in response.text
     assert "<article" not in response.text

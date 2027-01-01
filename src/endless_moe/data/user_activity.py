@@ -1,9 +1,17 @@
-"""A user's posts and comments listed together."""
+"""A user's posts and comments together."""
 
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import String, UnaryExpression, literal_column, or_, select, union_all
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    UnaryExpression,
+    literal_column,
+    or_,
+    select,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from endless_moe.data.comments import COMMENT_ENTRY_RELATIONS
@@ -11,6 +19,7 @@ from endless_moe.data.posts import _RELATIONS
 from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models.comment import Comment
 from endless_moe.models.post import Post
+from endless_moe.models.vote import CommentVote, PostVote
 
 
 @dataclass(frozen=True)
@@ -117,3 +126,36 @@ async def list_user_items(
     if len(rows) > limit:
         return UserItemPage(items, TimeCursor(shown[-1][2]), prev_before)
     return UserItemPage(items, None, prev_before)
+
+
+async def lock_deletion_items(
+    session: AsyncSession, *, user_id: int, include_content: bool
+) -> None:
+    """
+    Lock the posts and comments that deleting a user's account changes.
+
+    Those are the ones they voted on. `include_content` adds the posts and comments they wrote and
+    the posts they commented on. Lock the user first so that they can't add any meanwhile.
+    """
+    comments: ColumnElement[bool] = Comment.id.in_(
+        select(CommentVote.comment_id).where(CommentVote.user_id == user_id)
+    )
+    posts: ColumnElement[bool] = Post.id.in_(
+        select(PostVote.post_id).where(PostVote.user_id == user_id)
+    )
+    if include_content:
+        own_comment = (Comment.user_id == user_id) & Comment.deleted_at.is_(None)
+        comments = or_(comments, own_comment)
+        posts = or_(
+            posts,
+            (Post.user_id == user_id) & Post.deleted_at.is_(None),
+            Post.id.in_(select(Comment.post_id).where(own_comment)),
+        )
+    # all comments are locked before any post, each in id order. moderation, the voting job and
+    # other account deletions also lock comments first, so they can't deadlock with this
+    await session.execute(
+        select(Comment.id).where(comments).order_by(Comment.id).with_for_update(key_share=True)
+    )
+    await session.execute(
+        select(Post.id).where(posts).order_by(Post.id).with_for_update(key_share=True)
+    )

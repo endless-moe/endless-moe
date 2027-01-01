@@ -330,10 +330,14 @@ def test_account_preferences_collapse_old_comments(
     ("data", "expected"),
     [
         ({"home_sort": "new", "home_period": "7d"}, ListingView(PostSort.NEW, ListingPeriod.WEEK)),
+        (
+            {"home_sort": "votes", "home_period": "7d"},
+            ListingView(PostSort.VOTES, ListingPeriod.WEEK),
+        ),
         # saved only as a pair of offered values
         ({"home_sort": "new"}, None),
         ({"home_period": "7d"}, None),
-        ({"home_sort": "votes", "home_period": "7d"}, None),
+        ({"home_sort": "best", "home_period": "7d"}, None),
         ({"home_sort": "new", "home_period": "1y"}, None),
     ],
 )

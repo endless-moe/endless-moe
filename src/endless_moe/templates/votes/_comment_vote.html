@@ -1,0 +1,3 @@
+{# htmx response to a vote or a withdrawn vote. the opposite button replaces the submitted one -#}
+{% from "votes/_vote_macros.html" import comment_vote -%}
+{{ comment_vote(comment, url, votes) }}

@@ -37,6 +37,7 @@ from endless_moe.deps import (
     get_tag_list_service,
     get_tag_suggest_service,
     get_user_service,
+    get_vote_service,
 )
 from endless_moe.login_cookie import cookie_name
 from endless_moe.models.listed_tag import TagList
@@ -63,6 +64,7 @@ from endless_moe.services.reports import ReportService
 from endless_moe.services.tag_list import TagListService
 from endless_moe.services.tag_suggestions import TagSuggestService
 from endless_moe.services.users import UserService
+from endless_moe.services.votes import VoteService
 from tests.unit.builders import make_viewer
 from tests.unit.mocks import reused_autospec
 
@@ -187,10 +189,16 @@ def test_get_service_with_mailer(
     assert service.mailer is mailer
 
 
-def test_get_comment_service(session: MagicMock, settings: Settings) -> None:
-    service = get_comment_service(session, settings)
+@pytest.mark.parametrize(
+    ("getter", "service_class"),
+    [(get_comment_service, CommentService), (get_vote_service, VoteService)],
+)
+def test_get_service_with_settings(
+    getter: Callable[..., Any], service_class: type[Any], session: MagicMock, settings: Settings
+) -> None:
+    service = getter(session, settings)
 
-    assert isinstance(service, CommentService)
+    assert isinstance(service, service_class)
     assert service.session is session
     assert service.settings is settings
 

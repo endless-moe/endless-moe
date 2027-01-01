@@ -16,6 +16,7 @@ from endless_moe.deps import (
     ModNoteServiceDep,
     PostServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.lib.cursors import ItemKind, TimeCursor
@@ -34,6 +35,7 @@ from endless_moe.services.invites import INVITES_AVAILABLE_MAX, InviteService
 from endless_moe.services.mod_notes import ModNoteService
 from endless_moe.services.posts import PostService, UserPage
 from endless_moe.services.reports import ReportService
+from endless_moe.services.votes import VoteService
 from endless_moe.templating import templates
 
 router = Router(tags=["users"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -48,6 +50,7 @@ async def _user_page(
     grant_service: GrantService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     comment_service: CommentService,
     settings: Settings,
@@ -66,6 +69,7 @@ async def _user_page(
     # None hides the Report control
     report_reasons = await report_service.form_reasons() if not viewer.banned else None
     bookmarks = await bookmark_service.state(viewer, posts=posts, comments=comments)
+    votes = await vote_service.state(viewer, posts=posts, comments=comments)
     # every item on the page is the profile user's
     mod_note_summaries = await mod_note_service.summaries(viewer, {profile_user.id})
     entries: list[tuple[str, Post | str]] = []
@@ -85,6 +89,7 @@ async def _user_page(
                         report_service=report_service,
                         report_reasons=report_reasons,
                         bookmarks=bookmarks,
+                        votes=votes,
                         mod_note_summaries=mod_note_summaries,
                     ),
                 )
@@ -111,6 +116,7 @@ async def _user_page(
             "submitted_report": None,
             "listing_reports": await report_service.listing_reports(viewer, posts),
             "bookmarks": bookmarks,
+            "votes": votes,
             "ignored": await ignore_service.ignored(viewer, posts),
             "submitted_tags_edit": None,
             "submitted_grant_edit": None,
@@ -159,6 +165,7 @@ async def _invites_invalid_page(
     grant_service: GrantService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     comment_service: CommentService,
     settings: Settings,
@@ -185,6 +192,7 @@ async def _invites_invalid_page(
         grant_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         comment_service,
         settings,
@@ -210,6 +218,7 @@ async def user_page(
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
@@ -256,6 +265,7 @@ async def user_page(
         grant_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         comment_service,
         settings,
@@ -304,6 +314,7 @@ async def set_invites_available(
     grant_service: GrantServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     comment_service: CommentServiceDep,
     settings: AppSettings,
@@ -329,6 +340,7 @@ async def set_invites_available(
             grant_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             comment_service,
             settings,
@@ -345,6 +357,7 @@ async def set_invites_available(
             grant_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             comment_service,
             settings,

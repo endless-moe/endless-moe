@@ -15,6 +15,7 @@ from endless_moe.deps import (
     ModNoteServiceDep,
     PostServiceDep,
     ReportServiceDep,
+    VoteServiceDep,
     current_viewer,
 )
 from endless_moe.models.comment import Comment
@@ -46,6 +47,7 @@ from endless_moe.services.posts import (
     PostService,
 )
 from endless_moe.services.reports import ReportInvalid, ReportService
+from endless_moe.services.votes import VoteService
 from endless_moe.templating import templates
 
 router = Router(tags=["posts"], include_in_schema=False, dependencies=[Depends(current_viewer)])
@@ -60,6 +62,7 @@ async def _report(
     mod_note_service: ModNoteService,
     report_service: ReportService,
     bookmark_service: BookmarkService,
+    vote_service: VoteService,
     ignore_service: IgnoreService,
     settings: Settings,
     *,
@@ -139,6 +142,7 @@ async def _report(
             mod_note_service,
             report_service,
             bookmark_service,
+            vote_service,
             ignore_service,
             settings,
             post,
@@ -163,6 +167,7 @@ async def report_post(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -183,6 +188,7 @@ async def report_post(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         settings,
         post_slug=post_slug,
@@ -203,6 +209,7 @@ async def report_comment(
     mod_note_service: ModNoteServiceDep,
     report_service: ReportServiceDep,
     bookmark_service: BookmarkServiceDep,
+    vote_service: VoteServiceDep,
     ignore_service: IgnoreServiceDep,
     settings: AppSettings,
     post_slug: str,
@@ -224,6 +231,7 @@ async def report_comment(
         mod_note_service,
         report_service,
         bookmark_service,
+        vote_service,
         ignore_service,
         settings,
         post_slug=post_slug,

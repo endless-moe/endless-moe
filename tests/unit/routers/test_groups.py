@@ -106,35 +106,42 @@ NEW_WEEK_FORM = {"sort": "new", "period": "7d"}
 
 
 @pytest.mark.parametrize(
-    ("headers", "location"),
+    ("sort", "headers", "location"),
     [
-        (referer("/~anime?sort=new&period=7d"), "/~anime?sort=new&period=7d"),
+        (
+            PostSort.VOTES,
+            referer("/~anime?sort=votes&period=7d"),
+            "/~anime?sort=votes&period=7d",
+        ),
         # the returned group's path, not the one in the URL
-        ({}, "/~anime"),
+        (PostSort.NEW, {}, "/~anime"),
     ],
 )
 def test_set_listing_default(
     client: TestClient,
     group_service: MagicMock,
     logged_in: Viewer,
+    sort: PostSort,
     headers: dict[str, str],
     location: str,
 ) -> None:
     group_service.set_listing_default.return_value = ANIME
 
-    response = client.post("/~Anime/listing-default", data=NEW_WEEK_FORM, headers=headers)
+    response = client.post(
+        "/~Anime/listing-default", data={"sort": sort.value, "period": "7d"}, headers=headers
+    )
 
     assert response.status_code == 303
     assert response.headers["location"] == location
     group_service.set_listing_default.assert_awaited_once_with(
-        logged_in, "Anime", ListingView(PostSort.NEW, ListingPeriod.WEEK)
+        logged_in, "Anime", ListingView(sort, ListingPeriod.WEEK)
     )
 
 
 @pytest.mark.parametrize(
     "data",
     [
-        {"sort": "votes", "period": "7d"},
+        {"sort": "best", "period": "7d"},
         {"sort": "new", "period": "1y"},
         {"sort": "new"},
         {"period": "7d"},

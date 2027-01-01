@@ -1,7 +1,8 @@
 {#
   used by the post page's comment tree and the htmx partials in this folder.
   import with context. it comes from `comments_context` in routers/_items.py, plus request,
-  bookmarks (services.bookmarks.BookmarkState), mod_note_summaries and submitted_comment
+  bookmarks (services.bookmarks.BookmarkState), votes (services.votes.VoteState), mod_note_summaries
+  and submitted_comment
 #}
 {% from "macros/htmx.html" import form_attrs %}
 {% from "macros/markdown.html" import markdown_field %}
@@ -10,6 +11,7 @@
 {% from "mod/_mod_note_macros.html" import mod_note_badge, mod_note_control with context %}
 {% from "reports/_report_macros.html" import report_control %}
 {% from "bookmarks/_bookmark_macros.html" import bookmark_toggle %}
+{% from "votes/_vote_macros.html" import comment_vote %}
 
 {#
   ids end in the parent's slug, or in "post" for the top-level form. comment slugs have at least 6
@@ -187,6 +189,7 @@
   <div class="actions">
   {% if not hidden %}
   <a class="permalink" href="{{ post_path }}#comment-{{ comment.slug }}">Link</a>
+  {{ comment_vote(comment, comments_url ~ "/" ~ comment.slug, votes) }}
   {% endif %}
   {# a hidden comment offers only Unbookmark, so it can leave the viewer's list #}
   {% if viewer and (bookmarked or not hidden) %}

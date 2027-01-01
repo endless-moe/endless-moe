@@ -10,8 +10,16 @@ from endless_moe.models.listing import FilterKind, ListingFilter
 from endless_moe.models.viewer import Viewer
 from endless_moe.services.bookmarks import BookmarkState
 from endless_moe.services.ignores import IgnorePage, ListingIgnoreLimitReached
+from endless_moe.services.votes import VoteState
 from tests.unit.builders import make_post, make_user
-from tests.unit.routers.pages import HTMX, filter_toggle, hx_form, page_part, referer
+from tests.unit.routers.pages import (
+    HTMX,
+    filter_toggle,
+    hx_form,
+    page_part,
+    post_vote_form,
+    referer,
+)
 
 HIDDEN_AT = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
 CURSOR = TimeCursor.parse("1734567890123456")
@@ -73,6 +81,7 @@ def test_ignored_page(
     logged_in: Viewer,
     ignore_service: MagicMock,
     bookmark_service: MagicMock,
+    vote_service: MagicMock,
     mod_note_service: MagicMock,
     report_service: MagicMock,
 ) -> None:
@@ -80,6 +89,7 @@ def test_ignored_page(
     second = make_post(id=2, slug="def456", title="Frieren finale", user=make_user(id=8))
     _page(ignore_service, [first, second], new_comments={1: 2})
     bookmark_service.state.return_value = BookmarkState(post_ids=frozenset({2}))
+    vote_service.state.return_value = VoteState(open_post_ids=frozenset({1}))
 
     response = client.get("/ignored")
 
@@ -98,6 +108,7 @@ def test_ignored_page(
     assert 'action="/~anime/abc123/unignore"' in first_item
     assert 'action="/~anime/abc123/bookmark"' in first_item
     assert '<details class="report-control"' in first_item
+    assert post_vote_form(0, voted=False) in first_item
     second_item = _item(text, "def456")
     assert ">Frieren finale</a>" in second_item
     assert 'action="/~anime/def456/unignore"' in second_item
@@ -106,6 +117,7 @@ def test_ignored_page(
     assert 'class="pagination"' not in text
     ignore_service.page.assert_awaited_once_with(logged_in, None, None)
     bookmark_service.state.assert_awaited_once_with(logged_in, posts=[first, second])
+    vote_service.state.assert_awaited_once_with(logged_in, posts=[first, second])
     mod_note_service.summaries.assert_awaited_once_with(logged_in, {9, 8})
     report_service.listing_reports.assert_awaited_once_with(logged_in, [first, second])
     report_service.form_reasons.assert_awaited_once()

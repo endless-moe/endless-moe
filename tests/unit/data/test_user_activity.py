@@ -2,7 +2,9 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock
 
-from endless_moe.data.user_activity import UserItemPage, list_user_items
+import pytest
+
+from endless_moe.data.user_activity import UserItemPage, list_user_items, lock_deletion_items
 from endless_moe.lib.cursors import TimeCursor
 from endless_moe.models.comment import Comment
 from endless_moe.models.post import Post
@@ -233,3 +235,37 @@ async def test_list_user_items_empty(session: MagicMock) -> None:
 
     assert await _list(session) == UserItemPage([], None)
     session.scalars.assert_not_awaited()
+
+
+VOTED_COMMENTS = (
+    "comments.id IN (SELECT comment_votes.comment_id FROM comment_votes "
+    "WHERE comment_votes.user_id = 7)"
+)
+VOTED_POSTS = "posts.id IN (SELECT post_votes.post_id FROM post_votes WHERE post_votes.user_id = 7)"
+OWN_COMMENTS = "comments.user_id = 7 AND comments.deleted_at IS NULL"
+
+
+@pytest.mark.parametrize(
+    ("include_content", "comments", "posts"),
+    [
+        (False, VOTED_COMMENTS, VOTED_POSTS),
+        (
+            True,
+            f"{VOTED_COMMENTS} OR {OWN_COMMENTS}",
+            f"{VOTED_POSTS} OR posts.user_id = 7 AND posts.deleted_at IS NULL OR posts.id IN "
+            f"(SELECT comments.post_id FROM comments WHERE {OWN_COMMENTS})",
+        ),
+    ],
+    ids=["votes", "votes_and_content"],
+)
+async def test_lock_deletion_items(
+    session: MagicMock, include_content: bool, comments: str, posts: str
+) -> None:
+    await lock_deletion_items(session, user_id=7, include_content=include_content)
+
+    statements = [sql(c.args[0], literal_binds=True) for c in session.execute.await_args_list]
+    assert statements == [
+        f"SELECT comments.id FROM comments WHERE {comments} ORDER BY comments.id FOR NO KEY UPDATE",
+        f"SELECT posts.id FROM posts WHERE {posts} ORDER BY posts.id FOR NO KEY UPDATE",
+    ]
+    session.commit.assert_not_awaited()

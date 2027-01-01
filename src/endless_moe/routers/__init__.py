@@ -128,7 +128,7 @@ _LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "all_groups": lambda value: value == "1",
 }
 _USER_PATH = re.compile(rf"/user/{USERNAME_PATTERN}")
-# query keys that the user and bookmarks pages read
+# query keys that the user, bookmarks and votes pages read
 _TIME_LISTING_QUERY: dict[str, Callable[[str], bool]] = {
     "type": lambda value: value in ItemKind,
     "after": lambda value: TimeCursor.parse(value) is not None,
@@ -146,6 +146,7 @@ class OriginKind(StrEnum):
     MOD_LOG = "mod_log"
     NOTIFICATIONS = "notifications"
     BOOKMARKS = "bookmarks"
+    VOTES = "votes"
     USER = "user"
     IGNORED = "ignored"
     IGNORED_TAGS = "ignored_tags"
@@ -154,10 +155,16 @@ class OriginKind(StrEnum):
 
 # on these pages an htmx action on a post swaps its whole listing item
 LISTING_KINDS = frozenset(
-    {OriginKind.POST_LISTING, OriginKind.BOOKMARKS, OriginKind.USER, OriginKind.IGNORED}
+    {
+        OriginKind.POST_LISTING,
+        OriginKind.BOOKMARKS,
+        OriginKind.VOTES,
+        OriginKind.USER,
+        OriginKind.IGNORED,
+    }
 )
 # these pages list comments on their own without their replies
-COMMENT_ENTRY_KINDS = frozenset({OriginKind.BOOKMARKS, OriginKind.USER})
+COMMENT_ENTRY_KINDS = frozenset({OriginKind.BOOKMARKS, OriginKind.VOTES, OriginKind.USER})
 
 
 @dataclass(frozen=True)
@@ -189,6 +196,7 @@ _ORIGIN_PAGES: list[tuple[re.Pattern[str], OriginKind, dict[str, Callable[[str],
         {"after": is_slug, "before": is_slug},
     ),
     (re.compile("/bookmarks"), OriginKind.BOOKMARKS, _TIME_LISTING_QUERY),
+    (re.compile("/votes"), OriginKind.VOTES, _TIME_LISTING_QUERY),
     (
         re.compile("/ignored"),
         OriginKind.IGNORED,
